@@ -85,10 +85,19 @@ READS = {
         "review list --kind owner_inactive --namespace team",
         "it lists the decisions whose owner left, every departed owner's",
     ),
+    "decision_owner_unadmitted": (
+        "review list --kind owner_unadmitted --namespace team",
+        "it lists the private decisions whose owner can no longer read them",
+    ),
+    "decision_orphaned": (
+        "review purge-orphaned --namespace team",
+        "it counts the collection's orphaned decisions and prints the hash a purge takes",
+    ),
     "duplicate": (
         "call memory.dedup_list --namespace team",
-        "it lists each duplicate under its canonical, with the ids and the canonical key"
-        " `memory.dedup_resolve` takes",
+        "it lists the original and its copies. Skip groups with ambiguous_ids."
+        " For `memory.dedup_resolve`, use the two ids, the original's key and the copy's"
+        " pair_revision as if_match_pair",
     ),
     "proposal": ("proposals show REF --namespace team", ""),
     "link_suggestion": (
@@ -165,7 +174,7 @@ SETTLES = {
         "knowledge source update --namespace team --name SOURCE --confirm-channel REF",
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it. It is the server CLI's command (the"
-        " server package or image); without it, confirm in the dashboard: Document sources"
+        " server package or image); without it, open Documents → Sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
         " exclude pattern; a channel waiting for the mining notice also leaves it when the"
@@ -176,7 +185,7 @@ SETTLES = {
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it; after confirming, add the app to the"
         " channel: Loom never joins. It is the server CLI's command (the server package or"
-        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " image); without it, open Documents → Sources → the source →"
         " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
         " propose item",
     ),
@@ -490,8 +499,14 @@ def test_a_waiting_kind_prints_its_whole_reason(
     assert (code, err) == (0, "")
     header, reason = out.split("\n")[:2]
     assert header == "review: 1 waiting, settled by writer (stewardship.review)"
-    assert "A signed-in person who can write the namespace records a review; an agent's" in reason
-    assert "token cannot." in reason
+    assert reason.strip() == BY_NAME["review"].reason
+    assert "An admin scheduled a check" in reason
+    assert "The review owner follows up." in reason
+    assert (
+        "Any signed-in writer or admin with access can record a review. A service account cannot."
+        in reason
+    )
+    assert "Open Owners & review dates" in reason
 
 
 def test_without_a_namespace_it_reads_the_tokens_default_and_says_so(
@@ -683,6 +698,73 @@ def test_an_owner_who_left_prints_the_count_of_open_decisions_in_place_of_a_stat
     ]
 
 
+@pytest.mark.parametrize(
+    ("state", "count", "cell"),
+    [("open", 11, "11 open"), ("capped", 10_000, "at least 10000 open")],
+)
+def test_a_collections_orphaned_decisions_print_their_count(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+    count: int,
+    cell: str,
+) -> None:
+    """Fails when the collection's one orphaned entry prints its state in place of its
+    count, a capped count as exact, or a decision of its own."""
+    entries = [
+        WorklistEntry(
+            kind="decision_orphaned",
+            target_kind="memory",
+            target_key="",
+            agent="-",
+            ref="",
+            revision=None,
+            state=state,
+            label="Orphaned decisions",
+            waiting_since=AT,
+            open_count=count,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_orphaned")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_orphaned: 1 of 1 listed",
+        f"  -  Orphaned decisions  {cell}  memory -  waiting 3d",
+        "",
+    ]
+
+
+def test_the_decisions_whose_owner_lost_access_print_their_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the collection's one entry of private decisions whose owner can no longer
+    read them prints its state in place of its count, or names a person or a decision."""
+    entries = [
+        WorklistEntry(
+            kind="decision_owner_unadmitted",
+            target_kind="memory",
+            target_key="",
+            agent="-",
+            ref="",
+            revision=None,
+            state="open",
+            label="Decisions whose owner lost access",
+            waiting_since=AT,
+            open_count=2,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_owner_unadmitted")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_owner_unadmitted: 1 of 1 listed",
+        "  -  Decisions whose owner lost access  2 open  memory -  waiting 3d",
+        "",
+    ]
+
+
 def test_a_memory_that_reads_for_nobody_prints_the_call_that_deletes_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -859,10 +941,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " in its brackets)"
     )
     # The duplicates are read in the pairs list, which holds what their settle takes.
-    assert headers["duplicate"][2] == (
-        "  read one with `python -m loom call memory.dedup_list --namespace team --org acme`"
-        " (it lists each duplicate under its canonical, with the ids and the canonical key"
-        " `memory.dedup_resolve` takes)"
+    assert headers["duplicate"][2] == _read(
+        "call memory.dedup_list --namespace team", "duplicate", READS["duplicate"][1]
     )
     # A possibly stale term is read by its name, and the line names the confirm command.
     assert headers["stale_term"][2] == (
@@ -884,8 +964,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty-two kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 22
+    # Twenty-four kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 24
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -1034,9 +1114,12 @@ def test_the_commands_it_prints_parse(
             continue
         assert words[:3] == ["python", "-m", "loom"]
         # A refused command line raises SystemExit here. A call's field follows the flags,
-        # where the command takes it as a token (`cli.parse`).
+        # where some Python releases take it as a field and others leave it over.
         args, extra = parser.parse_known_args(given[3:])
-        assert extra == (["memory_id=x"] if kind in cli_worklist.ENTRY_CALLS else []), command
+        if kind in cli_worklist.ENTRY_CALLS:
+            assert [*args.fields, *extra] == ["memory_id=x"], command
+        else:
+            assert extra == [], command
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {
@@ -1046,6 +1129,8 @@ def test_the_commands_it_prints_parse(
         "review": ("stewardship", "show"),
         "discussion_decision": ("review", "show"),
         "decision_owner_inactive": ("review", "list"),
+        "decision_orphaned": ("review", "purge-orphaned"),
+        "decision_owner_unadmitted": ("review", "list"),
         "proposal": ("proposals", "show"),
         "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),

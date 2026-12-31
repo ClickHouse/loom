@@ -2,26 +2,31 @@
 its key, at the document version it was served at, under the scope the fresh search would
 read with now.
 
-A ref's namespace must still be one the caller reads. A chunk of the namespace's own
-documents is read through the fresh search's statement scope (`search._where`), its filters
-and the copy freshness check included, so a predicate that scope gains holds on a page too:
-the link filters and the facet conditions are compiled again, `not_linked` over the
-documents of those chunks alone, so an item whose facet values no longer pass fails.
-A chunk of the repository a code scope added is read under that leg's filters, and a
-passage the glossary added, with the copies it lists, under its pass's `match`. A mirrored
-copy is admitted to the reader as a search admits one (`ReadPlan.check`), under the
-original namespace it was served in, and read at its key once admitted (`hydrate`). These
-reads run at once. Under `lifecycle: exclude_archived` a hit archived since the cut is left
-out, as a search leaves one out; when the archives cannot be read the hits are served as
-`include` would serve them, and the page names it in `applied`, as a search does. The
-survivors get their document's fields as a search serves them (`dressed_hits`), each in its
-parked place, and what the first answer set on each beside its chunk (`_as_served`), then
-masked for the caller's field classes as a search's page is (`field_masking`). A ref
-that any step leaves out fails: a document changed, removed or archived since, an excluded
-one, a copy whose access list no longer admits the reader, a read that failed. A page of a
-search with `include_hidden` is refused, before any read, to whom the search would refuse
-it (`document_rules.require_person`): the page call does not name the field, its list does.
-The refusal raises, and the page lists the documents leg `refused`.
+A ref's namespace must still be one the caller reads. A labelled document's chunk names the
+derived shadow that stores it, which the gate refuses every caller: its reach is its
+target's, and the target's label scope judges the chunk when it is read again, so a reader
+who lost the label set since the page was parked fails the ref as for a chunk gone since,
+with the same reads. A chunk of the namespace's own documents is read through the fresh
+search's statement scope (`search._where`) over the targets, their readable shadows
+included, its filters and the copy freshness check too, so a predicate that scope gains
+holds on a page too: the link filters and the facet conditions are compiled again,
+`not_linked` over the documents of those chunks alone, so an item whose facet values no
+longer pass fails. A chunk of the repository a code scope added is read under that leg's
+filters, and a passage the glossary added, with the copies it lists, under its pass's
+`match`. A mirrored copy is admitted to the reader as a search admits one
+(`ReadPlan.check`), under the original namespace it was served in, and read at its key once
+admitted (`hydrate`). These reads run at once. Under `lifecycle: exclude_archived` a hit
+archived since the cut is left out, as a search leaves one out; when the archives cannot be
+read the hits are served as `include` would serve them, and the page names it in `applied`,
+as a search does. The survivors get their document's fields as a search serves them
+(`dressed_hits`), each in its parked place, and what the first answer set on each beside
+its chunk (`_as_served`), then masked for the caller's field classes as a search's page is
+(`field_masking`). A ref that any step leaves out fails: a document changed, removed or
+archived since, an excluded one, a copy whose access list no longer admits the reader, a
+read that failed. A page of a search with `include_hidden` is refused, before any read, to
+whom the search would refuse it (`document_rules.require_person`): the page call does not
+name the field, its list does. The refusal raises, and the page lists the documents leg
+`refused`.
 
 A page of a search ordered by date also asks whether its listing changed since the first
 page: the digest of the scope it reads (`scope_digest`) and whether a document it lists
@@ -40,7 +45,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, cast
 
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.ch import current_query_tag, get_client, query_tag
 from server.core.diagnostics import private_work
 from server.core.evidence import FoldReason
@@ -108,24 +113,26 @@ async def serve_parked_chunks(
     # Each hit's alternates are read with it, each under its own index below 0.
     copies = [(alt, ref) for _, ref in refs for alt in ref.get("alternates") or ()]
     every = [*refs, *((-1 - k, alt) for k, (alt, _) in enumerate(copies))]
-    # A copy is read as the hit that lists it: a glossary passage's copies came from its pass.
-    named = {i for i, ref in refs if _named(ref)}
-    named |= {-1 - k for k, (_, owner) in enumerate(copies) if _named(owner)}
+    extra = {i for i, ref in refs if _extra_pass(ref)}
+    # A direct hit can list a linked copy. Read copies at their parked versions
+    # under the same access and document filters, without requiring the query words.
+    extra |= {
+        -1 - k for k, (_, owner) in enumerate(copies) if input.link_graph or _extra_pass(owner)
+    }
     readable = await readable_subset(
-        input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in every})
+        input.org, input.namespace, sorted({_target(ref) for _, ref in every})
     )
-    held = [(i, ref) for i, ref in every if ref.get("ns") in readable]
+    held = [(i, ref) for i, ref in every if _target(ref) in readable]
     mirrored = [(i, ref) for i, ref in held if ref.get("stored")]
     model = get_embedder().model_name
     plan = await source_access.prepare(input.org, readable) if mirrored else None
     own = [(i, r) for i, r in held if not r.get("stored")]
-    repo = [(i, r) for i, r in own if repo_namespace and r["ns"] == repo_namespace]
-    searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
+    repo = [(i, r) for i, r in own if repo_namespace and _target(r) == repo_namespace]
+    searched = [(i, r) for i, r in own if _target(r) != repo_namespace]
     if searched:
         input = await _compiled(input, searched)
-    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in named])]
-    if passed := [(i, r) for i, r in searched if i in named]:
-        # The glossary's pass wants any of the names' words, not every word of the query.
+    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in extra])]
+    if passed := [(i, r) for i, r in searched if i in extra]:
         reads.append(_own_chunks(input.model_copy(update={"match": "any"}), model, passed))
     if repo:
         reads.append(_own_chunks(repo_input(input, repo_namespace), model, repo))
@@ -212,13 +219,20 @@ def served_note(hits: Sequence[_SearchHit]) -> str:
     return mark_notes.once_per_reply(hits)
 
 
+def _target(ref: Mapping[str, Any]) -> str:
+    """The namespace whose reach a ref needs: the one it names, or for a labelled
+    document's chunk, which names the derived shadow that stores it, the shadow's target.
+    The target's label scope judges the chunk itself (`_own_chunks`)."""
+    return naming.target_of(str(ref.get("ns") or ""))
+
+
 def _matched(ref: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(str(m) for m in ref.get("matched_by") or ())
 
 
-def _named(ref: Mapping[str, Any]) -> bool:
-    """Whether the parked chunk is a passage the glossary added to its search."""
-    return bool(ref.get("glossary_name"))
+def _extra_pass(ref: Mapping[str, Any]) -> bool:
+    """Neither glossary nor linked passages need every word of the query."""
+    return bool(ref.get("glossary_name")) or ref.get("link_score") is not None
 
 
 def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None:
@@ -229,6 +243,7 @@ def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None
     of a hit a search ordered by date served unscored."""
     hit.ranked_by = ref.get("ranked_by")
     hit.siblings_folded = int(ref.get("siblings_folded") or 0)
+    hit.link_score = ref.get("link_score")
     hit.glossary_name = str(ref.get("glossary_name") or "")
     if recent:
         hit.source = UNSCORED_SOURCE
@@ -263,13 +278,17 @@ async def _own_chunks(
     input: KnowledgeSearchInput, model: str, refs: Sequence[Ref]
 ) -> dict[int, ChunkHit]:
     """The chunks of namespaces' own documents among `refs`, read at their keys under the
-    fresh search's scope, its compiled facet conditions included, by ref index."""
+    fresh search's scope, its compiled facet conditions included, by ref index. The scope
+    is over the refs' targets (`_target`): a labelled document's chunk is read in the
+    shadow its ref names only where the reader's label scope of the target reads its set
+    now, as a search reads it; over the shadow as a target of its own the scope would read
+    every set there."""
     if not refs:
         return {}
     ch = get_client()
     query = scoped_query(
         input,
-        sorted({str(ref["ns"]) for _, ref in refs}),
+        sorted({_target(ref) for _, ref in refs}),
         model=model,
         query_vec=[],
         top_k=len(refs),

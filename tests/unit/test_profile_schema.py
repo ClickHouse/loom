@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 
 from server.core.errors import ValidationError
+from server.core.principals import actor_for
 from server.memory.domain import profile_schema as ps
-from server.memory.domain import trust
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 
@@ -616,10 +616,10 @@ async def test_an_expired_redacted_or_high_profile_is_no_profile(gone: dict[str,
 @pytest.mark.parametrize(
     "actor",
     [
-        trust.actor_for("alice", is_service_account=False),
+        actor_for("alice", is_service_account=False),
         # A service account named after the worker still writes as a `process` actor.
-        trust.actor_for("structured-profile-worker", is_service_account=True),
-        trust.actor_for("structured-profile", is_service_account=True),
+        actor_for("structured-profile-worker", is_service_account=True),
+        actor_for("structured-profile", is_service_account=True),
     ],
 )
 async def test_a_profile_row_a_caller_wrote_is_no_profile(actor: str) -> None:
@@ -827,6 +827,83 @@ async def test_a_set_parses_its_schema_off_the_event_loops_thread(
         ProfileSchemaSetInput(org="o", namespace="n", json_schema=_schema(tz=_TZ))
     )
     assert len(parsed) == 1 and threading.get_ident() not in parsed
+
+
+_TYPES = "type must be one of ['string', 'number', 'integer', 'boolean'] or array"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schema", "told"),
+    [
+        pytest.param(
+            _schema(a=_TZ) | {"it's": 1, 'a "b"': 2},
+            r"unsupported keyword(s) ['a \x22b\x22', 'it\x27s']",
+            id="keywords",
+        ),
+        pytest.param(
+            _schema(a=_TZ) | {"k" * 1_100: 1, "l" * 1_100: 2},
+            "2 unsupported keyword(s)",
+            id="keywords-past-the-bound-together",
+        ),
+        pytest.param(
+            _schema(a=_TZ | {"it's": 1}),
+            r"a: unsupported keyword(s) ['it\x27s']",
+            id="property-keyword",
+        ),
+        pytest.param(
+            _schema(a=_LANGS | {"it's": 1}),
+            r"property 'a': unsupported keyword(s) ['it\x27s']",
+            id="array-keyword",
+        ),
+        pytest.param(
+            _schema(a=_LANGS | {"items": {"type": "string", "plan\ufe0f": 1}}),
+            r"a.items: unsupported keyword(s) ['plan\ufe0f']",
+            id="items-keyword",
+        ),
+        pytest.param(_schema(a=_TZ | {"type": "date"}), f"a: {_TYPES}, got 'date'", id="type"),
+        pytest.param(
+            _schema(a=_TZ | {"type": "t" * 600}),
+            f"a: {_TYPES}, got '{'t' * 498}…",
+            id="type-long",
+        ),
+        pytest.param(
+            _schema(**{"it's": _TZ}),
+            r"property name 'it\x27s' must match [a-zA-Z_][a-zA-Z0-9_]{0,63}",
+            id="property-name",
+        ),
+        pytest.param(
+            _schema(**{"n" * 2_047: _TZ}),
+            "property name (name not shown) must match [a-zA-Z_][a-zA-Z0-9_]{0,63}",
+            id="property-name-past-the-bound",
+        ),
+    ],
+)
+async def test_a_refused_schema_writes_the_callers_words_within_a_bound(
+    monkeypatch: pytest.MonkeyPatch, schema: dict[str, Any], told: str
+) -> None:
+    """Fails when `profile_schema.set` refuses a schema with a word of the caller's written
+    as `repr` writes it, however long: the message lists the unsupported keywords together
+    between brackets, each quoted with a quote mark and a character that renders as nothing
+    written as its escape, or counts them when they cannot be listed together; it names a
+    property that is no field name as one quoted name, or says the name is not shown; and
+    it quotes a type in at most 500 characters. Nothing is stored."""
+    from server.memory.api.models_profile import ProfileSchemaSetInput
+    from server.memory.app import profile_schema as app
+    from server.memory.store import profile_schemas
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_row(row: dict[str, Any], **kw: Any) -> None:
+        written.append(row)
+
+    monkeypatch.setattr(profile_schemas, "insert_row", insert_row)
+    with pytest.raises(ValidationError) as refused:
+        await app.handle_profile_schema_set(
+            ProfileSchemaSetInput(org="o", namespace="n", json_schema=schema)
+        )
+    assert refused.value.message == f"profile schema: {told}"
+    assert written == []
 
 
 @pytest.mark.asyncio

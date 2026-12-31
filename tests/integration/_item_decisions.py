@@ -12,16 +12,20 @@ and its tokens alone, for a case that writes its own copies. x, l and r are peop
 verified email who read `eng`, b is a bot that reads it, `writer` a bot that writes it,
 and `admin` an admin of every namespace. `ItemDecisions.writer` gives x a writer grant on
 `eng` and a token of one sign-in session (`xw`), whose writer identity key holds the items
-x's reads with it record, which attribute x's writes with it. The cases read the stored
-rows from ClickHouse, so they skip under the Postgres authority, as `served` does.
+x's reads with it record, which attribute x's writes with it. `ItemDecisions.hand_to`
+hands the mirror's decisions to the items it names, as the cascade's governing-item handoff
+does, none left orphaning them. `masked` and `store_parts` compare the answer for one
+address with another's, for a reader who must not tell them apart. The cases read the
+stored rows from ClickHouse, so they skip under the Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,6 +62,8 @@ TRANSPORTS = [pytest.param(False, id="http"), pytest.param(True, id="mcp")]
 SESSION = "s-item-decisions-writer"
 # The agent x's writes go under.
 NOTES = "notes"
+# An id no namespace holds.
+UNKNOWN_ID = "00000000-0000-4000-8000-000000000000"
 
 
 def access(person: str, origin: str) -> str:
@@ -79,11 +85,51 @@ def settled(answer: Any) -> Any:
     return answer
 
 
+def masked(response: httpx.Response, *names: str) -> tuple[int, str]:
+    """The status and body of an answer, its request's id and each of `names` masked, for
+    comparing the answer for one address with another's. An MCP answer that found nothing
+    names its call's id in its body alone (`request_id`), which is masked too, and so is a
+    list's `next_mirror_cursor`, sealed anew on every call."""
+    text = response.text
+    named = re.findall(r'"request_id":\s*"([^"]+)"', text)
+    for rid in filter(None, {response.headers.get("X-Request-ID", ""), *named}):
+        text = text.replace(rid, "<id>")
+    for cursor in set(re.findall(r'"next_mirror_cursor":\s*"([^"]+)"', text)):
+        text = text.replace(cursor, "<cursor>")
+    for name in names:
+        text = text.replace(name, "<name>")
+    return response.status_code, text
+
+
+def store_parts(response: httpx.Response) -> list[str]:
+    """The store parts of an answer's `Server-Timing`, each its name and description, its
+    time left out (`ch:3 statements, 12 kB`, `pg:1 statement`): the statements the request
+    counted and the bytes they read. None on the answer of a request marked as one that
+    read a mirror, which leaves them out."""
+    timing = response.headers.get("Server-Timing", "")
+    parts = re.findall(r'(?:^|,)\s*(ch|pg);dur=[0-9.]+;desc="([^"]*)"', timing)
+    return sorted(f"{name}:{desc}" for name, desc in parts)
+
+
+async def warmed(
+    call: Callable[[str, str, dict[str, Any]], Awaitable[httpx.Response]],
+    who: str,
+    op: str,
+    body: dict[str, Any],
+) -> httpx.Response:
+    """The answer to `who`'s call sent a second time. Its first sending reads what the
+    server then keeps of the caller (aliases, grants, collections), so two calls compared
+    by `store_parts` differ only in what each reads."""
+    await call(who, op, body)
+    return await call(who, op, body)
+
+
 async def mirror_decisions(store: Any, org: str, mirror: str) -> dict[str, dict[str, Any]]:
-    """The live decisions of `mirror` by key: each row's user and label columns and its
-    active record."""
+    """The live decisions of `mirror` by key: each row's memory id, user and label columns
+    and its active record."""
     rows = await store.query_all(
-        "SELECT m.memory_key AS key, m.user_id AS user_id, m.label_set_id AS label_set_id,"
+        "SELECT m.memory_key AS key, toString(m.memory_id) AS memory_id,"
+        " m.user_id AS user_id, m.label_set_id AS label_set_id,"
         " m.input_namespaces AS input_namespaces, r.record_json AS record"
         " FROM loom.memory AS m FINAL INNER JOIN loom.memory_records AS r FINAL"
         " ON r.org = m.org AND r.namespace = m.namespace AND r.memory_key = m.memory_key"
@@ -95,6 +141,7 @@ async def mirror_decisions(store: Any, org: str, mirror: str) -> dict[str, dict[
     )
     return {
         str(r["key"]): {
+            "memory_id": r["memory_id"],
             "user_id": r["user_id"],
             "label_set_id": int(r["label_set_id"]),
             "input_namespaces": list(r["input_namespaces"]),
@@ -127,10 +174,21 @@ class Readers:
         if mcp:
             routed = {"op": op, "arguments": {"org": self.org, **body}}
             return await self.tool(who, "loom_op", routed, headers)
-        sent = {"Authorization": f"Bearer {self.tokens[who]}", **(headers or {})}
-        r = await self.http.post(f"/v1/{op}", json={"org": self.org, **body}, headers=sent)
+        r = await self.send(who, op, body, headers)
         assert r.status_code == 200, f"{who} {op}: {r.status_code} {r.text[:400]}"
         return dict(r.json())
+
+    async def send(
+        self, who: str, op: str, body: dict[str, Any], headers: Mapping[str, str] | None = None
+    ) -> httpx.Response:
+        """`who`'s call of `op` with `body` over HTTP, as answered."""
+        sent = {"Authorization": f"Bearer {self.tokens[who]}", **(headers or {})}
+        return await self.http.post(f"/v1/{op}", json={"org": self.org, **body}, headers=sent)
+
+    async def rpc(self, who: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        """`who`'s `loom_op` tool call of `op` with `body` over MCP, as answered."""
+        routed = {"op": op, "arguments": {"org": self.org, **body}}
+        return await self._mcp(who, "loom_op", routed)
 
     async def tool(
         self,
@@ -143,6 +201,21 @@ class Readers:
     ) -> dict[str, Any]:
         """`who`'s MCP call of the tool `name` with `arguments`, on `toolset` when named,
         which must succeed: the tool's structured answer."""
+        r = await self._mcp(who, name, arguments, headers, toolset=toolset)
+        assert r.status_code == 200, r.text[:400]
+        result = dict(r.json()["result"])
+        assert result.get("isError") is not True, result
+        return dict(result["structuredContent"])
+
+    async def _mcp(
+        self,
+        who: str,
+        name: str,
+        arguments: dict[str, Any],
+        headers: Mapping[str, str] | None = None,
+        *,
+        toolset: str = "",
+    ) -> httpx.Response:
         rpc = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -156,11 +229,7 @@ class Readers:
             **(headers or {}),
         }
         query = f"?toolset={toolset}" if toolset else ""
-        r = await self.http.post(f"/mcp{query}", json=rpc, headers=headers)
-        assert r.status_code == 200, r.text[:400]
-        result = dict(r.json()["result"])
-        assert result.get("isError") is not True, result
-        return dict(result["structuredContent"])
+        return await self.http.post(f"/mcp{query}", json=rpc, headers=headers)
 
     async def memory(self, who: str, *, mcp: bool = False, **body: Any) -> dict[str, Any]:
         """The memory section of `who`'s `search.query` of `eng` for QUERY."""
@@ -280,14 +349,49 @@ class ItemDecisions(Readers):
         gone = {**row, "version": row["version"] + 1, "superseded_at": naive_utc_now()}
         await self.store.insert("loom.documents", [gone])
 
-    async def cascade(self) -> None:
+    async def cascade(self) -> Counter[str]:
         """One sweep of the mirror by the decision cascade, as the lineage worker runs it,
-        for no caller."""
+        for no caller; its counts."""
         from server.auth.context import set_current_auth
         from server.memory.app import decision_cascade
 
         set_current_auth(None)
-        await decision_cascade.cascade_namespace(self.org, self.mirror, [self.mirror], Counter())
+        counts: Counter[str] = Counter()
+        await decision_cascade.cascade_namespace(self.org, self.mirror, [self.mirror], counts)
+        return counts
+
+    async def hand_to(self, live: Sequence[str]) -> None:
+        """Hand each of the mirror's live decisions to the newest copy of its list origin
+        stating it among `live`, copy addresses read as live heads and every other address
+        as gone, or to none with none of them left, as the cascade's governing-item handoff
+        does (`decision_governing.reassign`), for no caller."""
+        from server.auth.context import set_current_auth
+        from server.core.ch import own_write_reads
+        from server.knowledge.app.document_state import HeadFacts
+        from server.memory.app import decision_governing
+        from server.memory.domain.lineage import EXTRACTOR_AGENT
+        from server.memory.store import decision_sources
+
+        set_current_auth(None)
+        keys = sorted(await self.decisions())
+        idents = [(self.mirror, EXTRACTOR_AGENT, "-", "-", k) for k in keys]
+        with own_write_reads():
+            held = await decision_sources.edges_of_decisions(self.org, idents)
+        edges = {ident[4]: of_key for ident, of_key in held.items()}
+        head = HeadFacts(
+            version=1,
+            deleted=False,
+            superseded_at=None,
+            user_id="-",
+            doc_id="",
+            revision=1,
+            metadata={},
+            tags=(),
+        )
+        facts = {(self.mirror, uri): head for uri in live}
+        await decision_governing.reassign(
+            self.org, self.mirror, keys, edges, {}, facts, pass_id="test"
+        )
 
     async def record(self, key: str) -> dict[str, Any]:
         """The active record of the mirror's decision at `key`, its row tombstoned or not:
@@ -308,7 +412,7 @@ async def unmined(
     mint_test_token: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> ItemDecisions:
-    return await installed(served, mint_test_token, monkeypatch)
+    return await installed(served, mint_test_token, monkeypatch, kind_options=ATTESTED)
 
 
 async def readers(
@@ -325,11 +429,17 @@ async def readers(
         return True  # this process sends no heartbeat
 
     monkeypatch.setattr(instances, "fleet_at_cached", every_live_build)
+    # The items a read serves are recorded, as once every live build keeps them.
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda *_: True)
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
     # The fake embedder's similarities are trigram overlaps: no read rests on a floor.
     monkeypatch.setattr(settings, "memory_search_min_similarity", 0.0)
     v.open_gates(monkeypatch)
+    # The server fixture sets the fleet version. The recorder also checks this
+    # deployment's last heartbeat, which an in-process server never sends.
+    beat = instances.row()
+    monkeypatch.setattr(instances, "live_rows", lambda: [beat])
     store, http = served
     org = unique_org("item-decisions")
     await add_people(store, org)

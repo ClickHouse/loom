@@ -160,16 +160,44 @@ async def _turn(
     return len(hours) > 1 or not walk.done
 
 
+async def refresh_namespace(
+    c: ch.ContentShardClient, entry: content_directory.Entry, shard: int, *, replaced: int = 0
+) -> int:
+    """A restored namespace's rollup, written whole from the `term_df` of shard `shard`
+    (behind `c`) before the namespace serves: its rows of `shard`, and of the shard
+    `replaced` a whole shard's restore replaced, taken back first, then a row of every term
+    it counts and its corpus row, a page at a time. The refresh leaves a namespace out while
+    it is not `active` and drops its changes, so what a restore's replay and recount wrote
+    reaches the rollup only so. The rows written."""
+    for old in sorted({shard, replaced} - {0}):
+        await store.take_back(entry.org, entry.org_id, entry.ns_id, old)
+    names = {"org": entry.org, "namespace": entry.namespace}
+    start, written, corpus = 0, 0, False
+    while True:
+        rows = await store.namespace_page(c, entry.org_id, entry.ns_id, start, PAGE)
+        out = [_row({**r, **names}, shard) for r in rows]
+        corpus = corpus or any(r["term"] == CORPUS_TERM for r in out)
+        if not corpus and len(rows) < PAGE:
+            empty = {"org_id": entry.org_id, "ns_id": entry.ns_id, "term": CORPUS_TERM}
+            out.append(_row({**empty, **names, "chunks": 0, "postings": 0, "crossings": []}, shard))
+        if out:
+            await store.write(out)
+            written += len(out)
+        if len(rows) < PAGE:
+            return written
+        start = int(rows[-1]["term"]) + 1
+
+
 async def refresh(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default: rounds of turns,
-    each taking an even share of the time the pass has left. A shard whose turn failed sits
-    out the rest of the pass."""
+    """One pass over `shards`, every content shard no restore replaced by default: rounds
+    of turns, each taking an even share of the time the pass has left. A shard whose turn
+    failed sits out the rest of the pass."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     pace = _Pace()
     turns = list(shards)
     failed = False

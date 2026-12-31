@@ -10,18 +10,31 @@ retired one once the copies derived before the source began rolling are past the
 (`Clock.settled`), and a version below a newer head. A strict source's removed revisions
 go to its sync state (`rolling.EXPIRED_KEY`), which no turn fetches again.
 
+A source a worker feeds is rolling when its terms in force (its spec's declared contract,
+tightened by its card's terms) bound its copies (`source_windows.window`). Loom cannot
+derive such a copy again, since the worker holds the content: the leg removes each copy
+past its expire age with no fetch, and the worker's next put of it is written anew. The
+cards that hold those terms are read an org at a time: an org whose cards cannot be read
+leaves only its worker-fed sources unswept, each counted overdue while it rolls.
+
 The leg also sweeps each removed rolling source, which no turn reaches again, until one
 complete sweep past the removal's expire age found every copy it left due. It stamps the
-extractor's decisions citing the source with the privacy cause, which the decision cascade
-then decides by its own rules. Once no process of a build that keeps a decision under a
+extractor's decisions citing the source's copies with the privacy cause where the copies
+live: in its namespace, or for a mirrored source in its namespace's mirror, which holds
+what a per-item source mined before a window bounded its copies. The decision cascade
+then decides each by its own rules. Once no process of a build that keeps a decision under a
 provider's terms may still write (`ROLLING_MINING_MIGRATION`), each edge is stamped when
 the copy revision it cites comes due (`rolling.stamp_at`), so a decision mined from a
 rolling copy, confirmed or not, is purged before the copy's window ends; before that,
 every decision citing the source was mined before the window and is stamped once a
-window. While the heartbeats cannot be read, no decision is stamped. The edges are judged
-under the source's mining lease, under which the mining worker records each copy's
-revision before it mines the copy; a sweep that finds a mining turn holding it asks the
-turn to yield it and has the pass come back at its behind interval.
+window. A process of a build below `MAIL_TERMS_MIGRATION` reads no window of a worker-fed
+source, so it mines one under its window and records no range: while one may write, no
+read of such a source's edges counts as complete, so a read that reaches the last edge is
+followed by another from the first, and each edge no range judges is stamped at once.
+While the heartbeats cannot be read, no decision is stamped. The edges are judged under
+the source's mining lease, under which the mining worker records each copy's revision
+before it mines the copy; a sweep that finds a mining turn holding it asks the turn to
+yield it and has the pass come back at its behind interval.
 
 Each source is swept at most every `SWEEP_EVERY`, under its turn lease, so no turn rewrites
 a copy the leg removes; with its legal holds unread nothing is removed, and a held document
@@ -33,17 +46,18 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
 from enum import Enum
+from functools import partial
 from itertools import batched
 from typing import Any, Final
 
 from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances, leases
-from server.core.ch import get_client, query_tag, sequential_reads
+from server.core.ch import decision_reads, get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import (
@@ -52,22 +66,27 @@ from server.knowledge.app import (
     document_state,
     legal_holds,
     mirrors,
+    source_windows,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain import kinds, mining, rolling
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.mail_guard import MAIL_TERMS_MIGRATION
 from server.knowledge.domain.source_controls import new_pass_id
 from server.knowledge.domain.sources import (
     GDRIVE_ROLLING_MIGRATION,
+    MIRROR_ACCESS,
     ROLLING_MINING_MIGRATION,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
     KnowledgeSource,
     has_home,
     home,
+    is_assigned,
     is_worker_source,
     json_object,
+    mirror_uri_suffix,
     turn_lease_name,
 )
 from server.knowledge.store import document_purge, documents
@@ -148,13 +167,25 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
         active = await reads.active_sources()
         found = [s for s in active if rolling.rolling_kind(s.kind) and not is_worker_source(s)]
         found += [s for s in await store.removed_sources(ROLLING_KINDS) if not is_worker_source(s)]
+        # A worker-fed source is rolling when its terms in force bound its copies, which
+        # only its sync state and card say: each is read, at one keyed state read a
+        # namespace and one card read an org, and one with no window and no clock costs
+        # nothing more.
+        found += [s for s in active if is_assigned(s)]
         keyed = [(s, _state_key(s)) for s in await _homed(found) if has_home(s)]
-        states = await store.read_states_across({key: s.source_id for s, key in keyed})
+        with decision_reads():
+            states = await store.read_states_across({key: s.source_id for s, key in keyed})
         details = [(s, json_object(states.get(key, {}).get("detail", ""))) for s, key in keyed]
+        windows = await _windows(details)
         now = utc_now()
         for src, detail in sorted(details, key=lambda sd: _order(*sd)):
-            if not _due(src, detail, now):
-                tally.overdue += _overdue(src, detail, now)
+            if src.source_id not in windows:
+                # Its terms unread: not swept, and overdue while it rolls.
+                tally.overdue += bool(src.active and detail.get(rolling.SINCE_KEY))
+                continue
+            window = windows[src.source_id]
+            if not _due(src, detail, window, now):
+                tally.overdue += _overdue(src, detail, window, now)
                 continue
             if budget.exhausted():
                 tally.behind = True
@@ -171,7 +202,7 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
             if not swept.sources + swept.removed_sources:
                 # Its copies unread (held by a turn, failed, holds unread): its last sweep's
                 # age stands.
-                swept.overdue = _overdue(src, detail, now)
+                swept.overdue = _overdue(src, detail, window, now)
             tally.add(swept)
         if not tally.behind:
             metrics_gauges.set_rolling_overdue(tally.overdue)
@@ -179,19 +210,43 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
 
 
 async def _homed(sources: Sequence[KnowledgeSource]) -> list[KnowledgeSource]:
-    """Each source naming its namespace's live mirror (`mirrors.homed_all`), one read an
-    org."""
+    """Each source naming its namespace's live mirror (`mirrors.homed_all`), one decision
+    read an org: a mirror it misses leaves a mirrored source with no home, neither swept
+    nor counted overdue."""
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for s in sources:
         by_org[s.org].append(s)
-    return [s for org, some in sorted(by_org.items()) for s in await mirrors.homed_all(org, some)]
+    with decision_reads():
+        return [
+            s for org, some in sorted(by_org.items()) for s in await mirrors.homed_all(org, some)
+        ]
 
 
 def _state_key(src: KnowledgeSource) -> tuple[str, str, str]:
-    """Where the source's sync state is: its namespace and name, or for a mirrored source
-    its mirror and id (`source_sync.mirror_state`)."""
+    """Where the source's sync state is: its namespace and name, or for a mirrored native
+    source its mirror and id (`source_sync.mirror_state`). A worker-fed source keeps its
+    state in its namespace, wherever its copies live."""
+    if is_assigned(src):
+        return (src.org, src.namespace, src.name)
     ns = home(src)[0]
     return (src.org, ns, src.name if ns == src.namespace else src.source_id)
+
+
+async def _windows(
+    details: Sequence[tuple[KnowledgeSource, Mapping[str, Any]]],
+) -> dict[str, rolling.Rolling | None]:
+    """{source id: its window} of each source and its sync state (`source_windows.split`): a
+    native source's from its kind and options, with no read; a worker-fed source's from its
+    terms in force, its card read with its org's others. An org whose cards cannot be read
+    leaves its worker-fed sources out, so none of them is swept or cleared as if its terms
+    bound nothing; the others are swept."""
+    out, fed = source_windows.split(details)
+    for org, some in sorted(fed.items()):
+        try:
+            out |= await source_windows.fed_windows(org, some)
+        except Exception as e:  # noqa: BLE001 — one org's unread cards must not stop the others' sweeps
+            pass_context.note_failure(e, "rolling sweep cards")
+    return out
 
 
 def _order(src: KnowledgeSource, detail: Mapping[str, Any]) -> tuple[str, str, str, str]:
@@ -200,12 +255,18 @@ def _order(src: KnowledgeSource, detail: Mapping[str, Any]) -> tuple[str, str, s
     return (swept if isinstance(swept, str) else "", src.org, src.namespace, src.name)
 
 
-def _due(src: KnowledgeSource, detail: Mapping[str, Any], now: datetime) -> bool:
-    """Whether the source is swept now: one no longer rolling that still holds a clock (to
-    clear it), and a rolling one last swept `SWEEP_EVERY` ago or never, except a removed
-    one that never began rolling or that is done (`rolling.REMOVED_DONE_KEY`)."""
+def _due(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    window: rolling.Rolling | None,
+    now: datetime,
+) -> bool:
+    """Whether the source, under `window` (None for none), is swept now: one no longer
+    rolling that still holds a clock (to clear it), and a rolling one last swept
+    `SWEEP_EVERY` ago or never, except a removed one that never began rolling or that is
+    done (`rolling.REMOVED_DONE_KEY`)."""
     since = bool(detail.get(rolling.SINCE_KEY))
-    if rolling.rolling_of(src) is None:
+    if window is None:
         return since
     if not src.active and (not since or detail.get(rolling.REMOVED_DONE_KEY) is True):
         return False
@@ -220,9 +281,14 @@ def _clock(
     return rolling.clock(detail, window, margin_h=margin_h, now=now)
 
 
-def _overdue(src: KnowledgeSource, detail: Mapping[str, Any], now: datetime) -> int:
-    """1 when the age its last sweep recorded makes an active source overdue."""
-    window = rolling.rolling_of(src)
+def _overdue(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    window: rolling.Rolling | None,
+    now: datetime,
+) -> int:
+    """1 when the age its last sweep recorded makes an active source under `window`
+    overdue."""
     age = detail.get(rolling.MAX_AGE_KEY)
     if (
         not src.active
@@ -262,9 +328,12 @@ async def _sweep(src: KnowledgeSource, budget: PassBudget, out: Tally, beats: _H
     """`sweep`, with the heartbeats of older builds the pass read once (`beats`)."""
     detail = await _read_state(src)
     now = utc_now()
-    if not _due(src, detail, now):
+    windows = await _windows([(src, detail)])
+    if src.source_id not in windows:
+        return out  # its terms unread
+    window = windows[src.source_id]
+    if not _due(src, detail, window, now):
         return out
-    window = rolling.rolling_of(src)
     if window is None:
         await _write_state(src, rolling.cleared())
         return out
@@ -295,11 +364,7 @@ async def _sweep(src: KnowledgeSource, budget: PassBudget, out: Tally, beats: _H
     changes: dict[str, Any] = {**keys, rolling.MAX_AGE_KEY: max_age, rolling.EXPIRED_KEY: expired}
     try:
         retired, versions = await _stale(src, ns, tag, clock, own, set(expire), budget, out)
-        waiting = (
-            await document_removals.deferred_uris(src.org, ns, source_name=src.name)
-            if (expire or retired) and not out.behind
-            else set()
-        )
+        waiting = await _deferred(src, ns) if (expire or retired) and not out.behind else set()
         # A document a hold already keeps has its record: the hold's release finishes it.
         live_due = [u for u in expire if u not in waiting]
         retired_due = [u for u in retired if u not in waiting]
@@ -439,20 +504,30 @@ async def _stale(
     return await _retired_heads(src.org, ns, retired, budget, out), versions
 
 
+async def _deferred(src: KnowledgeSource, ns: str) -> set[str]:
+    """The source's addresses in `ns` a legal hold deferred, whose removal the hold's
+    release finishes: a decision read, since it decides which due copies the sweep leaves
+    to that release."""
+    with decision_reads():
+        return await document_removals.deferred_uris(src.org, ns, source_name=src.name)
+
+
 async def _retired_heads(
     org: str, ns: str, uris: Sequence[str], budget: PassBudget, out: Tally
 ) -> list[str]:
     """Those of `uris` whose head is deleted and whose newest removal is no privacy one,
-    read until the deadline."""
+    read until the deadline: decision reads, since they pick the retired copies removed."""
     found: list[str] = []
     for part in batched(uris, document_removals.MAX_ADDRESSES):
         if _cut(budget, out):
             break
-        heads = await document_state.head_facts(org, ns, part)
+        with decision_reads():
+            heads = await document_state.head_facts(org, ns, part)
         deleted = [u for u in part if (h := heads.get(u)) is not None and h.deleted]
         if not deleted:
             continue
-        records = await document_removals.removed_records_of(org, ns, deleted)
+        with decision_reads():
+            records = await document_removals.removed_records_of(org, ns, deleted)
         found += [u for u in deleted if not (r := records.get(u)) or r[0].kind != "privacy"]
     return found
 
@@ -514,7 +589,8 @@ async def _purge_versions(
     for part in batched(uris, document_purge.MAX_ADDRESSES):
         if _cut(budget, out):
             return
-        heads = await document_state.head_facts(src.org, ns, part)
+        with decision_reads():  # the heads decide which versions are purged
+            heads = await document_state.head_facts(src.org, ns, part)
         below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
         held_here = {u for u in below if held.covers(src.name, u)}
         out.deferred += len(held_here)
@@ -554,29 +630,30 @@ async def _decisions(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp the extractor's decisions citing the source with the privacy cause, from
+    """Stamp the extractor's decisions in `ns`, where the source's copies live (its
+    namespace, or its mirror), citing its copies with the privacy cause, from
     `FORCED_SWEEP_EVERY` after the clock's start: by revision (`_stamp_due`) once no
-    process of an older build may write, else once a window (`_stamp_once`). The edges are
-    judged under the source's mining lease, under which the mining worker records a copy's
-    range before it mines it; a turn holding it leaves the step for later and the pass
-    behind (`rolling.STAMP_WANTED_KEY`). Whether the step is done
-    (docs/architecture/source-governance.md#rolling-sources)."""
-    if ns != src.namespace:
-        # No extractor mines a mirrored source (`mining.refusal`): an edge citing its name
-        # in its namespace is another source's, under holds this sweep did not read.
-        if detail.get(rolling.DECISIONS_DONE_KEY) is not True:
-            changes[rolling.DECISIONS_DONE_KEY] = True
-        return True
+    process of an older build may write, else once a window (`_stamp_once`); a worker-fed
+    source's edges are read whole while a build that mines it without recording ranges may
+    write (`_Heartbeats.older_until`). The edges are judged under the source's mining
+    lease, under which the mining worker records a copy's range before it mines it; a turn
+    holding it leaves the step for later and the pass behind (`rolling.STAMP_WANTED_KEY`).
+    The holds are read by address beside each page of edges (`_held_beside`); `held`, the
+    sweep's own set, defers the step with no read while it names the source.
+    Whether the step is done (docs/architecture/source-governance.md#rolling-sources)."""
     if (
         clock.now < clock.since + FORCED_SWEEP_EVERY
         or src.name in held.sources
         or _cut(budget, out)
     ):
         return False
-    older = await beats.older_until(clock.now)
-    if older is None:
+    if (bounds := await beats.older_until(clock.now)) is None:
         return False  # heartbeats that cannot be read are not taken for a fleet at the gate
-    if (plan := _step(src, detail, older, clock)) is not _Plan.READ:
+    older, unranged = bounds
+    # A build below `MAIL_TERMS_MIGRATION` reads no window of a worker-fed source, so it
+    # mines one under its window and records no range of the copies it mines.
+    written_until = unranged if is_assigned(src) else older
+    if (plan := _step(src, detail, older, written_until, clock)) is not _Plan.READ:
         return plan is _Plan.DONE
     try:
         async with leases.cluster_lease(
@@ -586,11 +663,13 @@ async def _decisions(
             detail = await _read_state(src)
             if detail.get(rolling.STAMP_WANTED_KEY):
                 changes[rolling.STAMP_WANTED_KEY] = ""
-            if (plan := _step(src, detail, older, clock)) is not _Plan.READ:
+            if (plan := _step(src, detail, older, written_until, clock)) is not _Plan.READ:
                 return plan is _Plan.DONE
             if older > clock.now:
-                return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
-            return await _stamp_due(src, detail, older, clock, held, pass_id, budget, changes, out)
+                return await _stamp_once(src, ns, detail, held, pass_id, budget, changes, out)
+            return await _stamp_due(
+                src, ns, detail, older, written_until, clock, held, pass_id, budget, changes, out
+            )
     except leases.LeaseBusy:
         changes[rolling.STAMP_WANTED_KEY] = clock.now.isoformat()
         out.behind = True
@@ -599,22 +678,31 @@ async def _decisions(
 
 class _Heartbeats:
     """Until when a process of a build below `ROLLING_MINING_MIGRATION`, whose cascade
-    keeps a decision a person stood behind under a provider's terms, may have written
-    (`older_until`), from the heartbeats read once a pass, when a sweep first asks."""
+    keeps a decision a person stood behind under a provider's terms, may have written, or
+    one below `MAIL_TERMS_MIGRATION`, which mines a worker-fed source under its window and
+    records no range (`older_until`), from the heartbeats read once a pass, when a sweep
+    first asks."""
 
-    __slots__ = ("_beat", "_read")
+    __slots__ = ("_beat", "_read", "_unranged")
 
     def __init__(self) -> None:
         self._read: bool | None = None  # None before the read, False when it failed
         self._beat: datetime | None = None  # None while one is live
+        self._unranged: datetime | None = None  # None while one is live
 
-    async def older_until(self, now: datetime) -> datetime | None:
-        """The newest heartbeat of such a process, kept after it stopped
-        (`instances.read_below`), or `now` while one is live, plus the live window and the
-        shutdown drain it may still write in. None while the heartbeats cannot be read."""
+    async def older_until(self, now: datetime) -> tuple[datetime, datetime] | None:
+        """Until when a process below `ROLLING_MINING_MIGRATION`, and one below
+        `MAIL_TERMS_MIGRATION`, may have written: the newest heartbeat of such a process,
+        kept after it stopped (`instances.read_below_both`), or `now` while one is live,
+        plus the live window and the shutdown drain it may still write in. None while the
+        heartbeats cannot be read. A decision read: it decides whether the edges are
+        stamped by revision or once a window, and which reads of them count."""
         if self._read is None:
             try:
-                age_ms, live = await instances.read_below(get_client(), ROLLING_MINING_MIGRATION)
+                with decision_reads():
+                    below = await instances.read_below_both(
+                        get_client(), ROLLING_MINING_MIGRATION, MAIL_TERMS_MIGRATION
+                    )
             except Exception as e:  # noqa: BLE001 — unread heartbeats stamp no decision, and the sweep goes on
                 log.warning(
                     "rolling decisions not stamped: heartbeats unread: %s", type(e).__name__
@@ -622,13 +710,15 @@ class _Heartbeats:
                 self._read = False
             else:
                 self._read = True
-                self._beat = None if live else now - timedelta(milliseconds=age_ms)
+                live, later = below.live(ROLLING_MINING_MIGRATION), below.live(MAIL_TERMS_MIGRATION)
+                self._beat = None if live else now - timedelta(milliseconds=below.age_ms)
+                self._unranged = None if later else now - timedelta(milliseconds=below.later_age_ms)
         if not self._read:
             return None
-        beat = now if self._beat is None else self._beat
-        return beat + timedelta(
-            seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-        )
+        drain = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
+        older = now if self._beat is None else self._beat
+        unranged = now if self._unranged is None else self._unranged
+        return older + drain, unranged + drain
 
 
 class _Plan(Enum):
@@ -640,29 +730,38 @@ class _Plan(Enum):
 
 
 def _plan(
-    src: KnowledgeSource, detail: Mapping[str, Any], older: datetime, clock: rolling.Clock
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    older: datetime,
+    written_until: datetime,
+    clock: rolling.Clock,
 ) -> _Plan:
     """What the decision step does by the source's state `detail`. While an older process
     may write (`older` past now), a source that mines, holds a mined range or was stamped
     by revision in the window waits for it to stop, one stamped once in the window is
-    done, and any other is stamped once; else the step reads every edge (`_whole`) or the
-    addresses left to read again, and with neither it is done once no range is left."""
+    done, and any other is stamped once; else the step reads every edge (`_whole`, a read
+    that began before `written_until` not counted) or the addresses left to read again, and
+    with neither it is done once no range is left."""
     ranges = rolling.mined_map(detail)
     if older > clock.now:
         if mining.served_mines(src) or ranges or detail.get(rolling.TERMS_READ_AT_KEY):
             return _Plan.LATER
         return _Plan.DONE if detail.get(rolling.DECISIONS_DONE_KEY) is True else _Plan.READ
-    if _held_addresses(detail) or _whole(detail, ranges, _began(detail, older), clock):
+    if _held_addresses(detail) or _whole(detail, ranges, _began(detail, written_until), clock):
         return _Plan.READ
     return _Plan.LATER if ranges else _Plan.DONE
 
 
 def _step(
-    src: KnowledgeSource, detail: Mapping[str, Any], older: datetime, clock: rolling.Clock
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    older: datetime,
+    written_until: datetime,
+    clock: rolling.Clock,
 ) -> _Plan:
     """`_plan`, with a warning for a source it leaves unstamped while an older process may
     write: its decisions may then outlive the window until that process stops."""
-    plan = _plan(src, detail, older, clock)
+    plan = _plan(src, detail, older, written_until, clock)
     if plan is _Plan.LATER and older > clock.now:
         log.warning(
             "decisions of %s/%s not stamped while an older build may write",
@@ -672,8 +771,28 @@ def _step(
     return plan
 
 
+def _copy_suffix(src: KnowledgeSource) -> str:
+    """The end of every copy address of `src`: in a mirror `#<id>` (`mirror_uri_suffix`),
+    since there a copy is its source's by id, never by name; '' in its namespace."""
+    return mirror_uri_suffix(src.source_id) if src.access in MIRROR_ACCESS else ""
+
+
+async def _held_beside(
+    src: KnowledgeSource, ns: str, uris: Sequence[str]
+) -> Collection[str] | None:
+    """The held ones of a page's addresses, read in `ns` beside the page's stamps: the
+    namespace's held set and, with it, the read by address (`legal_holds.held_documents`).
+    None once a hold names the source, which leaves the page and defers the step as at its
+    start. HoldsUnreadable ends the sweep, as beside a purge of versions."""
+    current = await legal_holds.held_set(src.org, ns)
+    if src.name in current.sources:
+        return None
+    return await legal_holds.held_documents(src.org, ns, uris, held=current)
+
+
 async def _stamp_once(
     src: KnowledgeSource,
+    ns: str,
     detail: Mapping[str, Any],
     held: HeldSet,
     pass_id: str,
@@ -681,28 +800,30 @@ async def _stamp_once(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp every edge once a window (`rolling.DECISIONS_DONE_KEY`): an older build's
-    cascade keeps a decision a person stood behind and releases it once its documents
-    are live, so a stamp at every sweep would keep it again each time. An address a hold
-    covers is left and kept for the next sweeps (`rolling.DECISIONS_HELD_KEY`), which read
-    only those once every page is stamped. A stamp that lost a race to another write, or
-    that the deadline cut between two pages, leaves the rest of the step for the next
-    sweep, which resumes past the last page stamped whole (`rolling.DECISIONS_AFTER_KEY`).
-    Whether the step is done."""
+    """Stamp every edge in `ns`, where the source's copies live, once a window
+    (`rolling.DECISIONS_DONE_KEY`): an older build's cascade keeps a decision a person
+    stood behind and releases it once its documents are live, so a stamp at every sweep
+    would keep it again each time. An address a hold covers at the read beside its page
+    (`_held_beside`) is left and kept for the next sweeps (`rolling.DECISIONS_HELD_KEY`),
+    which read only those once every page is stamped. A stamp that lost a race to another
+    write, or that the deadline cut between two pages, leaves the rest of the step for the
+    next sweep, which resumes past the last page stamped whole
+    (`rolling.DECISIONS_AFTER_KEY`). Whether the step is done."""
     kept = _held_addresses(detail)
     after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
     # With no stamping under way, the addresses a hold left are read alone.
     narrow = after is None and bool(kept)
     marked = await decision_lineage.mark_source(
         src.org,
-        src.namespace,
+        ns,
         src.name,
         cause=CAUSE,
         pass_id=pass_id,
-        held=lambda uri: bool(held.covers(src.name, uri)),
+        held=partial(_held_beside, src, ns),
         uris=kept if narrow else None,
         after=after or ("", ""),
         stop=lambda: _cut(budget, out),
+        uri_suffix=_copy_suffix(src),
     )
     out.decisions_marked = marked.marked
     still = marked.held if narrow else sorted({*kept, *marked.held})
@@ -711,7 +832,7 @@ async def _stamp_once(
             changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
             changes[rolling.DECISIONS_HELD_KEY] = still
         return False
-    _held_left(src, still, held, changes, out)
+    _held_left(src, still, held, marked.held, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
     changes[rolling.DECISIONS_DONE_KEY] = not still
     return not still
@@ -719,8 +840,10 @@ async def _stamp_once(
 
 async def _stamp_due(
     src: KnowledgeSource,
+    ns: str,
     detail: Mapping[str, Any],
     older: datetime,
+    written_until: datetime,
     clock: rolling.Clock,
     held: HeldSet,
     pass_id: str,
@@ -728,16 +851,20 @@ async def _stamp_due(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp each edge once the range it is judged by is due (`rolling.stamp_at`), and turn
-    live each kept edge the terms reach, judging the edges against `detail`, the state read
-    under the source's mining lease the caller holds. Whether the step is done: nothing
-    left to read again and no range recorded
+    """Stamp each edge in `ns`, where the source's copies live, once the range it is judged
+    by is due (`rolling.stamp_at`), and turn live each kept edge the terms reach, judging
+    the edges against `detail`, the state read under the source's mining lease the caller
+    holds. A read of every edge counts as complete only if it began after `written_until`,
+    and a cut one resumes if it began after `older` (`_began`): a process that may have
+    written since and keeps no decision under the terms leaves each stamped edge stamped,
+    and the next read of every edge finds what it mined behind the cut. Whether the step
+    is done: nothing left to read again and no range recorded
     (docs/architecture/source-governance.md#rolling-sources)."""
     ranges, kept = rolling.mined_map(detail), _held_addresses(detail)
     window, now = clock.rolling, clock.now
     since = parse_iso_aware(src.mining_enabled_at)
+    whole = _whole(detail, ranges, _began(detail, written_until), clock)
     began = _began(detail, older)
-    whole = _whole(detail, ranges, began, clock)
     after = None
     # Only a read by revision resumes: the once-a-window step's pages passed kept edges it
     # never turned live.
@@ -753,21 +880,22 @@ async def _stamp_due(
 
     marked = await decision_lineage.mark_source(
         src.org,
-        src.namespace,
+        ns,
         src.name,
         cause=CAUSE,
         pass_id=pass_id,
-        held=lambda uri: bool(held.covers(src.name, uri)),
+        held=partial(_held_beside, src, ns),
         uris=None if whole else kept,
         after=after or ("", ""),
         stop=lambda: _cut(budget, out),
         due=due,
+        uri_suffix=_copy_suffix(src),
     )
     out.decisions_marked, out.decisions_restated = marked.marked, marked.restated
     found = {*marked.held, *marked.pending}
     if not whole:
         if marked.complete:
-            _held_left(src, sorted(found), held, changes, out)
+            _held_left(src, sorted(found), held, marked.held, changes, out)
         return marked.complete and not found and not ranges
     # A resumed read holds what its earlier pages left, and no older list, and the ranges
     # due when it began; any other read began now, with the ranges due now.
@@ -786,7 +914,7 @@ async def _stamp_due(
             uri: rolling.stored_ranges(mined) for uri, mined in spent.items()
         }
         return False
-    _held_left(src, still, held, changes, out)
+    _held_left(src, still, held, marked.held, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
     changes[rolling.TERMS_SPENT_KEY] = {}
     # Of those, the ones still recorded as they were: each was due at every page.
@@ -800,11 +928,12 @@ async def _stamp_due(
     return not still and spent == ranges  # every range dropped
 
 
-def _began(detail: Mapping[str, Any], older: datetime) -> datetime | None:
+def _began(detail: Mapping[str, Any], until: datetime) -> datetime | None:
     """When the read of every edge in the window began (`rolling.TERMS_READ_AT_KEY`); None
-    for none, or for one an older process may have written after (`older`)."""
+    for none, or for one an older process may have written after (`until`): its cascade
+    may have kept a stamped decision, or it may have mined a copy and recorded no range."""
     began = parse_iso_aware(detail.get(rolling.TERMS_READ_AT_KEY))
-    return None if began is None or older > began else began
+    return None if began is None or until > began else began
 
 
 def _whole(
@@ -841,12 +970,19 @@ def _held_addresses(detail: Mapping[str, Any]) -> list[str]:
 
 
 def _held_left(
-    src: KnowledgeSource, still: list[str], held: HeldSet, changes: dict[str, Any], out: Tally
+    src: KnowledgeSource,
+    still: list[str],
+    held: HeldSet,
+    beside: Collection[str],
+    changes: dict[str, Any],
+    out: Tally,
 ) -> None:
     """Record the addresses left to read again after a complete stamping, and count and
-    log those a hold covers."""
+    log those a hold covers: the ones a read beside a page of this sweep left (`beside`),
+    and of the rest those the sweep's own set covers."""
     changes[rolling.DECISIONS_HELD_KEY] = still
-    out.decisions_held = sum(1 for uri in still if held.covers(src.name, uri))
+    covered = set(beside)
+    out.decisions_held = sum(1 for uri in still if uri in covered or held.covers(src.name, uri))
     if out.decisions_held:
         log.warning(
             "decisions of %s/%s kept past the window by a legal hold: %d",
@@ -865,9 +1001,11 @@ def _position(stored: object) -> tuple[str, str] | None:
 
 
 async def _read_state(src: KnowledgeSource) -> dict[str, Any]:
-    """The source's sync state's detail, with its maps (`_state_key`)."""
+    """The source's sync state's detail, with its maps (`_state_key`): a sequential
+    decision read, since it decides the source's window and what the sweep removes and
+    stamps."""
     org, ns, key = _state_key(src)
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         states = await store.read_states(org, ns, {key: src.source_id}, maps=True)
     return json_object((states.get(key) or {}).get("detail", ""))
 

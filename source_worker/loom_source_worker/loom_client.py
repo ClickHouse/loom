@@ -45,10 +45,15 @@ RESEND_AFTER_S = 1.0
 # The answer to a call sent again under its key while the first copy still runs.
 _IN_PROGRESS = "IDEMPOTENT_IN_PROGRESS"
 # The words a claim's `features` sends: a qualification turn of a mirrored source puts the
-# access probe its `qualify` names, and one may qualify a revision of a spec the worker
-# holds beside the assigned one.
+# access probe its `qualify` names, one may qualify a revision of a spec the worker holds
+# beside the assigned one, and a turn of a mirrored mail source reports each mailbox's
+# members in its last commit and sends each thread with its mailbox's list once the server
+# lists `mail_terms`. While every live process runs the member check, the server writes a
+# mirrored mail source's thread of a turn whose claim listed `mail_members` only when its
+# list hashes to its mailbox's latest report, when that listing was complete.
 QUALIFY_CANARY = "qualify_canary"
 QUALIFY_REVISION = "qualify_revision"
+MAIL_MEMBERS = "mail_members"
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 # An extension a claim upload's name keeps: its format, and nothing of the file's name.
 _EXTENSION = re.compile(r"[a-z0-9]{1,16}")
@@ -245,13 +250,14 @@ class _Ops(ABC):
         # The source, and with it whether its reader is paced, comes with the answer: a
         # claim asks for the least share, and a server without shares ignores the field.
         # `features`: a qualification turn of a mirrored source puts the access probe it
-        # names, and a turn may qualify a revision of a spec this worker holds; a server
-        # that does not read the field names it ignored.
+        # names, a turn may qualify a revision of a spec this worker holds, and a mirrored
+        # mail source's threads carry the members this worker reports; a server that does
+        # not read the field names it ignored.
         arguments: dict[str, Any] = {
             "readers": readers,
             "profile_digests": digests,
             "budget_want_rps": WANT_FLOOR,
-            "features": [QUALIFY_CANARY, QUALIFY_REVISION],
+            "features": [QUALIFY_CANARY, QUALIFY_REVISION, MAIL_MEMBERS],
         }
         if tuple(kinds) != DOCUMENT_TURNS:
             # Sent only by a worker that reads users and groups: a server without

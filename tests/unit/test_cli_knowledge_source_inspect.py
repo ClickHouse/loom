@@ -385,7 +385,7 @@ def test_an_admin_s_unread_record_prints_under_not_read(
     # A record only platform admins are shown is one line, never "none".
     private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
     lines = _shown(monkeypatch, capsys, _plain(unread=private))
-    assert lines[-1] == "Not read: platform admins only: every item of the source is private"
+    assert lines[-1] == "Not read: not shown: every item of the source is private"
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
@@ -1441,3 +1441,18 @@ def test_a_mail_sources_mailboxes_print_with_their_lines() -> None:
         "  help@example.com\tReading: attested (support queue)\tCredential scope unverified",
         "  news@example.com\tWaiting for the worker's evidence",
     ]
+
+
+def test_inspect_prints_a_mail_sources_terms_line_unchanged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `inspect` words a mail source's terms itself, or leaves out the line the
+    entry answered or the sender exclusions it stores, which an update replaces whole."""
+    line = (
+        "Copies kept 7 days under the provider's terms; mined decisions purge with them. "
+        "Outside senders' bodies are not stored under the provider's terms"
+    )
+    answer = _assigned(mail_terms_line=line, sender_exclusions=["@example.org", "ben@example.com"])
+    shown = _shown(monkeypatch, capsys, answer)
+    assert f"mail_terms_line: {line}" in shown
+    assert "sender_exclusions: @example.org, ben@example.com" in shown

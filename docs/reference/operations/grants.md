@@ -79,7 +79,7 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `subject` | `str` | required | A login handle, an email (it admits an account once that email is verified: an SSO account's or a linked one's), or a service-account `sub` claim. |
+| `subject` | `str` | required | A login handle, an email (it admits an account once that email is verified: an SSO account's or a linked one's), a service-account `sub` claim, or `platform:<subject>` for an operator of the deployment: a platform grant, which an org admin… |
 | `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` (reader) and `admin` (maintainer). |
 | `granted_by` | `str` | `'admin'` | Ignored under auth: the server stamps the authenticated caller. |
 | `replace` | `bool` | `False` | The table replaces on (org, namespace, subject), so a create below the subject's current active role would lower it silently. |
@@ -136,6 +136,7 @@ Give a person a role on a namespace by login handle or email.
 | `url` | `str` | On "invited": `link_path` on the server's public_base_url; "" when that is unset. |
 | `expires_at` | `datetime \| None` | On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made; on "granted", when the grant ends, None when it never ends. |
 | `emailed` | `bool` | True when the mail server took an email to `to`: the link, on "invited", or a notice of the grant, on "granted" by a verified email. |
+| `signs_up` | `bool` | On "invited": whether someone with no account can sign up through the link, as its maker and the settings stand now: the maker is an org admin of the org, or self-signup makes accounts there. |
 
 ## `grants.list`
 

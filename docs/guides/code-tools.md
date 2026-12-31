@@ -43,12 +43,17 @@ make a bug report a literal-search task. Use local tools for an explicit literal
 request, uncommitted or unindexed files, or insufficient or abstaining results. Reuse
 sufficient evidence already supplied. Unrelated work needs no code lookup.
 
-| `kind`    | `target`                                               | Request bound                                                                     |
-| --------- | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `symbol`  | Named definition, preferably qualified, or `path:line` | 2500 estimated tokens, body enabled; history, examples, lessons and uses disabled |
-| `search`  | Natural-language question about behavior               | 3 results, 2500 estimated tokens, lessons disabled                                |
-| `callers` | Symbol reference or `path:line`                        | `depth` 1–3, default 1; at most 20 edges, lessons disabled                        |
-| `impact`  | Symbol reference or `path:line`                        | `depth` 1–2, default 2; at most 20 impacted symbols per hop, lessons disabled     |
+| `kind`    | `target`                                               | Request                                                           |
+| --------- | ------------------------------------------------------ | ----------------------------------------------------------------- |
+| `symbol`  | Named definition, preferably qualified, or `path:line` | Include the body. Omit history, examples and uses.                |
+| `search`  | Natural-language question about behavior               | `top_k=3` for ordinary search, `top_k=8` for Python file previews |
+| `callers` | Symbol reference or `path:line`                        | `depth` 1–3, default 1, at most 20 edges across all hops          |
+| `impact`  | Symbol reference or `path:line`                        | `depth` 1–2, default 2, at most 20 impacted symbols per hop       |
+
+Both SDKs disable lessons and omit `token_budget`. By default, neither
+`code.symbol` nor `code.search` caps estimated tokens. The server can set
+a search budget with `LOOM_CODE_SEARCH_TOKEN_BUDGET`. The
+[client character limit](#read-bounded-results) applies after the server replies.
 
 Named lookups accept compact references such as `pkg.Reader.read`,
 `src.pkg::Reader::read`, `DB::Context::getSettingsRef`, `std::vector<int>::push_back`,
@@ -61,11 +66,102 @@ The application fixes the organization and code namespace. The model may send on
 and budgets, are rejected before a request. Authorization errors propagate without
 retrying a different scope. Memory tools still address the Agent's memory namespace.
 
+## Resolve one location question from a host
+
+A host that only needs locations can call the plugin directly before it
+starts a model turn. Set `PLUGIN` to the installed plugin directory. Run
+from the indexed checkout with the code plane enabled and the plugin's
+usual server and token. This command is opt-in.
+
+```sh
+printf '%s\n' 'Which files define the functions on the call chain from run_queue to choose_job?' |
+  node "$PLUGIN/bin/loom-code-locate.mjs" --stdin
+```
+
+The command reads one UTF-8 line of at most 4096 bytes including the
+newline. It also recognizes questions like these.
+
+- Which files define the direct caller of choose_job, choose_job itself, and the handler it selects?
+- A traceback says line 4 raised ValueError("bad width"). It came from either store_copy or run_queue. Which single file matches that physical line number, counting blank lines from the top of the file?
+
+It sends symbol names and lookup options to the server. The question,
+exception message and line number stay local. It checks the indexed
+revision against HEAD and declines tracked edits. Untracked files are
+outside the search. For a traceback it checks both numbered excerpts
+against tracked files of at most 1 MiB each. It declines uncertain
+definition boundaries and complex quoting above a definition.
+
+Read the JSON object on stdout. Exit 0 (`found`) gives a commit, kind and
+ordered `locations` with roles, paths, names and line numbers. A
+`static_call_path` or `keyed_dispatch` is a static candidate
+(`epistemic: lower_bound`). Other callers or runtime targets may exist.
+A `traceback` identifies one matching line out of two named definitions
+(`epistemic: numbered_source`). The command returns no source text.
+
+On any other exit the object carries only `status`. Retry an unavailable
+service (1, `unavailable`), fix invalid input (2, `usage`) or check access
+(3, `refused`). For exit 4 (`unresolved`), leave the question with the host
+for its usual investigation.
+
+## Suggest files for several questions at once
+
+In a trusted Git checkout, `loom lookup batch` can answer several file
+questions from one catalog. It reads regular Git blobs at the commit
+checked out when the command starts. Local edits and untracked files
+are outside that snapshot.
+
+```bash
+loom lookup batch --namespace code-repo --extension .py --json \
+  'Where is parse_record defined?' \
+  'Where is format_record defined?'
+```
+
+Pass up to 32 questions of 1 to 256 printable characters each. Omit
+`--namespace` to use the indexed repository for the checkout's origin.
+Choose a scope small enough for the [source limits](#use-local-source-with-a-file-catalog).
+The command requests declarations and links once. It reads the listed
+sources locally. If the catalog is incomplete, its commit differs from
+HEAD or the sources cannot be checked, the command stops before search.
+
+By default, the questions stay local. Add `--search-misses` to send a
+multiword question to search if the catalog has no suggestion. Search
+starts across the repository. If files outside `--extension` prevent
+inspection of an unresolved behavior question, the command can search
+once more with that extension. Each request can embed the question.
+The command prints only files in the catalog. Repeated
+identical questions share one lookup. A single word or identifier such
+as `parse_record` uses only the catalog in either mode. An unchanged
+file can still carry an older indexed revision. A preview that names a
+different revision can leave the question open.
+
+Each result names the evidence behind the suggestion. Inspect the files
+before drawing a conclusion.
+
+| Basis                         | What to inspect                                                                          |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `catalog`                     | A local shortlist at the printed commit                                                  |
+| `preview`                     | A shortlist from the live preview                                                        |
+| `indexed_call`, `unique_name` | A possible caller and target in that order. A unique spelling alone cannot prove a call. |
+| `compare`                     | Alternative files with suggested line numbers                                            |
+| `hits`                        | Search hits in rank order when no file stands out                                        |
+| `open`                        | No suggestion. Continue with a separate lookup.                                          |
+
+With `--json`, `results` follows question order. `searched` indicates use of
+live search. For `compare`, each array in `lines` gives one-based line
+numbers for the corresponding path in `files`. When two questions follow
+a reported observation, `compare` can also include a `symbols` array for
+each path. An empty array means there was no useful match of that kind.
+The command omits the question and source lines.
+Exit 4 means the catalog was unavailable or
+at least one question stayed open. A batch with suggestions can still
+miss relevant files.
+
 ## Find files with the Python code tool
 
 The Python code tool requests one file preview for a question such as
 “Which files implement message dispatch?” or “Which file defines Reader?”
-Use `search` with a single name or a two-word topic.
+Use `search` with a question of up to 256 characters that asks which
+files define or implement a single name or a two-word topic.
 
 ```python
 result = await tools.execute(
@@ -76,8 +172,9 @@ result = await tools.execute(
 
 The tool searches the full question for a two-word topic. For a single name,
 it searches the name alone. Both searches turn off reranking and model legs.
-It asks for eight ranked hits and returns up to three files with up to three
-verified opening lines each. A file without verified source keeps its location.
+The server may embed the query. From the eight requested hits, the preview
+shows up to three files with up to three verified opening lines each.
+A file without verified source keeps its location.
 Check the revision hint before reading a larger range.
 
 The tool suggests files to check first with the optional
@@ -125,6 +222,22 @@ the complete `preview` for a model or a person, including any abstention,
 partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
 
+For a short behavior question with several words, `file_selection` can
+retry search once if a fresh, low-risk preview has no suggestion and
+other file types block local inspection. The retry uses the extension of
+a source catalog that covers the repository at that extension, with no
+directory prefix. Both replies must match the organization, namespace
+and catalog commit. Identifier, path, definition, test and documentation
+requests keep the first search. The SDK checks for a single operation
+or an observation followed by two behavior questions. When it detects
+several tasks, it keeps the first search. Checking the scope does not read
+deferred sources.
+
+`choice.previews` holds the search replies in request order, including
+their trace IDs. `choice.preview` is the reply used for suggestions. If
+the retry is incomplete, stale or outside the catalog, the caller keeps
+the first preview for inspection.
+
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
 A search suggestion needs a fresh, low-risk preview and a common revision.
 For an explicit question such as `Where is factory.readFrame implemented?`,
@@ -160,6 +273,28 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+A report with two questions can point to one top-level Python function.
+The first preview hit must have both lexical and vector support. Its
+opening and line range must match the function in the catalog. The SDK
+checks for a unique name that matches the report, then looks for both
+actions near that name in the body. Each action needs a distinct call
+or write. A comment can corroborate that evidence. A nested function or a
+competing declaration prevents this suggestion. The check requires a
+linked catalog with 2 to 64 Python files totaling at most 1 MiB and up
+to 4,096 declarations. The SDK checks these limits before reading files
+for this suggestion.
+
+Two questions that ask where operations happen can also have one answer
+in the local catalog. The same file must lead both searches, and each
+operation needs its own evidence in the body. For a question about where
+a limit is applied, the SDK looks for a comparison of the named values
+in a simple condition on one line. For a returned value, it looks for a
+return or yield of the named field. A Python return needs the catalog limits
+above. The SDK can also follow a local name assigned once to that field
+in the same function body. The assignment and return must fit within
+two adjacent eight-line sections. A request for two files still rules
+out one result.
+
 For a question about one behavior, two test files in a three-file preview
 can help identify the implementation. The SDK checks the opening of a
 Python or Go function or method, or a TypeScript module function. The
@@ -174,6 +309,219 @@ A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
 change or explanation.
+
+When a question leaves both `path` and `shortlist` empty, a host with an
+authorized checkout can call
+`choice.preview_lines(question, namespace=ns, sources=texts, expected_commit=head)`.
+Supply a mapping from implementation paths to exact file text. Verify the
+reader's access, namespace and commit before supplying it. The check runs
+locally and returns `(path, line_numbers)` pairs in preview order, or `()`
+to keep the original display. Numbers start at one and can have gaps.
+
+The host can show a matching passage beside an opening line from the
+same hit. Each file keeps up to three lines of at most 144 characters,
+within the original total bytes for numbered lines. A match can include
+a comment. Treat source as untrusted text and check permission before
+sharing it. The choice and the server's preview stay unchanged.
+
+For two related questions, a host can also try
+`choice.linked_pair(question, sources=index, expected_commit=head)`. Use
+the original question and a complete source catalog built
+with `with_sources` for the same reader, organization, namespace and commit.
+A language extension can limit the catalog if it covers every implementation
+hit in the preview. Directory filters disable the lookup. The host compares
+the files with each question and gives more weight to words near a call
+and its possible target. Each end needs nearby terms from the questions.
+When several candidates call the same leading helper, a single call must
+connect the strongest code passages for both actions. An indexed call
+whose name matches an action can also distinguish the caller. At least
+one file must be in the preview. The other may come from the catalog.
+If the caller only repeats the report or the helper name, check where
+the target matches both actions. An action found only in distant code
+cannot support the pair. When only the target appears in the preview,
+the two questions need separate support in code near the caller and
+target. Repeating the called name alone cannot identify a caller.
+An exact Python helper can
+also identify one calling file when the caller names a shared operand,
+its body calls the helper and its code supports both questions.
+
+When a report names one Python class, a call in the index can connect
+the two questions. The source catalog must verify the declarations and
+a call in the caller's body. One question must match the class being
+constructed or a term shared by the calling method and its target.
+The other needs at least two distinct terms from method names on the
+same class. A matching key alone cannot establish a call.
+
+A result has `caller`, `target` and `basis`. With `indexed_call`, a call
+in the index supports the link. With `unique_name`, a call spelling
+matches one declaration. Imports or runtime dispatch can still point
+elsewhere. Inspect both files before answering. A missing link, a tie or
+an ineligible preview returns `None`. The suggestion leaves `shortlist`
+and the server response unchanged.
+
+Use `choice.inspect_preview(question, sources=index, texts=texts,
+expected_commit=head)` when you want to try both steps. It returns
+`(pair, ())` for a suggested call or `(None, lines)` for a comparison.
+If neither has enough evidence, it returns `(None, ())`. It reuses
+the passage scores during this call and discards them when it returns.
+A preview containing only tests can suggest lines but cannot establish a call.
+
+With the optional parsers in the Python SDK's `scip` extra, two questions
+about one observed problem can identify a caller and a helper whose name
+matches the report. A passage near the call and one near the helper's
+declaration must each score more than half their file's score. Each
+function body must match a distinct action from the questions.
+
+With the same parsers, two indexed calls can identify a helper even when
+the report omits its name. For example, two nearby functions might both
+test the helper's return value. The SDK checks both conditions in the
+supplied source. For a question about what happens before or after an
+operation, the functions can instead pass opposite values for a boolean
+parameter. The SDK checks the arguments and the condition that tests the
+parameter. Inspect the suggested files to confirm which branches run.
+
+For a Go report that contrasts two outcomes, `inspect_preview` can
+connect a struct to the default check for a callback field. The preview
+must have one implementation hit that shows the struct declaration or
+the start of its Go doc comment naming the type. The local source must
+show a method returning the check's result when the field is nil.
+The callback type, the indexed call and an error message in the check
+must support the same explanation. The suggestion uses `indexed_call`.
+Inspect the method and the check to see which branch applies.
+
+When a Python preview shows a function and an imported class's initializer,
+`inspect_preview` can connect a field write to a named exception handler.
+Each file must lead a separate question on terms in its code. The SDK
+checks the indexed call, the import and the initializer's `except` clause.
+It also checks that a method result from the instance feeds the field
+write. A class name alone leaves this choice open. Read the two bodies to
+confirm which branches run for the reported input.
+
+For a field on a named Python class, `inspect_preview` can suggest an
+`indexed_call` pair when the preview shows both a method and a helper.
+It checks both openings and file digests. The method stores the result
+of a call to an imported function in the field. The index links that
+call to the function, whose normal return expression passes its input
+to the visible helper. Other branches can return a different value.
+
+For an open search, `choice.candidate_lines(question, sources=index,
+texts=texts, expected_commit=head)` compares the implementation hits
+with passages in the same catalog. Supply the text mapping used to build
+the catalog. The host checks each selected file against its digest and
+any opening lines from the preview. A mismatch or a missing file cancels
+the comparison.
+
+For a question about a Python package attribute such as `cargo.tracking`,
+the host can show the matching check in `__getattr__` and the imported
+helper its branch calls. Both files can be outside the preview. The
+catalog must link the getter to that helper. A nested getter also
+needs a factory that returns it and a package assignment that calls
+the factory. The host checks direct assignments and writes such as
+`setattr` with a literal name. A competing module can change the import.
+The catalog checks the paths of excluded Python files for that conflict
+without reading their contents. These lines suggest where to read.
+An earlier branch, a decorator or a dynamic write can still change
+the result at runtime.
+
+For two separate questions about the same observation, the host can
+compare a preview hit with another file in the catalog. Each must lead
+one question on words found in code. Together they must also be the two
+strongest code matches for the report. The extra file needs a match in
+code beyond the terms in the observation. The host checks the opening lines
+of every implementation hit, including those it leaves out. A tie at
+either decision leaves the preview open.
+
+When the preview stays open, `choice.preview_evidence(question,
+sources=index, texts=texts, expected_commit=head)` can compare two or
+three files already in the preview. Use a short observation followed by
+two separate questions, each ending with a question mark. For example,
+“A parcel amount turned negative. Where is the value checked? Which
+operation returns zero?”
+
+The result preserves the order of the implementation hits. Each entry
+contains a `path`, up to three function or method `names` and up to three
+one-based `lines`. The names and lines are independent hints for that file.
+Check the definition and its callers before drawing a conclusion. The
+method verifies the file contents and the opening shown in the preview.
+Names require a matching declaration and line range in the source.
+For Python, the standard parser identifies docstrings. The comparison
+prefers matching lines of code when it finds them and can still show
+comments or docstrings when those are the only matches.
+Go, Java, JavaScript, Rust and TypeScript
+use the optional parser grammars in the `scip` extra.
+An empty result leaves the original preview available.
+
+For a Python decorator, the comparison can show a default option and
+a condition that tests the same option. Name the decorator with `@` and
+ask where the default is used. The decorator must forward the option
+unchanged. The reader must import the registration key and check the
+option while iterating over entries for that key. This compares source
+lines. Check the registration and the reader before inferring which
+handlers run.
+
+With the optional parser grammars in the `scip` extra, a Go or JavaScript
+preview can compare a field assignment in a caller with the read and a
+guarded action in the target. This requires two related questions and one
+matching indexed call between files. A conflicting assignment can rule
+out the comparison. For two Go methods on the same receiver type,
+`inspect_preview` can return the indexed pair once the comparison succeeds.
+Both method declarations and the type must match the source in the two
+files. Use `candidate_lines` to see the excerpts. Check both before
+deciding whether the field has that value at runtime.
+
+A quoted message can score higher than the code that produces it. When
+that happens, the comparison can reserve a slot for the strongest match
+in code. For two related questions, it can also show alternatives if
+there is no supported caller and target pair. The candidates must contain
+a distinct term from each question. A single search hit that leads or
+ties for the strongest passage keeps its place.
+
+When every hit is a test, the comparison requires a single strongest
+passage with a code match. One test must share its base name with that
+implementation, and the name must be unique in the catalog. The files
+must use the same language family. For example, a JavaScript test can
+support a TypeScript implementation. The comparison shows only
+implementation lines.
+
+For a report with two questions, a leading test can point to code in
+the same directory. The test must lead vector search and match text
+search. If both implementation hits match strings and no code in their
+strongest passages, the comparison can show a third file. Its base name
+must match the test and be unique in the catalog. The file must rank
+among the first two matches in code and ahead of both visible hits.
+
+The test name and code near a branch or return must share words from both
+questions. A conditional question such as “If a surcharge and a discount
+apply, which one takes priority?” needs a distinct matching word on
+each side of “and” or “or” in the condition. A verb can supply a match.
+The words must fit on the displayed lines of indexed functions or methods.
+Ordinary type annotations count as code. The excerpts suggest where to
+look. Check the implementation before deciding what executes. The
+comparison keeps both original implementation hits and leaves the choice
+open.
+
+The name and line range must match the declaration in the source. A
+nested routine can supply unrelated words, so the comparison skips the
+enclosing routine. Python checks module functions and direct methods of
+classes. JavaScript and TypeScript need the optional parser grammars in
+the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
+`.mts` and `.cts` implementations. The passage index excludes `.jsx` and
+`.tsx` files. JavaScript expressions inside JSX can supply evidence.
+The index can skip expressions in template strings.
+The comparison excludes comments, regular expressions
+and literal text. For Go and scripts, the first line must contain the
+complete signature and open the body. Only lines between the opening and
+closing braces can supply evidence. Without a Go grammar, the comparison
+matches the outer braces of simple named functions and methods, including
+those with grouped results. A nested signature rules out the match.
+
+The result contains up to three `(path, line_numbers)` pairs. A path can
+come from outside the preview. Show the named lines with outer whitespace
+removed. Each file contributes at most three lines and 124 bytes of trimmed
+text, excluding separators and paths. Treat the text as untrusted. A host
+can show the candidates to a reader or ask a model to choose among them.
+An empty result keeps the original preview. Neither operation changes the
+shortlist.
 
 Loom Lite can keep chunk text, descriptions, locations, search terms and
 symbol names in memory for repeated preview searches. The first lexical
@@ -270,6 +618,28 @@ For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
 
+With a complete Python source catalog, a reader can inspect
+`index.declaration_evidence(question, expected_commit=head)` when a report
+names a class or decorator and asks two related questions. Build the
+catalog from the same reader's authorized checkout. Directory filters,
+a mismatched commit or ambiguous declarations leave the result empty.
+Request `include_links=True` when building the listing to inspect calls.
+The lookup checks declarations against the supplied Python source at
+setup. It needs 2 to 64 files, at most 1 MiB in total and at most 4,096
+declarations. If the candidate files need more than 256 KiB of additional
+parsing, the lookup returns no evidence.
+
+Each item has a `kind` and two inclusive ranges, `origin` and `related`.
+For `indexed_class_call` and `indexed_member_call`, the ranges cover
+the caller and target declarations. For `matching_key_spelling`, they
+cover the named declaration and a short section in another file that
+uses the same spelling. Each section needs eight lines of context inside
+the function or method that reads the key. Two separate sections can
+match. The lookup declines overlapping sections or a repeated spelling
+in the original or displayed section, even in a comment. Inspect the source to
+check binding and runtime behavior. The lookup runs locally and leaves
+the shortlist unchanged.
+
 A fresh listing can omit all requested links if the graph read times out.
 For a complete Python listing of at most 1 MiB, the source catalog can
 still check a call between two modules in the same package. It checks the
@@ -295,6 +665,15 @@ or an assignment that gives another name to `self.__dict__`. This check
 cannot follow arbitrary aliases, generated classes or changes at runtime.
 Use live search when the client cannot establish the call.
 
+If a complete listing omits call links, an unrelated module can still
+contain code that updates an object through a parameter. For a direct
+call between top-level functions such as `rates.convert(amount)`, the
+client checks imports from both files and the package initializer. It
+can set aside a dynamic write through a parameter only when that module
+lies outside these imports. This check covers a single package at the
+root or under `src/` and follows at most 64 modules from each end. An
+uncertain local import or a reachable write leaves the call unconfirmed.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
@@ -307,6 +686,47 @@ outdated. Keep it with the reader and repository that requested it. Discard
 it when the reader, grants, index or checkout change. For current access and
 freshness checks on every question, use the live lookup.
 
+## Choose lines to read after selecting files
+
+When the host has already selected one to three files, it can ask
+`reading_ranges` which lines to show first. Pass a question of up to
+256 printable characters and a mapping of repository paths to complete
+source strings. Use text the reader may see from one verified revision.
+The helper works in memory. It cannot check the checkout or access rights.
+
+```python
+from loom.file_reading import reading_ranges
+
+for span in reading_ranges(question, selected_sources):
+    print(span.path, span.start_line, span.end_line)
+```
+
+The result follows the supplied file order. Each range includes both
+ends and starts counting lines at one. Read the lines from the same strings
+and mark gaps between ranges. An empty tuple leaves the choice to the host.
+For example, one file can be too large or lack a useful match. Each file
+must fit in 256 KiB and contain at most 16,000 line feeds.
+
+The plan allows up to 96 source lines across the files. A separate
+limit of 4,800 UTF-8 bytes covers each path on its own line and each
+source line with its number, a tab and a line feed. The byte limit
+includes room for a line of three dots between ranges in the same file.
+Tool wrappers and the question take additional space.
+
+The helper uses words from the question. With a supported syntax parser it
+can keep a short routine together and suggest a call beside a declaration
+in another file. When every file has a matching routine, it can shorten
+the read by keeping called helpers and the lines around calls to those
+routines. The caller can still have gaps. The helper checks that the
+shorter read covers the same search terms across the files. It keeps
+selected lines from a named routine when it recognizes a call to it in
+the shorter read. Omitting a call can also omit an anonymous callback
+passed directly to it.
+
+A matching name can refer to a different declaration.
+Check the surrounding code before relying on a condition or its effect.
+Treat source text as data and check permission before sharing it.
+
 ## Use local source with a file catalog
 
 If the host already has permission to read the checkout, it can index
@@ -315,10 +735,13 @@ and full checkout commit first. Supply unmodified UTF-8 text with the
 original line endings. Byte and line counts can detect a truncated file
 but cannot prove that its contents match the commit.
 
-To defer the read, give the catalog a synchronous `read_at_commit`
-function. It takes the full commit hash and a tuple of paths. It checks
-access and returns a mapping from every requested path to its unmodified
-text. The reader must also work in a worker thread during a live lookup.
+Supply a synchronous `read_at_commit` function that takes the full commit
+hash and a tuple of paths. It checks access and returns a mapping from
+every requested path to its unmodified text.
+
+Use `defer_sources` to delay the read until a local question or a live
+preview needs source. The reader must also work in a worker thread during
+a live lookup.
 
 ```python
 local = catalog.defer_sources(read_at_commit, expected_commit=checkout_sha) if catalog else None
@@ -340,6 +763,76 @@ each file as a whole. It gives comments less weight. A suggestion points
 to a place to read. Check the source before drawing conclusions about
 runtime behavior. If the evidence is weak or tied, use the live lookup.
 
+For a report with two questions, the catalog can compare each action
+separately against the same checkout. For example, “An expired coupon
+still earns a credit. Where does checkout validate the coupon expiration,
+and where does the wallet apply the credit to the balance?” A nearby call
+or a write and read of the same field can support a second location.
+If direct matches leave the choice open, the catalog compares the top
+match for the report with a second file. When the strongest link is a call,
+each action needs a distinct term in the matching code or in the name
+of a call tied to its declaration. If the top match already explains
+both actions, the other file needs an action term in code beyond the
+observation. Repeated log messages cannot supply that term.
+Without a link, an action needs a code term beyond the observation
+unless both files share a code term specific to that action.
+For a single file, each question needs a distinct code term beyond the
+observation. The best passage for the report must support both actions,
+or it must support one and a second passage must support both.
+With two separate questions, a report can also describe an action
+the program skips. One file can answer both questions if it leads
+each one on code terms, leads the full report with and without prose,
+and has evidence of both actions near control flow. For Python, words
+in a function or class signature alone cannot establish either action.
+Two questions about where operations happen can share a file when
+the code supports both. A request to skip files still limits the search.
+
+When a question asks when a recipient from the
+observation gets a value, the same passage may call one helper to store
+it and another to send it. In a close comparison the recipient name
+alone cannot distinguish the helpers. Look for the action in the call
+name as well.
+This is a reading suggestion. Use a graph lookup to verify a call.
+The comparison requires at least two implementation files and supports
+Python, Java, Go, Rust, JavaScript and TypeScript. It skips incomplete
+indexes, including a scan that exceeds 524,288 terms, 131,072 distinct
+features, 32,768 sites, 8,192 links overall or 96 links for one pair.
+The comparison stores digests and positions for words, along with the
+paths, links and scores it needs. The client can still use other checks
+when this one declines.
+
+For one behavior, state the symptom first and ask one question about
+what the code does. The client can compare the symptom, the action and
+the full request in the same 16 lines. For example, “After a network
+interruption the stream resumes with a broken frame. Where does the
+decoder skip damaged frames and recover the next complete frame?”
+A repeated subject alone cannot identify the action. When the strongest
+passages are in different files or are too close to call, this check
+leaves the question open.
+
+These comparisons match words. They skip a report that names an indexed
+class or another declaration with a distinctive spelling, and a report
+that fits one of the narrower checks on this page. An annotation counts
+as a name when it is indexed, has a capital or an underscore, follows
+“marked with” or a similar phrase, or stands beside the word “decorator”
+or “annotation.” With two questions, they also skip a capitalized name
+that a question gives as the one who acts, as in “where does Ledger
+apply the credit,” even when it is not indexed. A word in capitals such
+as JSON does not count as a name, and neither does a single capitalized
+word at the start of a sentence. A question without a report, or one
+whose words single out one file, can still get a suggestion from the
+whole-file match after a narrower check declines.
+
+For a Python validator, give both the accepted and rejected spellings.
+For example, “Our validator accepts Red_Box but rejects Red_Box_.
+Which rule forbids the trailing underscore, and why does the accepted
+label keep its case?” The client checks a literal character pattern
+and a caller that discards the validator’s result and returns its
+original argument. The caller must also rank first for the report.
+This check uses linked declarations in a verified snapshot of up to
+1 MiB. It reads a limited set of string operations without running
+code or patterns from the checkout.
+
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags
 of music entries during playback. Where is the complete list saved
@@ -347,6 +840,16 @@ for reuse before a tag filter limits the result?” The client checks
 that the function stores the unfiltered list on a cache miss and then
 filters the local value. If the report alone names a file, its name cannot
 establish the order of those operations.
+
+For a Python callback order question, name both registration functions
+and distinguish the local callback from the shared one. For example,
+“My temporary add_once filter and the shared add_policy filter both
+change a parcel. Where is the temporary filter registered and what
+sets the execution order?” In a verified source snapshot up to 1 MiB,
+the client can suggest the requested registration and the method where
+two successive loops pass along the same value. If the client sees
+only the two registrations or a computed write can replace a method,
+it withholds the suggestion.
 
 The catalog checks named declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
@@ -357,9 +860,21 @@ function keeps callable entries in an object. For example, “Where does
 needs an indexed function that checks and copies the same property to
 a new object.
 
-For pairs inferred from search, the client
-waits for the live preview before it reads the checkout.
-It skips the read if the preview already answers or rules out a pair.
+For TypeScript wrappers, name the collection, the wrapped method and
+the expected nesting order. For example, “We added several interceptors.
+Where do they wrap the send method, and where is the wrapping order set
+so the first interceptor is outermost?” With `include_links=True` and the
+Python SDK's `scip` extra, the client checks the default import between
+sibling modules. It follows the mapped functions to the returned method
+and checks how `reduce` or `reduceRight` nests the calls. This check
+requires a single matching pair, up to 32 `.ts` files, at most 128 KiB
+of source and at most 128 links. Verify runtime changes to the array
+or its methods separately.
+
+With a deferred reader, `file_selection` waits for the live preview before
+reading the checkout. It skips the read for an exact definition or when
+no local check applies. Even a preview that suggests files can need source
+to verify a named class, a method's role or the use of a return value.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
 
@@ -372,12 +887,49 @@ suggestion. A later lookup can retry either failure.
 
 To manage reads yourself, `source_paths_for(question, expected_commit=checkout_sha)`
 returns the entire eligible list or an empty tuple without making requests.
-It plans for a possible pair before the preview arrives. An empty tuple
-applies only to that question. To load the checkout before the first
-question, use `catalog.source_paths` directly.
+An empty tuple skips the local source read. A live preview can still supply
+enough evidence to trigger a deferred read.
 
-Call `shortlist(question, expected_commit=checkout_sha)` on the result as
-above. Named declarations usually take precedence. In a Python-only catalog,
+For `declaration_evidence`, `linked_pair` or `candidate_lines`, build a
+`SourceCatalog` with `with_sources`. These checks require a catalog without
+a directory filter. Keep the same text mapping for `candidate_lines`.
+After one catalog request, this example reads the Python files once.
+Only questions with an empty local shortlist go to the server.
+
+```python
+ns = "code-repo"
+catalog = await bot.code.file_catalog(namespace=ns, extension=".py", include_links=True)
+if catalog and catalog.commit == checkout_sha and catalog.source_paths:
+    texts = read_at_commit(checkout_sha, catalog.source_paths)
+    index = catalog.with_sources(texts, expected_commit=checkout_sha)
+    if index is not None:
+        for question in questions:
+            paths = index.shortlist(question, expected_commit=checkout_sha)
+            if paths:
+                print(paths)
+                continue
+            choice = await bot.code.file_selection(question, namespace=ns, sources=index)
+            if choice.shortlist:
+                print(choice.shortlist)
+                continue
+            pair, lines = choice.inspect_preview(
+                question, sources=index, texts=texts, expected_commit=checkout_sha
+            )
+            print(pair or lines)
+```
+
+Inspect the suggested pair or lines before choosing a file. An empty result
+leaves the preview for the host to judge. If the catalog or source index
+is unavailable, use a live lookup for the question.
+
+For a Python exception, the preview may show where an optional argument
+defaults to `None`. When the report names that field on the caught error,
+`inspect_preview` can connect the operation a context manager wraps to the
+handler that fills the field and raises the same exception. It checks the
+indexed call, the import and both source bodies. A second matching
+indexed caller leaves the choice open. This check needs the source texts.
+
+Named declarations usually take precedence. In a Python-only catalog,
 the source index checks the operands for a default path built from a root
 and a field even when a filename matches. It also verifies supported pairs
 of constructor questions even when both class names identify files.
@@ -479,6 +1031,24 @@ parser appends each dictionary to the list it returns. The calling
 property must store each record under a key such as
 `ticket.get("label") or ticket.get("code")`. This expression falls
 back to the code for any false value, including an empty label.
+
+A Python report can also ask why a handler catches a raised exception.
+For example, “My handler for an absent key runs when a record changes.
+What does the update hook raise for a locked key? Why does my exception
+handler catch it?” The client can suggest the file that raises the
+exception and the sibling module that defines it. A top-level function
+must raise a class from a direct relative import. The client follows
+up to four local classes to a built-in exception. The raised class and
+the built-in base must share a word from the handler description. If
+several raises match, the check leaves the choice open. A matching
+raise in an async function or package initializer can block a suggestion.
+So can a function that imports the class locally or does other work before
+raising. The suggested function must have a single raise after any
+docstring. The package must have an initializer. A relative import in
+a namespace package or a wildcard import can still block a suggestion.
+This check compares names from relative imports in up to 64 Python
+files, 1 MiB of source and 32 candidate raises. Check absolute imports
+and any runtime changes to the exception classes separately.
 
 For example, “Where does Board group its jobs and where does Bundle
 aggregate exceptions into a single error?” can locate the method or
@@ -691,12 +1261,54 @@ write the field or the result of a method on that field under the same
 configured key. The method must take no arguments. Inspect the files
 to confirm which settings apply at runtime.
 
+For flat output, you can ask where a conflicting value moves and where
+the writer reuses its key. Name the format and field in the report.
+An abbreviated key can match a field when just one method on the record
+uses that abbreviation as a parameter name. The method must assign the
+parameter directly to the field on the record or a copy. Other uses of
+the parameter rule out that match.
+
+For a Go package setting, ask about its default and the effect of
+setting it to zero. For example, “The parcel stays in the queue. What
+is the default number of attempts? If I set it to zero, why does
+delivery cancel?” With `include_links=True` and the Python SDK's
+`scip` extra, the catalog can suggest the file declaring the positive
+default and the file that checks it. The variable's doc comment must
+match the report. One branch must pass the value to a call and the
+other must pass a message that matches the reported effect. Another
+use of the variable rules out this suggestion. If the declaration or
+reader targets one platform, name that platform in the observation.
+
+For a Go list that stays unchanged after a conversion fails, give the
+integer type and the comma-separated input. For example, “My list of
+unsigned 8-bit levels stays unchanged after I enter 4,256. Where is the
+update deferred, and how does the error distinguish overflow from
+invalid syntax?” The last number must be outside the stated range and
+the earlier numbers must fit.
+
+With the Python SDK's `scip` extra, the local catalog can suggest the
+reader and the error formatter in another file. It checks that the
+reader fills a temporary slice, publishes it only after the loop and
+returns the failed element and its parse error together. The formatter
+must check that error for `strconv.ErrRange`. The catalog declines a
+competing conversion or a collection name that points elsewhere. It
+checks one Go package of up to 64 implementation files and 256 KiB of
+source.
+
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.
 With `include_links=True` and the Python SDK's `scip` extra, the catalog checks
 that the receiver's exit or shutdown method calls a loop in another file.
 Each iteration must pass its callback to a helper that defers recovery,
 invokes that callback and prints or logs the recovered value.
+
+If you configured a function on the receiver, you can ask about both
+calls. For example, “We configured a flush function for our worker.
+Where is it invoked after the hooks, and where is a panic from a hook
+caught so the remaining hooks run?” The catalog can suggest the method's
+file and the loop's file together. It checks that the method calls the
+configured field after the loop and forwards its argument unchanged.
+A default may set the field only when it is nil.
 
 When the SDK has its `scip` extra, a Java source catalog can answer
 “Where does the encoder escape Unicode em dash and copyright sign?”
@@ -730,6 +1342,25 @@ a format already set. During archive creation, which condition decides
 whether the format gets changed to ZIP?” For Python, the client checks
 that the factory tests the field and the flag together before writing
 the constant to the returned object.
+
+When a Python wrapper and a direct call behave differently, describe both
+results and the input that fails. For example, “A report respects a filter
+through the dashboard but returns the full dataset directly. Which default
+controls this behavior? Why do multiple filters fail?” In a Python-only
+source catalog of up to 1 MiB without a directory filter, the client can
+suggest the file that forwards a different boolean default and the file
+that rejects the collection size. It checks the return type and requires
+one method that accepts the arguments.
+
+The client follows simple assignments and conditional exits. For a direct
+call to a named class, it skips subclasses with a base other than the
+built-in `object`, even when the call has no arguments. It also skips
+constructors it cannot verify and calls that pass an input field or a
+local alias to the constructor. An earlier method check needs a visible
+path through independent fields or
+membership tests. The client skips checks that require a call it cannot
+trace. Inspect other control flow and runtime overrides of the returned
+class separately.
 
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null
@@ -1018,6 +1649,13 @@ Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
 
+By default each link query has 100 ms. The queries share up to 200 ms
+from the listing budget. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER` raises
+these limits up to 200 ms per query and 400 ms in total. The listing
+keeps at least the usual 100 ms allowance for links when little time
+remains. A longer budget changes neither the number of reads nor the
+checks on their results.
+
 A file can also carry `local_functions`. Its `total` counts nested functions
 across this reply. Its `spans` list belongs to this file. Each entry gives
 the zero-based enclosing declaration, the relative name and the inclusive
@@ -1124,12 +1762,17 @@ when answering. Parser-tier edges and lower-bound counts do not establish an exh
 call graph; an empty edge list does not prove that no callers exist.
 
 `max_result_chars` / `maxResultChars` defaults to 8000. With code lookup enabled it must
-be an integer of at least 256. The 12000-character example above leaves more room for a
-2500-token body response and its metadata; the character cap still applies.
+be an integer of at least 256. Both SDKs count UTF-16 code units in the JSON
+returned to the model. The examples above raise this limit to 12000.
 
-Code responses remain valid JSON. If needed, the client removes whole bodies, retaining
-their pointers and marking them `elided`, then removes whole evidence rows. A
-`client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
+Code responses remain valid JSON. When needed, the client removes whole bodies from
+the end of the list, marking each pointer `elided`, then drops whole rows. When an
+oversized search hit leaves room, the client tries to restore named matches and
+the top text and vector matches in result order. It skips a body when its
+`callees` list names another elided result. A wrapper alone can leave out the
+check that decides the result. Missing call annotations can hide that link.
+
+The `client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
 `reason: "max_result_chars"` and `insufficient: true`. These client omissions make the
 evidence incomplete even if the preserved server `epistemic` value says `exact`.
 Do not infer absence from omitted evidence. Increase the application budget or read the

@@ -24,7 +24,7 @@ from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
 from server.core.key_range import after_key_params, after_key_sql, key_from_json
-from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
+from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED, NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import scope_namespaces
@@ -230,6 +230,7 @@ async def export_memory(
         LIMIT {{lim:UInt64}} WITH TIES
         """,
         params={"org": org, "lim": int(limit), **scope_params, **shown_params, **after_params},
+        settings=MEMORY_FINAL_SKIPS_RESERVED,
     )
     # memory_id is a UUID column; the export carries it as a string.
     return cast("list[MemoryExportRow]", [{**r, "memory_id": str(r["memory_id"])} for r in rows])
@@ -734,7 +735,7 @@ async def export_audit_by_subject_substring(
     no user_id column, so a user's export reads its candidates by substring. The stored
     subject can hold a name its reader is not answered, so a row read here is a candidate:
     the export serves it when a part of its subject that the caller is answered as stored
-    holds the needle (`server.erasure.app.handlers._user_audit_page`, which reads what an
+    holds the needle (`server.erasure.app.handlers._audit_page`, which reads what an
     answer keeps by `failure_reason.kept_as_stored`). An erasure's rows under `-` are
     shown as `erasure_rows_shown` decides. In `AUDIT_KEY` order past `after`, none stamped
     after `as_of`."""

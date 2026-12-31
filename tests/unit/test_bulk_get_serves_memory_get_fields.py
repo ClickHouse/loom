@@ -329,7 +329,7 @@ async def test_list_withholds_a_high_rows_value(served) -> None:
 async def test_bulk_get_audits_the_reader_named_by_the_token(served) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.domain.trust import actor_for
+    from server.core.principals import actor_for
 
     set_current_auth(
         AuthInfo(subject="ci-mirror", org="o", namespaces=("n",), roles=(), is_service_account=True)
@@ -376,7 +376,7 @@ class _ScoreCH:
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []  # the served rows' usage, read by id
         return self.rows
 

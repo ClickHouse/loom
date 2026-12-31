@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
+from server.code.app.common import optional_read_scale
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.search.preview_delegation import (
     MAX_BODY_CHARS,
@@ -19,7 +20,12 @@ from server.code.app.search.preview_delegation import (
     plain_preview,
     preview_prose,
 )
-from server.code.app.search.priors import is_generated_file, is_prose_path
+from server.code.app.search.priors import (
+    _QUERY_STOPWORDS,
+    _TEST_SUPPORT,
+    is_generated_file,
+    is_prose_path,
+)
 from server.code.app.search.shape import is_code_word
 from server.code.app.search.state import CodeSearchResult, PreviewPair, _SearchState
 from server.code.domain.anchor import bare_name
@@ -60,10 +66,6 @@ _TRACE_EXCLUSION = re.compile(
     r"but|instead|versus|vs|(?:rather|other)\s+than)\b|n['’]t\b",
     re.I,
 )
-# Test runners can use any source extension. Also protect mirrored test modules.
-_TEST_SUPPORT = re.compile(
-    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
-)
 _OTHER_INTENT = re.compile(
     r"\b(?:specs?|examples?|cases?|suites?|fixtures?|assertions?|mocks?|coverage|"
     r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e|end[- ]to[- ]end|"
@@ -71,13 +73,69 @@ _OTHER_INTENT = re.compile(
     r"docs?|document\w*|docstring\w*|guides?|tutorials?|manuals?|readmes?|changelogs?)\b",
     re.I,
 )
+_EXCLUSION_OR_EXERCISE = re.compile(
+    r"\b(?:neither|nor|unless|skips|ignores|excludes|avoids|omits|verify|verifies|asserts?|"
+    r"exercises?|fakes?|stubs?|simulates?|validates?|expects?|covers?|reproduces?)\b",
+    re.I,
+)
 
 
-def _location_questions(query: str) -> int:
-    """Count explicit requests for a location, without treating alternatives as two requests."""
+def _two_operations(query: str) -> bool:
+    """Only two distinct questions can displace a second test beside an implementation."""
+    if len(query) > 512 or not re.fullmatch(r"[A-Za-z][A-Za-z ,?.-]*\?", query):
+        return False
+    query = " ".join(query.split())
+    report, _, request = query.rpartition(". ")
+    if (
+        "?" in report
+        or any(_TRACE_EXCLUSION.search(part) for part in re.split(r"\band\b", report, flags=re.I))
+        or re.search(
+            r"(?:^|\. )(?:only|show|list|focus|search|consider|include|look|use|find|"
+            r"scan|keep|select|read|inspect|check|give|return|pick|prefer)\b|"
+            r"\b(?:please|want|need|prefer|care|interested|asking|looking)\b|"
+            # Allow an observed effect. Treat other uses of 'only' as restrictions.
+            r"\bonly\b(?! (?:causes?|triggers?|increases?|decreases?|produces?|raises?)\b)",
+            report,
+            re.I,
+        )
+        or re.search(r"\bonly\b", request, re.I)
+        or _EXCLUSION_OR_EXERCISE.search(query)
+        or re.search(
+            r"\b(?:verif(?:ied|ying)|(?:assert|exercis|fak|stubb|mock|simulat|validat|expect|"
+            r"cover|reproduc|check|skipp|ignor|exclud|avoid|omitt)(?:ed|ing))\b",
+            query,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:files?|paths?|folders?|director(?:y|ies)|locations?|lines?|scope|"
+            r"limit(?:ed)?|restrict(?:ed)?|just|solely|either|cannot)\b",
+            query,
+            re.I,
+        )
+    ):
+        return False
+    asks = re.split(r",? and |\? ", request[:-1], flags=re.I)
+    if len(asks) != 2:
+        return False
+    subjects = []
+    for ask in asks:
+        match = re.fullmatch(
+            r"(?:why|how|where) (?:do|does|is|are) ([a-z]+(?: [a-z]+)+)", ask, re.I
+        )
+        if not match or _TRACE_EXCLUSION.search(match[1]):
+            return False
+        subjects.append(set(code_tokens(match[1])) - _QUERY_STOPWORDS)
+    left, right = subjects
+    return bool(left - right and right - left)
+
+
+def _location_questions(query: str, *, allow_operations: bool) -> int:
+    """Count locations without treating alternatives as two requests."""
     # An explicit path can have an extension the file detector does not recognize.
     if re.search(r"[\n\r/\\]|\.\w", query) or _OTHER_INTENT.search(query):
         return 0
+    if allow_operations and _two_operations(query):
+        return 2
     parts = _WHERE.split(query)
     if len(parts) == 2:
         return 1
@@ -91,13 +149,8 @@ def _file_pair(query: str, model: str) -> PreviewPair | None:
     if (
         len(query) > 512
         or not re.fullmatch(r"[A-Za-z ,.-]+\??", query)
-        or re.search(
-            r"\.\w|\b(?:only|neither|nor|unless|skips|ignores|excludes|avoids|omits|"
-            r"prevents|cancels|blocks|stops|verify|verifies|asserts?|checks?|exercises?|"
-            r"fakes?|stubs?|simulates?|validates?|expects?|covers?|reproduces?)\b",
-            query,
-            re.I,
-        )
+        or re.search(r"\.\w|\b(?:only|prevents|cancels|blocks|stops|checks?)\b", query, re.I)
+        or _EXCLUSION_OR_EXERCISE.search(query)
         or _OTHER_INTENT.search(query)
         or mentions_incident(query)
     ):
@@ -150,7 +203,9 @@ def set_preview_intent(
     locations = 0
     pair = None
     if not (report or extra_terms or kind_prior) and connectivity == "off":
-        locations = _location_questions(query)
+        locations = _location_questions(
+            query, allow_operations=st.result.retrieval_risk == "low" and not st.result.page_offset
+        )
         if st.result.retrieval_risk == "low":
             pair = _file_pair(query, st.model)
         if head and _named_trace(st, query, head):
@@ -507,7 +562,8 @@ async def _verify(
     budget: Budget | None,
     reader: read.PreviewReader | None,
 ) -> bool:
-    seconds = _MAX_SECONDS
+    limit = _MAX_SECONDS * optional_read_scale()
+    seconds = limit
     if budget is not None:
         seconds = min(seconds, (budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
         if seconds <= 0:
@@ -532,7 +588,7 @@ async def _verify(
             exc, (BackendUnavailableError, OverloadedError)
         ):
             raise
-        if isinstance(exc, TimeoutError) and budget is not None and seconds < _MAX_SECONDS:
+        if isinstance(exc, TimeoutError) and budget is not None and seconds < limit:
             budget.drop("preview cut at the deadline")
         else:
             degradations.partial("code_index", "preview_unavailable", exc)

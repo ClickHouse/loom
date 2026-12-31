@@ -11,7 +11,7 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -227,11 +227,14 @@ def rows_read(
     *,
     path: Path,
     settings: dict[str, Any] | None = None,
+    setup: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], int]:
-    """The rows `sql` returns in the database kept under `path`, under `settings`, and the
-    rows ClickHouse read to answer it, those it read again for lazily read columns
-    included."""
-    lines = _output([], sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings)
+    """The rows `sql` returns in the database kept under `path`, after the `setup`
+    statements and under `settings`, and the rows ClickHouse read to answer it, those it
+    read again for lazily read columns included."""
+    lines = _output(
+        list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
+    )
     progress = [line["progress"] for line in lines if "progress" in line]
     read = int(progress[-1]["read_rows"]) if progress else 0
     return [line["row"] for line in lines if "row" in line], read
@@ -290,6 +293,11 @@ class RecordedCH(LocalCH):
         rows = await super().query_all(sql, params, **kw)
         self.answers.append((sql, dict(params or {}), rows))
         return rows
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        """The first row of `sql`, kept as `query_all` keeps each statement."""
+        rows = await self.query_all(sql, params, **kw)
+        return rows[0] if rows else None
 
 
 # The fact read's LIMIT. The gap leg binds it too, but only under an overlay.

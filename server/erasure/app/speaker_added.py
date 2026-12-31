@@ -78,6 +78,7 @@ from server.erasure.api.models_speaker import (
 from server.erasure.app import hold_waits, speaker_derived
 from server.erasure.app import speaker_saga as saga
 from server.erasure.domain import added_rows as ar
+from server.erasure.domain import export_pages
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.added_rows import Outcome
 from server.erasure.domain.keep_out import FormKind
@@ -93,7 +94,7 @@ from server.erasure.store import hold_waits as waits_store
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.derived_rows import MemoryAt
 from server.erasure.store.speaker_items import Item, dumps, key_text
-from server.knowledge.app import document_state, legal_holds
+from server.knowledge.app import document_state, field_masking, legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
@@ -200,6 +201,29 @@ _GRANTS_UNREAD: Final = (
     "A grant that decides whether you may read or erase a row added from the identifier "
     "search could not be read; nothing was stored. Send the same request again."
 )
+PREVIEW_OP: Final = "erasure.speaker_preview"
+# What a preview or an export refused for a hidden field class may do instead.
+_SENT_ALONE: Final = (
+    "send the call as an admin of the namespace alone, with no audience and through no bot "
+    "or trusted caller"
+)
+
+
+async def refuse_hidden_classes(org: str, namespaces: Iterable[str], op: str) -> None:
+    """403 `field_class_not_granted`, or 503 `field_classes_unavailable` where the classes
+    cannot be read, for `op`, a preview or an export, when a field class is hidden from
+    the request in one of `namespaces` (`field_masking.refuse_hidden`): the answer names
+    documents' titles, an export their text too, and masks none of it. Called for the
+    namespaces a preview searches or a person's export names, once the caller is admitted
+    to each as a preview is (`speaker_preview.authorized_namespaces`) and before a
+    document is read; for each other namespace that stores a document the answer would
+    serve, once the caller is admitted to it: an added row's, a derived document's; and
+    by an export of any scope for the namespaces that store the chunks of a page of its
+    `knowledge` section, once that page is read and before a row of it is returned. An
+    erasure itself is never refused this way. One by speaker takes its preview's hash, so
+    such a request asks for it after a way out the refusal names: the call sent alone, or
+    the class added to the grant."""
+    await field_masking.refuse_hidden(org, namespaces, op, instead=_SENT_ALONE)
 
 
 async def _reads(
@@ -228,7 +252,8 @@ async def _reads(
 def note_unchecked() -> None:
     """The answer's `degraded` note that a grant deciding whether the caller reads or may
     erase an added row could not be read: its key answered `missing`, its row left out,
-    or its row labelled `not_erased_outside`."""
+    its row labelled `not_erased_outside`, or the page a call lists was not judged whole
+    before the call recorded a row."""
     degradations.partial("erasure", "added_rows_unchecked", "a grant could not be read")
 
 
@@ -258,6 +283,11 @@ async def _shown(org: str, rows: Sequence[Row], *, refuse_unread: bool = False) 
     readable = await _reads(org, (ns for ns, _key, _v in rows), refuse_unread=refuse_unread)
     named = await _named(org, [r for r in rows if readable[r[0]]])
     return [r for r in rows if (r[0], r[1]) in named]
+
+
+def _document_namespaces(rows: Iterable[Row]) -> set[str]:
+    """The namespaces of the recorded rows of `rows` that are documents."""
+    return {ns for ns, _key, v in rows if v.get("kind") == "document"}
 
 
 def _match(person: sm.HashedPerson, d: docs.LoadedDoc | None) -> Literal["item", "name_only", ""]:
@@ -386,6 +416,10 @@ class Resolver:
             documents[p.namespace].update(p.documents)
             pairs.update((p.namespace, m) for m in p.memories)
         readable = await _reads(self.org, [*documents, *(ns for ns, _m in pairs)])
+        # Before a document is read: a listing serves its lines, an export its text.
+        await refuse_hidden_classes(
+            self.org, (ns for ns, uris in documents.items() if uris and readable[ns]), PREVIEW_OP
+        )
         for ns, uris in sorted(documents.items()):
             if readable[ns]:
                 await self._documents(ns, sorted(uris))
@@ -679,7 +713,9 @@ async def left_out_shown(org: str, preview_id: str, tokens: Sequence[str]) -> li
     """Of the leave-outs a completed erasure carries (`NS/key` tokens), those whose row
     the record of `preview_id` holds and the current caller's listing shows (`_listed`'s
     rule: `_shown`, and no head a read withholds from the caller now): another caller
-    continuing the same record may have added a row this one does not read."""
+    continuing the same record may have added a row this one does not read. It names
+    addresses alone, never a title, a line or a text, so it asks for no field class: a
+    head is read only to leave out a row a read withholds from the caller."""
     by_ns: dict[str, list[str]] = defaultdict(list)
     for t in tokens:
         ns, key = ar.parse_token(t)
@@ -766,21 +802,42 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
     the cursor is sealed (`seal_handle`), so the row it stops at reaches the caller in no
     readable part of the answer, not even as a position. The hash still covers every
     recorded row."""
+    page, more = await _listed_page(org, preview_id, cursor)
+    out = await _listed(org, record, page)
+    nxt = None
+    if more:
+        ns, key, _v = page[-1]
+        nxt = seal_handle(_LIST_CURSOR, json.dumps([*_cursor_scope(org, preview_id), [ns, key]]))
+    return Listing(rows=out, next_cursor=nxt)
+
+
+async def _listed_page(org: str, preview_id: str, cursor: str | None) -> tuple[list[Row], bool]:
+    """The recorded rows a listing from `cursor` reads, the next ADDED_LISTED of the
+    record (`recorded_page`), and whether more follow; ValidationError for a cursor this
+    op did not issue for this preview."""
     after: speaker_items.After = None
     if cursor:
         [at] = _opened(_LIST_CURSOR, _cursor_scope(org, preview_id), cursor, 1)
         after = _position(at)
-    page = await speaker_items.items_page(
-        org, preview_id, speaker_items.PREVIEW_ADDED, after, ar.ADDED_LISTED + 1
-    )
-    more = len(page) > ar.ADDED_LISTED
-    page = page[: ar.ADDED_LISTED]
-    out = await _listed(org, record, [(ns, k, json.loads(v or "{}")) for _t, ns, k, v in page])
-    nxt = None
-    if more:
-        _kind, ns, key, _v = page[-1]
-        nxt = seal_handle(_LIST_CURSOR, json.dumps([*_cursor_scope(org, preview_id), [ns, key]]))
-    return Listing(rows=out, next_cursor=nxt)
+    page = await recorded_page(org, preview_id, after, ar.ADDED_LISTED + 1)
+    return page[: ar.ADDED_LISTED], len(page) > ar.ADDED_LISTED
+
+
+async def refuse_listed(org: str, preview_id: str, cursor: str | None) -> None:
+    """Refuse a call that adds rows as its listing from `cursor` would, before it records
+    one, so the refusal leaves the record and its hash as they were: 422 for a cursor
+    this op did not issue, and 403 `field_class_not_granted` or 503
+    `field_classes_unavailable` (`refuse_hidden_classes`) for a field class hidden from
+    the request in the namespace of a document the caller is shown (`_shown`) on the
+    page as recorded so far. Every row recorded before the call that its listing shows
+    is on that page: a row the call adds moves recorded rows off the page's end, never
+    onto it, and each document the call records is in a namespace `Resolver.add` asks
+    for. No row past the page is judged, and no head or text is read: a call whose rows
+    move a document of such a namespace off the page is refused here though its own
+    listing would not show it, as a call that only lists from the same cursor is."""
+    page, _more = await _listed_page(org, preview_id, cursor)
+    shown = await _shown(org, page)
+    await refuse_hidden_classes(org, _document_namespaces(shown), PREVIEW_OP)
 
 
 async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[SpeakerAddedRow]:
@@ -792,8 +849,15 @@ async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[S
     (its namespace no longer read, or a removal recorded with it that the caller does not
     hold, a row deleted since too) is left out, its text never read, and so is one a read
     withholds from the caller now (a copy whose source is unverified, or one the caller's
-    label scope leaves out), as a key sent now would answer `missing`."""
+    label scope leaves out), as a key sent now would answer `missing`. A field class
+    hidden from the request in the namespace of a document the caller is shown refuses
+    the call before a text is read (`refuse_hidden_classes`): the lines are not masked. A
+    call with `preview_id` that adds rows asks this of the page as recorded before it
+    records one (`refuse_listed`), so the check here refuses such a call only where a
+    grant, a declaration or the record changed while it ran, or a grant that could not be
+    read before the add was read after it; the rows it recorded stay in the record."""
     rows = await _shown(org, page)
+    await refuse_hidden_classes(org, _document_namespaces(rows), PREVIEW_OP)
     current: dict[tuple[str, str], _Current] = {}
     withheld: set[tuple[str, str]] = set()
     async for ns, key, v, h in _heads(org, rows):
@@ -851,9 +915,12 @@ async def exported(
     and the lines of it that matched, as the listing numbers them. A high-sensitivity
     memory comes with its value, its key, id and version beside `sensitivity: high`, so
     the export audits it as a read by key does. A row gone since, or one a read
-    withholds from the caller, is left out with no count."""
+    withholds from the caller, is left out with no count. A field class hidden from the
+    request in the namespace of a document the caller is shown refuses the page before a
+    text is read (`refuse_hidden_classes`): the text is not masked."""
     # person-only: an admin's export of a person serves the added rows' text whole
     shown = await _shown(org, rows)
+    await refuse_hidden_classes(org, _document_namespaces(shown), export_pages.OP)
     documents = [(ns, key, v) for ns, key, v in shown if v.get("kind") == "document"]
     out: list[dict[str, Any]] = []
     async for ns, key, v, h in _heads(org, documents):
@@ -1345,7 +1412,7 @@ async def _documents(
             u for u, (o, _v) in plans.items() if o == "units_removed" or u in held_items
         )
     for i in range(0, len(rewrite), PAGE):
-        await saga.rewrite_page(run, ns, {}, rewrite[i : i + PAGE], held, set())
+        await saga.rewrite_page(run, ns, {}, rewrite[i : i + PAGE], set(), held=held)
     kept = sorted(u for u, (o, _v) in plans.items() if o == "head_kept")
     clear = [u for u, (o, v) in plans.items() if o == "erased" and v.get("label") == "head_clear"]
     below = [*kept, *clear, *(u for u in rewrite if u not in held_items)]

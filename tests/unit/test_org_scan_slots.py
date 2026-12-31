@@ -1029,7 +1029,7 @@ async def test_a_statement_that_joins_a_claim_waits_with_the_claims_bound(
 
 async def test_an_insert_counts_on_no_slot_nor_do_its_own_reads(table: _Table) -> None:
     # A deferred insert and one awaited inside the search, each a quorum insert whose first
-    # attempt fails: neither its column types nor its retry's replica count counts.
+    # attempt fails: neither its column types nor its two replica counts count.
     client, driver = _client()
     quorum_error = (
         "Code: 285. DB::Exception: Number of alive replicas (1) is less than requested "
@@ -1041,7 +1041,8 @@ async def test_an_insert_counts_on_no_slot_nor_do_its_own_reads(table: _Table) -
         driver.insert_errors = [quorum_error]
         await client.insert("loom.inline", [{"a": 1}])
     assert driver.insert_errors == []
-    assert len(driver.settings) == 4  # two describes, two replica counts
+    # Each: a describe, the count its quorum is chosen by, and its retry's count.
+    assert len(driver.settings) == 6
     assert not any(scan_slots.MARK in str(s.get("log_comment")) for s in driver.settings)
     assert table.sent == []
 
@@ -1129,10 +1130,13 @@ def accounts(table: _Table, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 
 async def _memory_search() -> None:
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import handler
 
+    # Every other field at its default, so a field the handler starts reading has a value.
+    request = MemorySearchInput(org="acme", namespace="ns", agent="a", query="why")
     with pytest.raises(LookupError):
-        await handler.handle_memory_search(_with_org("acme"))
+        await handler.handle_memory_search(request)
 
 
 async def _knowledge_search() -> None:

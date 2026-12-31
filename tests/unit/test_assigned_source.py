@@ -38,10 +38,10 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import conformance, mirrors, worker_spec
+from server.knowledge.app import conformance, mail_access, mirrors, source_windows, worker_spec
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
@@ -161,6 +161,8 @@ class _Registry:
         self.states: dict[str, dict[str, str]] = {}
         # The name of each live source read.
         self.source_reads: list[str] = []
+        # The threads a source holds by mailbox, as a mail source's acknowledgement counts.
+        self.threads: dict[str, int] = {}
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -182,6 +184,11 @@ class _Registry:
 
     async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
         return len(await self.assigned_copies(org, namespace, source_id, "", 10**6))
+
+    async def count_mailbox_threads(
+        self, org: str, namespace: str, source_id: str
+    ) -> dict[str, int]:
+        return dict(self.threads)
 
     async def is_agent_home(self, org: str, namespace: str, *, tag: str, agent: str) -> bool:
         return (namespace, tag, agent) in self.homes
@@ -225,6 +232,11 @@ class _Registry:
         self, org: str, namespace: str, names: dict[str, str], **_: Any
     ) -> dict[str, Any]:
         return {name: self.states[name] for name in names if name in self.states}
+
+    async def read_states_across(
+        self, sources: dict[tuple[str, str, str], str], **_: Any
+    ) -> dict[tuple[str, str, str], Any]:
+        return {key: self.states[key[2]] for key in sources if key[2] in self.states}
 
     async def write_state(
         self, org: str, namespace: str, name: str, *, state_value: str, detail: Any, **_: Any
@@ -305,6 +317,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(worker_spec, "store", fake)
+    monkeypatch.setattr(source_windows, "store", fake)
+    monkeypatch.setattr(mail_access, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_require_no_erasure", no_erasure)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -425,6 +439,12 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     # words, both stored on the card.
     "collection_wide_ack",
     "upstream_rights",
+    # A mail source's sender options: closed choices of a few words, and addresses or
+    # @domains each refused unless it is one, all stored on the card.
+    "external_senders",
+    "sender_exclusions",
+    "automated_senders",
+    "attachment_names",
 }
 # A bool may name the credential it acknowledges: it cannot carry one.
 _NAMED_BOOLS = {"mailbox_credential_ack"}
@@ -1159,6 +1179,33 @@ def test_the_assignment_gate_names_its_migration_file() -> None:
 # --- removal: the copies are retired by the source's id, never by its name ------------
 
 
+@pytest.mark.parametrize(("storage", "purged"), [("bounded", True), ("allowed", False)])
+def test_a_removal_purges_the_copies_its_terms_bound(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, storage: str, purged: bool
+) -> None:
+    """Fails when an assigned source is taken as unbounded for want of its terms: its
+    card's terms bound its copies, and its removal queues their purge as a native rolling
+    source's does."""
+    from server.knowledge.app import revocation_purge
+
+    terms = json.dumps({"storage": storage, "bounded_days": 7})
+    queued: list[tuple[str, str]] = []
+
+    async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {**catalog_store.CARD_DEFAULTS, "terms_override": terms} for k in keys}
+
+    async def queue(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+        queued.append((src.source_id, cause))
+        return True
+
+    monkeypatch.setattr(catalog_store, "read_cards", cards)
+    monkeypatch.setattr(revocation_purge, "queue", queue)
+    source_id = _assign().source_id
+    out = _remove()
+    assert queued == ([(source_id, "source_removed")] if purged else [])
+    assert (out.copies == "purging") is purged
+
+
 def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) -> None:
     source_id = _assign().source_id
     registry.put(source_id, "page-1", "page-2")
@@ -1186,7 +1233,7 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
         "reason": "removed",
         "mechanism": "source_removed",
         "profile_digest": DIGEST,
-        "address_sha256s": [address_sha256(uri) for uri in page],
+        "address_hmacs": [address_hmac(ORG, HOME, uri) for uri in page],
     }
 
 
@@ -1253,16 +1300,32 @@ def test_a_removal_that_retires_copies_is_priced_as_its_own_shape(registry: _Reg
     "caller",
     [
         principal("admin", subject="sa:other-admin", namespaces=(HOME,)),
-        principal("admin", "org_admin", subject="sa:org-admin", namespaces=(HOME,)),
         principal("admin", subject=WORKER, namespaces=(HOME,)),
-        # A platform admin's role on a token another subject acts through is not its own.
+        principal("org_admin", subject="sa:other-org-admin", org="other", namespaces=("*",)),
+        # An org admin's role on a token its principal does not use itself
+        # (`AuthorizationClaims.principal_own`): a third-party client's session, a scoped
+        # token and one made from another.
+        principal("org_admin", subject="sa:org-admin", namespaces=("*",), session_id="fam-1"),
+        principal("org_admin", subject="sa:org-admin", ns_roles=((HOME, "admin"),)),
+        principal("org_admin", subject="sa:org-admin", namespaces=("*",), creator="sa:parent"),
+        # An operations role: the source is the org's content.
+        principal("platform_admin", subject="sa:operator", namespaces=()),
         principal(
             "platform_admin", subject="sa:operator", namespaces=(), impersonated_by="sa:gateway"
         ),
     ],
-    ids=["namespace-admin", "org-admin", "worker-subject", "delegated-platform-admin"],
+    ids=[
+        "namespace-admin",
+        "worker-subject",
+        "another-orgs-admin",
+        "org-admin-third-party-session",
+        "scoped-org-admin",
+        "derived-org-admin",
+        "platform-admin",
+        "delegated-platform-admin",
+    ],
 )
-def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
+def test_only_the_registrant_or_an_org_admin_removes_an_assigned_source(
     registry: _Registry, caller: Any
 ) -> None:
     source_id = _assign().source_id
@@ -1273,15 +1336,15 @@ def test_only_the_registrant_or_an_operator_removes_an_assigned_source(
     assert refused.value.to_detail()["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
     # The refusal names the subject that assigned the source and who else removes it.
     assert refused.value.message.startswith(
-        f"source 'notes' is managed by {HOST}; only that subject or a platform "
-        "administrator removes it"
+        f"source 'notes' is managed by {HOST}; only that subject or an org admin of the org "
+        "removes it"
     )
     # Nothing was written: the row is active, nothing is queued and the copy is live.
     assert registry.rows["notes"].active and len(registry.written) == 1
     assert registry.queue == {} and len(registry.documents) == 1
-    # The deployment's operator removes it, as the subject that assigned it does.
-    operator = principal("platform_admin", subject="sa:operator", namespaces=())
-    assert _remove(operator).documents_pending == 0
+    # An org admin of the org removes it, as the subject that assigned it does.
+    org_admin = principal("admin", "org_admin", subject="sa:org-admin", namespaces=(HOME,))
+    assert _remove(org_admin).documents_pending == 0
     assert registry.rows["notes"].active is False and source_id in registry.queue
 
 
@@ -1552,6 +1615,8 @@ def test_an_assignment_that_ends_a_withhold_asks_for_a_full_turn(
     assert collection_wide_ack.withheld(registry.rows["notes"])
     _assign()
     assert asked == []
+    # The declaration of `none` is a person's act, which alone ends a withhold.
+    monkeypatch.setattr(assigned.document_rules, "person_over_http", lambda **_: True)
     _assign(upstream_rights="none")
     [(src, written)] = asked
     assert not src.ack_due_at and not collection_wide_ack.withheld(src)

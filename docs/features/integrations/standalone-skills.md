@@ -30,6 +30,13 @@ file, and `loom skill status` says when that copy is behind the published revisi
 
 ## The skills
 
+Install the four skills from the repository index with `npx skills add ClickHouse/loom`.
+
+- `loom` says how an agent uses ClickHouse Loom for memory, documents, working state, runs and the code index.
+- `loom-code` says where a symbol is defined, who calls it, and what a change touches, before grepping an indexed repository.
+- `loom-memory` says what to save when the user states, decides or corrects a fact, and at the end of a task.
+- `loom-status` says why a tool answers unauthenticated or does not find a fact the user says was saved.
+
 The repository's `skills/` folder holds them, and each release attaches them as zips.
 The zip names carry no version, so these links download the latest release's:
 

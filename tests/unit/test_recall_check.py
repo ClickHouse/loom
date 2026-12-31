@@ -125,8 +125,7 @@ def test_a_raise_is_always_above_the_mean_probes_until_every_list() -> None:
 # -- the exact top 10 on clickhouse-local ----------------------------------------------------
 
 
-class Shard(leg.Shard):
-    TABLES = (*leg.Shard.TABLES, "metering")
+Shard = leg.Shard
 
 
 @pytest.fixture
@@ -321,9 +320,11 @@ class CachedShard(Shard):
         self, sql: str, params: dict[str, Any], settings: dict[str, Any] | None
     ) -> int:
         """The cache's bytes after `sql` ran on an emptied cache, in one process: a new
-        process reads each part's metadata through the cache as it loads the tables."""
+        process reads each part's metadata through the cache as it loads the tables, in the
+        background, so a read of each waits for that load before the cache is emptied."""
+        loaded = [f"SELECT count() FROM {t} FORMAT Null" for t in ("vectors", "vector_codes")]
         [row] = clickhouse_local.run(
-            ["USE loom", "SYSTEM DROP FILESYSTEM CACHE", f"{sql} FORMAT Null"],
+            ["USE loom", *loaded, "SYSTEM DROP FILESYSTEM CACHE", f"{sql} FORMAT Null"],
             "SELECT sum(downloaded_size) AS n FROM system.filesystem_cache",
             params,
             path=self.path,
@@ -615,7 +616,15 @@ def _truth_rows(docs: Sequence[int], *, ranked: int = 100) -> list[dict[str, Any
 def _stats_rows(rows: int, readable: int) -> list[dict[str, Any]]:
     """A slice's plan statement's row: its code rows and the caller's readable ones."""
     return [
-        {"ns_id": NS, "gens": [], "probes": 0, "cleared": 0, "rows": rows, "readable": readable}
+        {
+            "ns_id": NS,
+            "gens": [],
+            "probes": 0,
+            "cleared": 0,
+            "rows": rows,
+            "readable": readable,
+            "unembedded": 0,
+        }
     ]
 
 

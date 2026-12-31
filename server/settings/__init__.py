@@ -166,6 +166,9 @@ ENDPOINT_SETTINGS = frozenset(
         "document_extractor_url",
         "document_extractors_json",
         "document_s3_endpoint_url",
+        # the content shards' backup store and the ClickHouse Cloud API
+        "content_backup_destination",
+        "content_cloud_api_url",
         # identity providers
         "jwt_end_user_issuers_json",
         "oidc_backchannel_base_url",

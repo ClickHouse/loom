@@ -15,6 +15,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import sys
 import time
@@ -33,6 +34,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 from tests.integration._resources import (  # noqa: E402
     decides_as_single_user,
+    past_pending_publication_sync,
     past_rate_limit,
     unique_org,
 )
@@ -84,7 +86,11 @@ def grant_owner(base: str, org: str, subject: str, source: str, destination: str
     admin = person(org, ["*"], "boss", "org_admin")
     for namespace, role in ((source, "viewer"), (destination, "writer")):
         scope = {"org": org, "namespace": namespace}
-        ok(base, admin, "namespace.register", {**scope, "owner_email": "boss"})
+        registered = {**scope, "owner_email": "boss"}
+        r = past_pending_publication_sync(
+            functools.partial(post, base, admin, "namespace.register", registered)
+        )
+        assert r.status_code == 200, f"namespace.register: {r.status_code} {r.text[:300]}"
         ok(base, admin, "grants.create", {**scope, "subject": subject, "role": role})
 
 
@@ -1074,3 +1080,45 @@ async def test_the_store_replaces_a_rules_run_row_and_reads_it_back(
         assert sorted(both, key=lambda r: r["rule_id"]) == [other, second]
     finally:
         await ch.disconnect()
+
+
+def test_project_route_is_served_to_the_contributor_until_paused(control_plane_url: str) -> None:
+    base = control_plane_url
+    needs_sign_in(base)
+    org = unique_org("project-share")
+    member = "member"
+    team, source = "team", "personal-member"
+    owner = person(org, [team, source], member, "admin")
+    scope = {"org": org, "namespace": team}
+    for name in [team, source]:
+        create = {"org": org, "namespace": name, "owner_email": member}
+        registered = past_pending_publication_sync(
+            functools.partial(post, base, owner, "namespace.register", create)
+        )
+        assert registered.status_code == 200, registered.text
+    rule_id = "project-" + uuid.uuid4().hex
+    body = {
+        **scope,
+        "rule_id": rule_id,
+        "from_namespace": source,
+        "conditions": {
+            "memory_type": "semantic",
+            "key_prefix": f"lessons/{rule_id}/",
+            "tags_all": ["share-with-team", "project-lesson", "auto-publish", "project-team:team"],
+            "tags_any": ["decision", "gotcha", "investigation", "limit", "runbook"],
+        },
+    }
+    saved = ok(base, owner, "memory.copy_rule.set", body)["rule"]
+    preview = ok(base, owner, "memory.copy_rule.run", {**scope, "rule_id": rule_id, "limit": 1})
+    assert (
+        preview["dry_run"] and preview["matched"] == 0 and preview["revision"] == saved["revision"]
+    )
+    ok(
+        base,
+        owner,
+        "memory.copy_rule.set",
+        {**body, "enabled": True, "schedule_revision": saved["revision"], "schedule_hours": 1},
+    )
+    assert ok(base, owner, "memory.copy_rule.list", scope)["project_rule_id"] == rule_id
+    ok(base, owner, "memory.copy_rule.set", {**body, "enabled": False})
+    assert ok(base, owner, "memory.copy_rule.list", scope)["project_rule_id"] == ""

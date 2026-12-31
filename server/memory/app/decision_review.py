@@ -40,7 +40,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -54,6 +54,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.core import ch, governance_journal, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -62,7 +63,11 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import ItemRef
+from server.core.listed_names import quoted_name
+from server.core.naming import is_mirror_name, is_shadow, target_of
 from server.core.pg_lease import PublicationPending
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
 from server.identity.app.policy_gate import gate_row
@@ -77,7 +82,9 @@ from server.memory.api.models_trust import DecisionPeopleOut, ProposedRevisionOu
 from server.memory.app import (
     decision_gates,
     decision_lineage_links,
+    decision_mirror,
     decision_people_resolve,
+    decision_review_rights,
     labels,
 )
 from server.memory.app import decisions as svc
@@ -98,6 +105,7 @@ from server.memory.app.decision_trust import (
     fallback_origins,
     is_mined,
     review_offer,
+    review_record_stamp,
     revision_out,
     row_facts,
     served_flags,
@@ -108,7 +116,7 @@ from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import deciding_actor, hold_mark
 from server.memory.app.read_receipts import row_label
 from server.memory.app.records import RecordChange, restamp_records
-from server.memory.domain import protection, trust
+from server.memory.domain import decision_statement, protection, trust
 from server.memory.domain.decision_people import (
     NAME_CHARS,
     Basis,
@@ -135,6 +143,7 @@ from server.memory.domain.review_state import (
     AS_AGENT,
     CORRECTABLE_FIELDS,
     DECISION_REVIEW_MIGRATION,
+    DRY_RUN,
     FIELDS,
     HASH,
     HASHED_ACTIONS,
@@ -185,10 +194,16 @@ from server.memory.store import (
 )
 from server.memory.store import decision_reviews as store
 from server.memory.store.decision_proposals import Proposal
+from server.memory.store.history import status_at_version
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.reads import heads_by_ids, heads_by_ids_for_write
-from server.memory.store.records import WriterRecord, active_decision_records, live_writer_record
+from server.memory.store.records import (
+    WriterRecord,
+    active_decision_records,
+    decision_record_lock,
+    live_writer_record,
+)
 from server.memory.store.rows import MemoryRow
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -226,7 +241,10 @@ _LAPSED: Final = "the review's hold lapsed; retry it"
 _CHANGED: Final = "the decision changed since it was read; read it again and review what it says"
 
 _ready_until = 0.0
-_logged = LogOnce()
+_decision_logged = LogOnce()
+# The orgs warned of a stuck backfill, apart from `_decision_logged`: the leg repairs before
+# it backfills, and a day whose repairs fill that set leaves the org's warning its room.
+_past_bound_logged = LogOnce()
 
 
 class VerifyPlan(NamedTuple):
@@ -268,11 +286,13 @@ def via(*, repeat: bool) -> Iterator[None]:
 
 async def review_fleet_ready() -> bool:
     """Every live replica runs a build that reads review records; a true answer is kept
-    FLEET_READY_CACHE_S, a false one never."""
+    FLEET_READY_CACHE_S, a false one never. The fleet's read is the request's private work
+    (`ch.uncounted_in_request`)."""
     global _ready_until
     if time.monotonic() < _ready_until:
         return True
-    ready = await machines.fleet_at(ch.get_client(), DECISION_REVIEW_MIGRATION)
+    with ch.uncounted_in_request():
+        ready = await machines.fleet_at(ch.get_client(), DECISION_REVIEW_MIGRATION)
     if ready:
         _ready_until = time.monotonic() + FLEET_READY_CACHE_S
     return ready
@@ -361,6 +381,8 @@ def _new_record(
 
 
 def _stored_row(row: MemoryRow, r: ReviewRecord) -> dict[str, Any]:
+    """`r`'s row, made on `row`: the head the review acted on, or the version a correction
+    wrote."""
     return store.record_row(
         row.org,
         _identity(row),
@@ -373,6 +395,7 @@ def _stored_row(row: MemoryRow, r: ReviewRecord) -> dict[str, Any]:
         participant=r.participant,
         sha_before=r.sha256_before,
         sha_after=r.sha256_after,
+        reviewed_version=int(row.version or 0),
         fields=r.fields,
         reason=r.reason,
         note=r.note,
@@ -396,18 +419,28 @@ async def _records(row: MemoryRow) -> list[ReviewRecord]:
     return _decision_records(read, str(row.memory_id))
 
 
-async def _spellings(org: str, subject: str) -> list[str]:
-    return await aliases.spellings(org, subject) if subject else []
+async def _spellings(org: str, subject: str) -> list[str] | None:
+    """The spellings of `subject` (`aliases.spellings`), none for no subject; None when
+    more pairs of handle and address name it than that read takes."""
+    try:
+        return await aliases.spellings(org, subject) if subject else []
+    except aliases.TooManySpellings:
+        return None
 
 
 async def _erasure_reaching(
     org: str, namespace: str, actor: str, *, users_since: int, namespaces_since: int
-) -> Literal["user", "namespace", "unreadable"] | None:
+) -> Literal["user", "namespace", "unreadable", "past_bound"] | None:
     """Which erasure an upgrade record by `actor` in `namespace` meets: a namespace erasure
     running since `namespaces_since`, else a user erasure of the actor in the ledger since
-    `users_since`; "unreadable" when the ledger or the directory cannot be read."""
+    `users_since`; "unreadable" when the ledger or the directory cannot be read.
+    "past_bound" when more pairs of handle and address name the actor than the spellings
+    read takes (`aliases.TooManySpellings`) and the ledger holds a user erasure of the
+    org since `users_since`: no read says whether it names the actor. The ledger's rows
+    are read whatever the spellings read answers, so an actor past that read meets no
+    erasure in an org whose ledger holds no user erasure since `users_since`."""
     margin = ledger_reads.LEDGER_CLOCK_MARGIN_S
-    subject = trust.subject_of(actor) if actor.startswith(trust.HUMAN_PREFIX) else ""
+    subject = trust.subject_of(actor) if actor.startswith(HUMAN_PREFIX) else ""
     try:
         users, others, spellings = await asyncio.gather(
             ledger_reads.unfinished_reaching(org, namespace, None, users_since, margin),
@@ -423,20 +456,30 @@ async def _erasure_reaching(
         for r in others
     ):
         return "namespace"
-    names = {s.casefold() for s in spellings}
-    if any(
-        r["scope_type"] == "user_id" and str(r["scope_value"]).casefold() in names for r in users
-    ):
-        return "user"
-    return None
+    erased = {str(r["scope_value"]).casefold() for r in users if r["scope_type"] == "user_id"}
+    if spellings is None:
+        return "past_bound" if erased else None
+    return "user" if erased & {s.casefold() for s in spellings} else None
 
 
-def _refused(on_unread: Literal["skip", "refuse"]) -> None:
-    if on_unread == "refuse":
-        raise OverloadedError(
-            "a namespace erasure is running, or the erasure ledger could not be read; retry",
-            retry_after_s=2,
+async def _refusal(org: str, namespace: str, forbidden: str | None) -> Exception:
+    """The refusal of a store on a request path: a retryable 503, or, for an actor past
+    the spellings read (`past_bound`) and a caller with the admin role on the decision's
+    namespace (`authz.row_reach` on `target_of(namespace)`: grants name no derived
+    shadow), the 409 that names the bound and the accounts to release, which no retry
+    clears."""
+    if forbidden == "past_bound" and await row_reach(org, target_of(namespace), Role.ADMIN):
+        return PreconditionFailedError(
+            f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name the "
+            "person whose confirmation this decision holds, more than the check for their "
+            "erasure reads: nothing is stored; release the accounts that store the address "
+            "without holding it (`loom claim-release`), then review again",
+            reason="too_many_spellings",
         )
+    return OverloadedError(
+        "a namespace erasure is running, or the erasure ledger could not be read; retry",
+        retry_after_s=2,
+    )
 
 
 async def persist_adopted(
@@ -452,30 +495,46 @@ async def persist_adopted(
     user erasure of its actor is in the ledger (one completed by a build whose erasure did
     not rewrite `verified_by` left the name there until the re-verify repair rewrites
     it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
-    503, `skip`: None). The ledger is read again after the insert, so an erasure that
-    began meanwhile deletes or scrubs what was stored."""
+    503, `skip`: None), or for an actor that more pairs of handle and address name than
+    the spellings read takes while the ledger holds a user erasure of the org (`refuse`:
+    409 `too_many_spellings` to an admin of the namespace and 503 to any other caller,
+    `_refusal`; `skip`: None). The first read takes every user erasure the ledger holds,
+    so the record of such an actor is stored as it is only where none could name them. The
+    ledger is read again after the insert, from the first read's start, so an erasure that
+    began meanwhile deletes or scrubs what was stored: the ledger holds an erasure before
+    its first step runs, and one that begins after the second read finds the record
+    stored."""
+    stored, forbidden = await _stored_or_forbidden(org, namespace, row, record)
+    if stored is None and on_unread == "refuse":
+        raise await _refusal(org, namespace, forbidden)
+    return stored
+
+
+async def _stored_or_forbidden(
+    org: str, namespace: str, row: MemoryRow, record: ReviewRecord
+) -> tuple[ReviewRecord | None, str | None]:
+    """`persist_adopted`'s store: the record as stored, or None and what forbids storing it
+    (`_erasure_reaching`'s "namespace", "unreadable" or "past_bound")."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started
     )
-    if hit in ("namespace", "unreadable"):
-        _refused(on_unread)
-        return None
+    if hit in ("namespace", "unreadable", "past_bound"):
+        return None, hit
     stored = replace(record, actor=ERASED) if hit == "user" else record
     await store.insert_records([_stored_row(row, stored)])
     again = await _erasure_reaching(
         org, namespace, record.actor, users_since=started, namespaces_since=started
     )
     if again is None or (again == "user" and stored.actor == ERASED):
-        return stored
+        return stored, None
     with governance_journal.not_journalled("erasure.fence"):
         await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
     if again != "user":
-        _refused(on_unread)
-        return None
+        return None, again
     stored = replace(record, actor=ERASED)
     await store.insert_records([_stored_row(row, stored)])
-    return stored
+    return stored, None
 
 
 def _unstored(
@@ -496,7 +555,9 @@ async def _store_adopted(
 ) -> list[ReviewRecord]:
     """`records`, the row's stored records, with the upgrade record of an attestation no
     record explains stored and added: a review never writes over a confirmation it does
-    not hold as a record. An erasure that forbids storing it refuses the review (503)."""
+    not hold as a record. An erasure that forbids storing it refuses the review (503),
+    and so does a confirmer past the spellings read while the ledger holds a user erasure
+    of the org (409 to an admin of the namespace, else 503; `persist_adopted`)."""
     extra = _unstored(records, adopted(records, facts))
     if extra is None:
         return records
@@ -518,23 +579,26 @@ async def _insert_records(
 
 
 async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> VerifyPlan:
-    """memory.verify of a decision, under its review lease: the record the call makes, if
-    any, and the projection memory.verify writes. An attestation by an actor whose
-    confirmation already stands at this content writes no record and still moves
-    `verified_at` past every record (what clears an out-of-date mark), but an agent's
-    leaves a person's own confirmation as it is; a revoke writes `cleared` only when a
-    confirmation or a process check stands at this content. Under `via` the op's own
-    records stand already and none is written. `row` is the head read under the lease."""
+    """memory.verify of a decision, under its review lease: the record the call makes, if any,
+    and the projection memory.verify writes. An attestation by an actor whose confirmation
+    already stands at this content, among the records a read of the decision folds for the
+    caller that the read holds (`_answered`'s `held`), writes no record and still moves
+    `verified_at` past every record (what clears an out-of-date mark), but an agent's leaves a
+    person's own confirmation as it is; a revoke writes `cleared` only when a confirmation or a
+    process check stands at this content among every record. Under `via` the op's own records
+    stand already and none is written; with `via`'s `repeat` False, no repeat is looked for.
+    `row` is the head read under the lease."""
     mark = await hold_mark()
     facts = row_facts(row, current_sha256=sha)
     records = await _adopted_stored(row, facts)
-    repeat = None if revoke else repeat_of(records, actor=actor, current_sha256=sha, mark=mark)
-    new: ReviewRecord | None = None
     via_repeat = _VIA_REPEAT.get()
-    if via_repeat is not None:
-        if not via_repeat:
-            repeat = None  # the confirm the op just wrote is what `repeat_of` found
-    else:
+    repeat: ReviewRecord | None = None
+    # Under `via` with no repeat, the confirm the op just wrote is what a repeat would find.
+    if not revoke and via_repeat is not False:
+        held = (await _answered(row, facts, records)).held
+        repeat = repeat_of(held, actor=actor, current_sha256=sha, mark=mark)
+    new: ReviewRecord | None = None
+    if via_repeat is None:
         if revoke and stands_at(records, sha):
             new = _new_record(row, records, action="cleared", via_op=_VERIFY, actor=actor, sha=sha)
         elif repeat is None and not revoke:
@@ -547,7 +611,7 @@ async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> Ve
     after = [*records, new] if new is not None else records
     proj = projection(after, current_sha256=sha, head_actor=facts.head_actor)
     # A process's check is never a person's own call, on a server without sign-in either.
-    by_agent = bool(mark) or actor.startswith(trust.PROCESS_PREFIX)
+    by_agent = bool(mark) or actor.startswith(PROCESS_PREFIX)
     kept = not revoke and by_agent and proj.persons_own
     if repeat is not None and not kept and proj.actor and repeat.action in kind_of(proj.actor):
         proj = proj._replace(at=next_second(_now(), max(r.at for r in after)))
@@ -559,20 +623,21 @@ def _confirming(actor: str, mark: str) -> tuple[str, tuple[str, ...]]:
     """The action and `fields` of the record `actor`'s confirmation makes: a service
     account's check, or a person's confirm, marked when an agent makes it for them (`mark`,
     `provenance.hold_mark`)."""
-    if actor.startswith(trust.PROCESS_PREFIX):
+    if actor.startswith(PROCESS_PREFIX):
         return "process_checked", ()
     return "confirm", (AS_AGENT,) if mark else ()
 
 
 async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
     """stewardship.review of a decision, under its own review lease, released before the
-    memory.verify that follows takes it: `confirmed` records a confirm (none for the
-    steward's repeat); `correction_requested` clears a standing confirmation or process
-    check; `needs_evidence` clears one and records the request unless one stands. Where
-    no verify follows (a result other than `confirmed` on `row`'s columns that attest
-    nothing) it writes the projection itself. The records fold the head read under the
-    lease; one gone or holding other content than `row`, the content the steward
-    reviewed, refuses (409) before anything is written. True for the steward's repeat of
+    memory.verify that follows takes it: `confirmed` records a confirm (none for the steward's
+    repeat, decided on the records a read of the decision folds for the caller that the read
+    holds, `_answered`'s `held`); `correction_requested` clears a standing confirmation or
+    process check; `needs_evidence` clears one and records the request unless one stands among
+    the records that read folds. Where no verify follows (a result other than `confirmed` on
+    `row`'s columns that attest nothing) it writes the projection itself. The records fold the
+    head read under the lease; one gone or holding other content than `row`, the content the
+    steward reviewed, refuses (409) before anything is written. True for the steward's repeat of
     a confirmation (`via`'s `repeat`)."""
     mark = await hold_mark()
     async with review_lease(row.org, str(row.memory_id)):
@@ -604,17 +669,21 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
             )
 
         if result == "confirmed":
-            repeat = repeat_of(records, actor=actor, current_sha256=sha, mark=mark) is not None
+            held = (await _answered(head, facts, records)).held
+            repeat = repeat_of(held, actor=actor, current_sha256=sha, mark=mark) is not None
             if not repeat:
                 record("confirm", (AS_AGENT,) if mark else ())
         else:
             if stands_at(records, sha):
                 record("cleared")
-            folded = derive_confirmation(
-                [*records, *new], current_sha256=sha, head_actor=facts.head_actor
-            )
-            if result == "needs_evidence" and not folded.needs_evidence:
-                record("needs_evidence")
+            if result == "needs_evidence":
+                # A request stands only where a reader folds it: a repeat, decided so.
+                answered = (await _answered(head, facts, records)).folded
+                folded = derive_confirmation(
+                    [*answered, *new], current_sha256=sha, head_actor=facts.head_actor
+                )
+                if not folded.needs_evidence:
+                    record("needs_evidence")
         await _insert_records(head, records, new, sha)
         # `row`'s columns, as the caller's choice of whether a verify follows reads them.
         if result != "confirmed" and not trust.attests(row.verified_by, row.verified_sha256, sha):
@@ -634,29 +703,101 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
         degradations.partial("stewardship.review", "followup_behind", e)
 
 
+async def project_copied(org: str, namespace: str, memory_id: str, *, actor: str) -> None:
+    """The attestation of the decision `memory_id`, whose review records were copied from
+    another decision (a narrowing's copy of a version in the mirror), projected from those
+    records as a review projects it: the copy's own write stored none."""
+    head, records = await _reread(org, namespace, memory_id, for_write=True)
+    if head is not None:
+        await sync_projection(head, records, cause="copied", caller=actor)
+
+
+async def reviewed_state(org: str, namespace: str, memory_id: str) -> tuple[int, int]:
+    """The decision's head version (0 for none) and how many review records it holds, read
+    where their last writes went: what a copy of the decision was made from, which its
+    writer compares again under the review lease before it changes the original."""
+    head, records = await _reread(org, namespace, memory_id, for_write=True)
+    return (0 if head is None else int(head.version), len(records or ()))
+
+
 async def _head(
     org: str, namespace: str, memory_id: str, *, for_write: bool = False
 ) -> MemoryRow | None:
-    """The decision's head, read where its last write went: under the review lease, the
-    version another review wrote while this one waited for it. A head the request's label
-    scope leaves out reads as None, unless `for_write`: a status, edge or projection write
-    goes on from the head whatever its caller may read (`heads_by_ids_for_write`)."""
-    read = heads_by_ids_for_write if for_write else heads_by_ids
+    """The decision's shared head, read where its last write went: under the review lease,
+    the version another review wrote while this one waited for it. A person's kept version,
+    which keeps the id beside the shared one, is never it (`shared`). The head is read
+    under the label scope of the namespace the decision is stored for (`target_of`), its
+    derived shadow included where the scope reads it, and one the scope leaves out reads as
+    None, unless `for_write`: a status, edge or projection write goes on from the head
+    under the name it is stored under, whatever its caller may read
+    (`heads_by_ids_for_write`)."""
     with own_write_reads():
-        heads = await read(org, namespace, [memory_id], strong=True)
+        if for_write:
+            heads = await heads_by_ids_for_write(
+                org, namespace, [memory_id], strong=True, shared=True
+            )
+        else:
+            heads = await heads_by_ids(
+                org, target_of(namespace), [memory_id], strong=True, shared=True
+            )
     return heads.get(memory_id)
 
 
 async def _reread(
-    org: str, namespace: str, memory_id: str, *, for_write: bool = False
+    org: str,
+    namespace: str,
+    memory_id: str,
+    *,
+    for_write: bool = False,
+    served: MemoryRow | None = None,
 ) -> tuple[MemoryRow | None, list[ReviewRecord]]:
-    """The decision's head (`_head`) and records, read where their last writes went."""
+    """The decision's head (`_head`) and records, read where their last writes went. With
+    `served`, the row an answer serves, a decision stored in a derived shadow reads only
+    the records made on `served`'s version or on one of its versions the request's label
+    scope admits (`store.records_of`'s `apart`): the answer folds no record of a version
+    of the row's key its caller does not read."""
     with own_write_reads():
         head, read = await asyncio.gather(
             _head(org, namespace, memory_id, for_write=for_write),
-            store.records_of(org, [(namespace, memory_id)]),
+            store.records_of(
+                org, [(namespace, memory_id)], apart=_apart(served) if served is not None else []
+            ),
         )
     return head, read.get(memory_id)
+
+
+class _Answered(NamedTuple):
+    """The decision's records as the answer about a row folds them (`_answered`): `folded`,
+    adopted, and `held`, those of them the read holds. `held` leaves out an upgrade record
+    `adopted` built for attestation columns no record the read holds explains (only one it
+    does not: an older build's, or one made on a version the caller does not read before a
+    share or relabel carried its columns), which stands as no record the caller reads, so
+    it is no one's repeat or standing review and its actor's confirm records anew."""
+
+    folded: list[ReviewRecord]
+    held: list[ReviewRecord]
+
+
+async def _answered(row: MemoryRow, facts: RowFacts, records: list[ReviewRecord]) -> _Answered:
+    """`records`, the decision `row`'s records as a review's writes fold them (adopted), as
+    the answer about `row` folds them (`_reread`'s `served`): for a decision stored in a
+    derived shadow, its records read again where made on `row`'s version or on one of its
+    versions the request's label scope admits, an upgrade record just stored among them,
+    and adopted, with those the read holds (`_Answered.held`). A repeat, and the actions
+    offered, are decided on these, so a record the answer does not fold leaves the
+    caller's action to store one of its own; the projection, the upgrade record and a new
+    record's time take every record. A row of a namespace's own name reads every record,
+    each held."""
+    apart = _apart(row)
+    if not apart:
+        return _Answered(records, records)
+    mid = str(row.memory_id)
+    with own_write_reads():
+        read = await store.records_of(row.org, [(row.namespace, mid)], apart=apart)
+    stored = _decision_records(read, mid)
+    folded = adopted(stored, facts)
+    ids = {r.review_id for r in stored}
+    return _Answered(folded, [r for r in folded if r.via != "upgrade" or r.review_id in ids])
 
 
 async def sync_projection(
@@ -750,10 +891,16 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     for every live server to keep one record per mined decision (503
     `rollout_incomplete`). While a mined decision's remaining sources state its version
     again after a privacy removal stripped it, every action answers 409 with `reason:
-    "rederiving"`: there is no text to review until that ends."""
+    "rederiving"`: there is no text to review until that ends. A per-item decision is
+    found only for a caller the list of its item admits, and reviewed as
+    `decision_review_rights.rights` says: by a writer of its collection or a person who
+    took part in the item it governs from, and by no one, every action refused
+    `no_reviewer`, when no person the list admits is either. A correction's `dry_run` runs
+    outside the lease, since it writes nothing: it checks the review, whether its text may
+    be stored and what it changes (`_dry_correct`), and answers as the decision stands."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
-    row = await _reviewed_row(input.org, input.memory_id)
+    row, collection = await _reviewed_row(input.org, input.memory_id)
     await gate_row("decision.review")
     if row.memory_type != "decision":
         message = ERROR_COPY[NOT_A_DECISION].format(memory_type=row.memory_type)
@@ -764,6 +911,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise AuthInsufficientError(
             refusal_text(input.action, reason, origin="recorded"), reason=reason
         )
+    _check_version(input, row)
     if input.action in HASHED_ACTIONS:
         _check_hash(row, input.if_match_sha256)  # refused early; decided under the lease
         _check_lock(row, input.action)
@@ -771,6 +919,8 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise ValidationError(ERROR_COPY[FIELDS], reason=FIELDS, field="fields")
     if input.reason and input.action != "reject":
         raise ValidationError(ERROR_COPY[REASON], reason=REASON, field="reason")
+    if input.dry_run and input.action != "correct":
+        raise ValidationError(ERROR_COPY[DRY_RUN], reason=DRY_RUN, field="dry_run")
     if bool(input.proposed_revision_id) != (input.action in PROPOSAL_ACTIONS):
         raise ValidationError(
             ERROR_COPY[REVISION_ID], reason=REVISION_ID, field="proposed_revision_id"
@@ -779,8 +929,18 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
-    async with review_lease(row.org, str(row.memory_id)):
-        out = await _review(input, row, actor)
+    lease = nullcontext() if input.dry_run else review_lease(row.org, str(row.memory_id))
+    # A new decision can change the owner without changing the statement. Keep the
+    # record steady from the version check through a confirm or its repeated restamp.
+    guard = (
+        decision_record_lock(row.org, target_of(row.namespace), row.memory_key)
+        if _versioned(input) and not input.dry_run
+        else nullcontext()
+    )
+    async with lease, guard:
+        out, rule = await _review(input, row, actor, collection)
+    if collection:  # every answer, an accept's, a decline's and a dry run's included
+        out.namespace, out.review_rule = collection, rule
     if out.changed and input.action in ("correct", "accept"):
         # A version written, sent once the lease is released: the set is sent under it.
         identity = (row.agent, row.user_id, row.session_id)
@@ -796,16 +956,35 @@ def _not_found(memory_id: str) -> NotFoundError:
     return NotFoundError(_NOT_FOUND, memory_id=memory_id)
 
 
-async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
+async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     """The row `memory_id` names, in the one namespace holding it that the caller
-    reads: a row the caller cannot read answers as a missing one. It answers nothing the
-    row holds: the rules of the row's namespace judge the call before its type is named."""
+    reads, and for a per-item decision the collection it is read through ('' for any
+    other row): the list of its item must admit the caller now, before any role is asked
+    (`decision_mirror.collection_of_id`, `admitted_keys`). A row the caller cannot read
+    answers as a missing one, and a per-item decision's row is read as private work until
+    its list admits the caller, so a refused one answers as an id nobody holds, its
+    `Server-Timing` included. It answers nothing the row holds: the rules of the row's
+    namespace judge the call before its type is named. The row is the shared version: a
+    person's kept version, which keeps the id beside it, is never reviewed in its place
+    (`live_head_by_id` with `shared`), so a review lands on the row the review queue
+    serves and its records count for that row."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
-    row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
-    if row is None:
+    collection = ""
+    if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
+        collection, ns = found
+    with private_work() if collection else nullcontext():
+        row = await live_head_by_id(org, ns, memory_id, shared=True) if ns is not None else None
+    if row is None or (collection and not await _admitted(collection, row)):
         raise _not_found(memory_id)
     refuse_wildcard_row(row.namespace)
-    return row
+    return row, collection
+
+
+async def _admitted(collection: str, row: MemoryRow) -> bool:
+    """Whether the list of the item the per-item decision `row` governs from admits the
+    caller now."""
+    key = row.memory_key
+    return key in await decision_mirror.admitted_keys(row.org, collection, row.namespace, [key])
 
 
 def _changed(row: MemoryRow | None) -> PreconditionFailedError:
@@ -813,6 +992,16 @@ def _changed(row: MemoryRow | None) -> PreconditionFailedError:
     audit row, so it carries no hash of a `high` row."""
     sha = "" if row is None or row.sensitivity == "high" else served_content_sha256(row.value)
     return PreconditionFailedError(CHANGED, current_sha256=sha)
+
+
+def _versioned(input: DecisionReviewInput) -> bool:
+    return input.if_version is not None or input.if_record_version is not None
+
+
+def _check_version(input: DecisionReviewInput, row: MemoryRow) -> None:
+    """An owner, decision maker or due date can change without changing the statement."""
+    if input.if_version is not None and row.version != int(input.if_version):
+        raise _changed(row)
 
 
 def _check_hash(row: MemoryRow, if_match: str) -> str:
@@ -864,32 +1053,43 @@ def _check_offered(
         raise ValidationError(ERROR_COPY[why], reason=why)
 
 
-async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> DecisionReviewOutput:
-    """The review under the lease: decide on the head and records read now, record the
-    action (none for a repeat: a person's repeated confirm restamps the people fields its
-    record names that are still unconfirmed, where a new confirm would be offered),
-    converge the status, edges and attestation, and answer: a correction whose version's
-    publication is pending answers that instead."""
-    reads = await _review_reads(row)
+async def _review(
+    input: DecisionReviewInput, row: MemoryRow, actor: str, collection: str
+) -> tuple[DecisionReviewOutput, decision_review_rights.ReviewRule]:
+    """The review, under the lease except for a correction's dry run: decide on the head and
+    records read now, the actions offered and a repeat on the records its answer folds
+    (`_answered`; for a confirm, those the read holds), record the action (none for a repeat: a
+    person's repeated confirm restamps the people fields its record names that are still
+    unconfirmed, where a new confirm would be offered), converge the status, edges and
+    attestation, and answer: a correction whose version's publication is pending answers that
+    instead. A per-item decision of `collection` is reviewed as its rights say
+    (`_per_item_rights`); the answer comes with the rule that let the caller review it ('' for a
+    decision of the namespace). A correction's dry run stores nothing, an upgrade record
+    included, and answers once its checks pass (`_dry_correct`)."""
+    reads = await _review_reads(row, collection)
     head = reads.head
-    if head is None:
+    # The records, edges and source rights above belong to the row selected before the
+    # lease: a head under another name of the namespace's key is another row.
+    if head is None or _row_key(head) != _row_key(row):
         raise _not_found(input.memory_id)
     action = input.action
-    sha = await _checked_sha(input, head)
+    sha, active = await _checked_inputs(input, head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
-    stored = await _store_adopted(head, facts, stored)
+    stored = stored if input.dry_run else await _store_adopted(head, facts, stored)
     records = adopted(stored, facts)
+    answered = await _answered(head, facts, records)
     origin = await _origin(head, reads)
     named = input.proposed_revision_id
-    revision = await _revision_of(head, named) if named else None
+    revision = await _revision_of(head, named, active) if named else None
+    may_write, rule, facts = await _rights(head, reads, facts, collection)
 
     def offer_over(held: Sequence[ReviewRecord]) -> ReviewOffer:
         # A named revision in any state: accept and decline need a writer in each.
         return review_offer(
             caller=actor,
             ids=reads.ids,
-            can_write=bool(reads.may_write),
+            can_write=bool(may_write),
             is_admin=bool(reads.may_admin),
             origin=origin,
             facts=reads.document,
@@ -898,20 +1098,25 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
             revision=revision.out if revision is not None else None,
         )
 
-    offer = offer_over(records)
-    reason = offer.refusals.get(action)
-    if reason == PERSON_REQUIRED:
-        raise AuthInsufficientError(refusal_text(action, reason, origin=origin), reason=reason)
+    # A confirmation only the row's columns stand for (`_Answered.held` leaves it out) does
+    # not close its actor's confirm; their withdraw takes back the record behind it.
+    basis = answered.held if action == "confirm" else answered.folded
+    offer = offer_over(basis)
+    if offer.refusals.get(action) == PERSON_REQUIRED:
+        raise AuthInsufficientError(
+            refusal_text(action, PERSON_REQUIRED, origin=origin), reason=PERSON_REQUIRED
+        )
     mark = await hold_mark()
     if named:
         if revision is None:
             raise _no_revision()
-        return await _review_revision(
+        decided = await _review_revision(
             input,
             head,
             reads,
             stored,
             records,
+            answered.held,
             revision,
             actor,
             sha,
@@ -919,60 +1124,155 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
             origin=origin,
             mark=mark,
         )
-    record = _repeated(action, records, actor, facts, offer.actions, mark=mark)
+        return decided, rule
+    record = _repeated(action, basis, actor, facts, offer.actions, mark=mark)
     changed = record is None
+    before = derive_confirmation(answered.folded, current_sha256=sha, head_actor=facts.head_actor)
     after: MemoryRow | None = head
     pending: PublicationPending | None = None
     if record is not None:
         if action == "reject":
-            after = await _reject_again(head, record, sha, may_write=reads.may_write, origin=origin)
-        elif action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
+            after = await _reject_again(head, record, sha, may_write=may_write, origin=origin)
+        elif action == "confirm" and actor.startswith(HUMAN_PREFIX):
             # A restamp is a confirm's own effect: only where a new confirm would be offered,
             # judged over the records without the caller's.
-            fresh = offer_over([r for r in records if r.actor != actor])
+            fresh = offer_over([r for r in answered.folded if r.actor != actor])
             changed = "confirm" in fresh.actions and await _confirm_again(head, record)
     else:
         # After the repeats: a retry is not refused by what changed since.
         _check_offered(action, head, reads, offer, origin=origin)
+        if input.dry_run:
+            dry = await _dry_correct(input, head, before, actor, sha, offer.participant, active)
+            return dry, rule
         record, after, pending = await _dispatch(
-            input, head, records, actor, sha, offer.participant, mark=mark
+            input,
+            head,
+            records,
+            actor,
+            sha,
+            offer.participant,
+            active=active,
+            mark=mark,
+            folded=answered.folded,
+            admin=bool(reads.may_admin),
         )
         stored = [*stored, record]
     if after is not None:
         await _converge(after, stored, reads.edges, caller=actor, cause=action)
     if pending is not None:
         raise pending  # committed and converged; ClickHouse does not hold the version yet
-    before = derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor)
-    out = await _answer(after or head, stored, record, changed=changed, sha=sha, action=action)
-    flags = len(served_flags(reads.edge, reads.stating)) if reads.edge is not None else 0
+    out = await _answer(
+        after or head,
+        stored,
+        record,
+        changed=changed,
+        sha=sha,
+        action=action,
+        reopening=head.status == "rejected" or (not changed and await _reopened_by(head, record)),
+    )
     if before.state not in _CHECKED and out.confirmation.state in _CHECKED:
-        out.check_flags_reviewed = flags
-    return out
+        out.check_flags_reviewed = _flag_count(reads)
+    return out, rule
 
 
-async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
-    """The content hash the review of `head` decides on: for an action that names one,
-    the caller's, checked against the head and its lock (`_check_hash`, `_check_lock`);
-    else the head's. Then the 409 of a decision being stated again
-    (`_unless_rederiving`)."""
+async def _reopened_by(head: MemoryRow, record: ReviewRecord | None) -> bool:
+    """Whether the withdraw `record`, which a repeat answers, was made on a rejected decision
+    (the version it names, read in the history as the caller's label scope reads it), so
+    that it reopened it or its reopen is the leg's to finish: the repeat answers as the
+    withdraw did. A record a build before migration 535 stored names version 0, and that
+    build offered the withdraw of a mark on a rejected decision alone. A version the
+    history does not hold for the caller answers no reopen."""
+    if record is None or record.action != "withdraw":
+        return False
+    if not record.reviewed_version:
+        return True
+    return await status_at_version(head, record.reviewed_version) == "rejected"
+
+
+def _flag_count(reads: _ReviewReads) -> int:
+    """How many check flags the decision's stating edge serves; 0 without an edge."""
+    return len(served_flags(reads.edge, reads.stating)) if reads.edge is not None else 0
+
+
+async def _rights(
+    head: MemoryRow, reads: _ReviewReads, facts: RowFacts, collection: str
+) -> tuple[bool | None, decision_review_rights.ReviewRule, RowFacts]:
+    """The caller's write grant on the decision (None: unread), the rule that lets them
+    review it, and its row facts: the namespace's grant for a decision of the namespace,
+    and for a per-item decision of `collection` what its rights say (`_per_item_rights`),
+    with its no-reviewer state."""
+    if not collection:
+        return reads.may_write, "", facts
+    rights = await _per_item_rights(head, reads)
+    return rights.review, rights.rule, replace(facts, no_reviewer=rights.no_reviewer)
+
+
+async def _per_item_rights(head: MemoryRow, reads: _ReviewReads) -> decision_review_rights.Rights:
+    """The caller's rights on the per-item decision `head`, whose item's list admitted
+    them: a writer of its collection (`reads.may_write`, read there) or a person who took
+    part in the item its active record governs from reviews it; for anyone else the
+    decision has no reviewer when no person the list admits is either
+    (`decision_review_rights.reviewers`)."""
+    if reads.may_write:
+        return decision_review_rights.rights(writer=True, participant=False, unreviewed=False)
+    reviewing, nobody = await decision_review_rights.reviewers(
+        head.org,
+        head.namespace,
+        {"": await _governing_item(head)},
+        writes=False,
+        spellings=reads.ids.spellings,
+        keys=reads.ids.keys,
+    )
+    return decision_review_rights.rights(
+        writer=False, participant=bool(reviewing), unreviewed=bool(nobody)
+    )
+
+
+async def _governing_item(head: MemoryRow) -> str:
+    """The address in its mirror of the item the per-item decision `head` is read through:
+    the one its active record governs from (`decision_mirror.governing_item`); '' with
+    none."""
+    active = await _active_record(head)
+    return decision_mirror.governing_item(active.record) if active is not None else ""
+
+
+async def _checked_inputs(
+    input: DecisionReviewInput, head: MemoryRow
+) -> tuple[str, ActiveRecord | None]:
+    """Check the head and the version of the record the reviewer can read.
+    A correction or proposal uses that same record for its write."""
+    _check_version(input, head)
+    active = None
+    if (
+        input.if_record_version is not None
+        or input.action == "correct"
+        or input.proposed_revision_id
+    ):
+        active = await _active_record(head)
+    if input.if_record_version is not None:
+        # A record write or the retirement of a revision can change the owner
+        # without changing the memory row. Check before recording any review.
+        stamp = review_record_stamp(active)
+        if stamp != input.if_record_version:
+            raise _changed(head)
     if input.action in HASHED_ACTIONS:
         sha = _check_hash(head, input.if_match_sha256)
         _check_lock(head, input.action)
     else:
         sha = served_content_sha256(head.value)
     await _unless_rederiving(input.org, head)
-    return sha
+    return sha, active
 
 
 async def _unless_rederiving(org: str, head: MemoryRow) -> None:
-    """409 while a mined decision's remaining sources state a version of it again: there
-    is no text to review until that ends. Raised before any write, the record of an
-    attestation no record explains included."""
+    """409 while a mined decision's remaining sources state a version of it again (read
+    under its namespace's key, `_key_of`): there is no text to review until that ends.
+    Raised before any write, the record of an attestation no record explains included."""
     if is_mined(head) and await decision_rederivations.pending_of(org, [_key_of(head)]):
         raise PreconditionFailedError(ERROR_COPY[REDERIVING], reason=REDERIVING)
 
 
-async def _review_reads(row: MemoryRow) -> _ReviewReads:
+async def _review_reads(row: MemoryRow, collection: str = "") -> _ReviewReads:
     """The head, the records, the edges of a mined decision's key, the cited document's
     facts, the caller's spellings and person keys and whether they may write and administer
     the decision's namespace, side by side, each read where the decision's last write went;
@@ -981,19 +1281,25 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
     another document, that one's facts: the caller's part is judged on the document the
     decision's origin comes from. A document in a namespace the caller cannot read is read
     for its participants' emails and keys only. A grant that could not be read is no grant,
-    and marks only a refusal it decided as the server's (`_note_unread_grant`)."""
+    and marks only a refusal it decided as the server's (`_note_unread_grant`). A per-item
+    decision's grants are read on its `collection`: its mirror opens to no token. Any
+    other decision's are read on the namespace it is stored for (`target_of`), its edges
+    under that namespace's key (`_key_of`), and its records where they were stored."""
     org, ns, mid = row.org, row.namespace, str(row.memory_id)
+    granted = collection or target_of(ns)
     key = _key_of(row)
     mined = is_mined(row)
     cite = parse_citation(row.source_resource_id or "") if mined else None
     with own_write_reads():
         head, read, edges, docs, ids, (may_write, may_admin) = await asyncio.gather(
-            live_head_by_id(org, ns, mid),
+            live_head_by_id(org, ns, mid, shared=True),
             store.records_of(org, [(ns, mid)]),
             decision_sources.edges_of_decisions(org, [key]) if mined else skipped({}),
             discussion_reads.item_facts(org, cite[0], cite[1]) if cite else skipped({}),
             caller_ids(org, deciding_actor()),
-            asyncio.gather(row_reach(org, ns, Role.WRITER), row_reach(org, ns, Role.ADMIN)),
+            asyncio.gather(
+                row_reach(org, granted, Role.WRITER), row_reach(org, granted, Role.ADMIN)
+            ),
         )
         key_edges = edges.get(key, [])
         versions = await edge_versions(org, {key: key_edges}, {})
@@ -1011,7 +1317,25 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
 
 
 def _key_of(row: MemoryRow) -> MemoryKey:
+    """The decision `row`'s key under the namespace it is stored for, whichever name holds
+    the row: its edges, rederivations and proposals are stored under that namespace's key,
+    and a labelled write that moves the row into the derived shadow moves none of them."""
+    return (target_of(row.namespace), row.agent, row.user_id, row.session_id, row.memory_key)
+
+
+def _row_key(row: MemoryRow) -> MemoryKey:
+    """The decision `row`'s key under the name that holds it, where its versions are
+    stored (`_apart`)."""
     return (row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
+
+
+def _apart(row: MemoryRow) -> list[store.Apart]:
+    """The decision `row`, a row a read is served, as `store.records_of` reads the records
+    of a decision stored in a derived shadow (`apart`); none for a row of a namespace's own
+    name."""
+    if not is_shadow(row.namespace):
+        return []
+    return [store.Apart(*_row_key(row), str(row.memory_id), int(row.version or 0))]
 
 
 async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
@@ -1028,13 +1352,26 @@ async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
 async def _refuse_drawn_text(input: DecisionReviewInput, head: MemoryRow) -> None:
     """Refuse a review that writes the caller's own text when per-item reads attribute it
     (`labels.refuse_drawn_from_items`): a correction's fields, served to every reader of
-    the decision's namespace, and a record's note or reason, served to its writers. Run
-    by the writes a new record makes (`_dispatch`, `_accept`), once the review's existence
-    and permission checks passed and before its first write; a decline and a repeat write
-    no text."""
-    if input.action == "correct" or input.note or input.reason:
-        ctx = labels.WriteContext.current(head.org, head.namespace, "decision.review")
+    the decision's namespace, and a record's note or reason, served to its writers. A
+    per-item decision lives in its collection's mirror, read through the item its active
+    record governs from (`_governing_item`, read only once the reads hold an item), so
+    text drawn from that item alone is stored there for its readers, and reads of any
+    other item refuse it (`labels.refuse_drawn_from_other_items`). Run by the writes a new
+    record makes (`_dispatch`, `_accept`) and by a correction's dry run, which counts no
+    refusal, once the review's existence and permission checks passed and before its first
+    write; a decline and a repeat write no text."""
+    if not (input.action == "correct" or input.note or input.reason):
+        return
+    ctx = labels.WriteContext.current(head.org, head.namespace, _REVIEW, dry_run=input.dry_run)
+    if not is_mirror_name(head.namespace):
         await labels.refuse_drawn_from_items(ctx)
+        return
+
+    async def read_through() -> ItemRef | None:
+        item = await _governing_item(head)
+        return ItemRef(head.namespace, item) if item else None
+
+    await labels.refuse_drawn_from_other_items(ctx, read_through)
 
 
 def _repeated(
@@ -1049,11 +1386,12 @@ def _repeated(
     """The caller's record a repeat of `action` finds standing, which it writes no record
     over: their confirmation (a process's check) at this content for a confirm; their
     standing mark of this content for a reject; for a withdraw with nothing of theirs left
-    to undo, their newest record when it is a withdraw. On a rejected decision that
-    withdraw must have reopened it, and for a caller `offered` a withdraw (a namespace
-    admin) `converge` must still finish that reopen: a rejection since is a new one, which
-    their withdraw reopens with a record of its own. Another caller's repeat answers as
-    it is: another path's reject after their withdraw wins."""
+    to undo (no confirmation of theirs, nor a mark of theirs standing on an active
+    decision, as `_own_to_withdraw` takes them), their newest record when it is a withdraw.
+    On a rejected decision that withdraw must have reopened it, and for a caller `offered`
+    a withdraw (a namespace admin) `converge` must still finish that reopen: a rejection
+    since is a new one, which their withdraw reopens with a record of its own. Another
+    caller's repeat answers as it is: another path's reject after their withdraw wins."""
     sha = facts.current_sha256
     if action == "confirm":
         return repeat_of(records, actor=actor, current_sha256=sha, mark=mark)
@@ -1065,8 +1403,8 @@ def _repeated(
     rejected = facts.status == "rejected"
     if rejected and standing_reject(records) is not None:
         return None  # a mark to withdraw
-    if not rejected and own_standing(records, actor) is not None:
-        return None  # a confirmation to withdraw
+    if not rejected and (own_standing(records, actor) or own_reject(records, actor)) is not None:
+        return None  # a confirmation, or a mark standing on an active decision, to withdraw
     last = next((r for r in reversed(records) if r.actor == actor), None)
     if last is None or last.action != "withdraw":
         return None
@@ -1085,15 +1423,22 @@ async def _dispatch(
     sha: str,
     participant: bool,
     *,
+    active: ActiveRecord | None,
     mark: str,
+    folded: Sequence[ReviewRecord],
+    admin: bool,
 ) -> tuple[ReviewRecord, MemoryRow | None, PublicationPending | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
     status, a reopen's status. The record written, the head to converge (None for one gone
     since) and a correction's pending publication, raised once the head converged. `mark`:
-    an agent acts for the person (`provenance.hold_mark`)."""
+    an agent acts for the person (`provenance.hold_mark`); `folded`, the records the answer
+    folds (`_answered`), which a withdraw's offer was made on; `admin`, the caller's admin
+    grant on the namespace, which a withdraw of another person's mark needs."""
     await _refuse_drawn_text(input, head)
     if input.action == "correct":
-        return await _correct(input, head, records, actor, sha, participant, mark=mark)
+        return await _correct(
+            input, head, records, actor, sha, participant, active=active, mark=mark
+        )
     if input.action == "reject":
         # Before the record, which the leg would apply.
         await protection_gate.refuse_early([head], "reject")
@@ -1111,21 +1456,42 @@ async def _dispatch(
         await store.insert_records([_stored_row(head, record)])
         after = await _write_reject(head, [*records, record], record, sha, undo=True)
         return record, after, None
-    active: ActiveRecord | None = None
+    active = None
     leads: tuple[str, ...] = ()
-    if input.action == "confirm" and actor.startswith(trust.HUMAN_PREFIX):
+    if input.action == "confirm" and actor.startswith(HUMAN_PREFIX):
         active, leads = await _people_leads(head)
     record = _review_record(
-        input, head, records, actor, sha, participant=participant, mark=mark, confirmed=leads
+        input,
+        head,
+        records,
+        actor,
+        sha,
+        participant=participant,
+        mark=mark,
+        confirmed=leads,
+        folded=folded,
+        admin=admin,
     )
     await _insert_records(head, records, [record], sha)
     # After the record that names them: a restamp left undone is its repeat's to finish.
     await _restamp_people(head, active, leads)
-    if record.action == "withdraw" and head.status == "rejected":
+    if record.action == "withdraw" and head.status == "rejected" and _reopens_now(records, record):
         # Written here, not left to `converge`: a mark's own status write may share the
         # withdraw's second, which `expected_status` cannot order by time alone.
         return record, await _reopen(head), None
     return record, head, None
+
+
+def _reopens_now(records: Sequence[ReviewRecord], record: ReviewRecord) -> bool:
+    """Whether the withdraw `record` of a rejected decision reopens it: it takes back the
+    mark standing among every record of the decision (`records`), or none stands there (a
+    namespace admin's reopen of a rejection no record explains, or a mark only a withdraw
+    no reader folds took back). A withdraw of a mark standing only in the records its
+    answer folds (the caller's own, or an admin's target), or an admin's withdraw that
+    finds no mark there, leaves a mark the caller cannot read standing, and the decision
+    rejected."""
+    standing = standing_reject(records)
+    return standing is None or standing.review_id == record.withdraws
 
 
 def _review_record(
@@ -1138,23 +1504,36 @@ def _review_record(
     participant: bool,
     mark: str,
     confirmed: tuple[str, ...] = (),
+    folded: Sequence[ReviewRecord],
+    admin: bool,
 ) -> ReviewRecord:
     """The record of a confirm (a process's check), naming the people fields it confirms
     (`confirmed`), which are turned `reviewed` after it, or of a withdraw: of the caller's
-    standing confirmation, or on a rejected decision of the standing mark, the caller's
-    own or, as a namespace admin, another person's or one no record explains."""
+    standing confirmation or else their own standing mark (`_own_to_withdraw`), or on a
+    rejected decision of their own standing mark or, as a namespace admin (`admin`), of
+    the standing mark, another person's or one no record explains. A withdraw of the
+    caller's own record finds it in every record of the decision, or else in those its
+    answer folds (`folded`), which its offer was made on: a withdraw that folds for no
+    reader of the version served (an older build's, or one made on a version the caller
+    no longer reads) may have taken it back in the first and leaves it standing in the
+    second. An admin's withdraw finds the standing mark in `folded` alone, so a mark the
+    admin cannot read is never its target and decides nothing it stores; that mark stays,
+    and keeps the decision rejected (`_reopens_now`)."""
     withdraws = ""
     fields: tuple[str, ...] = ()
     if input.action == "confirm":
         action, marked = _confirming(actor, mark)
         fields = (*confirmed, *marked)
-    elif head.status == "rejected":
-        action, target = "withdraw", standing_reject(records)
+    elif head.status == "rejected" and admin:
+        action, target = "withdraw", standing_reject(folded)
         withdraws = target.review_id if target is not None else ""
         if target is None or target.actor != actor:
             fields = (AS_ADMIN,)
+    elif head.status == "rejected":
+        action, target = "withdraw", own_reject(records, actor) or own_reject(folded, actor)
+        withdraws = target.review_id if target is not None else ""
     else:
-        action, mine = "withdraw", own_standing(records, actor)
+        action, mine = "withdraw", _own_to_withdraw(records, folded, actor)
         withdraws = mine.review_id if mine is not None else ""
     return _new_record(
         head,
@@ -1167,6 +1546,21 @@ def _review_record(
         note=input.note,
         withdraws=withdraws,
         fields=fields,
+    )
+
+
+def _own_to_withdraw(
+    records: Sequence[ReviewRecord], folded: Sequence[ReviewRecord], actor: str
+) -> ReviewRecord | None:
+    """What `actor`'s withdraw of an active decision takes back: their standing confirmation,
+    or else their standing mark, which `review_state.allowed_actions` offers to withdraw too,
+    each in `records`, every record of the decision, or else in `folded`, those its answer
+    folds."""
+    return (
+        own_standing(records, actor)
+        or own_standing(folded, actor)
+        or own_reject(records, actor)
+        or own_reject(folded, actor)
     )
 
 
@@ -1191,7 +1585,7 @@ def corrected_fields(
             changed[name] = value
     if given.alternatives is not None:
         alternatives = svc.clean_alternatives(given.alternatives)
-        if alternatives != svc.clean_alternatives(current.get("alternatives") or []):
+        if alternatives != svc.clean_alternatives(decision_statement.alternatives(current)):
             changed["alternatives"] = alternatives
     people = read_people(current, writer_agent=writer_agent)
     for name in _PERSONS:
@@ -1255,6 +1649,7 @@ async def _correct(
     sha: str,
     participant: bool,
     *,
+    active: ActiveRecord | None,
     mark: str,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """A reviewer's correction: the decision's record and row written again with the
@@ -1266,21 +1661,14 @@ async def _correct(
     confirms. Under Postgres a 'high' row's version may be committed and its publication
     pending (`WrittenDecision.pending`): the record is written all the same, and the pending
     returned for the caller to raise once the head converged."""
-    writer = await _live_writer(head)
-    current = svc.parse_record_json(writer.record_json)
-    changed = corrected_fields(input.fields, current, writer_agent=writer.agent)
-    people_ready = await decision_gates.people_ready()
-    if not people_ready and set(changed) & set(PEOPLE_FIELDS):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    writer, current, changed, people_ready = await _correction(input, head, active)
     payload = current | {k: v for k, v in changed.items() if k in TEXT_FIELDS}
     if people_ready:
         sent = [changed.get(name) or "" for name in _PERSONS]
         refs = await decision_people_resolve.identify_sent(head.org, sent)
         held = read_people(current, writer_agent=writer.agent)
         payload |= to_record(reviewed_people(held, changed, refs))
-    payload["alternatives"] = svc.clean_alternatives(payload.get("alternatives") or [])
+    payload["alternatives"] = svc.clean_alternatives(decision_statement.alternatives(payload))
     payload["made_at"] = writer.created_at.isoformat()
     fields = tuple(f for f in CORRECTABLE_FIELDS if f in changed)
     return await _write_reviewed(
@@ -1297,15 +1685,71 @@ async def _correct(
     )
 
 
-async def _live_writer(head: MemoryRow) -> WriterRecord:
-    """The live record of the decision `head`'s own writer, which a reviewer's version
-    rewrites; refused as `_correction_refused` says when none is live or another writer's
-    is."""
+class _Correction(NamedTuple):
+    writer: WriterRecord  # the live record of the decision's own writer
+    current: dict[str, Any]  # that record's fields
+    changed: dict[str, Any]  # the fields the correction changes in it
+    people_ready: bool  # every live server keeps the people fields
+
+
+async def _correction(
+    input: DecisionReviewInput, head: MemoryRow, active: ActiveRecord | None
+) -> _Correction:
+    """What a correction of `head` changes, decided before anything is written: its
+    writer's live record (`_live_writer`) and the fields it changes there
+    (`corrected_fields`), refused 503 `rollout_incomplete` for a people field until every
+    live server keeps them."""
+    if active is None:
+        raise await _correction_refused(head, no_record=True)
+    writer = await _live_writer(head, active)
+    current = active.record
+    changed = corrected_fields(input.fields, current, writer_agent=writer.agent)
+    people_ready = await decision_gates.people_ready()
+    if not people_ready and set(changed) & set(PEOPLE_FIELDS):
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+        )
+    return _Correction(writer, current, changed, people_ready)
+
+
+async def _dry_correct(
+    input: DecisionReviewInput,
+    head: MemoryRow,
+    confirmation: Confirmation,
+    actor: str,
+    sha: str,
+    participant: bool,
+    active: ActiveRecord | None,
+) -> DecisionReviewOutput:
+    """A correction's dry run, past the checks the review made: whether its text may be
+    stored (`_refuse_drawn_text`, refusing as the correction would) and what it changes
+    (`_correction`: no_change, key_change, the people-field rollout gate), then the
+    decision as it stands, from the head read and the `confirmation` its records derive.
+    The checks of the version itself (the blacklist, sensitivity and attribute screening,
+    a per-item owner) run on the save alone. Nothing is stored, and no row is noted as
+    served: the answer holds no text."""
+    await _refuse_drawn_text(input, head)
+    await _correction(input, head, active)
+    out = _answer_as_it_stands(
+        head, sha, confirmation, changed=False, actor=actor, sha_before=sha, participant=participant
+    )
+    out.dry_run = True
+    return out
+
+
+async def _live_writer(head: MemoryRow, active: ActiveRecord) -> WriterRecord:
+    """Only rewrite the record the reviewer could read. The live writer query
+    also sees records that a label hides from this reviewer. It is read under the name
+    `head` is stored under: a version is rewritten there with no label
+    (`rewrite_decision`), and a decision's records are kept only beside a row of the
+    namespace itself, so a decision stored in the derived shadow has none, and a
+    correction or an accepted revision of it refuses."""
     writer = await live_writer_record(head.org, head.namespace, head.memory_key)
-    if writer is None or (writer.agent, writer.user_id, writer.session_id) != (
-        head.agent,
-        head.user_id,
-        head.session_id,
+    if (
+        writer is None
+        or (writer.agent, writer.user_id, writer.session_id)
+        != (head.agent, head.user_id, head.session_id)
+        or (writer.record_id, writer.version) != (active.record_id, active.version)
     ):
         raise await _correction_refused(head, no_record=True)
     return writer
@@ -1327,7 +1771,8 @@ async def _write_reviewed(
     own_class: DeclaredSourceClass | None = None,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """Write `payload` as the decision's next version by the reviewer, under its writer
-    `writer`'s identity, only over the content they read (`sha`), taking effect at
+    `writer`'s identity, only over the content they read (`sha`) and the version they
+    named, when given. The version takes effect at
     `valid_at` (None: when the decision did), stored with the class of the source's
     statement it writes (`own_class`, None for a correction, which writes none) beside
     the decision's (`rewrite_decision`); then their `correct` record naming `fields`,
@@ -1344,6 +1789,7 @@ async def _write_reviewed(
             payload,
             tags=tags,
             if_match_sha256=sha,
+            reviewed_head=(mid, head.version) if _versioned(input) else None,
             valid_at=valid_at,
             own_class=own_class,
         )
@@ -1380,9 +1826,12 @@ async def _write_reviewed(
 
 async def _active_record(head: MemoryRow) -> ActiveRecord | None:
     """The active record of the decision `head` by its own writer, read where its last
-    write went; None without one."""
+    write went, under the namespace it is stored for (`target_of`): a decision's records
+    are kept only there, never in its derived shadow; None without one."""
     with own_write_reads(), ch.decision_reads():
-        found = await active_decision_records(head.org, head.namespace, [head.memory_key])
+        found = await active_decision_records(
+            head.org, target_of(head.namespace), [head.memory_key]
+        )
     writer = (head.agent, head.user_id, head.session_id)
     return next((ActiveRecord.of(rec) for rec in found if rec.identity == writer), None)
 
@@ -1404,13 +1853,14 @@ async def _restamp_people(
     in place, over the version read: only their basis keys change, so the names, the refs,
     the people tags and the content hash stay and no memory version is written. False
     when there is none to turn, or the record moved since the read (another rewrite, such
-    as an erasure's scrub, landed first and stands)."""
+    as an erasure's scrub, landed first and stands). The record is rewritten where it is
+    kept, under the namespace the decision is stored for (`target_of`)."""
     if active is None or not fields:
         return False
     record = active.record | {f"{f}_basis": "reviewed" for f in fields}
     written = await restamp_records(
         head.org,
-        head.namespace,
+        target_of(head.namespace),
         SCHEMA_NAME,
         head.memory_key,
         {active.record_id: RecordChange(record, read_version=active.version)},
@@ -1455,11 +1905,13 @@ class _Revision(NamedTuple):
         return self.proposal.state == "pending"
 
 
-async def _revision_of(head: MemoryRow, proposal_id: str) -> _Revision | None:
+async def _revision_of(
+    head: MemoryRow, proposal_id: str, active: ActiveRecord | None
+) -> _Revision | None:
     """The proposed revision `proposal_id` of the decision `head`, in any state, with the
     decision's active record; None when the decision holds none by that id."""
-    proposal, active = await asyncio.gather(
-        decision_proposals.by_id(head.org, _key_of(head), proposal_id), _active_record(head)
+    proposal = await decision_proposals.by_id(
+        head.org, decision_proposals.stored_key(_key_of(head)), proposal_id
     )
     if proposal is None:
         return None
@@ -1476,6 +1928,7 @@ async def _review_revision(
     reads: _ReviewReads,
     stored: list[ReviewRecord],
     records: Sequence[ReviewRecord],
+    held: Sequence[ReviewRecord],
     revision: _Revision,
     actor: str,
     sha: str,
@@ -1484,18 +1937,18 @@ async def _review_revision(
     origin: str,
     mark: str,
 ) -> DecisionReviewOutput:
-    """Accept or decline the proposed revision `revision`, over the decision's `stored`
-    review records as `records` reads them. A revision already in the state the action
-    asks for (another person's decision first, a decline sent again, or an accept sent
-    again with the decision's current content_sha256) is a repeat, answered with nothing
-    written, an accept with the caller's own standing review; an accept sent again with
-    the hash it was first sent with was refused 409 `CHANGED` before this, as a
-    correction's retry is. One otherwise no longer pending (a later statement replaced
-    it, or it was decided the other way) refuses 409 `no_pending_revision`, and an accept
-    of one whose base is no longer the current version 409 `proposed_revision_stale`. A
-    caller below writer is refused either action in every state, and a decision marked
-    wrong takes neither. Who decided is not kept on the proposal: the audit row names
-    them, and an accept's review record."""
+    """Accept or decline the proposed revision `revision`, over the decision's `stored` review
+    records as `records` reads them and as its answer folds them, those of them the read holds
+    (`held`, `_Answered.held`). A revision already in the state the action asks for (another
+    person's decision first, a decline sent again, or an accept sent again with the decision's
+    current content_sha256) is a repeat, answered with nothing written, an accept with the
+    caller's own standing review its answer folds; an accept sent again with the hash it was
+    first sent with was refused 409 `CHANGED` before this, as a correction's retry is. One
+    otherwise no longer pending (a later statement replaced it, or it was decided the other way)
+    refuses 409 `no_pending_revision`, and an accept of one whose base is no longer the current
+    version 409 `proposed_revision_stale`. A caller below writer is refused either action in
+    every state, and a decision marked wrong takes neither. Who decided is not kept on the
+    proposal: the audit row names them, and an accept's review record."""
     action = input.action
     decided = {"accept": "accepted", "decline": "declined"}[action]
     p = revision.proposal
@@ -1509,8 +1962,10 @@ async def _review_revision(
     if not revision.pending:
         if p.state != decided:
             raise _no_revision()
-        record = own_standing(records, actor) if action == "accept" else None
-        return await _answer(head, stored, record, changed=False, sha=sha, action=action)
+        record = own_standing(held, actor) if action == "accept" else None
+        return await _answer(
+            head, stored, record, changed=False, sha=sha, action=action, reopening=False
+        )
     if reason == PROPOSED_REVISION_STALE:
         raise PreconditionFailedError(ERROR_COPY[reason], reason=reason)
     if action not in offer.actions:
@@ -1518,7 +1973,9 @@ async def _review_revision(
     if action == "decline":
         if not await decision_proposals.set_state(head.org, p, decided, decided=True):
             raise _no_revision()
-        return await _answer(head, stored, None, changed=True, sha=sha, action=action)
+        return await _answer(
+            head, stored, None, changed=True, sha=sha, action=action, reopening=False
+        )
     record, after, pending = await _accept(
         input, head, records, revision, actor, sha, offer, mark=mark
     )
@@ -1530,7 +1987,9 @@ async def _review_revision(
         log.warning("decision.review: accepted revision of %s moved", head.memory_id)
     if pending is not None:
         raise pending
-    return await _answer(after or head, stored, record, changed=True, sha=sha, action=action)
+    return await _answer(
+        after or head, stored, record, changed=True, sha=sha, action=action, reopening=False
+    )
 
 
 def _stated_class(p: Proposal) -> str:
@@ -1568,9 +2027,9 @@ async def _accept(
     await _refuse_drawn_text(input, head)
     p = revision.proposal
     stated = _stated_class(p)
-    writer = await _live_writer(head)
     if revision.active is None:
         raise await _correction_refused(head, no_record=True)
+    writer = await _live_writer(head, revision.active)
     proposed = svc.parse_record_json(p.record_json)
     payload = proposed | to_record(
         reviewed_people(read_people(proposed, writer_agent=writer.agent), {}, {})
@@ -1827,19 +2286,28 @@ async def _answer(
     changed: bool,
     sha: str,
     action: str,
+    reopening: bool,
 ) -> DecisionReviewOutput:
     """The answer, from the head and records read again: the review may have written
     versions. `records` answer when the read finds the decision past the record limit.
+    A withdraw answers `reopened` only where the review found the decision rejected, or
+    repeats a withdraw made on a rejected decision, whose reopen the leg may have finished
+    since (`reopening`, `_reopened_by`): a withdraw of a mark still standing on an active
+    decision reopens nothing, and its repeat answers so too.
     `record` None: a decline, which writes none. A confirm, correct or accept also
     answers the people fields its active record holds now, once every live server keeps
     them, but of a high decision, whose people are its words. The answer serves the
     decision's row, so the row is noted as the run's read with the label columns its fetch
     selected, and names the copied class of the row and, with the people, of the record
-    that holds them (`read_class`), so the fence reads them as it does on a decision row."""
+    that holds them (`read_class`), so the fence reads them as it does on a decision row.
+    A per-item decision's owner is served as its reads serve it
+    (`decision_review_rights.served_owners`). A decision stored in a derived shadow folds
+    only the records of versions its caller reads (`_reread`'s `served`), and none past
+    the record limit, where `records` may hold others."""
     try:
-        fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
+        fresh, read = await _reread(head.org, head.namespace, str(head.memory_id), served=head)
     except store.RecordsTooMany:
-        fresh, read = None, list(records)
+        fresh, read = None, [] if is_shadow(head.namespace) else list(records)
     now = fresh or head
     request_work.note_served_row(now.namespace, **row_label(now))
     now_sha = served_content_sha256(now.value)
@@ -1847,41 +2315,73 @@ async def _answer(
     confirmation: Confirmation = derive_confirmation(
         adopted(read, facts), current_sha256=now_sha, head_actor=facts.head_actor
     )
-    status = str(now.status or "active")
-    withdrawn = record if action == "withdraw" else None
-    out = DecisionReviewOutput(
+    out = _answer_as_it_stands(
+        now,
+        now_sha,
+        confirmation,
         changed=changed,
-        memory_id=str(now.memory_id),
-        namespace=now.namespace,
-        source_class=copied_of(now.source_class),
-        version=int(now.version or 0),
-        content_sha256=now_sha,
-        status=status,
-        confirmation=confirmation,
-        review_id=record.review_id if record is not None else "",
         actor=record.actor if record is not None else trust.fold_principal(deciding_actor()),
-        sha256_before=sha,
+        sha_before=sha,
         participant=record.participant if record is not None else False,
-        reopened=withdrawn is not None
-        and status == "active"
-        and reopens(withdrawn, [*records, *read]),
-        as_admin=withdrawn is not None and AS_ADMIN in withdrawn.fields,
     )
+    if record is not None:
+        out.review_id = record.review_id
+        if action == "withdraw":
+            out.reopened = (
+                reopening and out.status == "active" and reopens(record, [*records, *read])
+            )
+            out.as_admin = AS_ADMIN in record.fields
     people = action in ("confirm", "correct", "accept") and now.sensitivity != "high"
     if people and await decision_gates.people_ready():
         active = await _active_record(now)
         if active is not None:
-            (addresses,) = await served_addresses(now.org, [active.people])
+            served = active.people
+            if is_mirror_name(now.namespace):
+                owned, _ = await decision_review_rights.served_owners(
+                    now.org, now.namespace, {"": (active.record, served)}
+                )
+                served = owned[""]
+            (addresses,) = await served_addresses(now.org, [served])
             out.source_class = read_class(active.source_class, now)
             out.stored_people = DecisionPeopleOut()
-            out.stored_people.set_people(active.people, addresses)
+            out.stored_people.set_people(served, addresses)
     return out
+
+
+def _answer_as_it_stands(
+    row: MemoryRow,
+    sha: str,
+    confirmation: Confirmation,
+    *,
+    changed: bool,
+    actor: str,
+    sha_before: str,
+    participant: bool,
+) -> DecisionReviewOutput:
+    """A review's answer for the decision `row` as it stands, at content `sha` with
+    `confirmation`: whether the review `changed` it, by `actor`, over the content
+    `sha_before`, and whether the caller took part (`participant`)."""
+    return DecisionReviewOutput(
+        changed=changed,
+        memory_id=str(row.memory_id),
+        namespace=row.namespace,
+        source_class=copied_of(row.source_class),
+        version=int(row.version or 0),
+        content_sha256=sha,
+        status=str(row.status or "active"),
+        confirmation=confirmation,
+        actor=actor,
+        sha256_before=sha_before,
+        participant=participant,
+    )
 
 
 def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[str, Any]:
     """What a review's audit row records: ids, the action and whether the caller took
-    part, whether a withdraw reopened the decision, as a namespace admin, and the proposed
-    revision an accept or decline names; never the reason, the note or a field's text,
+    part, whether a withdraw reopened the decision, as a namespace admin, the proposed
+    revision an accept or decline names, on a per-item decision the rule that let the
+    caller review it (`review_rule`), and a correction's `dry_run`, which changed nothing
+    and records no review; never the reason, the note or a field's text,
     which `loom.audit_log` would keep past an erasure, nor the decision's hashes before and
     after, which any viewer of the namespace could test a guess of a `high` decision's
     text against (the review row keeps them)."""
@@ -1895,9 +2395,13 @@ def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[
     }
     if inp.proposed_revision_id:
         subject["proposed_revision_id"] = inp.proposed_revision_id
+    if inp.dry_run:
+        subject["dry_run"] = True
     for flag in ("reopened", "as_admin"):
         if out.get(flag):
             subject[flag] = True
+    if out.get("review_rule"):
+        subject["review_rule"] = str(out["review_rule"])
     return subject
 
 
@@ -1932,7 +2436,9 @@ def _usable(state: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _once_a_day(what: str, memory_id: str) -> bool:
-    return _logged.first((what, memory_id, utc_now().date()))
+    """Whether to log `what` of the decision `memory_id`: once a day a process, while the
+    day's keys leave room (`LogOnce`)."""
+    return _decision_logged.first((what, memory_id), _now().date())
 
 
 async def review_records_leg(org: str, refused: Collection[str], *, stop_at: float) -> LegCounts:
@@ -2082,7 +2588,7 @@ async def _repair_pairs(
     left: list[tuple[str, str]] = []
     for ns, ids in by_ns.items():
         heads, read = await asyncio.gather(
-            heads_by_ids_for_write(org, ns, ids, strong=True),
+            heads_by_ids_for_write(org, ns, ids, strong=True, shared=True),
             store.records_of(org, [(ns, i) for i in ids]),
         )
         edges = await _key_edges(org, heads.values())
@@ -2141,37 +2647,67 @@ async def _repair(org: str, namespace: str, memory_id: str) -> int:
 
 async def _backfill(org: str, state: dict[str, Any], stop_at: float) -> int:
     """An upgrade record for each attested decision of the org that has none; the records
-    stored. A run that finds no candidate stores its completion time."""
-    stored = found = 0
+    stored. A run that finds no candidate stores its completion time. A decision whose
+    confirmer is past the spellings read while the ledger holds a user erasure
+    (`persist_adopted`) stays a candidate, so the run is due at every pass until the
+    accounts are released: its count is logged (`_warn_past_bound`)."""
+    stored = found = past_bound = 0
     for ns in await store.namespaces_with_attested_decisions(org):
         pass_context.check_stop()
         if time.monotonic() >= stop_at:
+            _warn_past_bound(org, past_bound)
             return stored
         candidates = await store.attested_without_records(org, ns, limit=BACKFILL_ROWS)
         found += len(candidates)
         for c in candidates:
-            stored += await _backfill_one(org, ns, str(c["mid"]))
+            outcome = await _backfill_one(org, ns, str(c["mid"]))
+            stored += outcome == "stored"
+            past_bound += outcome == "past_bound"
+    _warn_past_bound(org, past_bound)
     if not found:
         state["backfill_completed_at"] = _iso(_now())
         await store.save_leg_state(org, state)
     return stored
 
 
-async def _backfill_one(org: str, namespace: str, memory_id: str) -> int:
-    """The upgrade record of one decision that still has none and still attests: 1 when
-    stored. Its id is the attestation's, so running it twice stores one record."""
+def _warn_past_bound(org: str, skipped: int) -> None:
+    """One warning a day for an org whose backfill left `skipped` upgrade records
+    unstored for a confirmer past the spellings read: the org and the count, never a
+    decision or a person. Its keys are the orgs of the day (`_past_bound_logged`), so the
+    decisions warned of that day take none of its room."""
+    if skipped and _past_bound_logged.first(org, _now().date()):
+        log.warning(
+            "decision review leg: %d upgrade records of org %s are not stored: more than "
+            "%d pairs of handle and address name each one's confirmer while the ledger "
+            "holds a user erasure; release the accounts that store the address without "
+            "holding it (`loom claim-release`)",
+            skipped,
+            quoted_name(org),
+            aliases.WHOLE_TIE_ROWS,
+        )
+
+
+async def _backfill_one(
+    org: str, namespace: str, memory_id: str
+) -> Literal["stored", "past_bound"] | None:
+    """The upgrade record of one decision that still has none and still attests: "stored"
+    when it is, "past_bound" when its confirmer is past the spellings read while the
+    ledger holds a user erasure. Its id is the attestation's, so running it twice stores
+    one record."""
     try:
         async with review_lease(org, memory_id, wait_s=0):
             head, records = await _reread(org, namespace, memory_id, for_write=True)
             if head is None or records:
-                return 0
+                return None
             folded = adopted([], row_facts(head))
             if not folded:
-                return 0
-            stored = await persist_adopted(org, namespace, head, folded[0], on_unread="skip")
-            return int(stored is not None)
+                return None
+            stored, forbidden = await _stored_or_forbidden(org, namespace, head, folded[0])
+            if stored is not None:
+                return "stored"
+            return "past_bound" if forbidden == "past_bound" else None
     except OverloadedError:
-        return 0  # another review holds the decision: the next run tries again
+        return None  # another review holds the decision: the next run tries again
 
 
 __all__ = [
@@ -2188,10 +2724,12 @@ __all__ = [
     "on_stewardship",
     "on_verify",
     "persist_adopted",
+    "project_copied",
     "review_fleet_ready",
     "review_audit_subject",
     "review_lease",
     "review_records_leg",
+    "reviewed_state",
     "sync_projection",
     "via",
 ]

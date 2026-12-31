@@ -62,6 +62,10 @@ COMPUTED_TARGETS = {
         "a move's copy of an org's rows from another cell, each with the stamps that cell gave it"
     ),
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
+    ("server/knowledge/store/content_restores.py", "copy_sql"): (
+        "a content shard table, outside namespace retention: a restore's rows as the "
+        "backup held them"
+    ),
     ("server/core/vectors/index/class_store.py", "fill_sql"): (
         "a class index's fill into its graph table or its staging table, neither under "
         "namespace retention"
@@ -83,6 +87,10 @@ COMPUTED_TARGETS = {
         "the reset rows of a vector index's state table, outside namespace retention"
     ),
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
+    ("server/memory/store/decision_moves.py", "insert"): (
+        "a decision's keyed rows and edges, copied into another namespace, in ten tables "
+        "outside namespace retention: its versions and search documents go through ch.insert"
+    ),
     ("server/erasure/store/removal_markers.py", "_insert_sql"): (
         "the audit removal markers, outside namespace retention: each dropped at its own "
         "`drop_after`"
@@ -118,6 +126,10 @@ COMPUTED_TARGETS = {
     ),
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
+    ("server/knowledge/store/chunks.py", "carry_retirements"): (
+        "chunk supersessions, outside namespace retention: an embedding rebuild writes each "
+        "retirement again under its label in its own (org, namespace)"
+    ),
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
     ("server/knowledge/store/decision_mining.py", "ask_compare"): (
         "the decision mining queue, outside namespace retention: another link scope's ask "

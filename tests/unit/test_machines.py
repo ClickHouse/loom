@@ -27,6 +27,7 @@ from server.auth import (
 )
 from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
+from server.core.tenant_pool import TenantPool
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 
@@ -1271,11 +1272,28 @@ def test_an_agent_refused_at_its_own_limit_spends_none_of_the_trusts(bots, monke
 
 
 def test_an_exchange_this_process_is_too_busy_to_count_is_answered_busy(bots, monkeypatch) -> None:
-    monkeypatch.setattr(attempts, "_semaphore", lambda: asyncio.Semaphore(0))
+    full = TenantPool(lambda: 1)
+    assert full.take("org-b")
+    monkeypatch.setattr(attempts, "_slots", lambda: full)
     monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.01)
     r = _exchange(TestClient(oauth_app()), _ci_token(bots))
     assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
     assert r.headers["Retry-After"] == "5"
+
+
+def test_an_exchange_takes_its_check_slot_under_the_org_of_its_trust(bots, monkeypatch) -> None:
+    """Fails when the check slot of a workload token exchange counts under another key
+    than the org of the trust its token proved."""
+    held_at: list[dict[str, int]] = []
+    count = bots["attempts"].query_all
+
+    async def counted(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        held_at.append(dict(attempts._slots().held))
+        return await count(sql, params)
+
+    monkeypatch.setattr(bots["attempts"], "query_all", counted)
+    assert _exchange(TestClient(oauth_app()), _ci_token(bots)).status_code == 200
+    assert held_at and all(held == {"acme": 1} for held in held_at), held_at
 
 
 def test_exchanges_age_out_of_the_limit(bots, monkeypatch) -> None:
@@ -1324,7 +1342,7 @@ def test_overlapping_exchanges_refused_at_the_recount_spend_none_of_the_trusts(
 
         monkeypatch.setattr(auth_attempts, "query_all", held)
         try:
-            renewals = [oauth._admit_exchange("fleet", "a1") for _ in range(3)]
+            renewals = [oauth._admit_exchange("fleet", "a1", org="acme") for _ in range(3)]
             return await asyncio.gather(*renewals, return_exceptions=True)
         finally:
             monkeypatch.setattr(auth_attempts, "query_all", count)
@@ -1336,7 +1354,7 @@ def test_overlapping_exchanges_refused_at_the_recount_spend_none_of_the_trusts(
 
     def admitted(agent: str) -> bool:
         try:
-            asyncio.run(oauth._admit_exchange("fleet", agent))
+            asyncio.run(oauth._admit_exchange("fleet", agent, org="acme"))
         except oauth.OAuthError as e:
             assert e.status_code == 429
             return False
@@ -1376,13 +1394,13 @@ def test_a_release_that_fails_leaves_the_exchange_charged(auth_attempts, monkeyp
     monkeypatch.setattr(auth_attempts, "query_all", racing)
     monkeypatch.setattr(auth_attempts, "insert", no_release)
     with pytest.raises(BackendUnavailableError):  # refused at its recount, then unreleased
-        asyncio.run(oauth._admit_exchange("fleet", "a1"))
+        asyncio.run(oauth._admit_exchange("fleet", "a1", org="acme"))
     monkeypatch.setattr(auth_attempts, "insert", insert)
     # Once the other replica's row is out of the window, only this exchange's
     # unreleased row is left, and it still counts: a1's next one is refused.
     auth_attempts.now += 20
     with pytest.raises(oauth.OAuthError) as refused:
-        asyncio.run(oauth._admit_exchange("fleet", "a1"))
+        asyncio.run(oauth._admit_exchange("fleet", "a1", org="acme"))
     assert refused.value.status_code == 429
 
 

@@ -127,7 +127,8 @@ def _write(
 async def _heads(entry: content_directory.Entry, uri: str = URI) -> list[StoredHead]:
     shard = await content_directory.writer_client(entry.shard_of_bucket(0))
     found = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, [doc_address(uri)])
-    return sorted(found, key=lambda h: h.head_version)
+    # A superseding write gives both versions its own `head_version`.
+    return sorted(found, key=lambda h: (h.head_version, h.content_version))
 
 
 async def _rows(entry: content_directory.Entry, table: str, version: int) -> int:
@@ -141,7 +142,9 @@ async def _rows(entry: content_directory.Entry, table: str, version: int) -> int
 
 
 async def _logs(entry: content_directory.Entry) -> list[batch_logs.Log]:
-    return await batch_logs.since(ch.get_client(), entry.org_id, entry.ns_id, 0, EPOCH_START)
+    return await batch_logs.page(
+        ch.get_client(), entry.org_id, entry.ns_id, 0, EPOCH_START, None, 10_000, 1 << 40
+    )
 
 
 def _bucket(entry: content_directory.Entry) -> cw.Bucket:

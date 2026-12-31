@@ -389,18 +389,33 @@ such as the mark, and stores any other behind `okf:` (`okf:transcript:sess-a`,
 `okf:curated_doc://handbook`); a chunk sent with none is stored as `okf:import`. A digest is
 stored only where it repeats the current text of the rows it names, so it is as copied as
 those rows.
+The chunks take the label of what the importing request's runs read
+([labels](../../architecture/labels.md#evidence-imports)); the bundle names no label of its
+own. `loom export` and `loom import` are separate runs, so an import carries the export's
+label only when one bot's token makes both calls: when the import's run recorded nothing,
+the reads that token made within `labels_token_run_window_s`, the export's among them,
+label the chunks, which are then stored for the restricted namespace's readers alone. A
+person's run labels the chunks only in a target that labels people's writes. An import
+whose runs read nothing stores its chunks for every reader of the namespace, and chunks
+drawn from restricted documents' per-item reads are refused.
+A token pinned to a user restores concepts, chunks and digests under that user.
+For a bundle with concept links, use `--no-links` because comparing those links requires
+access to the whole namespace. Naming a different user with `--user-id` fails. Without a pin or an explicit user, a raw
+chunk keeps its file's `loom.user_id`. When several chunks share a session and index,
+the export adds a numeric suffix to each extra file so each keeps its own links.
+
 A session digest travels with its rows, into a session the target did not write in. The
 importing Loom stores a digest only where it finds the rows the digest repeats: under the
-agent of the call, the user the import names with `--user-id` or else the digest's own,
+agent of the call, the user the token pins or the import names with `--user-id`, else the digest's own,
 and the digest's session. The import sends a digest under `--agent`, or without it under
 the agent its file names (`okf-import` for a file that names no agent), and only when the
 digest names a row and two things hold under that agent, user and session: the import
 places there every row the digest repeats, and the target holds there no row of its own,
 one no import wrote. So a bundle that comes back to the namespace that wrote its rows
 sends no digest of a session that namespace wrote in. An import with `--agent`
-places its rows in the default session with no user: it sends the digest of a named
+uses the default session unless told otherwise. It sends the digest of a named
 session only with `--keep-sessions` or with a `--session-id` that names the session, and
-the digest of a user's rows only with `--user-id`. The evidence line counts the digests
+the digest of a user's rows only with `--user-id` or a token pin. The evidence line counts the digests
 the import did not send apart from the items the target skipped
 (`0/3 session digests re-embedded by the server, 3 digest(s) not sent`), and a dry run
 says how many it would not send.

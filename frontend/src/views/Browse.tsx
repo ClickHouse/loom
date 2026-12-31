@@ -272,7 +272,6 @@ export function Browse() {
     setJoining(ns);
     try {
       const r = await joinMembership(identity.org, ns, { role });
-      invalidateShared("mine:");
       load();
       const isPending = r.status === "pending";
       if (isPending) {
@@ -444,7 +443,6 @@ export function Browse() {
     try {
       await withdrawRequest(identity.org, ns);
       toast(`Withdrew request on ${ns}`, "ok");
-      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Cancel failed", e);
@@ -466,7 +464,6 @@ export function Browse() {
     try {
       await leaveMembership(identity.org, ns);
       toast(`Left ${ns}`, "ok");
-      invalidateShared("mine:");
       load();
     } catch (e) {
       toastError("Leave failed", e);
@@ -571,7 +568,7 @@ export function Browse() {
               level={2}
               label="Namespaces you manage"
               count={managedMatches.length}
-              // An org or platform admin's reach is why the org's namespaces are here.
+              // An org admin's reach is why the org's namespaces are here.
               caption={orgManaged.size > 0 ? `you administer ${identity.org}` : undefined}
             />
             <div ref={managedList} className="mt-2 space-y-2">
@@ -1338,7 +1335,6 @@ function RequestAccessCard({
     setError(null);
     try {
       const r = await joinMembership(org, typedName, { role });
-      invalidateShared("mine:");
       if (r.status === "pending") {
         const admins =
           (r.pending_admins || []).slice(0, 3).join(", ") + ((r.pending_admins?.length || 0) > 3 ? ", …" : "");

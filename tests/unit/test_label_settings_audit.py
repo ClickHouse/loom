@@ -356,7 +356,7 @@ async def test_erasure_export_names_only_the_label_namespaces_the_caller_reads(
     from server.erasure.app import handlers
 
     rows: list[dict[str, object]] = [{"event_type": EVENT, "namespace": NS, "subject": STORED}]
-    ledger, audited = await handlers._as_the_caller_reads(ORG, [], rows)
+    ledger, audited = await handlers._as_answered(ORG, [], rows)
     assert ledger == [] and [json.loads(str(r["subject"])) for r in audited] == [SCOPED]
     assert sorted(asked) == ["board", "finance", "legal"]
 
@@ -375,7 +375,8 @@ async def test_the_snapshot_tail_names_only_the_label_namespaces_the_caller_read
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             if "loom.audit_log" not in sql:
                 return []
-            return [{"ts": now, "event_type": EVENT, "actor": "user:root", "subject_json": STORED}]
+            row = {"ts": now, "org": ORG, "namespace": NS, "request_id": "r1"}
+            return [{**row, "event_type": EVENT, "actor": "user:root", "subject": STORED}]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
             return None
@@ -474,7 +475,7 @@ async def test_erasure_export_names_the_admins_only_in_a_namespace_the_caller_ad
         {"event_type": EVENT, "namespace": "third", "subject": STORED},
         {"event_type": "memory.set", "namespace": "fourth", "subject": NAMING},
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], rows)
+    _, audited = await handlers._as_answered(ORG, [], rows)
     assert [str(r["subject"]) for r in audited[::2]] == [NAMING, STORED]
     assert json.loads(str(audited[1]["subject"])) == {**SUBJECT, "counts": COUNTED}
     # Another event's subject is no label settings change, whatever it holds.
@@ -499,7 +500,8 @@ async def test_the_snapshot_tail_names_no_admin_to_any_caller(
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             if "loom.audit_log" not in sql:
                 return []
-            return [{"ts": now, "event_type": EVENT, "actor": "user:root", "subject_json": NAMING}]
+            row = {"ts": now, "org": ORG, "namespace": NS, "request_id": "r1"}
+            return [{**row, "event_type": EVENT, "actor": "user:root", "subject": NAMING}]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
             return None
@@ -645,7 +647,7 @@ async def test_an_admin_verdict_that_cannot_be_verified_withholds_the_admins(
         from server.erasure.app import handlers
 
         rows: list[dict[str, object]] = [{"event_type": EVENT, "namespace": NS, "subject": NAMING}]
-        _, [audited] = await handlers._as_the_caller_reads(ORG, [], rows)
+        _, [audited] = await handlers._as_answered(ORG, [], rows)
         subject = str(audited["subject"])
     assert json.loads(subject) == {**SUBJECT, "counts": COUNTED}
     assert not any(admin in subject for admin in ADMINS)

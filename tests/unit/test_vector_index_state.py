@@ -35,7 +35,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl, run
 from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
@@ -1345,3 +1345,31 @@ def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
     for ns in ("a", "p", "q", "z"):
         assert padded.indexed(ns) == without.indexed(ns) == (ns == "a")
     assert padded.refusal("a", model="m", width=4) == without.refusal("a", model="m", width=4)
+
+
+async def test_a_forget_drops_every_index_that_reads_the_state_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memory's chunk index reads its methods from the memory index's state table. Fails
+    when a set of a memory scope leaves the process on the chunk index's older rows, or
+    drops the rows of an index of another table."""
+    reads: list[vi.IndexSpec] = []
+
+    async def read_state(spec: vi.IndexSpec, org: str) -> list[dict[str, Any]]:
+        reads.append(spec)
+        return []
+
+    monkeypatch.setattr(index_state, "read_state", read_state)
+    monkeypatch.setattr("server.core.ch.get_client", object)  # connected, and never called
+    index_state.reset_cache()
+    specs = (MEMORY_INDEX, MEMORY_CHUNK_INDEX, DOCUMENT_INDEX)
+    try:
+        for spec in specs:
+            await index_state.slot_values(spec, "acme")
+        index_state.forget(MEMORY_INDEX, "acme")
+        reads.clear()
+        for spec in specs:
+            await index_state.slot_values(spec, "acme")
+    finally:
+        index_state.reset_cache()
+    assert reads == [MEMORY_INDEX, MEMORY_CHUNK_INDEX]

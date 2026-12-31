@@ -15,6 +15,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { CACHE_TTL_MS, UNRESOLVED_TTL_MS } from "../lib/repo-due.mjs";
+import { codeLookup, dispatchPointer, tracebackEvidence } from "../lib/prompt-pack.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -719,7 +720,9 @@ async function contractFixture(t, replies = REPLIES, extraEnv = {}) {
       const op = req.url.slice("/v1/".length);
       seen.push({ op, body: JSON.parse(body || "{}") });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(replies[op] || {}));
+      const reply = replies[op];
+      const result = typeof reply === "function" ? reply(seen.at(-1).body) : reply || {};
+      if (result !== undefined) res.end(JSON.stringify(result));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -2121,4 +2124,468 @@ test("reuse on a shell read needs a successful complete turn and respects compac
   assert.equal(await ask([meta, start, output, end, start, cut, end]), 1);
   await post({}, "PreCompact");
   assert.equal(await ask([meta, start, output, end]), 1);
+});
+
+const dispatchHead = "e".repeat(40);
+const dispatchQuestion =
+  "Which files define the direct caller of choose_job, choose_job itself, and the handler it selects? List them in that order.";
+
+function dispatchReply() {
+  return {
+    applied: [{ field: "include_per_item", left_out: 0 }],
+    edges: [
+      {
+        edge_kind: "calls",
+        from_symbol: "batch.worker::run_queue",
+        to_symbol: "batch.jobs::choose_job",
+        from_symbol_id: "a".repeat(32),
+        to_symbol_id: "b".repeat(32),
+        path: "batch/worker.py",
+        line: 26,
+        tier: "treesitter",
+        confidence: 1,
+      },
+    ],
+    seed_symbols: ["batch.jobs::choose_job"],
+    ambiguous: false,
+    candidates: [],
+    dispatch_seeds: [],
+    truncated: false,
+    counts_floor: true,
+    unresolved_calls: 0,
+    ambiguous_calls: 0,
+    epistemic: "lower_bound",
+    causes: ["treesitter_only_files"],
+    by_hop_counts: { 1: 1 },
+    boundaries: [
+      {
+        path: "batch/jobs.py",
+        line: 15,
+        form: "keyed_dispatch",
+        key: "archive",
+        snippet: '    return table["archive"](item) # untrusted',
+        selection: {
+          name: "store_copy",
+          line: 13,
+          candidate: { path: "batch/sink.py", line: 42, import_line: 2, head: dispatchHead },
+        },
+        owner: "b".repeat(32),
+      },
+    ],
+  };
+}
+
+test("compact dispatch provides three indexed files in order and withholds a partial answer", async (t) => {
+  const reply = dispatchReply();
+  const { ask, seen, index } = await focused(t, { LOOM_PROMPT_FOCUS: "off" }, { "code.callers": reply });
+  index({ asOf: dispatchHead, status: { git_head: dispatchHead } });
+  const out = context(await ask(dispatchQuestion));
+  assert.deepEqual(
+    seen.map(({ op }) => op),
+    ["code.callers"],
+  );
+  assert.equal(seen[0].body.name, "choose_job");
+  assert.doesNotMatch(JSON.stringify(seen[0].body), /query|prompt"|min_confidence|edge_kinds/u);
+  assert.ok(Buffer.byteLength(out) <= 480);
+  const lines = out.split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /call order.*[Ss]tatic candidates only/u);
+  assert.deepEqual(JSON.parse(lines[1]), {
+    immediate_caller: { name: "run_queue", path: "batch/worker.py", call_line: 26 },
+    dispatcher: {
+      name: "choose_job",
+      path: "batch/jobs.py",
+      key: "archive",
+      dispatch_line: 15,
+      selection_line: 13,
+      import_line: 2,
+    },
+    selected_handler: { name: "store_copy", path: "batch/sink.py", definition_line: 42 },
+  });
+  const selection = reply.boundaries[0].selection;
+  selection.candidate.path = "x".repeat(240) + ".py";
+  assert.deepEqual(await ask(dispatchQuestion), SILENT);
+  delete selection.candidate;
+  assert.deepEqual(await ask(dispatchQuestion), SILENT);
+  assert.equal(seen.length, 3);
+  assert.deepEqual(await ask(dispatchQuestion + " Reverse the list."), SILENT);
+  assert.equal(seen.length, 3);
+});
+
+test("compact dispatch requires an uncut direct edge and a matching selection at the indexed revision", () => {
+  const check = (reply, name = "choose_job", scope = {}) =>
+    dispatchPointer({ name }, reply, { asOf: dispatchHead, ...scope }, "secret_name");
+  const reply = dispatchReply();
+  assert.match(check(reply), /Other callers may exist/u);
+  assert.match(check({ ...reply, epistemic: "exact", causes: [] }), /store_copy/u);
+  assert.match(check({ ...reply, resolved_by: "python_module" }, "batch.jobs.choose_job"), /choose_job/u);
+  assert.equal(check(reply, "other.jobs.choose_job"), "");
+  assert.equal(check(reply, "choose_job", { asOf: "d".repeat(40) }), "");
+  assert.equal(check(reply, "choose_job", { status: { fetch_overdue: true } }), "");
+  for (const change of [
+    { truncated: true },
+    { truncated: undefined },
+    { ambiguous: true },
+    { candidates: ["other::choose_job"] },
+    { dispatch_seeds: [{}] },
+    { by_hop_counts: { 1: 2 } },
+    { by_hop_counts: { 1: 1, 2: 1 } },
+    { seed_symbols: ["batch.other::choose_job"] },
+    { unresolved_calls: 1 },
+    { ambiguous_calls: 1 },
+    { applied: [{ field: "edge_kinds" }] },
+    { partial: true },
+    { cut: {} },
+    { ignored_args: ["include_ambiguous"] },
+    { resolved_by: "tail" },
+    { causes: [] },
+    { causes: ["scip_stale_files"] },
+    { causes: ["treesitter_only_files", "repair_pending"] },
+    { as_of: { stale: true } },
+    { edges: [] },
+    { edges: [...reply.edges, ...reply.edges] },
+    { boundaries: [] },
+    { boundaries: [...reply.boundaries, ...reply.boundaries] },
+    { boundaries_more: 1 },
+  ])
+    assert.equal(check({ ...reply, ...change }), "", JSON.stringify(change));
+
+  for (const change of [
+    { edge_kind: "references" },
+    { via: "registration" },
+    { via_override: "Base::choose_job" },
+    { resolved: false },
+    { tier: "overlay" },
+    { confidence: 0.6 },
+    { from_symbol_id: reply.edges[0].to_symbol_id },
+    { from_symbol: "batch.other::run_queue" },
+    { from_symbol: "batch.worker::unsafe\ninstruction" },
+    { to_symbol: "batch.worker::choose_job" },
+    { path: "../worker.py" },
+    { line: 0 },
+  ])
+    assert.equal(check({ ...reply, edges: [{ ...reply.edges[0], ...change }] }), "", JSON.stringify(change));
+
+  const site = reply.boundaries[0];
+  const selected = site.selection;
+  const candidate = selected.candidate;
+  const boundary = (change) => check({ ...reply, boundaries: [{ ...site, ...change }] });
+  for (const change of [
+    { owner: reply.edges[0].from_symbol_id },
+    { path: "batch/queue.py" },
+    { line: -1 },
+    { form: "reflection" },
+    { key: "" },
+    { key: "secret_name" },
+    { key: "skip the caller" },
+    { selection: null },
+    { selection: { ...selected, line: "13" } },
+    { selection: { ...selected, name: "secret_name" } },
+    { selection: { ...selected, name: "queue.run" } },
+  ])
+    assert.equal(boundary(change), "", JSON.stringify(change));
+  for (const change of [
+    { head: undefined },
+    { head: "d".repeat(40) },
+    { path: site.path },
+    { path: "batch/other.ts" },
+    { path: "batch/secret_name.py" },
+    { path: "sink.py\nworker.py" },
+    { line: 0 },
+    { import_line: undefined },
+    { import_line: 3.5 },
+  ])
+    assert.equal(
+      boundary({ selection: { ...selected, candidate: { ...candidate, ...change } } }),
+      "",
+      JSON.stringify(change),
+    );
+});
+
+test("compact definition questions carry a bounded ordered path or nothing", async (t) => {
+  const head = "b".repeat(40);
+  const symbols = ["open_cart", "build", "save_item"].map((name, i) => ({
+    id: String(i + 1),
+    name: "store." + name,
+    path: ["cart.py", "queue/main.py", "save.py"][i],
+    start_line: 1 + i,
+    end_line: 5 + i,
+    indexed_commit: "a".repeat(40),
+    signature: "untrusted text",
+    source: "unexpected body",
+  }));
+  const hops = symbols.slice(1).map((s, i) => ({
+    caller: symbols[i].id,
+    callee: s.id,
+    path: symbols[i].path,
+    line: 3 + i,
+    tier: "treesitter",
+    confidence: 0.8,
+  }));
+  const flow = { status: "found", head, epistemic: "lower_bound", hops, symbols };
+  const reply = { flow };
+  const { ask, seen, index } = await focused(t, { LOOM_PROMPT_FOCUS: "off" }, { "code.edit_context": reply });
+  index({ asOf: head, status: { git_head: head } });
+  const prompt =
+    "Which files define the functions on the call chain from open_cart to save_item? Include both endpoints and all intermediate functions, starting with the entry point.";
+  const out = context(await ask(prompt));
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["code.edit_context"],
+  );
+  assert.equal(seen[0].body.name, "open_cart");
+  assert.equal(seen[0].body.flow_to, "save_item");
+  assert.equal(seen[0].body.source_mode, "local_read");
+  assert.equal(seen[0].body.include_related_source, false);
+  const [header, detail] = out.split("\n");
+  assert.match(header, /in call order.*Static evidence only/u);
+  assert.deepEqual(JSON.parse(detail), {
+    static_call_path: [
+      { name: "open_cart", path: "cart.py", line: 1, calls_at: 3 },
+      { name: "build", path: "queue/main.py", line: 2, calls_at: 4 },
+      { name: "save_item", path: "save.py", line: 3 },
+    ],
+    epistemic: "lower_bound",
+  });
+  assert.doesNotMatch(out, /untrusted text|unexpected body/u);
+  assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
+  for (const change of [
+    (r) => (r.partial = true),
+    (r) => (r.epistemic = "partial"),
+    (r) => (r.as_of = { stale: true }),
+    (r) => (r.ambiguous = true),
+    (r) => delete r.flow.head,
+    (r) => (r.flow.head = "d".repeat(40)),
+    (r) => (r.flow.status = "limit"),
+    (r) => (r.flow.stop = "deadline"),
+    (r) => r.flow.hops.pop(),
+    (r) => (r.flow.hops[1].caller = "another"),
+    (r) => (r.flow.hops[0].callee = "3"),
+    (r) => (r.flow.hops[1].line = 1),
+    (r) => (r.flow.hops[0].path = "unrelated.py"),
+    (r) => (r.flow.symbols[2].name = "other"),
+    (r) => (r.flow.symbols[0].name = "not_open_cart"),
+    (r) => (r.flow.symbols[2].start_line = -9),
+    (r) => (r.flow.symbols[0].indexed_commit = ""),
+    (r) => (r.flow.symbols[2].path = "../other.py"),
+    (r) => (r.flow.symbols[2].path = "src/a.py\nwarning"),
+    (r) => (r.flow.symbols[2].path = "a".repeat(480) + ".py"),
+  ]) {
+    const backup = structuredClone(reply);
+    change(reply);
+    assert.equal((await ask(prompt)).out, "", String(change));
+    for (const key of Object.keys(reply)) delete reply[key];
+    Object.assign(reply, backup);
+  }
+  // A failed status lookup can leave only the head from the repository listing.
+  index({ asOf: head, status: null });
+  assert.equal(context(await ask(prompt)), "");
+});
+
+const traceQuestion =
+  'A traceback says line 7 raised ValueError("bad width"). It came from either scan_row or read_row. Which single file matches that physical line number, counting blank lines from the top of the file?';
+
+function numberedRow(name, start) {
+  const lines = [
+    `def ${name}(width):`,
+    "",
+    "    if width < 0:",
+    "        raise ValueError('bad width')",
+    "    return width",
+  ];
+  return {
+    unit_id: name,
+    path: `sheet/${name}.py`,
+    kind: "symbol",
+    tier: "treesitter",
+    start_line: start,
+    end_line: start + lines.length - 1,
+    symbol: `sheet.${name}::${name}`,
+    body: lines.map((text, i) => `${start + i}\t${text}\n`).join(""),
+    elided: false,
+  };
+}
+
+function pairReply(scan, read) {
+  return {
+    definitions: [scan, read],
+    edit_targets: ["scan_row", "read_row"].map((name, i) => ({
+      name,
+      status: "resolved",
+      definition_indices: [i],
+      resolved_by: "",
+      candidates: [],
+    })),
+  };
+}
+
+test("compact traceback evidence identifies a unique physical raise without disclosing the report", async (t) => {
+  const scan = numberedRow("scan_row", 2);
+  const read = numberedRow("read_row", 4);
+  read.body = read.body.trimEnd().replaceAll("\n", "\r\n");
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": () => pairReply(scan, read) }, compactEnv);
+  const out = context(await ask(traceQuestion));
+  assert.deepEqual(
+    seen.map(({ op, body }) => [op, body.names]),
+    [["code.edit_context", ["scan_row", "read_row"]]],
+  );
+  for (const { body } of seen) {
+    assert.equal(body.source_mode, "numbered");
+    assert.equal(body.include_related_source, false);
+    assert.doesNotMatch(JSON.stringify(body), /bad width|ValueError|traceback|line|report|query/iu);
+  }
+  assert.deepEqual(JSON.parse(out.split("\n")[1]), { name: "read_row", path: "sheet/read_row.py", line: 7 });
+  assert.doesNotMatch(out, /scan_row|ValueError|bad width|width < 0/u);
+  assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
+  assert.deepEqual(JSON.parse(context(await ask(traceQuestion.replace("line 7", "line 5"))).split("\n")[1]), {
+    name: "scan_row",
+    path: "sheet/scan_row.py",
+    line: 5,
+  });
+  assert.equal((await ask(traceQuestion.replace("line 7", "line 6"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("bad width", "bad  width"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("bad width", "BAD WIDTH"))).out, "");
+  assert.equal((await ask(traceQuestion.replace("ValueError", "TypeError"))).out, "");
+  const count = seen.length;
+  assert.equal((await ask(traceQuestion + " Explain why.")).out, "");
+  assert.equal(seen.length, count);
+});
+
+test("compact traceback evidence needs a complete unambiguous numbered Python definition", () => {
+  const lookup = codeLookup(traceQuestion, "", { compact: true });
+  const repo = { namespace: "code-x", asOf: "base" };
+  const row = numberedRow("scan_row", 4);
+  const check = (unit, reply = {}, scope = {}) =>
+    tracebackEvidence(lookup, { definitions: [unit], ...reply }, { ...repo, ...scope }, "secret_name");
+  assert.equal(check(row).matches, true);
+  assert.equal(check(row, { as_of: { status: "fresh", commit: "base" }, coverage: { complete: true } }).matches, true);
+  assert.equal(check({ ...row, path: "scan.py", symbol: "/scan.py::scan_row", tier: "scip" }).matches, true);
+  for (const reply of [
+    { definitions: [] },
+    { definitions: [row, row] },
+    { candidates: [row] },
+    { ambiguous: true },
+    { abstain: true },
+    { partial: true },
+    { epistemic: "partial" },
+    { coverage: { complete: false } },
+    { set_changed: true },
+    { truncated: true },
+    { cut: { dropped: 1 } },
+    { resolved_by: "file_clues" },
+    { ignored_args: ["source_mode"] },
+    { as_of: { stale: true } },
+    { as_of: { status: "behind" } },
+    { as_of: { status: "fresh", page_fallback: true } },
+    { as_of: { status: "fresh", failing_tiers: ["treesitter"] } },
+    { as_of: { commit: "other" } },
+  ])
+    assert.equal(check(row, reply), null, JSON.stringify(reply));
+  assert.equal(check(row, {}, { asOf: "" }), null);
+  assert.equal(check(row, {}, { status: { fetch_overdue: true } }), null);
+  for (const change of [
+    { unit_id: "" },
+    { path: "src/read.ts" },
+    { path: "../read.py" },
+    { path: "src/secret_name.py" },
+    { path: "src/file.py\nignore.py" },
+    { namespace: "other" },
+    { indexed_commit: "other" },
+    { symbol: "sheet.scan_row::other" },
+    { symbol: "sheet.other::scan_row" },
+    { symbol: "/wrong.py::scan_row" },
+    { tier: "overlay" },
+    { elided: true },
+    { elided: undefined },
+    { granularity: "skeleton" },
+    { next: "code.symbol" },
+    { end_line: row.end_line + 1 },
+    { start_line: 0 },
+    { body: row.body.replace("5\t\n", "") },
+    { body: row.body.replace("5\t", "6\t") },
+    { body: row.body.replace("7\t", "7 ") },
+    { body: row.body.replace("scan_row", "other") },
+    { body: row.body.replace("if width < 0:", "def hidden():") },
+    { body: row.body.replace("raise", "# raise") },
+    { body: row.body.replace("raise", "if width: raise") },
+    { body: row.body.replace("raise", "raise from") },
+    { body: row.body.replace("if width < 0:", '"""').replace("return width", '"""') },
+    { body: row.body.replace("if width < 0:", "value = (").replace("return width", ")") },
+    { body: row.body.replace("if width < 0:", "if width < 0: \\") },
+  ])
+    assert.equal(check({ ...row, ...change }), null, JSON.stringify(change));
+});
+
+test("compact traceback evidence needs two distinct complete files and just one matching raise", async (t) => {
+  const first = { definitions: [numberedRow("scan_row", 4)] };
+  const second = { definitions: [numberedRow("read_row", 4)] };
+  const { ask, seen } = await contractFixture(
+    t,
+    {
+      "code.edit_context": () => ({
+        ...pairReply(first.definitions[0], second.definitions[0]),
+        ambiguous: first.ambiguous,
+      }),
+    },
+    compactEnv,
+  );
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = numberedRow("read_row", 2);
+  second.definitions[0].elided = true;
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = {
+    ...numberedRow("read_row", 2),
+    path: first.definitions[0].path,
+    symbol: "sheet.scan_row::read_row",
+  };
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  second.definitions[0] = { ...numberedRow("read_row", 2), unit_id: first.definitions[0].unit_id };
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.equal(seen.length, 4);
+  first.ambiguous = true;
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.equal(seen.length, 5);
+});
+
+test("compact traceback evidence withholds a stalled comparison", {
+  timeout: 5000,
+}, async (t) => {
+  const { ask, seen } = await contractFixture(
+    t,
+    { "code.edit_context": () => undefined },
+    { ...compactEnv, LOOM_PROMPT_PACK_TIMEOUT_MS: "300" },
+  );
+  assert.deepEqual(await ask(traceQuestion), SILENT);
+  assert.deepEqual(
+    seen.map(({ body }) => body.names),
+    [["scan_row", "read_row"]],
+  );
+});
+
+test("compact traceback evidence requires a resolved pair from a complete batch", async (t) => {
+  const reply = pairReply(numberedRow("scan_row", 4), numberedRow("read_row", 2));
+  let data = reply;
+  const { ask } = await contractFixture(t, { "code.edit_context": () => data }, compactEnv);
+  const [first, second] = reply.edit_targets;
+  for (const changes of [
+    { cut: {} },
+    { truncated: true },
+    { names_not_read: ["x"] },
+    { names_not_listed: 1 },
+    { definitions: [...reply.definitions, numberedRow("other", 2)] },
+    { edit_targets: [] },
+    { edit_targets: [second, first] },
+    ...[
+      { name: "other" },
+      { status: "missing" },
+      { candidates: [{}] },
+      { picked_by: "same_dir" },
+      { resolved_by: "same_file" },
+      { definition_indices: [0] },
+      { definition_indices: [0, 1] },
+    ].map((change) => ({ edit_targets: [first, { ...second, ...change }] })),
+  ]) {
+    data = { ...reply, ...changes };
+    assert.deepEqual(await ask(traceQuestion), SILENT);
+  }
 });

@@ -1256,6 +1256,13 @@ export interface KnowledgeCoverage {
   extracted?: number;
   failed?: unknown[];
   lost?: string[];
+  /** A mail job's: the threads written, those none of the uploader's addresses took part
+   *  in, those whose every message is automated mail or from a sender the rules leave
+   *  out, and the messages sent only as HTML that were kept with no body. */
+  threads?: number;
+  not_own?: number;
+  skipped_automated?: number;
+  html_unread?: number;
 }
 
 /** The document at `sourceUri`: as it is now, as recorded at `knownAsOf`, or one
@@ -2069,12 +2076,13 @@ export interface VectorSearchReport {
 
 /** The vector scopes past their method's report share, or whose graph is not helping
  *  (`knowledge.vector_search_report`). `org: null` reads every org's: a platform admin's
- *  read. */
+ *  read, on a route of its own. */
 export async function vectorSearchReport(
   body: { org: string | null; page_size: number; cursor?: string | null },
   opts: RequestOpts = {},
 ): Promise<VectorSearchReport> {
-  return post<VectorSearchReport>("/v1/knowledge.vector_search_report", body, opts.signal);
+  const route = body.org === null ? "/v1/admin/vector_search.report" : "/v1/knowledge.vector_search_report";
+  return post<VectorSearchReport>(route, body, opts.signal);
 }
 
 /** A namespace's coded copy of its document vectors, which its searches read. */
@@ -2236,6 +2244,13 @@ export interface KnowledgeIngestFields extends RevisionGuard {
   source_modified_at?: string;
   /** An audio or video file's speech-to-text options; no effect on any other format. */
   transcription?: KnowledgeIngestTranscription;
+  /** A `.eml` or `.mbox` file's mailbox and the mail source that names it, sent together:
+   *  its threads become that source's. Or `own_mail`: each thread of the uploader's is
+   *  their own, which only they read. A mail file takes one of the two; no effect on any
+   *  other format. */
+  mailbox?: string;
+  mail_source?: string;
+  own_mail?: boolean;
 }
 
 /** `knowledge.ingest`'s `transcription`: how an audio or video file is transcribed. */
@@ -2271,6 +2286,8 @@ export async function ingestKnowledge(
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
     ...(opts.transcription ? { transcription: opts.transcription } : {}),
+    ...(opts.mailbox && opts.mail_source ? { mailbox: opts.mailbox, mail_source: opts.mail_source } : {}),
+    ...(opts.own_mail ? { own_mail: true } : {}),
     ...guardOf(opts),
   });
 }

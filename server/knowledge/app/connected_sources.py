@@ -19,10 +19,18 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddOutput,
     KnowledgeSourceCheckOutput,
     KnowledgeSourceProbe,
+    KnowledgeSourceTranscription,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import catalog_admin, source_draw, source_gates
+from server.knowledge.app import (
+    catalog_admin,
+    media_projection,
+    media_sources,
+    source_draw,
+    source_gates,
+    source_probes,
+)
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
@@ -165,7 +173,8 @@ async def _add(
     with source_draw.live_scope(source):
         items = domain.unique_items(await source_ops._resolved(kind, items, access))
         source_ops._require_count(kind, items, sent)
-        probe, items = await source_ops._probe_items(kind, items, config, access)
+        found, checked, items = await source_ops._probed(kind, items, config, access)
+    probe = source_ops._sample_answer(found, checked, kind, items)
     source = dataclasses.replace(source, items=items)
     await access.check()
     out = KnowledgeSourceAddOutput(
@@ -180,6 +189,7 @@ async def _add(
         access_rule=source_ops._access_rule(source, items_shown=True),
     )
     if input.dry_run:
+        out.transcription = await _transcription(source, found)
         return out
     async with accounts.account_lease(org, owner, kind):
         await access.check()
@@ -201,8 +211,6 @@ async def _add(
 
 async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
     """A probe admits the owner or an administrator while retaining that caller's standing."""
-    from server.knowledge.app import source_probes
-
     if not request_work.mark_mirrored():
         raise accounts.unavailable()
     with private_work():
@@ -227,7 +235,7 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
 
         checked_at = source_ops._now_iso()
         try:
-            await authority.run(probe)
+            found = await authority.run(probe)
         except source_probes.CredentialRefused:
             return KnowledgeSourceCheckOutput(
                 name=source.name,
@@ -251,7 +259,17 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
             sampled=len(checked) < len(source.items),
             summary="the connected source was reached",
             checked_at=checked_at,
+            transcription=await _transcription(source, found),
         )
+
+
+async def _transcription(
+    source: KnowledgeSource, found: source_probes.Probe
+) -> KnowledgeSourceTranscription | None:
+    """`media_projection.unserved` for a source that transcribes; None for any other."""
+    if not media_sources.transcribes(source):
+        return None
+    return await media_projection.unserved(source, found)
 
 
 async def update(

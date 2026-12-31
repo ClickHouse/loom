@@ -3,7 +3,9 @@ every kind its decision waits for, whatever `kind` listed it, a pending proposed
 with its changes and source, a mined decision no person confirmed, or an owner no person
 confirmed, and to a writer alone an owner who left; a recorded decision is listed under no
 item; a row whose reads no longer find a kind it was listed for is dropped; a `kind` asks
-the page for that kind alone; and `owner_inactive` is refused below writer."""
+the page for that kind alone; `owner_inactive` is refused below writer; and a decision
+stored in the namespace's derived shadow is offered no correct or accept and never waits
+for a new owner, since decision.review corrects no decision stored there."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
 from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_content_sha256
 from server.memory.app import decision_trust
@@ -26,10 +29,14 @@ from server.memory.store.decision_proposals import Proposal
 from server.memory.store.decision_reviews import RecordsRead
 from server.memory.store.records import DecisionRecord
 from tests.unit.test_review_queue import (
+    _KEY_NAMES,
     _NAMES,
+    ANA,
     CY,
     NOW,
     NS,
+    READ_SET,
+    SHADOW,
     _edge,
     _facts,
     _list,
@@ -243,6 +250,58 @@ async def test_a_row_names_every_kind_whatever_kind_listed_it(
     assert served.kinds == ["proposed_revision", "people_lead"]
 
 
+@pytest.mark.parametrize("stored", [NS, SHADOW], ids=["namespace", "shadow"])
+async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """A decision listed for its people, with a pending proposed revision kept under the
+    namespace and an owner whose account left, served to an admin, then to a reader below
+    writer. Stored in the namespace's derived shadow by a labelled write, it fails when
+    its row offers correct or accept, or names either among the reader's refusals: a
+    reviewer's version is written with no label beside the decision's records, which the
+    namespace alone keeps, so decision.review refuses both as for a decision with no live
+    record. It fails too when the row names owner_inactive, since decision.review corrects
+    no decision stored there. Confirm, reject and decline stay offered, and withdraw once
+    the admin's own confirmation stands, as on the decision stored in the namespace."""
+
+    async def inactive_keys(org: str) -> Any:
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (READ_SET,) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    row = _confirmed(queue, 1, ("people_lead",), tags=["decision:owner:k1"])
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship on Friday", "owner": "Ann", "owner_basis": "field"})
+    )
+    queue.proposals[row.memory_key] = [_proposal(row)]
+    queue.heads[str(row.memory_id)] = row.model_copy(
+        update={"namespace": stored, "label_set_id": READ_SET if stored == SHADOW else 0}
+    )
+    queue.writer = queue.admin = True  # Cy's confirmation stands: a mark needs an admin
+    rewrites = stored == NS
+    (served,) = (await _list(kind="people_lead")).rows
+    kinds = ["proposed_revision", "people_lead"]
+    assert served.kinds == ([*kinds, "owner_inactive"] if rewrites else kinds)
+    offered = ["confirm", "correct", "reject", "accept", "decline"]
+    assert served.review_actions == (offered if rewrites else ["confirm", "reject", "decline"])
+    assert served.review_refusals == {} and served.review_refusal_text == {}
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(str(row.memory_id), "confirm", f"human:{ANA}", 2, sha))
+    (served,) = (await _list(kind="people_lead")).rows
+    offered = ["correct", "reject", "withdraw", "accept", "decline"]
+    assert served.review_actions == (offered if rewrites else ["reject", "withdraw", "decline"])
+    queue.writer = queue.admin = False  # a reader: each action but her withdraw is refused
+    (served,) = (await _list(kind="people_lead")).rows
+    refused = ["correct", "reject", "accept", "decline"] if rewrites else ["reject", "decline"]
+    assert served.review_actions == ["withdraw"]
+    assert served.review_refusals == dict.fromkeys(refused, "writer_required")
+    assert list(served.review_refusal_text) == refused
+
+
 async def test_an_item_filter_lists_no_recorded_decision(queue: _Queue) -> None:
     """Fails when a filter by an item or a source lists recorded decisions, which no item
     holds, beside that item's."""
@@ -263,13 +322,21 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
         "o", NS, f, aliases=(), caller="human:ana@acme.com", after=None, limit=20
     )
     assert params["caller"] == "human:ana@acme.com"
-    sql = store.queue_keys_sql(f, _NAMES, after=False, params=params)
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params=params)
     g = sql[sql.index("g AS (") :]
-    assert "max(caller_item) OR mid IN (" in g and "actor = {caller:String}" in g
+    assert "max(caller_item) OR max((row_namespace, mid) IN (" in g
+    assert "actor = {caller:String}" in g
     assert "action IN ('confirm', 'correct')" in g and "action = 'withdraw'" in g
+    # Under the names the request reads, each record for the row stored under its name: a
+    # review is recorded under its row's own name. The caller's records are read once.
+    assert (
+        g.count(f"WHERE org = {{org:String}} AND {_KEY_NAMES} AND actor = {{caller:String}}") == 1
+    )
+    assert "SELECT namespace, memory_id," in g and "GROUP BY namespace, memory_id" in g
+    assert "namespace = {ns:String}" not in g
     nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     assert "caller" not in nobody
-    sql = store.queue_keys_sql(f, _NAMES, after=False, params=nobody)
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params=nobody)
     assert "decision_reviews" not in sql
 
 
@@ -307,21 +374,66 @@ def test_mine_holds_the_decisions_the_caller_owns_or_decided() -> None:
     assert not mine(["decision:owner:k2"])
 
 
+def test_mine_does_not_hold_a_decision_by_an_owner_served_as_a_name_alone() -> None:
+    """Fails when `participant_mine` keeps a per-item decision the page matched only by
+    the tag of an owner a read serves as a name alone, though its edge quotes the item the
+    page listed it by, or a recorded one so matched; or leaves out one whose item the
+    caller took part in."""
+    row = _row(1).model_copy(update={"tags": ["decision:owner:k1"]})
+    edge = _edge(row)
+    ids = CallerIds(("ana@acme.com",), frozenset({"k1"}))
+
+    def mine(*emails: str, served: bool = False, recorded: bool = False) -> bool:
+        kept = rq._fold(row, RecordsRead({}, frozenset()))
+        assert kept is not None
+        kept.origin, kept.page_item = "meeting", edge.address
+        kept.edge = None if recorded else edge
+        docs = decision_trust.CitedDocs({NS}, {edge.address: _facts("zoom://m1", *emails)}, set())
+        tags = frozenset({"decision:owner:k1"})
+        return rq._mine(kept, "human:ana@acme.com", ids, tags, docs, owner_served=served)
+
+    assert mine(served=True) and mine(served=True, recorded=True)
+    assert not mine() and not mine(recorded=True)
+    assert mine("ana@acme.com")
+
+
 def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     """Fails when an arm of `x` carries keys of every date into the joins, when an owner
-    who left is windowed, or when the decision rows are read by a key that is no prefix of
-    the table's sort key."""
+    who left, a version stated again or one the list does not admit is windowed, or when
+    the decision rows are read by a key that is no prefix of the table's sort key."""
     f = store.QueueFilters(origins=("meeting",), since=NOW, kinds=REVIEW_KINDS)
-    sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={})
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
-    revision, lead, owner = x.split("UNION ALL")
+    revision, returned, lead, owner, unadmitted = x.split("UNION ALL")
     assert "said_at >= {since:DateTime64(3, 'UTC')}" in revision
+    assert "{since:" not in returned
     assert "ifNull(valid_at, created_at), 3, 'UTC') >= {since:DateTime64(3, 'UTC')}" in lead
     assert "{since:" not in owner
+    assert "{since:" not in unadmitted
+    assert "toString(memory_id) IN {unadmitted:Array(String)}" in unadmitted
     xk = sql[sql.index("xk AS (") : sql.index("u AS (")]
     assert "{since:" not in xk
     xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
     assert "(agent, user_id, session_id, memory_key)" in xm
+
+
+def test_the_decision_row_kinds_read_under_the_label_condition_alone_by_row() -> None:
+    """Fails when a kind read from decision rows keeps only the namespace's own rows beside
+    the label condition, which lets in the rows of the namespace's derived shadow the
+    request reads; or when it names no row, so `xk` pairs it with every row of its
+    identity, as it pairs a kind read elsewhere."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={}, owner_tags=["t"])
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    revision, returned, lead, owner, unadmitted = x.split("UNION ALL")
+    for arm in (returned, owner, unadmitted):
+        where = arm.split("FROM loom.memory FINAL\n", 1)[1].splitlines()[0].strip()
+        assert where == f"WHERE org = {{org:String}} AND {_NAMES}"
+        assert "toString(memory_id) AS mid" in arm
+    for arm in (revision, lead):
+        assert "'' AS mid" in arm
+    xk = sql[sql.index("xk AS (") : sql.index("u AS (")]
+    assert "(x.mid = '' OR x.mid = xm.mid)" in xk
 
 
 def test_an_owner_who_left_is_listed_by_the_status_its_count_reads() -> None:
@@ -330,7 +442,7 @@ def test_an_owner_who_left_is_listed_by_the_status_its_count_reads() -> None:
     owner left would be counted and never listed."""
     f = store.QueueFilters(origins=("meeting",), since=None, kinds=("owner_inactive",))
     params: dict[str, Any] = {}
-    sql = store.queue_keys_sql(f, _NAMES, after=False, params=params, owner_tags=["t"])
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params=params, owner_tags=["t"])
     owner = sql[sql.index("x AS (") : sql.index("xe AS (")]
     xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
     assert "status = 'active'" in owner and "status = 'active'" in xm
@@ -341,7 +453,7 @@ def test_the_other_kinds_are_read_once_into_an_array() -> None:
     """Fails when `x`, which three CTEs name, is a WITH subquery ClickHouse would run at
     each of them, rather than a scalar it computes once."""
     f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
-    sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={})
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
     assert "arrayJoin((" in x and "SELECT groupArray((agent, user_id" in x
     assert sql.count("FROM loom.decision_proposals FINAL") == 1
@@ -351,7 +463,7 @@ def test_a_key_filter_fills_the_arms_and_leaves_no_marker() -> None:
     f = store.QueueFilters(
         origins=("meeting",), since=None, kinds=REVIEW_KINDS, memory_key="decision:1"
     )
-    sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
+    sql = store.queue_keys_sql(f, _NAMES, _KEY_NAMES, after=False, params={})
     assert "/*" not in sql
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
-    assert x.count("memory_key = {memory_key:String}") == 3
+    assert x.count("memory_key = {memory_key:String}") == 5

@@ -96,7 +96,7 @@ describe("Users gate", () => {
       whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: [role], namespaces: [] },
     });
     render(<Users />);
-    expect(screen.getByText("Operators only")).toBeInTheDocument();
+    expect(screen.getByText("Org admins only")).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 20));
     expect(adminListUsers).not.toHaveBeenCalled();
   });
@@ -114,6 +114,31 @@ describe("Users gate", () => {
     expect(adminListUsers).not.toHaveBeenCalled();
   });
 
+  // PLATFORM_ADMIN does not pass admin.users: the deployment's tabs are all it opens.
+  it("shows a platform admin who administers no org the Credentials and Bots tabs alone", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "root@example.com", org: "root", roles: ["platform_admin"] },
+    });
+    // As the server answers: credentials.list asks admin, which platform_admin is not.
+    listCredentials.mockImplementation((_org: string, query: { scope?: string }) =>
+      query.scope === "deployment"
+        ? Promise.resolve({
+            credentials: [],
+            next_cursor: null,
+            max_age_days: 0,
+            uses_note: "Uses are shown only within your view.",
+            as_of: "2026-01-03T00:00:00Z",
+          })
+        : Promise.reject(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "role ADMIN required" })),
+    );
+    render(<Users />);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Credentials", "Bots"]);
+    expect(screen.getByRole("tab", { name: "Credentials" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("No stored credentials")).toBeInTheDocument();
+    expect(listCredentials.mock.calls.map((c) => c[1].scope)).toEqual(["deployment"]);
+    expect(adminListUsers).not.toHaveBeenCalled();
+  });
+
   it("tells a caller without the role which accounts the view lists", () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["ADMIN"], namespaces: [] },
@@ -121,7 +146,7 @@ describe("Users gate", () => {
     render(<Users />);
     expect(
       screen.getByText(
-        "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role.",
+        "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to the org's admins, and your token doesn't carry that role.",
       ),
     ).toBeInTheDocument();
   });
@@ -749,15 +774,6 @@ describe("Users, org admins", () => {
     }
   });
 
-  it("offers the change to a platform admin of another org", async () => {
-    useStore.setState({
-      whoami: { authenticated: true, subject: "root@example.com", org: "root", roles: ["platform_admin"] },
-    });
-    adminListUsers.mockResolvedValue(result([member(1)]));
-    render(<Users />);
-    expect(await screen.findByRole("button", { name: "Make org admin: user-1@example.com" })).toBeInTheDocument();
-  });
-
   // The server lets an org admin change only its own org's org admins.
   it("offers no change to an org admin of another org, nor where the server does not say or keeps none", async () => {
     useStore.setState({
@@ -775,6 +791,33 @@ describe("Users, org admins", () => {
     render(<Users />);
     await screen.findByText("user-1@example.com");
     expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
+  });
+
+  // person.remove takes no service account, operator or public principal, and an org admin
+  // of another org removes nobody here; the action stays where the deployment keeps no org
+  // admin rows.
+  it("offers Remove person on a person's row to an org admin of the org", async () => {
+    adminListUsers.mockResolvedValue(
+      result([
+        { ...user(1), is_org_admin: null },
+        { ...user(2), subject: "sa:ci", is_service_account: true },
+        { ...user(3), subject: "platform:ops", is_service_account: null },
+        { ...user(4), subject: "public", is_service_account: null },
+      ]),
+    );
+    const { unmount } = render(<Users />);
+    expect(await screen.findByRole("button", { name: "Remove person: user-1@example.com" })).toBeInTheDocument();
+    for (const subject of ["sa:ci", "platform:ops", "public"]) {
+      expect(screen.queryByRole("button", { name: `Remove person: ${subject}` })).toBeNull();
+    }
+    unmount();
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
+    });
+    adminListUsers.mockResolvedValue(result([member(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByRole("button", { name: /Remove person:/ })).toBeNull();
   });
 
   // The note says where one is made only where the server keeps org admin rows.

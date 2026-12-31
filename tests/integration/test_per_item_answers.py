@@ -30,7 +30,7 @@ import pytest_asyncio
 from tests.integration import _scripted_answer_asgi as scripted
 from tests.integration._mirror_ask_case import SYNTHESIS_ONLY
 from tests.integration._per_item_entry import per_item_entry, withheld_count
-from tests.integration.per_item_world import AGENT, ENG, per_item  # noqa: F401 — fixture reuse
+from tests.integration.per_item_world import AGENT, ENG, R1, per_item  # noqa: F401 — fixture reuse
 from tests.integration.per_item_writes import Writes, writes  # noqa: F401 — fixture reuse
 from tests.integration.test_write_label_rules import label_server
 
@@ -45,8 +45,9 @@ VERSIONS = (
 # A line of `P`'s text, and what each answer is asked.
 PRICE = "The price list."
 QUESTION = "Who owns the price list?"
-# A chunk citation of a synthesis prompt: `[source#idx]`.
-CHUNK = re.compile(r"\[([^\s\[\],;]+#\d+)\]")
+# A chunk as a synthesis prompt names it: the label of a chunk's opening marker in a map
+# prompt, and a `[source#idx]` citation in the notes a reduce prompt holds.
+CHUNK = re.compile(r"(?:<<memory |\[)([^\s\[\],;]+#\d+)(?: [0-9a-f]{8}>>|\])")
 
 
 @pytest_asyncio.fixture
@@ -100,7 +101,9 @@ async def test_the_assistant_cites_a_copy_and_each_version_of_a_decision_drawn_f
             ENG,
             [reads, text],
             question=f"{QUESTION} How did that change?",
-            namespaces=[],
+            # The run that wrote the decision also read `r1`, whose label the row carries:
+            # only an answer over both namespaces reads it.
+            namespaces=[ENG, R1],
         )
 
     read = await answer("x", told)

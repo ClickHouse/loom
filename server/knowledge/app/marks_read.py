@@ -35,6 +35,7 @@ from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
 from server.code.app.repo_scope import shown_reference
 from server.code.domain.index.repos import derived_once
+from server.core import naming
 from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc
 from server.knowledge.api.models_anchors import (
@@ -233,6 +234,7 @@ async def marks_for(
     replaces: bool = False,
     replaced_by: bool = False,
     rests_on: bool = False,
+    lent: Collection[Key] = (),
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
     `docs`, in two dependent rounds of concurrent statements, and beside them what the
@@ -240,13 +242,21 @@ async def marks_for(
     and readability are read with no document naming them. Without `tracking` (a get, an
     outline or a history, whose answer names no tracking section) round two reads only for
     the repositories the code marks name and `repos`. With `history`, each document's
-    marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1
-    (`with_history`), and its ended edges are read too; with `replaces`, the documents
-    each replaces are read too; with `replaced_by` (a get, a search page, a history's
-    `replaced` closes), the documents that replace them. Round two also reads what the
-    reader may know of the decisions the decision marks name; with `rests_on` (a get of
-    one document), round one reads the document's Rests on entries with its parse record,
-    its rests_on edges come with its other edges, and its decision read waits for them."""
+    marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1, those
+    of a document stored in a derived shadow as the reader's label condition admits them
+    (`with_history`, `document_marks.history_reads`), and the ended edges of a document
+    stored in a namespace are read too: an edge row holds no label, so a shadow document
+    reads its live edges alone. A history's key of `lent`, the other name at a document's
+    address lending it the episodes it left there, reads its episodes alone, and the ended
+    edges of a namespace's key: the document there is deleted, so an open mark, a live
+    parse record or a live edge a shadow holds there is what a failed, deferred or
+    unpublished delete left, of a document of a label the reader may not read. With
+    `replaces`, the documents each replaces are read too; with `replaced_by` (a get, a
+    search page, a history's `replaced` closes), the documents that replace them. Round two
+    also reads what the reader may know of the decisions the decision marks name; with
+    `rests_on` (a get of one document), round one reads the document's Rests on entries
+    with its parse record, its rests_on edges come with its other edges, and its decision
+    read waits for them."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
@@ -254,11 +264,14 @@ async def marks_for(
     if not keys and not repos:
         return PageMarks(org, {}, {}, {}, names, owners)
     got = keys[0] if rests_on and keys else None
+    ended = [k for k in keys if not naming.is_shadow(k[0])] if history else []
+    lent = set(lent) & set(keys) if history else set()
+    linked = [k for k in keys if k not in lent or k in ended]
     links = asyncio.create_task(
-        links_read.read_links(
+        _read_links(
             org,
-            keys,
-            include_ended=history,
+            linked,
+            ended,
             replaces=replaces,
             replaced_by=replaced_by,
             rests_on=got is not None,
@@ -267,13 +280,55 @@ async def marks_for(
     sources = asyncio.create_task(_serve_links(org, links))
     try:
         page = await _rounds(
-            org, keys, names, owners, repos, links, tracking=tracking, history=history, got=got
+            org,
+            keys,
+            names,
+            owners,
+            repos,
+            links,
+            tracking=tracking,
+            history=history,
+            got=got,
+            lent=lent,
         )
         return replace(page, links=await sources)
     finally:  # nothing read beside the rounds outlives them
         for task in (links, sources):
             task.cancel()
         await asyncio.gather(links, sources, return_exceptions=True)
+
+
+async def _read_links(
+    org: str,
+    keys: Sequence[Key],
+    ended: Sequence[Key],
+    *,
+    replaces: bool,
+    replaced_by: bool,
+    rests_on: bool,
+) -> PageLinks | None:
+    """The edges of `keys` (`links_read.read_links`): the live ones of every key, and the
+    ended ones too of each key of `ended`, a history's documents stored in a namespace. A
+    key of a derived shadow is not among them: its address holds in turn the edges of
+    documents of other label sets and its edge rows carry no label, so it reads its live
+    edges, as a page does, and no ended edge of another document at its address is read or
+    counted against the read's limit. Two edge reads only when a history holds keys of
+    both."""
+    live = [k for k in keys if k not in ended]
+    flags = {"replaces": replaces, "replaced_by": replaced_by, "rests_on": rests_on}
+    if not live or not ended:
+        return await links_read.read_links(org, keys, include_ended=bool(ended), **flags)
+    old, now = await gather_or_cancel(
+        links_read.read_links(org, ended, include_ended=True, **flags),
+        links_read.read_links(org, live, **flags),
+    )
+    if old is None or now is None:
+        return None
+    return PageLinks(
+        {**old.declared, **now.declared},
+        (*old.naming, *now.naming),
+        {**old.rests_on, **now.rests_on},
+    )
 
 
 async def _serve_links(org: str, links: asyncio.Future[PageLinks | None]) -> ServedLinks:
@@ -291,16 +346,18 @@ async def _rounds(
     tracking: bool,
     history: bool,
     got: Key | None,
+    lent: Collection[Key],
 ) -> PageMarks:
     """`marks_for` without the sources: its two rounds. Only a get's (`got`) decision read
-    waits for the edges (`links`)."""
+    waits for the edges (`links`). A key of `lent` reads no open mark or parse record."""
     reads = [
         document_marks.history_reads(org, ns, uri, limit=HISTORY_MAX + 1)
         for ns, uri in (keys if history else ())
     ]
+    own = [k for k in keys if k not in lent]
     rows_m, rows_p, episodes = await asyncio.gather(
-        document_marks.open_reads(org, keys),
-        document_parses.section_index(org, keys, links=got is not None),
+        document_marks.open_reads(org, own),
+        document_parses.section_index(org, own, links=got is not None),
         asyncio.gather(*reads),
     )
     if history:
@@ -402,7 +459,9 @@ async def _hints(org: str, got: Key | None, listed: RestsOnEntries | None) -> Hi
 def with_history(open_reads: Sequence[OpenRead], episodes: Sequence[OpenRead]) -> list[OpenRead]:
     """A document's episodes as history serves them: an open one as the open table holds
     it, one history reads open while the open table holds another id for its section and
-    cause (or none) closed `interrupted`, then any open mark the episodes did not reach."""
+    cause (or none) closed `interrupted`, then any open mark the episodes did not reach.
+    Each of `open_reads` is one the reader may read (`document_marks.open_reads`); a lent
+    key's are none, so each open episode of it is served `interrupted`."""
     held = {r.mark.mark_id: r for r in open_reads}
     out: list[OpenRead] = []
     for r in episodes:

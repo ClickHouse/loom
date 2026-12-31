@@ -279,7 +279,7 @@ LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # derived row, as its `detail` holds them.
 REACHED_NAMESPACES = "JSONExtract(detail, 'reached', 'Array(String)')"
 # Leaves out the sagas whose scope names mirrors and code stores only (`scopes.only_reserved`),
-# which only a platform admin's list shows.
+# Loom's own, which no caller's list shows.
 NOT_ONLY_RESERVED = (
     f" AND NOT (scope_type = 'namespace' AND {reserved_name_sql('scope_value')})"
     f" AND NOT (scope_type = 'namespace_list' AND notEmpty({LIST_NAMESPACES})"
@@ -507,7 +507,8 @@ async def open_session_sagas(
 ) -> list[dict[str, Any]]:
     """The org's session sagas that will still run (queued, in progress, or failed and not
     abandoned) of this session or of `requester`, at most 4: enough to see one of the
-    session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
+    session and 3 of the requester's. The session's come first, `requester`'s own before
+    another's, so the limit never cuts that one. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
     another replica just registered."""
@@ -524,7 +525,8 @@ async def open_session_sagas(
             "AND (requester = {req:String} "
             "OR (JSONExtractString(scope_value, 'namespace') = {ns:String} "
             "AND JSONExtractString(scope_value, 'session_id') = {sid:String})) "
-            "LIMIT 4",
+            "ORDER BY (namespace = {ns:String} AND session_id = {sid:String}) DESC, "
+            "requester = {req:String} DESC LIMIT 4",
             params={
                 "org": org,
                 "ns": namespace,

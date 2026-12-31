@@ -51,6 +51,7 @@ def _located(n: int, key: str, *, sha: str = _HASH, sensitivity: str = "") -> di
     return {
         "memory_key": key,
         "mid": _IDS[n],
+        "namespace": "n",
         "version": 1,
         "content_sha256": sha,
         "agent": "a",

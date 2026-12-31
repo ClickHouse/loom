@@ -1638,8 +1638,8 @@ def test_the_atomic_listing_offers_an_append_its_overflow_option_alone():
     `on_overflow`, lists it with no description, or lists the summary and lifetime of the
     archive it makes, which take their defaults there; or when the `all` listing, which
     lists the three, leaves one undescribed; or when either listing under
-    `?schema_profile=compact`, which cuts a field's description to its first 120
-    characters, cuts what `compact` does."""
+    `?schema_profile=compact`, which shortens a field's description, leaves out what
+    `compact` does."""
     atomic = {t["name"]: t for t in _listing("atomic", False)}["loom_working_memory_append"]
     listed = atomic["inputSchema"]["properties"]
     assert not {"compact_summary", "ttl_seconds"} & set(listed)
@@ -1727,3 +1727,29 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "For a fact about the primer's repository" in description
     assert "`repo:<id>` tag" in description
     assert "omit that tag for unrelated facts" in description
+
+
+def test_bound_graph_profile_reuses_the_operation_router() -> None:
+    from server.transport.mcp_op import DESCRIPTOR
+    from server.transport.mcp_primer import _coding_instructions
+    from server.transport.mcp_schemas import resolve_schema_profile
+
+    assert resolve_schema_profile("graph", None) == "compact"
+    assert _listing("coding", False, "graph") == _listing("coding", False, "compact")
+    bound = set_code_scope("acme/code-repo")
+    try:
+        (tool,) = _listing("coding", False, "graph")
+        assert tool["name"] == "loom_op"
+        assert tool["inputSchema"] == DESCRIPTOR["inputSchema"]
+        assert mt.listed_tool_names("coding", "graph") == {"loom_op"}
+        assert mt.listing_key("tools/list", "coding", "graph") != mt.listing_key(
+            "tools/list", "coding", "compact"
+        )
+        assert tool["annotations"] == DESCRIPTOR["annotations"]
+        assert "code.context_pack" in tool["description"]
+        assert "code.read" in tool["description"]
+        assert "loom_op" in _coding_instructions("coding", schema_profile="graph")
+        assert len(_listing("coding", False, "compact")) > 1
+        assert _listing("assistant", False, "graph") == _listing("assistant", False, "compact")
+    finally:
+        reset_code_scope(bound)

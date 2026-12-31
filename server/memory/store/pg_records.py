@@ -70,7 +70,8 @@ _ROW_LABELS = {"records": label_scope.HEAD_COLUMNS, "fields": label_scope.DEPEND
 
 
 class Head(NamedTuple):
-    """A head as a redaction or the decision purge reads it."""
+    """A head as a redaction or the decision purge reads it, with the removal entries of
+    its writer's memory row at the key, by which a read judges it (`scoped_heads`)."""
 
     schema_name: str
     memory_key: str
@@ -78,6 +79,7 @@ class Head(NamedTuple):
     memory_id: str | None
     version: int
     record_json: str
+    reach_removed: tuple[str, ...] = ()
 
 
 def _encoded(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -277,8 +279,9 @@ async def writer_heads(
     writer: tuple[str, str, str],
 ) -> list[Head]:
     """The heads of `keys` under `schemas` (None: any schema) that `writer` (agent,
-    user_id, session_id) wrote. A value Postgres cannot store finds none, as no row holds
-    it."""
+    user_id, session_id) wrote, each with the removal entries of its writer's memory row
+    at the key (`_WRITER_LABEL`). A value Postgres cannot store finds none, as no row
+    holds it."""
     keys = _storable_only(keys)
     if schemas is not None:
         schemas = _storable_only(schemas)
@@ -286,14 +289,15 @@ async def writer_heads(
         return []
     args: list[Any] = [org, namespace, keys, *writer]
     rows = await pg.fetch(
-        "SELECT schema_name, memory_key, record_id::text AS record_id, "
-        "memory_id::text AS memory_id, version, record_json FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
-        "AND identity_agent = $4 AND user_id = $5 AND session_id = $6"
-        + _schema_arm("schema_name", schemas, args),
+        "SELECT r.schema_name, r.memory_key, r.record_id::text AS record_id, "
+        "r.memory_id::text AS memory_id, r.version, r.record_json, w.reach_removed "
+        f"FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.memory_key = ANY($3::text[]) "
+        "AND r.identity_agent = $4 AND r.user_id = $5 AND r.session_id = $6"
+        + _schema_arm("r.schema_name", schemas, args),
         *args,
     )
-    return [Head(**r) for r in rows]
+    return [Head(**{**r, "reach_removed": tuple(map(str, r["reach_removed"] or ()))}) for r in rows]
 
 
 async def pending_records(
@@ -313,20 +317,34 @@ async def pending_records(
         schemas = _storable_only(schemas)
     if not keys or schemas == [] or not _storable(org, namespace, list(writer)):
         return []
-    agent, user_id, session_id = writer
-    args: list[Any] = [org, namespace, KIND, keys, user_id, agent, session_id]
+    args = _pending_args(org, namespace, keys, writer)
     rows = await pg.fetch(
-        "SELECT r.value AS row FROM loom.jobs j, "
-        "jsonb_each(j.payload #> ARRAY['memories', $2::text, $5::text]) AS e, "
-        "jsonb_array_elements(e.value->'records') AS r "
-        "WHERE j.org = $1 AND j.namespace = $2 AND j.kind = $3 "
-        "AND j.state IN ('ready', 'running') "
-        "AND r.value->>'memory_key' = ANY($4::text[]) "
-        "AND r.value->>'identity_agent' = $6 AND r.value->>'session_id' = $7"
+        f"SELECT r.value AS row {_PENDING_OF_WRITER}"
         + _schema_arm("r.value->>'schema_name'", schemas, args),
         *args,
     )
     return [_decoded(r["row"]) for r in rows]
+
+
+# The `memory_records` rows of a namespace's ready and running `record.publish` jobs that
+# one writer wrote at keys, on alias `r` ($1 org, $2 namespace, $3 the kind, $4 the keys,
+# $5 user, $6 agent, $7 session, `_pending_args`): what those jobs still owe ClickHouse.
+_PENDING_OF_WRITER = (
+    "FROM loom.jobs j, "
+    "jsonb_each(j.payload #> ARRAY['memories', $2::text, $5::text]) AS e, "
+    "jsonb_array_elements(e.value->'records') AS r "
+    "WHERE j.org = $1 AND j.namespace = $2 AND j.kind = $3 "
+    "AND j.state IN ('ready', 'running') "
+    "AND r.value->>'memory_key' = ANY($4::text[]) "
+    "AND r.value->>'identity_agent' = $6 AND r.value->>'session_id' = $7"
+)
+
+
+def _pending_args(
+    org: str, namespace: str, keys: Sequence[str], writer: Sequence[str]
+) -> list[Any]:
+    agent, user_id, session_id = writer
+    return [org, namespace, KIND, list(keys), user_id, agent, session_id]
 
 
 async def purge_records(
@@ -555,10 +573,12 @@ async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
     key, so it is hidden when that row's head carries a removal the request's label scope
     leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
     when the scope leaves out no row of the namespace."""
-    scope = await label_scope.scope(org, [namespace])
+    scope = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     if not scope.narrows:
         return ""
-    admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
+    admits = label_scope.pg_namespaces(
+        scope, label_scope.binder(args), alias="m", table="loom.memory"
+    )
     return _WRITER_HIDDEN.format(admits=admits)
 
 
@@ -902,6 +922,80 @@ async def restamp_heads(
     return HeadRestamp(frozenset(left), leases)
 
 
+async def copy_heads(
+    org: str,
+    schema: str,
+    memory_key: str,
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    to_key: str,
+    writer: tuple[str, str, str],
+    rows: Sequence[Mapping[str, Any]],
+    fields: Mapping[str, Sequence[Mapping[str, Any]]],
+    read_versions: Mapping[str, int],
+) -> jobs.Job | None:
+    """The Postgres step of a key's records copied into another namespace at `to_key`
+    (`records.copy_records`), in one transaction under the record lock of the key in the
+    source and of `to_key` in the target: the source's head, when the copy holds its
+    record, becomes the target's head in place of the one the target holds, when that one
+    is a record the copy writes again or there is none (`rows` are the copies, `fields`
+    their field rows by record id), and a held `record.publish` job of the target carries
+    every copy to ClickHouse.
+    None, with nothing written, while the source's head stands at another version than
+    `read_versions` names, or a job still owes ClickHouse a row of the source's key: the
+    rows read are not the key's whole state, and the caller reads again."""
+    if not rows or not _storable(org, from_namespace, to_namespace, schema, memory_key, to_key):
+        return None
+    mine, by = _of_writer(schema, writer)
+    by_id = {str(r["record_id"]): r for r in rows}
+    owed_args = _pending_args(org, from_namespace, [memory_key], writer)
+    owed_sql = f"SELECT count(*) {_PENDING_OF_WRITER}" + _schema_arm(
+        "r.value->>'schema_name'", [schema], owed_args
+    )
+    with governance_journal.not_journalled("record.write"):
+        async with pg.transaction() as conn:
+            await pg.bound_lock_waits(conn)
+            await conn.execute(
+                pg.LOCK_RECORD_KEYS,
+                org,
+                [from_namespace, to_namespace],
+                [schema, schema],
+                [memory_key, to_key],
+            )
+            owed = await conn.fetchval(owed_sql, *owed_args)
+            head = await conn.fetchrow(
+                f"SELECT {_SELECT_HEAD} FROM loom.records r WHERE {_KEY_HEADS}{mine}",
+                org,
+                from_namespace,
+                schema,
+                memory_key,
+                *by,
+            )
+            if owed or (
+                head is not None and read_versions.get(head["record_id"]) != int(head["version"])
+            ):
+                return None
+            there = await conn.fetchval(
+                f"SELECT record_id::text FROM loom.records r WHERE {_KEY_HEADS}{mine}",
+                org,
+                to_namespace,
+                schema,
+                to_key,
+                *by,
+            )
+            copied = by_id.get(head["record_id"]) if head is not None else None
+            if copied is not None and (there is None or there in by_id):
+                if there is not None:
+                    await conn.execute(_DELETE_HEAD, org, to_namespace, there)
+                await _put_head(conn, copied, fields.get(head["record_id"], ()), copied)
+            bare, labels = labels_beside(rows)
+            payload = encode_payload(
+                bare, [f for rid in sorted(by_id) for f in fields.get(rid, ())], labels=labels
+            )
+            return await _held(conn, org, to_namespace, payload)
+
+
 # ---------------------------------------------------------------- the record write
 
 
@@ -1111,7 +1205,7 @@ async def live_writer_head(
     live = _HEAD_WRITER_LIVE.format(kind="$3", also="")
     row = await pg.fetchrow(
         "SELECT r.identity_agent, r.user_id, r.session_id, r.record_json, r.created_at, "
-        "r.source_class "
+        "r.source_class, r.record_id::text AS rid, r.version "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = $4 AND {live} ORDER BY r.version DESC LIMIT 1",
         org,
@@ -1158,6 +1252,29 @@ async def kind_heads(
         *args,
     )
     return [_times(r) for r in rows]
+
+
+async def head_labels(
+    org: str, namespace: str, schema_name: str, keys: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The key and record id (`rid`) of each head of `keys` under `schema_name`, a schema
+    whose key holds one head whoever wrote it (not of `PER_WRITER`), with the label columns
+    of its writer's memory row at the key, which a read judges the head by
+    (`_WRITER_LABEL`): read whatever the request may read, one row a key, and no
+    content."""
+    keys = _storable_only(keys)
+    if not keys or not _storable(org, namespace, schema_name):
+        return []
+    rows = await pg.fetch(
+        f"SELECT r.memory_key, r.record_id::text AS rid, w.* FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        "AND r.memory_key = ANY($4::text[])",
+        org,
+        namespace,
+        schema_name,
+        keys,
+    )
+    return [{"memory_key": r["memory_key"], "rid": r["rid"], **_writer_label(r)} for r in rows]
 
 
 async def heads_by_ids(

@@ -60,7 +60,10 @@ class GrantsCreateInput(BaseModel):
     org: str
     namespace: str
     # A login handle, an email (it admits an account once that email is verified: an SSO
-    # account's or a linked one's), or a service-account `sub` claim.
+    # account's or a linked one's), a service-account `sub` claim, or `platform:<subject>`
+    # for an operator of the deployment: a platform grant, which an org admin gives on its
+    # own token, at viewer or writer, on a namespace that is neither restricted nor a
+    # collection, with `expires_at` at most 30 days out and a `reason`.
     subject: str
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` (reader) and
     # `admin` (maintainer).
@@ -515,10 +518,15 @@ class GrantsInviteOutput(RenewalAnswer):
     # made; on "granted", when the grant ends, None when it never ends.
     expires_at: datetime | None = None
     # True when the mail server took an email to `to`: the link, on "invited", or a notice
-    # of the grant, on "granted" by a verified email. False when no one in the org holds the
-    # address, the request has no token, the server sends no mail, a mail limit was reached
-    # or the send failed.
+    # of the grant, on "granted" by a verified email. False when the request has no token,
+    # the server sends no mail, the link signs nobody up (`signs_up`) and no account of the
+    # org signs in with the address, a mail limit was reached or the send failed.
     emailed: bool = False
+    # On "invited": whether someone with no account can sign up through the link, as its
+    # maker and the settings stand now: the maker is an org admin of the org, or self-signup
+    # makes accounts there. Otherwise only an account accepts it. A dry run leaves it False,
+    # as it leaves the link's other fields empty.
+    signs_up: bool = False
 
 
 class GrantsListInvitesInput(BaseModel):

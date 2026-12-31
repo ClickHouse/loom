@@ -17,8 +17,17 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence, Set
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Sequence,
+    Set,
+)
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
@@ -42,6 +51,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
+from server.core.background import gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -69,6 +79,7 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
+from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -77,6 +88,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.provider_process import client_name
+from server.core.repo_base import _CHClient
 from server.core.slots import acquire_slot, enter_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
@@ -122,6 +134,11 @@ def add_statement_guard(fn: StatementGuard) -> None:
         _STATEMENT_GUARDS.append(fn)
 
 
+def has_statement_guard(fn: StatementGuard) -> bool:
+    """Whether `fn` is registered."""
+    return fn in _STATEMENT_GUARDS
+
+
 async def _guard_statement(
     sql: str, table: str | None, extra: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -154,6 +171,72 @@ def query_tag(tag: str) -> Iterator[None]:
         query_tag_var.reset(token)
 
 
+# Set only by `op_named`: a statement sent under private work names its op in
+# `log_comment` instead of carrying an empty one.
+_op_named_var: ContextVar[bool] = ContextVar("ch_op_named", default=False)
+
+
+@contextmanager
+def op_named() -> Iterator[None]:
+    """Statements in this block that run under private work carry the op of the query tag
+    (its first word: `audit.list`, `worker.<name>`) as their `log_comment`, where private
+    work sends an empty one. For work that runs private only so that the request's counted
+    work (`Server-Timing`) does not reflect rows its caller is not served, not to keep what
+    it read from the operator, who reads every row of `system.query_log`: its statements
+    still group under the op there. The request id stays off, in `log_comment` and in
+    `query_id`, which private work sends without it (`ch_request_cost.request_query_id`),
+    since it would join the statements to the request's ledger row and count their compute
+    in it (`insights.store.usage_measures`), which the caller's org reads. The block's
+    spans are not recorded, as no span of private work is, so `system.query_log` is where
+    its reads are found."""
+    token = _op_named_var.set(True)
+    try:
+        yield
+    finally:
+        _op_named_var.reset(token)
+
+
+def _private_comment() -> str:
+    """The `log_comment` of a statement under private work: empty, or inside `op_named` the
+    op that issued it, with no request id."""
+    return query_tag_var.get().split(" ", 1)[0] if _op_named_var.get() else ""
+
+
+@contextmanager
+def uncounted_in_request(when: bool = True, *, memos_apart: str | None = None) -> Iterator[None]:
+    """When `when`, inside an HTTP request (`request_work.in_request`), the block as private
+    work (`diagnostics.private_work`) under `op_named`: its statements count in no `ch` or
+    `pg` part of `Server-Timing`, the request's ledger row or its write trace, and carry the
+    first word of the current query tag in `log_comment` (the op, or a tag the read sets
+    itself, such as `labels.sets_by_id`); its spans are not recorded, and the records it
+    logs are logged once it ends (`logs_after`). The request's time still includes it. For
+    a read whose cost depends on rows the request's caller may not read, such as a derived
+    shadow's rows read by address under every label and judged after the read. It keeps
+    apart only what the request counts: the request's notes of what it served and of the
+    handler checks a repeat must pass, and the audience cut's notes, are the request's
+    inside it too (`namespace_labels._apart_from_request` keeps those apart), as are its
+    memos unless `memos_apart`. A block already inside private work runs as that work
+    does, so its statements send the `log_comment` the enclosing work chose. Outside a
+    request (a worker pass, a CLI) the read is for no caller and the block runs as
+    written, counted where its pass counts work. With `memos_apart`, a block that runs
+    private also reads and fills copies of the request's memos, those every block of the
+    request under that name shares (`request_work.memos_apart`): a fact it learns, which
+    rows the caller may not read can decide, makes no later read of the request skip a
+    statement."""
+    if not (when and request_work.in_request()) or diagnostics.codes_only():
+        yield
+        return
+    apart = request_work.memos_apart(memos_apart) if memos_apart is not None else nullcontext()
+    with diagnostics.private_work(logs_after=True), op_named(), apart:
+        yield
+
+
+async def gather_uncounted(*reads: Callable[[], Awaitable[Any]]) -> list[Any]:
+    """Start and gather `reads` in one `uncounted_in_request` block: they read past the caller."""
+    with uncounted_in_request():
+        return await gather_or_cancel(*(read() for read in reads))
+
+
 def step_tag(step: str) -> str:
     """The current tag with `step` after it, so the query log tells a step's statements from
     the rest of its request, and the operation and the request id stay first, where
@@ -167,10 +250,28 @@ def query_step_tag(step: str) -> AbstractContextManager[None]:
     return query_tag(step_tag(step))
 
 
+# The step a content statement's tag names the namespaces it reads by: `ns=<id>,<id>`.
+NAMESPACES_STEP = "ns="
+
+
+def namespaces_tag(ns_ids: Iterable[int]) -> AbstractContextManager[None]:
+    """Name the content namespaces `ns_ids` a block's statements read, a step after the
+    current tag (`NAMESPACES_STEP`), so the content metering worker meters a statement's
+    CPU to them (docs/architecture/content-shards.md#metering). An empty list, or one that
+    does not fit beside the whole current tag, names none: the worker then splits the
+    statement over every namespace of its org on the shard."""
+    named = sorted(set(ns_ids))
+    step = NAMESPACES_STEP + ",".join(str(n) for n in named)
+    if not named or len(current_query_tag()) + 1 + len(step) > _QUERY_TAG_MAX:
+        return nullcontext()
+    return query_step_tag(step)
+
+
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified
 # caller (`server.auth.context.quota_key_for`, '' with auth off), `<org>:` for a read
-# the org's callers share (`org_quota_key`). Never taken from a request body; the
-# ledger work the MCP transport detaches (`mcp_runs`) keeps its request's key.
+# the org's callers share (`org_quota_key`). Never taken from a request body; a write a
+# request moves off its path keeps its request's key (`background.callers_keys`), unless it
+# sends none to share an async-insert buffer (`without_quota_key`).
 quota_key_var: ContextVar[str] = ContextVar("ch_quota_key", default="")
 
 
@@ -180,10 +281,10 @@ def set_quota_key(key: str) -> None:
 
 @contextmanager
 def without_quota_key() -> Iterator[None]:
-    """Statements in this block send no `quota_key`, as a detached task's do: a write of
-    Loom's own that a request waits on. ClickHouse keys an async-insert buffer by the
-    insert's settings, the quota key among them, so a waited async insert every caller's
-    request sends shares one buffer only without it."""
+    """Statements in this block send no `quota_key`: a write of Loom's own that every
+    caller's requests send. ClickHouse keys an async-insert buffer by the insert's
+    settings, the quota key among them, so such an async insert shares one buffer only
+    without it, whether its request waits on it or not."""
     token = quota_key_var.set("")
     try:
         yield
@@ -545,12 +646,13 @@ def decision_reads() -> Iterator[None]:
 
 
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
-# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
-# Keeper's default session timeout (30 s), by when a replica that died without a clean
-# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
-# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
-# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
-# inserts, so concurrent removals into one table do not refuse each other.
+# insert: acknowledged once a majority of the table's replicas hold it, where the table has
+# more than one (`removal_quorum`). Its wait ends past Keeper's default session timeout
+# (30 s), by when a replica that died without a clean shutdown has lost its `is_active` node;
+# a quorum the replicas cannot form is retried once with the active ones
+# (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT, TIMEOUT_EXCEEDED),
+# the same block under the same deduplication token. Parallel quorum inserts, so concurrent
+# removals into one table do not refuse each other.
 # not a setting: it must outlast Keeper's session timeout, which `is_active` follows
 QUORUM_TIMEOUT_MS: Final = 35_000
 QUORUM_SETTINGS: Final[dict[str, Any]] = {
@@ -570,6 +672,41 @@ _MUTATION_RE = re.compile(
     + r"|DELETE\s+FROM\s+(\S+))",
     re.IGNORECASE,
 )
+TOTAL_REPLICAS = (
+    "SELECT max(total_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+
+
+# table -> when its last failed-count warning was logged (`time.monotonic()`).
+_UNCOUNTED_WARNED: dict[str, float] = {}
+
+
+async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
+    """The quorum settings of a removal's insert into `table`, by the replicas
+    `system.replicas` counts of it: a stopped one included, none for a table that is not
+    replicated. On one replica, as after a lost one is dropped, `'auto'` can wait for a second
+    acknowledgement until its timeout, so the quorum is 1. A count that fails keeps
+    `'auto'`, the stricter of the two. Unlike `ch_writes.quorum_insert_settings`, this is
+    for parallel quorum inserts: it promises nothing to a sequentially consistent read, and
+    does not look in Keeper for an earlier quorum's state."""
+    db, name = split_table(table)
+    try:
+        row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+    except Exception as e:  # noqa: BLE001 — a removal must not fail for the count alone
+        now = time.monotonic()
+        if now - _UNCOUNTED_WARNED.get(table, -60.0) >= 60.0:
+            _UNCOUNTED_WARNED[table] = now
+            log.warning(
+                "%s: replicas not counted, removals sent with an automatic quorum: %s",
+                table,
+                error_summary(e),
+            )
+        return QUORUM_SETTINGS
+    alone = row is not None and row["n"] == 1
+    return {**QUORUM_SETTINGS, "insert_quorum": 1} if alone else QUORUM_SETTINGS
+
+
 _ACTIVE_REPLICAS = (
     "SELECT max(active_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
@@ -580,8 +717,8 @@ _INACTIVE_WARNED: dict[str, float] = {}
 
 @contextmanager
 def quorum_writes() -> Iterator[None]:
-    """Every insert in this block is a quorum insert, and a mutation every active replica
-    applied answers as done while a replica is down."""
+    """Every insert in this block is a quorum insert (`removal_quorum`), and a mutation
+    every active replica applied answers as done while a replica is down."""
     token = quorum_writes_var.set(True)
     try:
         yield
@@ -1480,7 +1617,7 @@ def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     if key:
         out["quota_key"] = key
     if diagnostics.codes_only():
-        out["log_comment"] = ""
+        out["log_comment"] = _private_comment()
     return out
 
 
@@ -2630,13 +2767,13 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum. An insert
+        quorum insert (`removal_quorum`) unless `settings` names its own quorum. An insert
         that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
         second attempt."""
         if not rows:
             return
         # A write counts on no search's scan slots, and neither do the reads it sends for
-        # itself: its column types, carried versions, a quorum retry's replica count.
+        # itself: its column types, carried versions, a quorum insert's replica counts.
         account_token = scan_slots.ACCOUNT.set(None)
         try:
             await self._insert(table, rows, settings, frozenset(required_columns))
@@ -2851,7 +2988,7 @@ class CHClient:
         named_quorum = "insert_quorum" in (settings or {})
         quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
-            settings = {**(settings or {}), **QUORUM_SETTINGS}
+            settings = {**(settings or {}), **await removal_quorum(self, table)}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -3276,6 +3413,10 @@ class AnalystCHClient(CHClient):
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
 # What every statement on a content shard sends: what it reads decides what a read serves.
 _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
+# What a delete on a content table of compact parts (`heads`, `vectors`, `chunk_terms`)
+# sends: it writes a patch part, never a rewrite of the parts it deletes from, and fails
+# rather than fall back to one (docs/architecture/content-shards.md#partitions-and-parts).
+SHARD_PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
 # What a read by key of a content table on object storage adds: 64 KiB cache segments and
 # reads, one read task a key, and the I/O pool's streams, so a miss reads only its keys'
 # blocks (docs/architecture/content-shards.md#statements). A scan keeps the defaults.

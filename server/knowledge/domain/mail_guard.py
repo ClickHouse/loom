@@ -17,19 +17,37 @@ until the evidence comes. When a person store cannot be read, every mailbox is r
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 
+from server.core import mail_domains
 from server.core.errors import BadConfigError, ValidationError
 from server.core.hashing import sha256_value
 from server.core.keyed_hash import CONTACT_RE
+from server.knowledge.domain.kinds.mail import AutomatedSenders
+from server.knowledge.domain.modes import terms_ceiling
+from server.knowledge.domain.source_contract import Terms, tighter_terms
 
 # The migration whose build reads mail sources: no mail field is taken until every live
 # process runs it, so an older build never holds a mail source it would sync unguarded.
 MAIL_SOURCES_MIGRATION: Final = 437
+# schemas/migrations/525_mail_terms_gate.sql: the sender fields and the terms field
+# `outside_bodies` are taken, and the member report checked, only once every live process
+# runs it.
+MAIL_TERMS_MIGRATION: Final = 525
 SHAPE: Final = "email_thread"
+# How a mail source treats a sender outside the org's verified domains: as any sender,
+# with no body stored, or left out.
+ExternalSenders = Literal["include", "omit_bodies", "exclude"]
+EXTERNAL_SENDERS: Final[tuple[ExternalSenders, ...]] = get_args(ExternalSenders)
+AttachmentNames = Literal["on", "off"]
+ATTACHMENT_NAMES: Final[tuple[AttachmentNames, ...]] = get_args(AttachmentNames)
+AUTOMATED_SENDERS: Final[tuple[AutomatedSenders, ...]] = get_args(AutomatedSenders)
+# not a setting: the wire's bound on a source's sender exclusions
+SENDER_EXCLUSIONS_MAX: Final = 500
 # The rules in the order `decide` tries them.
 RULES: Final = (
     "person_stores_unread",
@@ -164,6 +182,27 @@ class MailboxEvidence:
         return sha256_value(body)
 
 
+@dataclass(frozen=True, slots=True)
+class MemberReport:
+    """A mailbox's latest member report, when that listing was complete, as its sync-state
+    entry keeps it: the hash of the list (`members_sha256`) and its size. Never an
+    address."""
+
+    sha256: str
+    count: int
+
+
+def member_report(entry: Mapping[str, Any] | None) -> MemberReport | None:
+    """The latest member report a mailbox's sync-state entry holds, when that listing was
+    complete; None before any report, and after one whose listing did not finish, which
+    replaced the earlier report."""
+    entry = entry or {}
+    sha, count = entry.get("members_sha256"), entry.get("members_n")
+    if entry.get("complete") is not True or not isinstance(sha, str) or not sha:
+        return None
+    return MemberReport(sha, count) if type(count) is int else None
+
+
 class MailUnreadable(ValueError):
     """A card's `mail` column this build does not read: a later build wrote it."""
 
@@ -189,17 +228,26 @@ class MailConfig:
     mailboxes: tuple[str, ...]  # lower-cased, unique, in the order sent
     attestations: Mapping[str, Attestation] = field(default_factory=dict)
     credential_ack: bool = False
+    external_senders: ExternalSenders = "include"
+    # Addresses and `@domain`s whose messages are left out, in the form
+    # `sender_exclusions_of` keeps them, in the order sent.
+    sender_exclusions: tuple[str, ...] = ()
+    automated_senders: AutomatedSenders = "exclude"
+    attachment_names: AttachmentNames = "on"
 
     def as_json(self) -> str:
-        return json.dumps(
-            {
-                "shape": self.shape,
-                "mailboxes": list(self.mailboxes),
-                "attestations": {a: t.as_json() for a, t in sorted(self.attestations.items())},
-                "credential_ack": self.credential_ack,
-            },
-            sort_keys=True,
-        )
+        """The column's JSON; a sender field only when it is not its default, so a source
+        that sets none keeps the form an earlier build wrote."""
+        body: dict[str, Any] = {
+            "shape": self.shape,
+            "mailboxes": list(self.mailboxes),
+            "attestations": {a: t.as_json() for a, t in sorted(self.attestations.items())},
+            "credential_ack": self.credential_ack,
+        }
+        for key, default in _SENDER_DEFAULTS.items():
+            if (value := getattr(self, key)) != default:
+                body[key] = list(value) if isinstance(value, tuple) else value
+        return json.dumps(body, sort_keys=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,12 +398,31 @@ def mail_config(raw: str) -> MailConfig | None:
         )
         for a, t in attested.items()
     }
+    # A sender field the column leaves out takes `MailConfig`'s default.
+    senders = {f: body[f] for f in SENDER_FIELDS if body.get(f) is not None}
+    exclusions = senders.get("sender_exclusions", [])
+    if not (
+        senders.get("external_senders") in (None, *EXTERNAL_SENDERS)
+        and senders.get("automated_senders") in (None, *AUTOMATED_SENDERS)
+        and senders.get("attachment_names") in (None, *ATTACHMENT_NAMES)
+        and isinstance(exclusions, list)
+        and all(isinstance(e, str) for e in exclusions)
+    ):
+        raise MailUnreadable("the card's sender fields are not in a form this build reads")
+    if "sender_exclusions" in senders:
+        senders["sender_exclusions"] = tuple(exclusions)
     return MailConfig(
         shape=SHAPE,
         mailboxes=tuple(mailboxes),
         attestations=attestations,
         credential_ack=bool(body.get("credential_ack")),
+        **senders,
     )
+
+
+def named_mailboxes(config: MailConfig | None) -> tuple[str, ...]:
+    """The mailboxes a source's mail fields `config` name; none for a source with none."""
+    return config.mailboxes if config is not None else ()
 
 
 def mailboxes_of(sent: Sequence[str], *, most: int) -> tuple[str, ...]:
@@ -401,6 +468,45 @@ def merge_attestations(
     return merged
 
 
+def sender_exclusions_of(sent: Sequence[str]) -> tuple[str, ...]:
+    """The sent exclusions each once in the order sent, in the form a sender is matched in
+    (`email_thread.apply_senders`): an address as its local part lower-cased at its
+    domain's normal form, an `@domain` as `@` and that form (`mail_domains.normalized`:
+    NFKC, lower-cased, its IDNA A-label, no trailing dot), so either spelling of a domain
+    matches; BAD_CONFIG for an entry that is neither. The wire holds the list to
+    `SENDER_EXCLUSIONS_MAX`."""
+    found: dict[str, None] = {}
+    for entry in sent:
+        local, at, domain = entry.strip().rpartition("@")
+        normal = mail_domains.normalized(domain)
+        if not at or not normal or any(c.isspace() or c == "@" for c in local):
+            raise BadConfigError(
+                f"sender_exclusions: {entry.strip()!r} is neither an address nor an @domain",
+                reason="sender_exclusions",
+            )
+        found[f"{local.lower()}@{normal}"] = None
+    return tuple(found)
+
+
+@dataclass(frozen=True, slots=True)
+class SenderFields:
+    """The sender fields one call sends; None for each it leaves as stored."""
+
+    external_senders: ExternalSenders | None = None
+    sender_exclusions: Sequence[str] | None = None
+    automated_senders: AutomatedSenders | None = None
+    attachment_names: AttachmentNames | None = None
+
+
+NO_SENDER_FIELDS: Final = SenderFields()
+# The sender fields of a mail source, and their defaults (`MailConfig`'s), which the
+# card's column leaves out.
+SENDER_FIELDS: Final = tuple(f.name for f in dataclasses.fields(SenderFields))
+_SENDER_DEFAULTS: Final[Mapping[str, object]] = {
+    f.name: f.default for f in dataclasses.fields(MailConfig) if f.name in SENDER_FIELDS
+}
+
+
 def config_after(
     stored: MailConfig | None,
     *,
@@ -410,11 +516,13 @@ def config_after(
     credential_ack: bool | None,
     at: str,
     most: int,
+    senders: SenderFields = NO_SENDER_FIELDS,
 ) -> MailConfig:
     """The mail fields after a call that sent at least one of them, over `stored`: a source
     with none takes them only with `shape` and `mailboxes` (BAD_CONFIG `mail_shape`); a new
     list of mailboxes replaces the stored one, and the attestation of an address it leaves
-    out goes with it; an attestation of an address the list does not name is refused."""
+    out goes with it; an attestation of an address the list does not name is refused. A
+    sender field sent replaces the stored one; one left out keeps it."""
     if stored is None and shape is None:
         raise BadConfigError(
             "mailboxes: this source is not a mail source; give it shape email_thread with "
@@ -438,15 +546,20 @@ def config_after(
             f"mailbox_attestations: {', '.join(strays)} is not among the source's mailboxes",
             reason="mailboxes",
         )
+    base = stored if stored is not None else MailConfig(shape=SHAPE, mailboxes=())
     return MailConfig(
         shape=SHAPE,
         mailboxes=boxes,
         attestations={a: t for a, t in merged.items() if a in boxes},
-        credential_ack=(
-            credential_ack
-            if credential_ack is not None
-            else (stored.credential_ack if stored is not None else False)
+        credential_ack=credential_ack if credential_ack is not None else base.credential_ack,
+        external_senders=senders.external_senders or base.external_senders,
+        sender_exclusions=(
+            sender_exclusions_of(senders.sender_exclusions)
+            if senders.sender_exclusions is not None
+            else base.sender_exclusions
         ),
+        automated_senders=senders.automated_senders or base.automated_senders,
+        attachment_names=senders.attachment_names or base.attachment_names,
     )
 
 
@@ -469,3 +582,89 @@ def attestation_changes(before: MailConfig | None, after: MailConfig) -> Attesta
         withdrawn=tuple(a for a in sorted(old) if a not in after.attestations),
         ack=after.credential_ack if after.credential_ack != old_ack else None,
     )
+
+
+# -- the terms line ----------------------------------------------------------------------------
+
+# The Terms line's sentences, which the dialog, the card and `inspect` print as the server
+# answers them (`terms_line`).
+TERMS_UNKNOWN: Final = "Terms: known after the worker's first pass"
+TERMS_ADMIN_ONLY: Final = (
+    "At most {days} days (your limit); the provider's terms are known after the worker's first pass"
+)
+TERMS_ADMIN_NONE_ONLY: Final = (
+    "No copies kept (your limit); the provider's terms are known after the worker's first pass"
+)
+TERMS_ROLLING_PROVIDER: Final = (
+    "Copies kept {days} days under the provider's terms; mined decisions purge with them"
+)
+TERMS_ROLLING_ADMIN: Final = "Copies kept {days} days (your limit); mined decisions purge with them"
+# Of a mirrored source, which mines nothing under a window (`mining.window_refuses`).
+TERMS_ROLLING_MIRRORED_PROVIDER: Final = (
+    "Copies kept {days} days under the provider's terms; no decisions are mined from them"
+)
+TERMS_ROLLING_MIRRORED_ADMIN: Final = (
+    "Copies kept {days} days (your limit); no decisions are mined from them"
+)
+TERMS_LIVE_PROVIDER: Final = "No copies kept under the provider's terms"
+TERMS_LIVE_ADMIN: Final = "No copies kept (your limit)"
+TERMS_NO_LIMIT: Final = "No terms limit"
+OUTSIDE_DENIED: Final = "Outside senders' bodies are not stored under the provider's terms"
+OUTSIDE_UNSTATED: Final = (
+    "Outside senders' bodies are not stored: the worker's spec does not say the provider's "
+    "terms allow them"
+)
+OUTSIDE_ADMIN: Final = "Outside senders' bodies are not stored (your limit)"
+
+
+def terms_line(declared: Terms | None, admin: Terms | None, *, mirrored: bool) -> str:
+    """The line a mail source's Add dialog, its card and `inspect` show for its terms:
+    `declared`, the terms its spec's contract declares under the assigned digest (None
+    before the worker's first done commit, and under another digest), tightened by
+    `admin`, the card's terms or a preview's. A limit is named the provider's only when
+    the declared terms set it. A rolling line says what becomes of the decisions mined
+    from the copies: they purge with them, or, for a `mirrored` source, which mines
+    nothing under a window (`mining.window_refuses`), none are mined. Once declared terms
+    exist, a second sentence says when outside senders' bodies are not stored, and why;
+    before then, only when the admin's terms deny them, as nothing else is known of
+    them."""
+    if declared is None:
+        if admin is not None and admin.storage == "bounded":
+            line = TERMS_ADMIN_ONLY.format(days=admin.bounded_days)
+        elif admin is not None and admin.storage == "forbidden":
+            line = TERMS_ADMIN_NONE_ONLY
+        else:
+            line = TERMS_UNKNOWN
+        denied = admin is not None and admin.outside_bodies == "deny"
+        return f"{line}. {OUTSIDE_ADMIN}" if denied else line
+    effective = tighter_terms(declared, admin)
+    ceiling = terms_ceiling(effective)
+    if ceiling.name == "rolling":
+        provider = declared.storage == "bounded" and declared.bounded_days == ceiling.days
+        if mirrored:
+            sentence = TERMS_ROLLING_MIRRORED_PROVIDER if provider else TERMS_ROLLING_MIRRORED_ADMIN
+        else:
+            sentence = TERMS_ROLLING_PROVIDER if provider else TERMS_ROLLING_ADMIN
+        line = sentence.format(days=ceiling.days)
+    elif ceiling.name == "live":
+        line = TERMS_LIVE_PROVIDER if declared.storage == "forbidden" else TERMS_LIVE_ADMIN
+    else:
+        line = TERMS_NO_LIMIT
+    if effective.outside_bodies == "allow":
+        return line
+    if declared.outside_bodies == "deny":
+        outside = OUTSIDE_DENIED
+    elif declared.outside_bodies is None:
+        outside = OUTSIDE_UNSTATED
+    else:
+        outside = OUTSIDE_ADMIN
+    return f"{line}. {outside}"
+
+
+def external_senders_effective(config: MailConfig, effective: Terms) -> ExternalSenders:
+    """The rule a source applies to outside senders: its `external_senders`, raised to
+    `omit_bodies` from `include` unless the terms in force (`effective`) say
+    `outside_bodies: allow`."""
+    if config.external_senders == "include" and effective.outside_bodies != "allow":
+        return "omit_bodies"
+    return config.external_senders

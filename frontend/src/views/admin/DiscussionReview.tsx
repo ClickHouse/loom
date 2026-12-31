@@ -8,11 +8,15 @@ import {
   type DecisionEntries,
   listDecisionEntries,
   listReviewQueue,
+  ORPHANED_KIND,
   type QueueQuote,
   type QueueRow,
+  type ReturnedOut,
   type ReviewQueueFilters,
+  type ReviewQueuePage,
+  UNADMITTED_KIND,
 } from "../../api/reviewQueue";
-import type { ReviewWork } from "../../api/reviewWork";
+import { accessRefused, decisionCheckFailed, type ReviewWork } from "../../api/reviewWork";
 import {
   CheckFlagChips,
   ConfirmationLabel,
@@ -41,11 +45,13 @@ import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import type { LabelItem } from "../../api/decisionStrata";
 import { DecisionSampleMode } from "./DecisionSample";
+import { OrphanedEntry } from "./OrphanedDecisions";
 
 // The Review queue's Decisions tab: the decisions that wait for a person
 // (decision.review_queue), mined from meetings, chats, email threads, issues and documents
 // or recorded with an owner no person confirmed, newest said first, each shown by what it
-// waits for; above them, the people who left with open decisions they own; and in the
+// waits for; above them, for an admin, the collection's decisions no one can read, with
+// their Delete…, and the people who left with open decisions they own; and in the
 // Marked wrong view the decisions whose mark stands. Every filter is the server's: the list
 // is never filtered here, so a page, its count and its cursor agree. Its Sample mode is a
 // decision sample's precision half (DecisionSample.tsx), whose decisions open as this tab's
@@ -111,12 +117,61 @@ export const MARKED_CAPTION =
 /** The kind filters the address may hold, one for each kind the tab lists only under its own
  *  filter, each as its removable chip, and the empty line of its list. */
 const KIND_FILTERS: Record<FilteredKind, { chip: string; none: string }> = {
-  owner_inactive: { chip: "Owner left: everyone", none: "No open decision's owner has left." },
+  owner_inactive: { chip: "Owner left", none: "No open decisions have an owner who left." },
+  owner_unadmitted: {
+    chip: "Owner lost access",
+    none: "No private decisions have an owner who lost access.",
+  },
 };
+/** An empty page with a next one: the rows it read hold none to show, and more may follow. */
+export const NONE_IN_PART = "None in this part of the list. Load more to read on.";
 export const SHOW_OWNER_LEFT = "Show decisions whose owner left";
-export const ACTIONS_UNREAD =
-  "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
-const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];
+export const SHOW_UNADMITTED = "Show decisions whose owner lost access";
+/** The label of a decision no person its item's list admits may review: every review is
+ *  refused `no_reviewer`. */
+export const NO_REVIEWER_LABEL = "No eligible reviewer";
+export const ACTIONS_UNREAD = "Loom couldn't check which decisions you can review. Choose Retry checks to try again.";
+const ROLES_UNREAD = "decision_trust: roles_unread";
+const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: rederiving_unread", ROLES_UNREAD];
+
+function actionsUnread(notes: string[] | undefined) {
+  return notes?.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note)));
+}
+
+const ACCESS_WARNING = "Some ownership and access checks are unavailable.";
+
+// A failed identity lookup can omit a decision even when the caller has a matching person key.
+function queueWarning(notes: string[] | undefined) {
+  if (notes?.some((note) => note.startsWith("decision_people: person_unread")))
+    return "Loom couldn't check some names or contact details. Your list may be incomplete.";
+  if (notes?.some((note) => note.startsWith("decision_trust: owners_unread")))
+    return "Loom couldn't check whether some decision owners still belong to this namespace.";
+  if (decisionCheckFailed(notes) || actionsUnread(notes)) return ACCESS_WARNING;
+  return "";
+}
+
+function overReviewLimit(notes: string[] | undefined) {
+  return !!notes?.some((note) => note.startsWith("decision_trust: review_records_over_cap"));
+}
+
+const countFailed = (note: string) => note.startsWith("decision_trust: reviewer_count_unread");
+
+function queueCount(page: ReviewQueuePage) {
+  return {
+    total: page.total,
+    participant_items: page.participant_items,
+    empty: !(page.total || page.older_total || page.next_cursor || page.no_reviewer_count),
+    warning: queueWarning(page.degraded) || (page.degraded?.some(countFailed) ? ACCESS_WARNING : ""),
+    overLimit: overReviewLimit(page.degraded),
+  };
+}
+
+interface QueueCount {
+  total: number;
+  participant_items: number;
+  warning?: string;
+  overLimit?: boolean;
+}
 const OLDER_CHIP = `Include older than ${WINDOW_DAYS} days`;
 const NO_ENTRIES: DecisionEntries = { entries: [], more: 0 };
 
@@ -132,11 +187,30 @@ export function entriesWait(work: ReviewWork | "failed" | undefined): boolean {
 }
 
 interface Listed {
+  pages: number;
   rows: QueueRow[];
   cursor: string;
   olderTotal: number;
   total: number;
   degraded: string[];
+  /** The first page's count of private decisions no one their item admits may review, sent
+   *  to an admin of the collection only. */
+  noReviewer: number;
+  /** Whether that count is a floor. */
+  noReviewerCapped: boolean;
+}
+
+function appendPage(previous: Listed | null, page: ReviewQueuePage): Listed {
+  return {
+    pages: (previous?.pages ?? 0) + 1,
+    rows: previous ? [...previous.rows, ...page.rows] : page.rows,
+    cursor: page.next_cursor,
+    olderTotal: previous?.olderTotal ?? page.older_total,
+    total: previous?.total ?? page.total,
+    degraded: [...new Set([...(previous?.degraded ?? []), ...(page.degraded ?? [])])],
+    noReviewer: previous?.noReviewer ?? page.no_reviewer_count ?? 0,
+    noReviewerCapped: previous?.noReviewerCapped ?? page.no_reviewer_capped ?? false,
+  };
 }
 
 export const MEETINGS_UNAVAILABLE = "Available once every Loom replica runs this version.";
@@ -186,7 +260,7 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
         />
         {reason && (
           <p id={reasonId} className="m-0 mt-1 text-xs text-text-muted">
-            {reason}
+            Sample is unavailable. {reason}
           </p>
         )}
       </div>
@@ -212,33 +286,56 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
 
 /** Queue mode: its count read first (`limit: 1`, default filters), then the list, and the
  *  count read again after each review. A fleet mid-upgrade (503 OVERLOADED) shows the tab
- *  closed; another failed count opens the list with none. `marked` opens it on the
- *  decisions marked wrong, as Browse does while nothing waits. */
+ *  closed. Browse opens Marked wrong only if Waiting has no entries, older results,
+ *  further pages or private decisions without a reviewer. */
 function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () => void }) {
   const identity = useIdentity();
   const [reviews, setReviews] = useState(0);
-  const [probe, setProbe] = useState<{ total: number; participant_items: number } | "unavailable" | null>(null);
+  const [probe, setProbe] = useState<(QueueCount & { empty: boolean }) | { denied: unknown } | "unavailable" | null>(
+    null,
+  );
   useAbortableEffect(
     (signal, live) => {
       listReviewQueue(identity, { limit: 1 }, { signal })
         .then((p) => {
-          if (live()) setProbe({ total: p.total, participant_items: p.participant_items });
+          if (!live()) return;
+          setProbe(queueCount(p));
         })
         .catch((e) => {
+          if (!live()) return;
+          if (accessRefused(e)) {
+            setProbe({ denied: e });
+            return;
+          }
           const unavailable = e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED";
-          if (live()) setProbe(unavailable ? "unavailable" : { total: 0, participant_items: 0 });
+          setProbe(
+            unavailable ? "unavailable" : { total: 0, participant_items: 0, empty: false, warning: ACCESS_WARNING },
+          );
         });
     },
     [identity.org, identity.namespace, reviews],
   );
   if (probe === "unavailable") return <p className="m-0 text-sm text-text-muted">{MEETINGS_UNAVAILABLE}</p>;
   if (probe === null) return <TableSkeleton label="Loading decisions" />;
+  if ("denied" in probe)
+    return (
+      <ListState
+        kind="error"
+        things="the decisions that wait for review"
+        error={probe.denied}
+        onRetry={() => {
+          setProbe(null);
+          setReviews((n) => n + 1);
+        }}
+      />
+    );
   return (
     <DiscussionReviewPanel
       probe={probe}
-      marked={marked}
-      onReviewed={() => {
-        setReviews((n) => n + 1);
+      marked={marked && probe.empty && !probe.warning && !probe.overLimit}
+      onReviewed={(count) => {
+        if (count) setProbe(queueCount(count));
+        else setReviews((n) => n + 1);
         onReviewed?.();
       }}
     />
@@ -253,9 +350,9 @@ export function DiscussionReviewPanel({
   marked: openMarked = false,
   onReviewed,
 }: {
-  probe: { total: number; participant_items: number };
+  probe: QueueCount;
   marked?: boolean;
-  onReviewed?: () => void;
+  onReviewed?: (count?: ReviewQueuePage) => void;
 }) {
   const identity = useIdentity();
   const sourceUri = useUrlParam("source_uri") ?? "";
@@ -274,14 +371,14 @@ export function DiscussionReviewPanel({
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
-  const [entries, setEntries] = useState<DecisionEntries>(NO_ENTRIES);
+  const [entries, setEntries] = useState<DecisionEntries | null>(null);
   // Reviews made here: the entries are read again, fresh, after each.
   const [reviews, setReviews] = useState(0);
   // The worklist read that lists the entries counts every kind: it is made only while the
   // Review queue's counts, read again after each review, say an entry waits.
-  const ownersLeft = useStore((s) => entriesWait(s.reviewWork[`${identity.org}/${identity.namespace}`]));
-  // Bumped by each list read: a later page read for an earlier list is dropped.
-  const generation = useRef(0);
+  const entriesWaiting = useStore((s) => entriesWait(s.reviewWork[`${identity.org}/${identity.namespace}`]));
+  // Every page uses the current list’s signal. A filter change aborts them all.
+  const listSignal = useRef<AbortSignal | null>(null);
   const marked = view === "marked";
   // One item or one decision, from a link: every date, so it is there whatever its date.
   const pinned = sourceUri !== "" || memoryKey !== "";
@@ -318,43 +415,49 @@ export function DiscussionReviewPanel({
     [origin, marked, memoryKey, kind, mine, pinned, withFlags, needsEvidence, sourceUri, older],
   );
 
-  // One read of the worklist's decision entries, made only while the list they head shows:
-  // not on Marked wrong, under a kind filter or pinned to one item or decision. A failed read
-  // lists none.
-  const entriesShow = ownersLeft && !marked && !kind && !pinned;
-  useAbortableEffect(
-    (signal, live) => {
-      if (!entriesShow) {
-        setEntries(NO_ENTRIES);
-        return;
+  // Read ownership and access checks above the main list. One failed check still
+  // leaves the others and the queue itself available.
+  const denied = accessRefused(error);
+  const entriesShow = entriesWaiting && !marked && !kind && !pinned && !denied;
+  const ownerSignal = useRef<AbortSignal | null>(null);
+  const [readingOwners, setReadingOwners] = useState(false);
+  const readOwners = useCallback(
+    async (signal: AbortSignal, fresh: boolean) => {
+      if (signal.aborted) return;
+      setReadingOwners(true);
+      try {
+        const next = await listDecisionEntries(identity, { fresh, signal });
+        if (!signal.aborted) setEntries(next);
+      } catch (e) {
+        // Preserve completed checks on a transient failure, never on a refusal.
+        if (!signal.aborted)
+          setEntries((prev) => ({ ...(accessRefused(e) ? NO_ENTRIES : (prev ?? NO_ENTRIES)), unavailable: true }));
+      } finally {
+        if (!signal.aborted) setReadingOwners(false);
       }
-      listDecisionEntries(identity, { fresh: reviews > 0, signal })
-        .then((e) => {
-          if (live()) setEntries(e);
-        })
-        .catch(() => {
-          if (live()) setEntries(NO_ENTRIES);
-        });
     },
-    [identity.org, identity.namespace, reviews, entriesShow],
+    [identity],
+  );
+  useAbortableEffect(
+    (signal) => {
+      ownerSignal.current = signal;
+      setEntries(null);
+      setReadingOwners(false);
+      if (entriesShow) void readOwners(signal, reviews > 0);
+    },
+    [readOwners, reviews, entriesShow],
   );
 
   useAbortableEffect(
     (signal, live) => {
-      generation.current += 1;
+      listSignal.current = signal;
       setListed(null);
       setError(null);
       setMore(false);
       listReviewQueue(identity, filters(), { signal })
         .then((p) => {
           if (!live()) return;
-          setListed({
-            rows: p.rows,
-            cursor: p.next_cursor,
-            olderTotal: p.older_total,
-            total: p.total,
-            degraded: p.degraded ?? [],
-          });
+          setListed(appendPage(null, p));
         })
         .catch((e) => {
           if (live()) setError(e);
@@ -363,42 +466,126 @@ export function DiscussionReviewPanel({
     [identity.org, identity.namespace, filters, reload],
   );
 
-  const loadMore = () => {
-    if (!listed?.cursor || more) return;
-    const asked = generation.current;
-    const current = () => asked === generation.current;
+  const readPages = async (mode: "next" | "retry" | "count") => {
+    const signal = listSignal.current;
+    if (!listed || !signal || signal.aborted || more || (mode === "next" && !listed.cursor)) return;
     setMore(true);
-    listReviewQueue(identity, { ...filters(), cursor: listed.cursor })
-      .then((p) => {
-        if (!current()) return;
-        setListed((held) =>
-          held
-            ? {
-                ...held,
-                rows: [...held.rows, ...p.rows],
-                cursor: p.next_cursor,
-                degraded: [...new Set([...held.degraded, ...(p.degraded ?? [])])],
-              }
-            : held,
-        );
-      })
-      .catch((e) => {
-        if (current()) setError(e);
-      })
-      .finally(() => {
-        if (current()) setMore(false);
-      });
+    try {
+      // The admin count is the same for every date and source. Its failure never
+      // changes which decisions the list holds or where the next page starts.
+      if (mode === "count") {
+        const count = await listReviewQueue(identity, { limit: 1 }, { signal });
+        if (signal.aborted) return;
+        // Without the admin role check the server can return zero for a count it skipped.
+        if (count.degraded?.some((note) => note.startsWith(ROLES_UNREAD))) {
+          onReviewed?.(count);
+          return;
+        }
+        setListed({
+          ...listed,
+          noReviewer: count.no_reviewer_count ?? 0,
+          noReviewerCapped: count.no_reviewer_capped ?? false,
+          degraded: [
+            ...listed.degraded.filter((note) => !countFailed(note)),
+            ...(count.degraded ?? []).filter(countFailed),
+          ],
+        });
+        onReviewed?.(count);
+        return;
+      }
+      // A retry must cover every page that contributed a warning. Follow the new
+      // cursors and keep the current rows until the whole read succeeds.
+      let held: Listed | null = mode === "next" ? listed : null;
+      const limit = mode === "next" ? 1 : listed.pages;
+      for (let i = 0; i < limit; i++) {
+        const page = await listReviewQueue(identity, { ...filters(), cursor: held?.cursor }, { signal });
+        if (signal.aborted) return;
+        held = appendPage(held, page);
+        if (!held.cursor) break;
+      }
+      setListed(held);
+    } catch (e) {
+      if (signal.aborted) return;
+      if (accessRefused(e)) {
+        setListed(null);
+        setError(e);
+      } else {
+        const title =
+          mode === "next"
+            ? "Couldn't load more decisions"
+            : mode === "count"
+              ? "Couldn't refresh the reviewer count"
+              : "Couldn't recheck decisions";
+        toastError(title, e, { read: true });
+      }
+    } finally {
+      if (!signal.aborted) setMore(false);
+    }
   };
   const reviewed = () => {
     setReload((n) => n + 1);
     setReviews((n) => n + 1);
     onReviewed?.();
   };
+  // The collection's one orphaned entry and its one entry of private decisions whose owner
+  // can no longer read them, apart from the people who left.
+  const checks = entries ?? NO_ENTRIES;
+  const listWarning = queueWarning(listed?.degraded);
+  const countMissing = listed?.degraded.some(countFailed);
+  // The initial count decides which tab opens. A narrower list has its own checks.
+  const general = !marked && !pinned && !kind && origin === "all" && !mine && !withFlags && !needsEvidence && !older;
+  const warning =
+    listWarning ||
+    (countMissing && ACCESS_WARNING) ||
+    (general && probe.warning) ||
+    (entriesShow && checks.unavailable && ACCESS_WARNING);
+  const overLimit = overReviewLimit(listed?.degraded) || (general && probe.overLimit);
+  const orphaned = checks.entries.find((e) => e.kind === ORPHANED_KIND);
+  const unadmitted = checks.entries.find((e) => e.kind === UNADMITTED_KIND);
+  const ownersLeftListed = {
+    ...checks,
+    entries: checks.entries.filter((e) => e.kind !== ORPHANED_KIND && e.kind !== UNADMITTED_KIND),
+  };
+  const hasChecks = entriesShow && (!entries || entries.unavailable || entries.entries.length > 0);
   // A row opened by its key offers every decision of the item it came from, at every date.
   const showAll = memoryKey && !sourceUri && !marked ? (uri: string) => pin(uri, null) : null;
 
   const words = WORDS[origin];
-  const others = probe.total - probe.participant_items;
+  const explained = hasChecks || !!listed?.noReviewer;
+  const none =
+    pinned || withFlags || needsEvidence || (origin !== "all" && explained)
+      ? "No decisions match these filters."
+      : explained
+        ? null
+        : words.none;
+  const others = probe.warning || probe.overLimit ? 0 : probe.total - probe.participant_items;
+  // A failed check leaves the positive counts and their links usable.
+  const mineOnly = mine && !pinned;
+  const earlier = listed && listed.olderTotal > 0 && !older && !kind;
+  const failure = error !== null && (
+    <ListState
+      kind="error"
+      things="the decisions that wait for review"
+      error={error}
+      onRetry={() => {
+        setReload((n) => n + 1);
+        if (denied) onReviewed?.();
+      }}
+    />
+  );
+  if (denied) return failure;
+  const emptyText =
+    warning || overLimit
+      ? null
+      : marked
+        ? words.noneMarked
+        : mineOnly
+          ? words.noneMine
+          : kind
+            ? KIND_FILTERS[kind].none
+            : earlier
+              ? `None from the last ${WINDOW_DAYS} days.`
+              : none;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -441,8 +628,52 @@ export function DiscussionReviewPanel({
           )}
         </div>
       )}
-      {entriesShow && entries.entries.length > 0 && (
-        <OwnerLeftEntries listed={entries} onShow={() => filterKind("owner_inactive")} />
+      {overLimit && (
+        <p role="status" className="m-0 text-sm">
+          Loom left out decisions with too many review records.
+        </p>
+      )}
+      {warning && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+          <span>{warning}</span>
+          <Button
+            type="secondary"
+            htmlType="button"
+            disabled={more || readingOwners}
+            onClick={() => {
+              if (entriesShow && checks.unavailable && ownerSignal.current) void readOwners(ownerSignal.current, true);
+              if (countMissing && !listWarning) {
+                void readPages("count");
+                return;
+              }
+              if (listWarning) void readPages("retry");
+              onReviewed?.();
+            }}
+          >
+            Retry checks
+          </Button>
+        </div>
+      )}
+      {entriesShow && orphaned && (
+        <OrphanedEntry
+          entry={orphaned}
+          scope={identity}
+          onDone={() => {
+            setReviews((n) => n + 1);
+            onReviewed?.();
+          }}
+        />
+      )}
+      {entriesShow && ownersLeftListed.entries.length > 0 && (
+        <OwnerLeftEntries listed={ownersLeftListed} onShow={() => filterKind("owner_inactive")} />
+      )}
+      {entriesShow && unadmitted && (
+        <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
+          <span>{unadmittedLine(unadmitted)}</span>
+          <Button type="secondary" htmlType="button" onClick={() => filterKind("owner_unadmitted")}>
+            {SHOW_UNADMITTED}
+          </Button>
+        </p>
       )}
       {marked ? (
         <p className="m-0 text-sm text-text-muted">{MARKED_CAPTION}</p>
@@ -457,37 +688,23 @@ export function DiscussionReviewPanel({
           </fieldset>
         )
       )}
-      {error !== null && (
-        <ListState
-          kind="error"
-          things="the decisions that wait for review"
-          error={error}
-          onRetry={() => setReload((n) => n + 1)}
-        />
-      )}
+      {failure}
       {error === null && listed === null && <TableSkeleton label="Loading decisions" />}
       {error === null && listed !== null && (
         <>
-          {listed.degraded.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note))) && (
+          {listed.rows.length > 0 && actionsUnread(listed.degraded) && (
             <p className="m-0 text-sm text-text-muted">{ACTIONS_UNREAD}</p>
+          )}
+          {listed.noReviewer > 0 && (
+            <p className="m-0 text-sm text-text-muted">{noReviewerLine(listed.noReviewer, listed.noReviewerCapped)}</p>
           )}
           {listed.rows.length === 0 ? (
             <EmptyLine
-              text={
-                marked
-                  ? words.noneMarked
-                  : mine && !pinned
-                    ? words.noneMine
-                    : kind
-                      ? KIND_FILTERS[kind].none
-                      : listed.olderTotal > 0 && !older
-                        ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
-                        : words.none
-              }
+              text={listed.cursor ? NONE_IN_PART : emptyText}
               action={
-                marked
+                marked || listed.cursor
                   ? null
-                  : mine && !pinned
+                  : mineOnly
                     ? others > 0
                       ? {
                           label: "Show all",
@@ -495,8 +712,12 @@ export function DiscussionReviewPanel({
                           run: () => setMine(false),
                         }
                       : null
-                    : listed.olderTotal > 0 && !older && !kind
-                      ? { label: "Show older", run: () => setOlder(true) }
+                    : earlier
+                      ? {
+                          label: "Show older",
+                          lead: `${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`,
+                          run: () => setOlder(true),
+                        }
                       : null
               }
             />
@@ -516,7 +737,7 @@ export function DiscussionReviewPanel({
             </ul>
           )}
           {listed.cursor && (
-            <Button type="secondary" htmlType="button" disabled={more} onClick={loadMore}>
+            <Button type="secondary" htmlType="button" disabled={more} onClick={() => void readPages("next")}>
               Load more
             </Button>
           )}
@@ -550,6 +771,25 @@ export function ownerLeftLine(e: WorklistEntry): string {
     : `${e.label} left. ${n} open decisions they own need a new owner.`;
 }
 
+/** "2 private decisions have an owner who can no longer read them.", from the collection's
+ *  `decision_owner_unadmitted` entry; "At least 2 …" when its count is a floor (`capped`). */
+export function unadmittedLine(e: WorklistEntry): string {
+  const n = e.open_count;
+  if (n === undefined) return "Private decisions have an owner who can no longer read them.";
+  const floor = e.state === "capped" ? "At least " : "";
+  return n === 1
+    ? `${floor}1 private decision has an owner who can no longer read it.`
+    : `${floor}${n} private decisions have an owner who can no longer read them.`;
+}
+
+/** The admin count covers every date and source, even with a filter applied. */
+export function noReviewerLine(n: number, capped = false): string {
+  const floor = capped ? "At least " : "";
+  const lead =
+    n === 1 ? "1 private decision has no eligible reviewer." : `${n} private decisions have no eligible reviewer.`;
+  return `${floor}${lead} This count includes all dates and sources. Check that a namespace writer, an admin or a verified participant in the original discussion can read both the source item and the namespace.`;
+}
+
 /** "3 more people who left own open decisions.", for the entries past the list's limit. */
 export const moreOwnersLine = (n: number) =>
   n === 1 ? "1 more person who left owns open decisions." : `${n} more people who left own open decisions.`;
@@ -576,12 +816,13 @@ function EmptyLine({
   text,
   action,
 }: {
-  text: string;
-  action: { label: string; lead?: string; run: () => void } | null;
+  text: string | null;
+  action: { label: string; lead: string; run: () => void } | null;
 }) {
+  if (!text && !action) return null;
   return (
     <p className="m-0 flex flex-wrap items-center gap-2 text-sm text-text-muted">
-      <span>{action?.lead ? `${text} ${action.lead}` : text}</span>
+      <span>{[text, action?.lead].filter(Boolean).join(" ")}</span>
       {action && (
         <Button type="secondary" htmlType="button" onClick={action.run}>
           {action.label}
@@ -619,6 +860,9 @@ function QueueRowView({
   // A row is shown as its first kind: an unconfirmed decision whose owner left is listed
   // as unconfirmed, and still names the owner who left.
   const ownerLeft = !!row.kinds?.includes("owner_inactive");
+  // A private decision whose owner its item's list no longer admits names that owner too.
+  const ownerUnadmitted = !!row.kinds?.includes("owner_unadmitted");
+  const noReviewer = Object.values(row.review_refusals).includes("no_reviewer");
   return (
     <li className="rounded border border-border p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -660,7 +904,13 @@ function QueueRowView({
           {showAllLabel(row)}
         </Button>
       )}
+      {row.kinds?.includes("returned") && row.returned && (
+        <p className="m-0 mt-2 text-sm font-medium">{returnedLine(row.returned)}</p>
+      )}
       {ownerLeft && row.owner && <p className="m-0 mt-2 text-sm font-medium">{`Owner left: ${row.owner}`}</p>}
+      {ownerUnadmitted && row.owner && (
+        <p className="m-0 mt-2 text-sm font-medium">{`${row.owner} can no longer read this decision.`}</p>
+      )}
       <DecisionPeople people={row} degraded={degraded} leads={!!row.kinds?.includes("people_lead")} />
       <div className="mt-2 flex flex-wrap gap-1">
         {/* A marked row's head line names its marker: its head is rejected. */}
@@ -670,6 +920,7 @@ function QueueRowView({
           status={marked ? "rejected" : null}
           degraded={degraded}
         />
+        {noReviewer && <span className="text-xs text-text-muted">{NO_REVIEWER_LABEL}</span>}
       </div>
       <DecisionReviewActions
         compact
@@ -683,11 +934,22 @@ function QueueRowView({
         fields={row}
         revision={row.proposed_revision ?? null}
         revisionMasked={row.sensitivity === "high"}
-        editFocus={ownerLeft ? "owner" : undefined}
+        editFocus={ownerLeft || ownerUnadmitted ? "owner" : undefined}
         onReviewed={onReviewed}
       />
     </li>
   );
+}
+
+/** What a `returned` row says: a version kept by you, by the person named or for another
+ *  reason was re-derived, and its kept text moved where only its document's readers see it. */
+export function returnedLine(returned: ReturnedOut): string {
+  const rederived = "was re-derived from the collection's other sources.";
+  if (returned.by_you)
+    return `A version you confirmed ${rederived} Your confirmed text moved to a decision only its document's readers see.`;
+  if (returned.confirmed_by)
+    return `A version ${actorName(returned.confirmed_by)} confirmed ${rederived} The confirmed text moved to a decision only its document's readers see.`;
+  return `A kept version ${rederived} The kept text moved to a decision only its document's readers see.`;
 }
 
 /** The quote's words (in `quoteId`), each check-flag span marked in the wrapper its chip

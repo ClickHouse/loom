@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repositoryText } from "../test/opNames";
+import { listDecisionEntries } from "./reviewQueue";
 import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge, settles } from "./reviewWork";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -9,6 +10,7 @@ interface Body {
   kinds?: Named[];
   not_listed?: Named[];
   unknown_kinds?: string[];
+  degraded?: string[];
 }
 
 /** Answers each worklist call as the server does: with the part of `body` about the kinds
@@ -17,6 +19,7 @@ function answer(body: Body) {
   const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
     const named = new Set<string>(JSON.parse(String(init.body)).kinds);
     const part: Body = {
+      degraded: body.degraded,
       kinds: body.kinds?.filter((k) => named.has(k.kind)),
       not_listed: body.not_listed?.filter((k) => named.has(k.kind)),
       unknown_kinds: body.unknown_kinds?.filter((k) => named.has(k)),
@@ -41,7 +44,148 @@ async function serverKindsBound(): Promise<number> {
   return Number(bound);
 }
 
+describe("listDecisionEntries", () => {
+  it("reports the missing identity check on a worklist with no owners", async () => {
+    answer({
+      kinds: [{ kind: "decision_owner_inactive", total: 0 }],
+      degraded: ["decision_people: person_unread (TimeoutError)"],
+    });
+    const result = await listDecisionEntries({ org: "acme", namespace: "eng" });
+    expect(result.unavailable).toBe(true);
+  });
+
+  it("reports a partial owner check even when the worklist returned zero", async () => {
+    answer({
+      kinds: [{ kind: "decision_owner_unadmitted", total: 0 }],
+      degraded: ["decision_people: owners_unjudged (TimeoutError)"],
+    });
+    const result = await listDecisionEntries({ org: "acme", namespace: "eng" });
+    expect(result.unavailable).toBe(true);
+  });
+
+  it.each([
+    ["decision_owner_unadmitted", "unavailable", true],
+    ["decision_orphaned", "role", false],
+    ["proposal", "unavailable", false],
+  ] as const)("distinguishes %s hidden by %s from a failed check", async (kind, cause, unavailable) => {
+    const entry = { kind: "decision_owner_inactive", label: "Dana Lee" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              entries: [entry],
+              kinds: [{ kind: entry.kind, total: 1 }],
+              not_listed: [{ kind, cause }],
+            }),
+          ),
+      ),
+    );
+    const result = await listDecisionEntries({ org: "acme", namespace: "eng" });
+    expect(result.entries).toEqual([entry]);
+    expect(result.more).toBe(0);
+    expect(!!result.unavailable).toBe(unavailable);
+  });
+});
+
 describe("readReviewWork", () => {
+  it("limits a missing identity check to counts that depend on participation", async () => {
+    const affected = ["discussion_decision", "decision_owner_inactive", "decision_owner_unadmitted"];
+    const kinds = [...affected, "decision_orphaned", "conflict"];
+    answer({
+      kinds: kinds.map((kind) => ({ kind, total: 0 })),
+      degraded: ["decision_people: person_unread (TimeoutError)"],
+    });
+    const work = await readReviewWork({ org: "acme", namespace: "eng" }, {}, kinds);
+    expect(work.unknown).toEqual(affected);
+    expect(Object.keys(work.counts)).toEqual(["decision_orphaned", "conflict"]);
+  });
+
+  it.each([
+    ["decision_owner_unadmitted", "decision_people: owners_unjudged (TimeoutError)"],
+    ["discussion_decision", "decision_trust: reviewers_unread"],
+  ])("keeps an incomplete %s count unknown without dropping other counts", async (kind, failure) => {
+    const kinds = [kind, "decision_owner_inactive", "conflict"];
+    answer({ kinds: kinds.map((kind) => ({ kind, total: 0 })), degraded: [failure] });
+    const work = await readReviewWork({ org: "acme", namespace: "eng" }, {}, kinds);
+    expect(work.unknown).toEqual([kind]);
+    expect(Object.keys(work.counts)).toEqual(kinds.slice(1));
+  });
+
+  it.each(["conflict", "names_replaced"])(
+    "retains the %s count when a sibling request fails without a role change",
+    async (kind) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const part = JSON.parse(String(init.body)).kinds as string[];
+          if (part.includes(kind)) return new Response(JSON.stringify({ kinds: [{ kind, total: 7 }] }));
+          return new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status: 502 });
+        }),
+      );
+      await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({
+        partial: {
+          counts: { [kind]: { n: 7 } },
+          hidden: [],
+          unknown: expect.arrayContaining([kind === "conflict" ? "names_replaced" : "conflict"]),
+        },
+        cause: { status: 502 },
+      });
+    },
+  );
+  it.each(["duplicate", "names_replaced"])(
+    "retains a role restriction for %s when another worklist call fails",
+    async (kind) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const kinds = JSON.parse(String(init.body)).kinds as string[];
+          if (kinds.includes(kind))
+            return new Response(
+              JSON.stringify({
+                not_listed: [
+                  { kind, cause: "role" },
+                  { kind: "report", cause: "unavailable" },
+                ],
+              }),
+            );
+          return new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status: 502 });
+        }),
+      );
+      await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({
+        partial: { hidden: [kind] },
+        cause: { status: 502 },
+      });
+    },
+  );
+  it("refuses immediately when another worklist call is still pending", async () => {
+    const refused = new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status: 403 });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockReturnValueOnce(new Promise(() => {}))
+        .mockResolvedValueOnce(refused),
+    );
+    await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it.each([
+    [502, 403],
+    [401, 502],
+    [502, 401],
+    [403, 502],
+    [502, 503],
+  ])("preserves an access refusal when the parallel worklist calls return %i and %i", async (first, second) => {
+    const fail = (status: number) => new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status });
+    const calls = vi.fn().mockResolvedValueOnce(fail(first)).mockResolvedValueOnce(fail(second));
+    vi.stubGlobal("fetch", calls);
+    const expected = second === 401 || second === 403 ? second : first;
+    await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({ status: expected });
+    expect(calls).toHaveBeenCalledTimes(Math.ceil(REVIEW_KINDS.length / KINDS_PER_READ));
+  });
+
   // Fails if the read lists rows, leaves a queue's kind out, counts conflicted rows where
   // the server counts conflicts or changed rows where it counts changed upstreams, or takes
   // a kind the role is not shown, or one a server a release behind does not know, as
@@ -201,5 +345,34 @@ describe("reviewBadge", () => {
     };
     expect(reviewBadge(decisions, "writer")).toBe(2);
     expect(reviewBadge(decisions, "viewer")).toBe(0);
+  });
+
+  // Fails if a collection's orphaned decisions are left out of the count read, or counted
+  // by their number rather than as the collection's one entry, or for a role that cannot
+  // delete them.
+  it("counts a collection's orphaned decisions once, for an admin", () => {
+    const at = REVIEW_KINDS.indexOf("decision_owner_inactive");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_orphaned");
+    const orphaned = {
+      counts: { decision_orphaned: { n: 1, capped: false, settleRole: "admin" } },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(orphaned, "admin")).toBe(1);
+    expect(reviewBadge(orphaned, "writer")).toBe(0);
+  });
+
+  // Fails if the private decisions whose owner can no longer read them are left out of the
+  // count read, or counted by their number rather than as the collection's one entry.
+  it("counts the private decisions whose owner lost access once, for a writer", () => {
+    const at = REVIEW_KINDS.indexOf("decision_orphaned");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_owner_unadmitted");
+    const unadmitted = {
+      counts: { decision_owner_unadmitted: { n: 1, capped: false, settleRole: "writer" } },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(unadmitted, "writer")).toBe(1);
+    expect(reviewBadge(unadmitted, "viewer")).toBe(0);
   });
 });

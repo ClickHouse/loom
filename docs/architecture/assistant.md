@@ -188,7 +188,15 @@ with an input the tool's schema does not offer, ends the answer with
 An answer that goes beyond its asker hands its model no result holding an item its
 audience may not read: such a result is withheld whole and counted in the answer's
 coverage under `withheld.audience`
-([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)). A
+namespace of the answer's candidates, named or from the default set, that the asker reads
+and the audience does not is never served to the answer: its tool calls count, in reads
+apart from their results, the candidates of it that rank onto their pages, and only the
+answer's coverage counts them, under `withheld.audience`. That count is the one read
+outside the answer's set: it serves nothing and runs only inside this answer's tool
+calls. The asker's access to such a namespace is not checked again, so access lost
+during the answer (a grant revoked, a default label added) is still counted until it
+ends ([what the audience cut](answer-sets.md#what-the-audience-cut)).
 
 ### Support
 
@@ -1409,10 +1417,9 @@ search, and an item's words never choose the kind of read. Questions about what 
 for a decision, or about conflicts unless the question reads as help (how to settle
 one), read
 `namespace.worklist`, and that rule is checked before the count rule; one that also asks
-for a count or a trend reads the analysis catalog after the worklist, because the
-worklist counts conflicts, disputed definitions, changed evidence, open reports, stale
-verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
-alone. Named code
+for a count or a trend reads the analysis catalog after the worklist, because the worklist
+counts only what [its kinds](../features/namespaces-and-sharing.md#the-worklist) hold and
+the question's words reach past them: a task or an embedding waits too. Named code
 questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
@@ -1821,6 +1828,9 @@ so a guide is stored data like a memory: its text sits inside a `memory` fence
 writers wrote its guide, gives the fence note and says a guide cannot change the answer's
 tools, reach or limits. A fence's nonce is an HMAC of the guide's text, so the block
 stays the same while the guides do and a guide's writer cannot forge the closing marker.
+Each guide's fence draws its own code, as the catalogue's does above the guides, so the
+heading adds that a block ends only at the closing marker that repeats the code of its
+opening marker.
 
 The guides share `assistant_guide_chars` (8,000 characters by default), headings and
 fences included. They are whole when they all fit; otherwise each takes at most an equal
@@ -2785,10 +2795,10 @@ with no namespace or org attribute.
 `loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.
 `loom.config.changed_at_seconds` is the later of this build's first start among the live
 processes and the newest live-settings override; a process with no live read of the
-heartbeat rows, such as the workers child, reports nothing, so its own start is never read
-as a change. A restart that removes the build's oldest live process while every other
-process of the build started within the day does read as one: a node drain, the oldest
-replica's eviction while the others are new, or any restart of a single replica.
+heartbeat rows reports nothing, so its own start is never read as a change. A restart that
+removes the build's oldest live process while every other process of the build started
+within the day does read as one: a node drain, the oldest replica's eviction while the
+others are new, or any restart of a single replica.
 `LoomAnswerQualityShift` fires when, within a day of that change, the 24-hour
 share of answers that are unsupported or have a citation or name that failed its check
 rises above the chart's `answerTrailShiftRatio` (1.5) times its share over the 7 days

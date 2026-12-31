@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +221,30 @@ def test_a_row_says_in_words_why_a_memory_is_not_copied(
     # The JSON keeps the codes.
     code, out, _ = _run(capsys, "--json")
     assert json.loads(out)["rows"] == rows
+
+
+def test_a_kind_row_refused_for_its_label_says_what_the_owner_can_do(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a decision's or another kind's row a run refused for a label stored apart
+    is printed as a label too wide, whose fix never lets the row through, or does not say
+    what the owner can do."""
+    rows = [
+        {"memory_key": "d", "status": "refused", "reason": "kind_row_apart"},
+        {"memory_key": "w", "status": "refused", "reason": "label_too_wide"},
+    ]
+    reply = {**ANSWER, "rows": rows, "reasons": {"kind_row_apart": 1, "label_too_wide": 1}}
+    _wired(monkeypatch, tmp_path, _Wire(reply))
+    code, out, _ = _run(capsys)
+    assert code == 0
+    lines = out.split("\n")
+    kind = (
+        "a decision's or another kind's row cannot be copied apart here; narrow the rule's "
+        "type, key prefix or tags, or have the destination's default label cover the source"
+    )
+    assert f"  d: skipped, {kind}" in lines
+    assert "  w: skipped, its copy's label would name too many namespaces" in lines
+    assert f"reasons: 1 {kind}; 1 its copy's label would name too many namespaces" in lines
 
 
 RULE: dict[str, Any] = {
@@ -446,18 +470,18 @@ def test_list_prints_the_last_run_and_the_next_due(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         f"a-ran {_HEAD}{_LIVE}"
-        "last run 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided; "
+        "last run 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees; "
         "next due 2030-01-04T03:04:05",
         _SELECTS,
         f"b-never {_HEAD}{_LIVE}never run; next due 2030-01-02T03:04:05",
         _SELECTS,
         f"c-refused {_HEAD}schedule: none; "
-        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
+        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees",
         _SELECTS,
         f"d-never {_HEAD}schedule: none; never run",
         _SELECTS,
         f"e-by-hand {_HEAD}schedule: none; "
-        "last run by hand 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided",
+        "last run by hand 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees",
         _SELECTS,
         "",
     ]
@@ -478,7 +502,7 @@ def test_list_prints_no_reason_the_server_withheld(
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
     assert (code, err) == (0, "")
-    counts = ": proposed 0, failed 0, 5 undecided"
+    counts = ": proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees"
     assert out.split("\n") == [
         f"runbooks {_HEAD}schedule: none; last run 2030-01-03T03:04:05 refused{counts}",
         _SELECTS,
@@ -987,7 +1011,7 @@ SUBJECT: dict[str, Any] = {
     "failed": 0,
     "pending": 1,
 }
-_MORE = "More: repeat the command with cursor=older for the next, older page."
+_MORE = f"More: repeat the command with since={SINCE} cursor=older for the next, older page."
 
 
 def _record(ts: str, actor: str, subject: object) -> dict[str, Any]:
@@ -1135,6 +1159,26 @@ def test_runs_filters_by_rule_and_takes_the_ops_fields(
     with pytest.raises(SystemExit) as exit_:
         _copy_rule(capsys, "runs", "curser=x")
     assert exit_.value.code == 2 and wire.sent == []
+
+
+def test_runs_names_the_window_its_next_page_is_read_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`audit.list` binds its cursor to the `since` its page was read with, and `runs`
+    with no `since=` reads the 90 days before the time it runs. Fails when the line of the
+    next page names the cursor without that `since`: the same command a moment later
+    sends another window, which the server refuses 422 `CURSOR_INVALID`."""
+    rows = [_record("2030-01-03T03:00:00.000", "alice", SUBJECT)]
+    wire = _past(monkeypatch, tmp_path, rows, cursor="older")
+    code, out, err = _copy_rule(capsys, "runs")
+    assert (code, err) == (0, "") and out.split("\n")[-2] == _MORE
+    named = _MORE.removeprefix("More: repeat the command with ")
+    tokens = named.removesuffix(" for the next, older page.").split()
+    monkeypatch.setattr("loom.cli_copy_rule._now", lambda: NOW + timedelta(hours=1))
+    code, out, err = _copy_rule(capsys, "runs", *tokens)
+    assert (code, err) == (0, "")
+    sent = wire.sent[-1][1]
+    assert (sent["since"], sent["cursor"]) == (SINCE, "older")
 
 
 def test_runs_says_what_a_refusal_means(

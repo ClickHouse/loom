@@ -432,7 +432,7 @@ class CandidateHits:
     placement's, of which the extractor's restatement check takes the frozen ones and the
     placement the extractor's (`extractors`), so a candidate is searched once unless
     other writers' decisions fill that search. `rolling`: the candidate was mined from a
-    document that may be a rolling source's copy (`rolling.may_be_rolling`), so the
+    rolling source's copy (`rolling.marked`, or the source's window the run read), so the
     search's trace row and query node keep none of its words."""
 
     org: str
@@ -1256,7 +1256,7 @@ async def _propose(
     if not later and not await _superseded(org, pending):
         return None
     proposal = Proposal(
-        key=target.memory_key,
+        key=decision_proposals.stored_key(target.memory_key),
         proposal_id=str(uuid.uuid4()),
         base_record_id=target.record_id,
         record_json=json.dumps(payload, sort_keys=True, default=str),
@@ -1278,7 +1278,9 @@ async def _propose(
 
 async def _pending(org: str, key: MemoryKey) -> list[Proposal]:
     """The pending proposals of the decision `key`, which a new proposal supersedes or
-    joins as superseded, and the decision's delete supersedes."""
+    joins as superseded, and the decision's delete supersedes: under the key's namespace
+    for a row of its derived shadow too (`decision_proposals.stored_key`)."""
+    key = decision_proposals.stored_key(key)
     namespace, memory_key = key[0], key[4]
     with decision_reads(), own_write_reads():
         pending = await decision_proposals.pending_of(org, namespace, [memory_key])

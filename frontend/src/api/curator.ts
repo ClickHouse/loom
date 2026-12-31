@@ -22,6 +22,9 @@ export interface CuratorProposals {
   rejected_7d?: number;
   accepted_30d?: number;
   rejected_30d?: number;
+  /** Why the four counts above and `decided_7d` were not computed, or "". A server on an
+   *  earlier build sends none, and its counts are computed. */
+  decided_unavailable?: string;
   /** Decisions a person made against the model's stored opinion, in the last 30 days or
    *  since `overridden_since` when that is later. */
   overridden_30d?: number;
@@ -66,6 +69,10 @@ export interface CuratorCorrectionLink {
 export interface CuratorFinding {
   memory_id: string;
   memory_key: string;
+  /** The writer at this key. An older server can omit these fields. */
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
   code: string;
   title: string;
   /** What the code counts for the fact; 0 for a code that counts nothing. For a pin
@@ -132,6 +139,7 @@ export interface CuratorFlagged extends CuratorFindings {
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
 export interface CuratorLastPass {
+  maintenance?: Record<string, number>;
   run_id: string;
   started_at: string;
   /** The row's status: `active` while the pass runs, then `completed` or `failed`. */

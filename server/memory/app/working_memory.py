@@ -74,7 +74,7 @@ from server.memory.app.scratchpad import note_served_blocks, run_rows
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.prompt_fence import fence, fence_label, new_nonce
-from server.memory.store import pg_working_memory
+from server.memory.store import pg_working_memory, refusals
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.observability.otel import traced
@@ -103,22 +103,28 @@ _COMPACT_REMEDY: Final = (
 log = logging.getLogger(__name__)
 
 
-def _trim_to_limit(content: str, char_limit: int, *, remedy: str = "") -> None:
-    """Refuse `content` longer than `char_limit` with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`;
-    `remedy` ends the message with what the caller can send instead."""
+def _over_limit(value_length: int, char_limit: int, *, remedy: str = "") -> HTTPException:
+    """The 422 `WORKING_MEMORY_LIMIT_EXCEEDED` of content of `value_length` characters in
+    a block of `char_limit`; `remedy` ends the message with what the caller can send
+    instead."""
+    return HTTPException(
+        status_code=422,
+        detail={
+            "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
+            "message": (
+                f"working-memory content length {value_length} exceeds char_limit "
+                f"{char_limit}{remedy}"
+            ),
+            "value_length": value_length,
+            "char_limit": char_limit,
+        },
+    )
+
+
+def _trim_to_limit(content: str, char_limit: int) -> None:
+    """Refuse `content` longer than `char_limit` (`_over_limit`)."""
     if len(content) > char_limit:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
-                "message": (
-                    f"working-memory content length {len(content)} exceeds char_limit "
-                    f"{char_limit}{remedy}"
-                ),
-                "value_length": len(content),
-                "char_limit": char_limit,
-            },
-        )
+        raise _over_limit(len(content), char_limit)
 
 
 def fill_ratio(value_length: int, char_limit: int) -> float:
@@ -171,7 +177,10 @@ async def _block_rows(input: Any) -> list[dict[str, Any]]:
     shadow, a tombstone included: a write stamps its version above each, so a tombstone
     from a writer whose clock runs ahead cannot hide the write. The read sees the caller's
     own last write. Under the Postgres authority, the block's rows, which no tombstone
-    replaces (`pg_working_memory.heads`)."""
+    replaces (`pg_working_memory.heads`). The rows are read whatever the request's label
+    scope admits, so in an org that may hold one its caller is not served the request
+    holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(input.org)
     if pg.enabled():
         return await pg_working_memory.heads(_row_identity(input), input.block_key)
     with own_write_reads():
@@ -513,11 +522,17 @@ async def _delete_block(input: Any) -> bool:
 @asynccontextmanager
 async def _block_lease(input: Any) -> AsyncIterator[Callable[[bool], None]]:
     """The block's lease, held over a ClickHouse write; yields the lease's `uncertain`. A
-    lease refused before the read is retryable, append included."""
+    lease refused before the read is retryable, append included. Under the lease, before
+    the read, an unfinished erasure that may reach the block refuses the write
+    (`refusals.hold_stored`): its row, a tombstone's copy too, could land after the
+    erasure's step."""
     try:
         async with lease_writes.fenced_many(
             [_lease_name(input)], ch=_lease_client(get_client()), wait_s=_admission_wait_s()
         ) as uncertain:
+            await refusals.hold_stored(
+                input.org, input.namespace, what="A working-memory write", ch=get_client()
+            )
             yield uncertain
     except lease_writes.FenceUnavailableError as e:
         e.extra["retryable"] = True
@@ -677,16 +692,26 @@ async def _delete_pg(input: Any) -> bool:
         spared = tuple(r["namespace"] for r in rows if r["namespace"] not in gone)
         return pg_working_memory.Decided(None, pair.served is not None, spared=spared)
 
-    return (await _pg_write(identity, input, decide)).out
+    # A delete writes no text: an erasure deletes the same rows, so none holds it.
+    return (await _pg_write(identity, input, decide, held=False)).out
 
 
 async def _pg_write[T](
-    identity: dict[str, Any], input: Any, decide: pg_working_memory.Decide[T]
+    identity: dict[str, Any],
+    input: Any,
+    decide: pg_working_memory.Decide[T],
+    *,
+    held: bool = True,
 ) -> pg_working_memory.Decided[T]:
+    """The block's one Postgres transaction (`pg_working_memory.write`), which reads its
+    rows under both names whatever the request's label scope admits and deletes those
+    `decide` does not spare: in an org that may hold one its caller is not served, the
+    request holds its store figures back (`request_work.withhold_store_parts_in`)."""
+    await request_work.withhold_store_parts_in(str(identity["org"]))
     try:
         with traced("working_memory.commit"):
             decided = await pg_working_memory.write(
-                identity, input.block_key, decide, actor=writer_actor() or ""
+                identity, input.block_key, decide, actor=writer_actor() or "", held=held
             )
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e):
@@ -922,18 +947,37 @@ def _refuse_labelled_compaction(stored: LabelSet) -> None:
         )
 
 
-def _compact_remedy(planned: Callable[[], object]) -> str:
-    """`_COMPACT_REMEDY` for an overflowing append whose plan `on_overflow="compact"`
-    accepts, else '': a token that reads below the namespace is refused the archive
-    (`_offload_slice`), and `planned`, the plan that append makes, raises the refusal of
-    a labelled block or of an addition with no room beside the pointer. A refusal of the
-    offload's own (a slice over `context_offload_max_bytes`, a summary Postgres cannot
-    store) is not read here."""
+def _archive_request(
+    input: Any, archived_slice: str, summary: str, ttl_seconds: int
+) -> tuple[ContextOffloadInput, str]:
+    """The offload that archives `archived_slice` of the caller's block and the key it
+    stores the slice under, decided with no I/O. Raises each refusal an archive meets
+    before its lease: 403 for a token that reads below the namespace, which could not
+    read the text back with `context.fetch`, and the offload's own
+    (`context_offload.parked`)."""
     if request_narrowed():
-        return ""
+        raise AuthInsufficientError(
+            "Working memory compaction requires a namespace-scoped token to recover "
+            "archived text with context.fetch."
+        )
+    offload = ContextOffloadInput(
+        **_row_identity(input), content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
+    )
+    return offload, context_offload.parked(offload, archive=True).blob_key
+
+
+def _compact_remedy(input: Any, planned: Callable[[], tuple[str, str, str]]) -> str:
+    """`_COMPACT_REMEDY` for an overflowing append that `on_overflow="compact"` archives,
+    else ''. It reads each refusal that append meets before a write from the code that
+    makes it: `planned`, the plan that append makes, raises the refusal of a labelled
+    block or of an addition with no room beside the pointer, and `_archive_request`
+    those of the archive the plan asks for: a token that reads below the namespace, a
+    slice over `context_offload_max_bytes` and, under the Postgres authority, a summary
+    Postgres cannot store."""
     try:
-        planned()
-    except HTTPException:
+        archived_slice, _tail, summary = planned()
+        _archive_request(input, archived_slice, summary, input.ttl_seconds)
+    except (HTTPException, AuthInsufficientError, ValidationError):
         return ""
     return _COMPACT_REMEDY
 
@@ -955,18 +999,13 @@ async def _offload_slice(
     """Serialize the expiry decision and write across blocks sharing an archive.
 
     The block lease or row transaction is already released. This separate lease uses
-    KeeperMap or Postgres rows and covers only the content key in this namespace.
+    KeeperMap or Postgres rows and covers only the content key in this namespace. An
+    archive refused before any write (`_archive_request`) takes no lease.
     """
-    if request_narrowed():
-        raise AuthInsufficientError(
-            "Working memory compaction requires a namespace-scoped token to recover "
-            "archived text with context.fetch."
-        )
-    _, blob_key = context_offload.content_key(archived_slice, archive_user=input.user_id)
+    offload, blob_key = _archive_request(input, archived_slice, summary, ttl_seconds)
     key = json.dumps([input.org, input.namespace, blob_key], separators=(",", ":")).encode()
     name = "working_memory_archive/" + hashlib.sha256(key).hexdigest() + "/0"
-    identity = _row_identity(input)
-    request = ContextFetchInput(**identity, blob_key=blob_key)
+    request = ContextFetchInput(**_row_identity(input), blob_key=blob_key)
     ch = None if pg.enabled() else _lease_client(get_client())
     async with lease_writes.fenced_many([name], ch=ch, wait_s=_admission_wait_s()) as uncertain:
         with own_write_reads():
@@ -984,9 +1023,6 @@ async def _offload_slice(
                 response_pointer=_metadata_pointer(archived_slice, blob_key),
             )
 
-        offload = ContextOffloadInput(
-            **identity, content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
-        )
         offload_out = await context_offload._write_offload(
             offload,
             archive=True,
@@ -1152,7 +1188,13 @@ async def handle_working_memory_append(
     label added: the separator stands between two texts only, and nothing may be left of
     one. When `on_overflow="compact"` and appending would exceed `char_limit`, archives the
     oldest prefix outside the lease, rechecks the head under the lease, prepends the
-    pointer bookmark, and appends atomically. `label`'s set is already stored (`_label`)."""
+    pointer bookmark, and appends atomically. Under the Postgres authority an append past
+    a stored block's `char_limit` whose text Postgres cannot store is refused as the store
+    refuses its row (`pg_working_memory.refuse_unstorable_content`), whatever `on_overflow`
+    holds, so it archives nothing. What is left of an addition to a missing block is checked
+    against the default limit before the store sees its text, under either authority: more
+    than the limit is refused for its size and, with nothing to archive, its refusal names no
+    `on_overflow` option. `label`'s set is already stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.compact_summary)
@@ -1170,6 +1212,9 @@ async def handle_working_memory_append(
         content = input.separator.join(t for t in (existing, kept) if t)
         if len(content) <= char_limit:
             return content, char_limit
+        if pg.enabled():
+            # The store checks a row, and past the limit an archive is written before one.
+            pg_working_memory.refuse_unstorable_content(content)
 
         def planned() -> tuple[str, str, str]:
             _refuse_labelled_compaction(stored)
@@ -1178,8 +1223,7 @@ async def handle_working_memory_append(
             )
 
         if input.on_overflow != "compact":
-            _trim_to_limit(content, char_limit, remedy=_compact_remedy(planned))
-            return content, char_limit
+            raise _over_limit(len(content), char_limit, remedy=_compact_remedy(input, planned))
         archived_slice, tail, eff_summary = planned()
 
         def rebuild(ptr: str) -> str:
@@ -1406,7 +1450,14 @@ async def handle_working_memory_delete(
     """Remove the block under both names (`_deleted`), but for the shared block when the
     caller is served their own kept one, and a person's kept block, which stays theirs.
     `deleted` is false when no head was served to the caller, the answer for a missing
-    block, a hidden head removed or not."""
+    block, a hidden head removed or not. On ClickHouse an unfinished erasure that may
+    reach the block refuses before the removal's record, which is written before the
+    tombstone (`refusals.hold_stored`; the lease reads it again). A Postgres delete writes
+    no text, so no erasure holds it."""
+    if not pg.enabled():
+        await refusals.hold_stored(
+            input.org, input.namespace, what="A working-memory delete", ch=get_client()
+        )
     try:
         async with governance_journal.removal(
             "working_memory.delete",
@@ -1427,13 +1478,17 @@ async def handle_working_memory_delete(
 async def _render_rows(input: WorkingMemoryRenderInput) -> list[dict[str, Any]]:
     """The identity's live blocks in `block_key` order, only `block_keys` when given: per
     key the newest live row the request's label scope admits (after FINAL, so each name's
-    newest version decides, and a tombstone retires the row of its own name alone)."""
+    newest version decides, and a tombstone retires the row of its own name alone). The
+    read holds the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(input.org, [input.namespace])
+    await request_work.withhold_store_parts_under(input.org, label)
     if pg.enabled():
         return await pg_working_memory.blocks(
             _row_identity(input), input.block_keys, int(input.limit)
         )
     params = _identity_params(input)
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    names = label_scope.namespaces_sql(label, params)
     where = [_identity_where(names)]
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")
@@ -1522,11 +1577,15 @@ async def render_run_blocks(
     blocks or the read fails; a refused read scope raises, as the rest of the call would.
     Each block the text carries, in part or whole, is noted for the run's record.
 
-    A block's key and content are its writer's text. The content is fenced under a
-    heading that prints the key by the fence's label rule (`prompt_fence.fence_label`),
-    as a memory's text is in the window. `max_chars` bounds the blocks' content, which
-    is cut before it is fenced, so the bound cuts no marker; the nonce is drawn from the
-    blocks carried, so the same blocks render the same text."""
+    A block's key and content are its writer's text. The content is fenced, as a memory's
+    text is in the window, under a heading that prints the block's label: `run:` and then
+    the key, by the fence's label rule (`prompt_fence.fence_label`). The marker carries
+    the same label. The label shares the key space of memory keys: a memory's key is any
+    string, so a memory whose key is `run:` and then a block's key opens under the same
+    label as that block. The heading the synthesis prompt prints over the blocks
+    (`ask.rendering._SCRATCHPAD_HEAD`) says what they are. `max_chars` bounds the
+    blocks' content, which is cut before it is fenced, so the bound cuts no marker; the
+    nonce is drawn from the blocks carried, so the same blocks render the same text."""
     if not run_id or run_id == "-":
         return ""
     request_scope()  # a refusal is the caller's error, not a failed read
@@ -1552,5 +1611,6 @@ async def render_run_blocks(
         return ""
     nonce = new_nonce(*(f"{key}\x00{content}" for key, content in blocks))
     return "\n\n".join(
-        f"## {fence_label(key)}\n{fence(key, content, nonce)}" for key, content in blocks
+        f"## {fence_label(f'run:{key}')}\n{fence(f'run:{key}', content, nonce)}"
+        for key, content in blocks
     )

@@ -36,7 +36,9 @@ import httpx
 import pytest
 
 from server.core import pg, set_ids
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.naming import shadow_of
+from tests.integration._eventually import wait_until
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 from tests.integration.test_label_lapse_reads import _skip_under_postgres
@@ -329,7 +331,9 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
 
 def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) -> None:
     """The document at `uri` stored again in `ns`'s derived shadow labelled `entry`, with
-    the label set it needs."""
+    the label set it needs, stored as a server stores one
+    (`sequential_quorum_insert_settings`), so a sequentially consistent read on any replica
+    sees it."""
     set_id = set_ids.set_id((entry,))
     ch_client.command(
         "INSERT INTO loom.documents SELECT * REPLACE ({shadow:String} AS namespace,"
@@ -349,6 +353,7 @@ def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) ->
         "loom.label_sets",
         [[org, shadow_of(ns), set_id, [entry], "test-suite", 0]],
         column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
+        settings=sequential_quorum_insert_settings(),
     )
 
 
@@ -885,8 +890,12 @@ async def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
         refused = api.call("code.repo.remove", confirm=ns)
         assert refused.status_code == 423, refused.text[:400]
         assert refused.json()["detail"]["hold_ids"] == ["H-1"]
-        listed = api.ok("code.repos")
-        assert ns in {r["namespace"] for r in listed["repos"]}, listed
+        # Each web process reads the registry again within its snapshot's lifetime.
+        wait_until(
+            lambda: ns in {r["namespace"] for r in api.ok("code.repos")["repos"]},
+            max_wait=30,
+            description="the held repository is listed",
+        )
         assert api.live(uri)
     finally:
         ch_client.command(

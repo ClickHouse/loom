@@ -11,8 +11,8 @@ from fastapi import HTTPException
 from server.core.hashing import sha256_value
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory
-from server.memory.store.dedup import DuplicateCluster
-from server.memory.store.rows import MemoryRow
+from server.memory.store.dedup import DuplicateCluster, DuplicateRef
+from server.memory.store.rows import IdHead, MemoryRow
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
@@ -118,8 +118,18 @@ async def test_memory_dedup_list_enriches_with_canonical(
                 canonical_id="canon-uuid-1",
                 dup_count=2,
                 dups=(
-                    ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18), 1),
-                    ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18), 1),
+                    DuplicateRef(
+                        "dup-uuid-A",
+                        ("clickhouse", "finance", "agent-1", "-", "-", "key_A"),
+                        datetime(2026, 5, 18),
+                        1,
+                    ),
+                    DuplicateRef(
+                        "dup-uuid-B",
+                        ("clickhouse", "finance", "agent-2", "-", "-", "key_B"),
+                        datetime(2026, 5, 18),
+                        1,
+                    ),
                 ),
             ),
             DuplicateCluster(canonical_id="gone", dup_count=1, dups=()),
@@ -130,6 +140,10 @@ async def test_memory_dedup_list_enriches_with_canonical(
         [
             {
                 "mid": "canon-uuid-1",
+                "org": "clickhouse",
+                "namespace": "finance",
+                "user_id": "-",
+                "session_id": "-",
                 "memory_key": key,
                 "agent": "canonical-agent",
                 "version": 1,
@@ -137,6 +151,13 @@ async def test_memory_dedup_list_enriches_with_canonical(
             }
         ],
     )
+
+    async def page_heads(org, ids, namespaces, *, strong, label):
+        assert (org, namespaces, strong) == ("clickhouse", ["finance"], True)
+        assert set(ids) == {"canon-uuid-1", "gone", "dup-uuid-A", "dup-uuid-B"}
+        return [IdHead("finance", mid, None, "active", False) for mid in ids if mid != "gone"]
+
+    monkeypatch.setattr(memory_repo, "live_heads", page_heads)
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", fake_clusters)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
 
@@ -151,7 +172,7 @@ async def test_memory_dedup_list_enriches_with_canonical(
     assert not out.clusters[1].bulk_revision
     assert bool(out.clusters[0].bulk_revision) is eligible
     (read,) = ch.calls
-    assert set(read.params["ids"]) == {"canon-uuid-1", "gone"}
+    assert set(read.params["ids"]) == {"canon-uuid-1"}
     assert "value" not in read.sql
     assert out.clusters[0].canonical_created_at == datetime(2026, 5, 17)
     c = out.clusters[0]
@@ -206,12 +227,15 @@ def _fake_store(
     tombstoned: list[str] = []
     cleared: list[str] = []
 
-    async def fake_get_by_id(
-        memory_id: str, *, org: str, namespace: str, **_k: Any
-    ) -> MemoryRow | None:
-        row = rows.get(memory_id)
+    async def fake_served_heads(
+        org: str, namespace: str, memory_ids: list[str], label: Any, **_k: Any
+    ) -> tuple[dict[str, MemoryRow], set[str]]:
         # the read's org and namespace filters
-        return row if row is not None and (row.org, row.namespace) == (org, namespace) else None
+        return {
+            mid: row
+            for mid in memory_ids
+            if (row := rows.get(mid)) is not None and (row.org, row.namespace) == (org, namespace)
+        }, set()
 
     async def fake_tombstone(
         org: str, mid: str, *, namespace: str, ch: Any = None, skip: Any = None
@@ -223,12 +247,12 @@ def _fake_store(
         return [memory_change(row, row.version + 1)]
 
     async def fake_clear(
-        org: str, mid: str, *, namespace: str, duplicate_of: str, ch: Any = None
+        org: str, mid: str, *, namespace: str, duplicate_of: str, ch: Any = None, skip: Any = None
     ) -> bool:
         cleared.append(mid)
         return True
 
-    monkeypatch.setattr(memory_repo, "get_by_id", fake_get_by_id)
+    monkeypatch.setattr(memory_repo, "served_heads_by_ids", fake_served_heads)
     monkeypatch.setattr(memory_repo, "tombstone_by_id", fake_tombstone)
     monkeypatch.setattr(memory_repo, "clear_duplicate_tag", fake_clear)
     return tombstoned, cleared
@@ -246,6 +270,45 @@ def _resolve_input(decision: str, **over: Any) -> Any:
         "confirm_canonical_key": "k",
     }
     return MemoryDedupResolveInput(**(base | over))
+
+
+@pytest.mark.asyncio
+async def test_duplicate_review_checks_each_visible_id_once_in_bounded_batches(monkeypatch) -> None:
+    from server.core import ch
+    from server.memory import store as memory_repo
+    from server.memory.app.dedup import _live_counts
+
+    seen = []
+
+    async def heads(org, ids, namespaces, *, strong, label):
+        assert org == "acme" and namespaces == ["books"] and strong
+        assert ch.sequential_reads_active() and ch.decision_reads_var.get()
+        assert 0 < len(ids) <= memory_repo.LIVE_HEADS_IDS_MAX
+        seen.extend(ids)
+        rows = [IdHead("books", mid, None, "active", False) for mid in ids]
+        if DUP in ids:
+            rows.append(IdHead("books", DUP, None, "active", False))
+        if CANON in ids:
+            rows.append(IdHead("books", CANON, datetime(2026, 1, 1), "active", False))
+        return rows
+
+    monkeypatch.setattr(memory_repo, "live_heads", heads)
+    ids = {str(n) for n in range(memory_repo.LIVE_HEADS_IDS_MAX)} | {DUP, CANON}
+    counts = await _live_counts("acme", "books", ids)
+    assert seen == sorted(ids) and counts[DUP] == 2 and counts[CANON] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["keep_canonical", "keep_duplicate", "keep_both"])
+async def test_duplicate_review_refuses_a_self_reference(monkeypatch, decision) -> None:
+    from server.memory.app.dedup import handle_memory_dedup_resolve
+
+    tombstoned, cleared = _fake_store(monkeypatch, _pair(duplicate_of=DUP))
+    with pytest.raises(HTTPException) as error:
+        await handle_memory_dedup_resolve(_resolve_input(decision, canonical_id=DUP))
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "DEDUP_AMBIGUOUS_ID"
+    assert tombstoned == cleared == []
 
 
 @pytest.mark.asyncio
@@ -525,10 +588,11 @@ async def test_knowledge_dedup_list_loads_chunk_clusters_when_requested(
 
 
 def _fake_retirement(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The addresses the resolve retires; the heads it judges first, read under the claim,
-    are none."""
+    """The addresses the resolve retires; the documents it judges first, read under the
+    claim under the namespace and its derived shadow, are none."""
     from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
 
     superseded: list[str] = []
 
@@ -538,8 +602,12 @@ def _fake_retirement(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def no_heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
         return source_claims.Heads(rows=dict(read), moved=frozenset())
 
+    async def no_document(*_: Any, **__: Any) -> None:
+        return None
+
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", fake_supersede)
     monkeypatch.setattr(source_claims, "heads_under_claim", no_heads)
+    monkeypatch.setattr(documents_repo, "get_one", no_document)
     return superseded
 
 
@@ -594,10 +662,10 @@ async def test_knowledge_resolve_swap_supersedes_canonical(
 async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its_readers(
     monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
-    """The head the resolve retires is noted when the caller's label scope admits it: the
-    call's audit row, which names its URI, carries the label of a document that carries a
-    removal, and none for a plain one. The read leaves no document out, so one the scope
-    leaves out is noted for none: the caller's own audit row stays listed to it."""
+    """The document the resolve retires is noted when the caller's label scope admits it:
+    the call's audit row, which names its URI, carries the label of a document that carries
+    a removal, and none for a plain one. One the scope leaves out is neither retired nor
+    noted: the caller's own audit row stays listed to it."""
     import json
     from types import SimpleNamespace
 
@@ -605,23 +673,31 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
     from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
     from server.knowledge.app import document_rules, source_claims
     from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
+    from server.knowledge.store import documents as documents_repo
     from server.observability.audit import audit_row, input_subject
 
     removal = "finance#0:default_label"
     removed = [True]
-    _fake_retirement(monkeypatch)
+    retired = _fake_retirement(monkeypatch)
+
+    def document(org: str, ns: str, uri: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            doc_id="d-1",
+            version=1,
+            superseded_at=None,
+            input_namespaces=[],
+            label_set_id=0,
+            reach_removed=[removal] if removed[0] else [],
+        )
+
+    async def get_one(org: str, ns: str, uri: str, **_: Any) -> SimpleNamespace | None:
+        return document(org, ns, uri) if ns == "finance" else None
 
     async def heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
-        rows = {
-            uri: SimpleNamespace(
-                org=org,
-                namespace=ns,
-                source_uri=uri,
-                doc_id="d-1",
-                reach_removed=[removal] if removed[0] else [],
-            )
-            for uri in read
-        }
+        rows = {uri: document(org, ns, uri) for uri in read}
         return source_claims.Heads(rows=rows, moved=frozenset())
 
     async def admits(*_: Any, **__: Any) -> None:
@@ -631,6 +707,7 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
         return label_scope.LabelScope(targets=targets, unheld={"finance": (removal,)})
 
     monkeypatch.setattr(source_claims, "heads_under_claim", heads)
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(document_rules, "judge", admits)
     if not admitted:
         monkeypatch.setattr(label_scope, "_loader", load)
@@ -657,6 +734,9 @@ async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its
             )
         stored = json.loads(row["subject"])
         assert stored.get("row_labels") == (labels if admitted else None), stored
+    # A plain document is served to every reader; one carrying the removal only to those
+    # the scope admits.
+    assert retired == ["s3://docs/B.pdf"] * (2 if admitted else 1)
 
 
 @pytest.mark.asyncio
@@ -715,9 +795,9 @@ async def test_clear_duplicate_tag_writes_a_full_version_and_mirrors_it(monkeypa
         update={"status": "duplicate", "duplicate_of": "canon-id"}
     )
 
-    async def _get_by_id(mid, *, org=None, ch=None, strong=False, **_):
-        assert (mid, org, strong) == (existing.memory_id, "src-org", True)
-        return existing
+    async def _heads(org, namespace, ids, *, ch=None, strong=False):
+        assert (org, namespace, ids, strong) == ("src-org", "n", [existing.memory_id], True)
+        return {existing.memory_id: existing}
 
     class _CH:
         def __init__(self) -> None:
@@ -757,7 +837,7 @@ async def test_clear_duplicate_tag_writes_a_full_version_and_mirrors_it(monkeypa
         async def insert(self, table, rows, settings=None):
             self.inserts.append((table, rows))
 
-    monkeypatch.setattr(dedup, "get_by_id", _get_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _heads)
     ch = _CH()
     assert (
         await dedup.clear_duplicate_tag(
@@ -781,13 +861,13 @@ async def test_clear_duplicate_tag_on_a_missing_row_writes_nothing(monkeypatch) 
     from server.memory.store import dedup
 
     async def _none(*_a, **_k):
-        return None
+        return {}
 
     class _CH:
         async def insert(self, *a, **k):
             raise AssertionError("no write")
 
-    monkeypatch.setattr(dedup, "get_by_id", _none)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _none)
     assert (
         await dedup.clear_duplicate_tag("o", "x", namespace="n", duplicate_of="c", ch=_CH())
         is False
@@ -803,14 +883,14 @@ async def test_clear_duplicate_tag_leaves_a_duplicate_of_another_canonical(monke
         update={"status": "duplicate", "duplicate_of": "other-canon"}
     )
 
-    async def _get_by_id(*_a, **_k):
-        return flagged
+    async def _heads(*_a, **_k):
+        return {"x": flagged}
 
     class _CH:
         async def insert(self, *a, **k):
             raise AssertionError("no write")
 
-    monkeypatch.setattr(dedup, "get_by_id", _get_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _heads)
     assert (
         await dedup.clear_duplicate_tag("o", "x", namespace="n", duplicate_of="canon-id", ch=_CH())
         is False
@@ -950,8 +1030,9 @@ def _moved(
         ({"status": "active", "duplicate_of": "", "value": "another text"}, 404),
         ({"lock_mode": "no_delete"}, 423),
         ({"tags": ["touched"]}, 200),
+        ({"agent": "restored"}, 404),
     ],
-    ids=["rewritten", "locked", "touched"],
+    ids=["rewritten", "locked", "touched", "different_writer"],
 )
 async def test_keep_canonical_judges_a_duplicate_that_moved_before_its_delete_again(
     monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], answer: int
@@ -985,8 +1066,9 @@ async def test_keep_canonical_judges_a_duplicate_that_moved_before_its_delete_ag
         ({"value": "another text", "content_sha256": "b" * 64}, 1, False),
         ({"tags": ["touched"]}, 1, True),
         ({"tags": ["touched"]}, 10**6, False),
+        ({"session_id": "restored"}, 1, False),
     ],
-    ids=["rewritten", "touched", "touched_at_every_try"],
+    ids=["rewritten", "touched", "touched_at_every_try", "different_session"],
 )
 async def test_keep_duplicate_deletes_only_the_text_the_pair_was_read_with(
     monkeypatch: pytest.MonkeyPatch, rewritten: dict[str, Any], times: int, gone: bool
@@ -1069,7 +1151,7 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
     assert len(unfiltered) == 2
     assert [set(call.params) for call in ch.calls] == [
         {"org", "lim", "ls_t0"},
-        {"org", "ns", "lim", "ls_t0"},
+        {"org", "nss", "lim", "ls_t0"},
     ]
 
     withhold("acme", "finance")

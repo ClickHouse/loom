@@ -180,8 +180,9 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people, a public grant's preview hash,
-# and an id that is an unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
+# an exclusion's addresses and a document check's address, a rule change's rules, a
+# suite's cases, a crawl's people, a public grant's preview hash, and an id that is an
+# unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
 # The op's audit row holds an address or a text of such a field only as a hash keyed by
 # the root secret; a principal requester (`user:<id>`) it names in clear, as it names its
 # actor. The ledger row has other readers and a longer life than the records that hold the
@@ -239,9 +240,18 @@ LEDGER_WITHHELD = LedgerWithheld(_always)
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an
 # erasure's two. The worker setup preview's selection proof, up to 242 s inline, takes it
-# too. 300 s is also how long Node's built-in `fetch` waits for headers.
+# too, and so does memory.bulk_set, whose entries written alone can each wait for their
+# publication. 300 s is also how long Node's built-in `fetch` waits for headers.
 # not a setting: the generated TypeScript and Python op tables carry it, out of a setting's reach
 PUBLISHER_WAIT_TIMEOUT_S = 300
+
+
+def no_dry_run(input: object) -> bool:
+    """Whether a call is sent without `dry_run` true (`Operation.keeps_answer`): a dry
+    run changes nothing and answers a read under the caller's access now, or what its
+    handler alone judges, so it keeps no stored answer and one sent again with its key
+    runs again."""
+    return getattr(input, "dry_run", False) is not True
 
 
 @dataclass(frozen=True)
@@ -324,6 +334,10 @@ class Operation:
     # collection, a restricted one, a repository and a shared collection included
     # (`authz._administers_access`). Reading the namespace still needs a grant.
     administers_access: bool = False
+    # A platform admin's op that an org admin of its own org may call too, on a token its
+    # principal uses itself (`authz.org_reach`): the gate admits it in its own org, and the
+    # handler refuses any org but that one (`org.delete`).
+    own_org_admin: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
     # such ops set it: a WRITER+ role or `audit=True` already says "writes".
@@ -377,9 +391,9 @@ class Operation:
     # not refused as having meant a field the key resembles (`arg_check.refusal`).
     discarded_args: frozenset[str] = frozenset()
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
-    # caller that reads the namespace ends with it (`gates.authorize`, which both transports
-    # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only
-    # what the gate says.
+    # caller that reads the namespace, or of any caller of an op checked on no namespace,
+    # ends with it (`gates.authorize`, which both transports run), and MCP's refusal of an
+    # op it keeps off names it too. "": the refusal says only what the gate says.
     refused_instead: str = ""
     # A function of (detail, status) applied to every coded error detail this op answers,
     # on both transports, before `category` and `retryable` are filled in. None: the
@@ -403,14 +417,12 @@ class Operation:
     # call). A read-only op stores no answer whatever it declares, and neither does a call
     # that kept a publication proof (`request_tail.retains_publication`).
     replays: bool = True
-    # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
-    # true. Such a call changes nothing and answers a read under the caller's access now,
-    # so a retry sent with its key runs it again; the op's other calls follow `replays`.
-    dry_run_replays: bool = True
     # Whether the replay cache keeps an answer of a call, from its validated input, on an
-    # op only some of whose calls its handler alone decides: a call it answers false for is
-    # neither served a stored answer nor stores one, so a retry sent with its key runs it
-    # again, and the op's other calls follow `replays`. None: every call follows `replays`.
+    # op only some of whose calls keep one: a call it answers false for is neither served
+    # a stored answer nor stores one, so a retry sent with its key runs it again, and the
+    # op's other calls follow `replays`. `no_dry_run` keeps none of a dry run; an op whose
+    # handler alone decides the calls that name a field says which (`no_disclosure`).
+    # None: every call follows `replays`.
     keeps_answer: Callable[[Any], bool] | None = None
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the

@@ -276,7 +276,9 @@ async def test_a_repair_the_funnel_refuses_raises_and_leaves_its_records_removed
     records = [store.removal(r) for u in (ONE, TWO) for r in world.records(u)]
     world.audits.clear()
 
-    async def bulk_delete(input: Any, *, review_route: str) -> None:
+    async def bulk_delete(
+        input: Any, *, review_route: str, over: Mapping[str, int] | None = None
+    ) -> None:
         raise HeadMoved(ONE)
 
     monkeypatch.setattr(app.writes, "handle_knowledge_bulk_delete", bulk_delete)

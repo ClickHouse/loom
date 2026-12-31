@@ -147,7 +147,13 @@ async def test_a_request_is_stored_as_a_job_and_reads_back_at_each_state(dsn: st
     assert await q.pending_count(org=ORG, namespace=NS, agent="a", user_id="u1") == 1
     assert await q.pending_count(org=ORG, namespace=NS, user_id="u2") == 0
     (batch,) = await pending_evidence.pending_batches(
-        org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS), held_out=True
+        org=ORG,
+        namespace=NS,
+        scope=WHOLE_NAMESPACE,
+        reach=everyone(NS),
+        held_out=True,
+        session_id=None,
+        session_ids=[],
     )
     assert json.loads(batch["payload"])["messages"][0]["content"] == "I moved to Lisbon last week"
 
@@ -217,6 +223,8 @@ async def test_a_name_postgres_cannot_store_reads_no_job(dsn: str) -> None:
         scope=WHOLE_NAMESPACE,
         reach=everyone("n\x00"),
         held_out=True,
+        session_id=None,
+        session_ids=[],
     )
     assert waiting == []
     with pytest.raises(ValidationError):
@@ -237,7 +245,13 @@ async def test_an_ask_s_waiting_read_chooses_jobs_in_the_read_scope_and_the_sess
 
     async def read(scope: ReadFilters, reach: Reach) -> set[str]:
         waiting = await pending_evidence.pending_batches(
-            org=ORG, namespace=NS, scope=scope, reach=reach, held_out=True
+            org=ORG,
+            namespace=NS,
+            scope=scope,
+            reach=reach,
+            held_out=True,
+            session_id=None,
+            session_ids=[],
         )
         return {batch["queue_id"] for batch in waiting}
 
@@ -279,6 +293,8 @@ async def test_an_ask_s_waiting_read_chooses_no_job_enqueued_before_the_retentio
             scope=WHOLE_NAMESPACE,
             reach=kept_since(everyone(NS), start),
             held_out=True,
+            session_id=None,
+            session_ids=[],
         )
         return {batch["queue_id"] for batch in waiting}
 
@@ -302,7 +318,13 @@ async def test_an_ask_s_waiting_read_chooses_no_job_that_declared_external_under
 
     async def read(held_out: bool) -> set[str]:
         waiting = await pending_evidence.pending_batches(
-            org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS), held_out=held_out
+            org=ORG,
+            namespace=NS,
+            scope=WHOLE_NAMESPACE,
+            reach=everyone(NS),
+            held_out=held_out,
+            session_id=None,
+            session_ids=[],
         )
         return {batch["queue_id"] for batch in waiting}
 

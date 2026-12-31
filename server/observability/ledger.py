@@ -225,9 +225,12 @@ def _payload_free_args(op_name: str, withheld: bool, result: Any) -> dict[str, s
     arguments are `withheld` (`request_work.args_withheld`): one that wrote, removed or
     was served a labelled row is filed under the target, whose every reader reads the
     ledger, and its key, ids, URIs and hashes name that row; one refused before anything
-    could tell repeats a call that may have touched one. Such a row says so
-    (`ARGS_WITHHELD`), so a history policy leaf that compares arguments counts it as a
-    call it may ask about."""
+    could tell repeats a call that may have touched one; and one whose arguments, the
+    answer fields it copies or its error message hold a per-item decision's key, alone or
+    in an address or a text (`withhold_args`), would hold a digest of the list its
+    decision was mined from, for readers that list does not admit.
+    Such a row says so (`ARGS_WITHHELD`), so a history policy leaf that compares arguments
+    counts it as a call it may ask about."""
     from server.operations.registry import retains_no_payload
 
     if not (withheld or retains_no_payload(op_name)):
@@ -469,6 +472,7 @@ def emit_agent_event(
     slo_class: str = "",
     budget_ms: int = 0,
     server_fault: bool = False,
+    withhold_args: bool = False,
 ) -> None:
     """Drain the op-scoped cost accumulator and emit one AgentEvent.
 
@@ -500,6 +504,10 @@ def emit_agent_event(
     `server_fault`: the row is the server's failure whatever its code says: a
     refusal recorded without its exception, or an answer given as if refused
     because a read could not be made (`row_in_scope`'s found=False).
+    `withhold_args`: the transport's word that a request's row keeps no argument of its
+    call, beside the request's own (`request_work.args_withheld`): its arguments, the
+    answer fields it copies or its error message hold a per-item decision's key
+    (`server.transport._common.ledger_withholds_arguments`).
 
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
@@ -530,7 +538,7 @@ def emit_agent_event(
     # The error still sets a payload-free row's status class (`_payload_free_args`). A row
     # of another kind, such as a verdict a request emits on the side, carries only closed
     # fields of its own.
-    withheld = kind == "request" and request_work.args_withheld(identity["org"])
+    withheld = kind == "request" and (withhold_args or request_work.args_withheld(identity["org"]))
     private_args = _payload_free_args(op_name, withheld, result)
     private = private_args is not None
     if private:
@@ -765,6 +773,29 @@ def _capture_interrupted_call(metadata: dict[str, Any], began: float) -> bool:
     return True
 
 
+def _capture_cut_off_held_call(metadata: dict[str, Any], began: float) -> None:
+    """The `REQUEST_INTERRUPTED` row of an unmarked call cut off (cancelled) after it held
+    its store parts back, which the transports, catching `Exception` alone, file no row
+    for: its row is what leaves its statements out of `cost.summary`'s compute for a call
+    sent with its id. The call's own bag decides, not its HTTP request's, which an earlier
+    entry of an MCP batch may have held. A marked call's row is
+    `_capture_interrupted_call`'s."""
+    from server.core import request_work
+
+    try:
+        bag = request_work.current()
+        if bag is None or not bag.store_parts_withheld or request_work.mirror_marked():
+            return
+        emit_agent_event(
+            **metadata,
+            latency_ms=request_work.ms_since(began),
+            success=False,
+            error_code="REQUEST_INTERRUPTED",
+        )
+    except Exception:  # noqa: BLE001 — a cut-off call's row never replaces its cancellation
+        pass
+
+
 @contextmanager
 def required_call_exit(
     *,
@@ -777,7 +808,8 @@ def required_call_exit(
     budget_ms: int = 0,
     impersonated_by: str = "",
 ) -> Iterator[None]:
-    """Capture pending marked spend on exit; the outer request tail owns settlement.
+    """Capture pending marked spend on exit, and the row of a held call cut off
+    (`_capture_cut_off_held_call`); the outer request tail owns settlement.
 
     REQUEST_INTERRUPTED is a constant ledger failure, never a new wire error.
     Keep only resolved attribution, not private arguments, results or exceptions.
@@ -799,11 +831,13 @@ def required_call_exit(
     began = request_work.request_began()
     try:
         yield
-    except BaseException:  # preserve primary control while retaining mandatory failure
+    except BaseException as error:  # preserve primary control while retaining mandatory failure
         try:
             _capture_interrupted_call(metadata, began)
         except BaseException:  # noqa: BLE001 — the capture helper already latched required failure
             pass
+        if not isinstance(error, Exception):
+            _capture_cut_off_held_call(metadata, began)
         raise
     else:
         if _capture_interrupted_call(metadata, began):

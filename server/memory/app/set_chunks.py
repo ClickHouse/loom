@@ -34,6 +34,7 @@ from typing import Any
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
+from server.llm.embedding_route import Stored
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
 from server.memory.app.sensitive_passages import embed_chunks_of
 from server.memory.domain.set_chunk_session import (
@@ -53,6 +54,7 @@ _MAX_CHUNKS_FALLBACK = 48
 _CHUNK_COLUMNS = (
     "agent",
     "user_id",
+    "import_user_id",
     "session_id",
     "run_id",
     "chunk_index",
@@ -217,6 +219,7 @@ def _chunk_state_row(
             "line_end": int(r.get("line_end") or 0),
             "run_id": str(r.get("run_id") or "-"),
             "user_id": str(r.get("user_id") or "-"),
+            "import_user_id": str(r.get("import_user_id") or ""),
             "source_class": str(r.get("source_class") or ""),
             "created_at": r.get("created_at") or stamp,
             "tombstoned_at": None if live else stamp,
@@ -377,19 +380,20 @@ async def restore_set_chunks(
     return len(live)
 
 
-async def _embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
+async def _embed_chunks(embedder: Any, chunks: list[str], stored: Stored) -> list[list[float]]:
     """A document batch, then single-document requests if the batch fails.
 
     A chunk whose embedding fails stays unembedded, without losing the value.
     """
     try:
-        return await document_vectors(embedder, chunks, path="memory")
+        return await document_vectors(embedder, chunks, path="memory", stored=stored)
     except Exception as e:  # noqa: BLE001 — recover the remaining documents independently
         log.warning("memory.set chunks: batch embed failed; falling back serial: %s", e)
     serial: list[list[float]] = []
     for i, chunk in enumerate(chunks):
         try:
-            serial.append([float(x) for x in await document_vector(embedder, chunk, path="memory")])
+            vec = await document_vector(embedder, chunk, path="memory", stored=stored)
+            serial.append([float(x) for x in vec])
         except Exception as e:  # noqa: BLE001 — that chunk stays unembedded
             log.warning("memory.set chunks: embed failed for chunk %d: %s", i, e)
             serial.append([])
@@ -523,9 +527,14 @@ async def write_set_chunks(
         embedder = get_embedder()
 
     # A chunk that reads as high is held whatever its row's label: the chunk read path and the
-    # provider rebuild decide by the text too.
+    # provider rebuild decide by the text too. The chunks are stored where `input` names,
+    # under the removals of `head`'s label.
+    stored = Stored(input.org, input.namespace, head.get("reach_removed") or ())
     embedded = await embed_chunks_of(
-        text, ranges, [c for c, _, _ in chunks], lambda texts: _embed_chunks(embedder, texts)
+        text,
+        ranges,
+        [c for c, _, _ in chunks],
+        lambda texts: _embed_chunks(embedder, texts, stored),
     )
     session_id = set_chunk_session_id(input.memory_key)
     run_id = str(getattr(input, "run_id", "") or "-")

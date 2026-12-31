@@ -479,8 +479,14 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
         return False, False
 
     monkeypatch.setattr(mcp_auth, "_may_read", _no)
+    # A `*` token acting for a subject: the one `*` token that acts in an org.
     ops = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     call = {"name": "loom_memory_set", "arguments": {"org": "acme", "namespace": "n"}}
     asyncio.run(mcp_auth._screen_tool_call({"id": 1, "method": "tools/call", "params": call}, ops))
@@ -496,8 +502,9 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
 def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypatch) -> None:
     """Fails when the row of an HTTP refusal before authorization, or the trace row of a
     refused code call, names an org the token may not act in, or the namespace named with
-    it: the row is in the token's org with no namespace. A token of every org (`*`) has no
-    org of its own, and with no token the row names what the body declares."""
+    it: the row is in the token's org with no namespace. A token of every org (`*`), here
+    acting for a subject, has no org of its own, and with no token the row names what the
+    body declares."""
     from server.auth import org_host
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -517,7 +524,12 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
         subject="eve", org="eve-org", namespaces=(), roles=(Role.WRITER,), is_service_account=False
     )
     every_org = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     op = OPERATIONS_BY_NAME["memory.get"]
 
@@ -1505,6 +1517,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `identity: source_overlaps_unverified`)
         ("server/knowledge/app/source_covering.py", "warning_for", never),
         ("server/knowledge/app/overlap.py", "shown", never),
+        # (the other sources a consolidation's dry run lists under an offered grant, in the
+        # collections at and under the survivor's that the caller reads:
+        # `identity: source_opens_unverified`)
+        ("server/knowledge/app/consolidate.py", "_opened", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified
@@ -1622,8 +1638,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
         # The writer check of a review queue list of the owner_inactive kind, which names
-        # whose account left: it refuses the whole list `writer_required` and serves no
-        # part of it without the check, and an unverified verdict refuses and marks.
+        # whose account left: without it the list serves none of the namespace's own
+        # decisions, and is refused `writer_required` unless the collection has per-item
+        # decisions, of which it serves those the caller reviews; an unverified verdict
+        # marks.
         ("server/memory/app/review_queue.py", "departed_owner_tags", cond),
         # The admin check that adds the suggestions naming an entity address to the first
         # page of its `entity.history`: an unread check leaves them out and marks (also
@@ -1704,6 +1722,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A namespace's label settings are served either way; this picks which namespaces
         # of its default label are named and which only counted.
         ("server/identity/app/label_settings.py", "settings_out_of", never),
+        # A consent to the org's embedding route is its namespace's own admin's to give: a
+        # role that cannot be read refuses the write with a 503 (BACKEND_UNAVAILABLE), which
+        # the request's row already counts as the server's.
+        ("server/identity/app/embedding_route_opt_in.py", "admit", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer
@@ -1779,6 +1801,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
         # and a write field's check answers a retryable 503 (`verified`).
         ("server/knowledge/app/link_targets.py", "_reach", never),
+        # A row a links read found (`readable_rows`) whose check could not be verified is
+        # dropped as one the caller cannot read, as `_reach` drops it: a row the caller may
+        # not read marks nothing of the request.
+        ("server/knowledge/app/link_targets.py", "_held_check", never),
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
@@ -1840,7 +1866,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # which counts as the server's, and writes nothing.
         ("server/memory/app/snapshot_rows.py", "_by_version", never),
         # A source is listed either way; this picks whether its pending changes and
-        # exclusion rules are shown, which only an admin of the namespace sees.
+        # exclusion rules are shown, which only an admin of the namespace sees; a card
+        # write is stored either way, and this picks the view of its answer and of the
+        # refusal of its mail fields.
         ("server/knowledge/app/source_controls.py", "is_admin", never),
         # A document is listed and restored either way; this picks which of the decisions
         # mined from it, in namespaces Loom finds on its own, are counted.
@@ -1854,6 +1882,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A review's write and admin grants, which mark only where an unread one alone
         # refused the action (`_note_unread_grant`).
         ("server/memory/app/decision_review.py", "_review_reads", never),
+        # A review past the spellings read is refused either way; this picks the refusal,
+        # the 409 for an admin of the namespace. An unread grant answers the other one, a
+        # 503 (OVERLOADED), which the request's row already counts as the server's.
+        ("server/memory/app/decision_review.py", "_refusal", never),
         # A namespace's vector search status is answered either way; this picks whether it
         # carries the org's memory budget use and each scope's refusals, which only an
         # admin is told.

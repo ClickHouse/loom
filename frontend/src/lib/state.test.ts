@@ -201,6 +201,13 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(window.location.pathname + window.location.search).toBe("/admin/suites?suite=finance&revision=2");
   });
 
+  // Fails if a reload or a copied link of Users → Bots lands on People.
+  it("Users owns ?tab=: boot keeps the open tab", () => {
+    setLocation("/admin/users?tab=bots");
+    useStore.getState().bootView("admin:users");
+    expect(window.location.pathname + window.location.search).toBe("/admin/users?tab=bots");
+  });
+
   // Fails if a reload, a copied link or a navigation on the page drops the collection whose
   // suites it reads, or the key rides into the Library's address, which names its own
   // collection under another key.
@@ -543,6 +550,123 @@ describe("the object a page shows is in its URL", () => {
     expect(useStore.getState().inspectedOwner).toBeNull();
     useStore.getState().inspect("billing/invoices", { agent: "claude-code", userId: "ada" });
     useStore.getState().inspect("api/rate-limit");
+    expect(useStore.getState().inspectedOwner).toBeNull();
+  });
+
+  it("keeps explicit blank owners separate from omitted owners on a review link", () => {
+    setLocation("/memories");
+    const link = { agent: "", memoryId: "copy", exact: true };
+    useStore.getState().inspect("guide", { ...link, userId: "", sessionId: "" });
+    expect(useStore.getState().inspectedOwner).toEqual({ user_id: "-", session_id: "-" });
+    useStore.getState().inspect("guide", link);
+    expect(useStore.getState().inspectedOwner).toBeNull();
+  });
+
+  it.each(["Back", "reload"])("keeps a blank key and the original of an exact copy on %s", async (how) => {
+    setLocation("/memories?namespace=team");
+    const listedOriginal = { memoryId: "original", memoryKey: "guide", agent: "" };
+    useStore.getState().inspect("", {
+      agent: "desk",
+      userId: "staff",
+      sessionId: "shift",
+      memoryId: "copy",
+      exact: true,
+      listedOriginal,
+    });
+    if (how === "Back") {
+      useStore.getState().navigate("graph");
+      await step("back", "memories");
+    } else {
+      useStore.setState({ inspectedMemoryKey: null, inspectedAgent: "", inspectedScope: null, inspectedOwner: null });
+      useStore.getState().bootView("memories");
+    }
+    expect(new URLSearchParams(location.search).get("memory")).toBe("");
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "",
+      inspectedAgent: "desk",
+      inspectedOwner: { user_id: "staff", session_id: "shift" },
+      inspectedScope: { memoryId: "copy", exact: true, listedOriginal },
+    });
+    useStore.getState().inspect(null);
+    expect(new URLSearchParams(location.search).has("memory")).toBe(false);
+    expect(useStore.getState().inspectedScope).toBeNull();
+  });
+
+  it.each(["memories", "admin:review_queue"] as const)(
+    "respects a close or a new selection on a second Back to %s",
+    async (view) => {
+      setLocation(viewToPath(view) + "?namespace=team");
+      useStore.setState({ view });
+      useStore.getState().inspect("", {
+        agent: "desk",
+        userId: "old",
+        memoryId: "copy",
+        exact: true,
+        from: "session",
+      });
+      useStore.getState().navigate("runs", { focusKey: "return-here" });
+      await step("back", view);
+      expect(useStore.getState().inspectedScope?.memoryId).toBe("copy");
+      useStore.getState().inspect("guide", {
+        agent: "",
+        userId: "",
+        sessionId: "week",
+        memoryId: "original",
+        exact: true,
+      });
+      await step("forward", "runs");
+      await step("back", view);
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: "guide",
+        inspectedAgent: "",
+        inspectedOwner: { user_id: "-", session_id: "week" },
+        inspectedScope: { memoryId: "original", exact: true },
+        inspectedFrom: undefined,
+      });
+      expect(readPlace(history.state)?.focusKey).toBe("return-here");
+      useStore.getState().inspect(null);
+      await step("forward", "runs");
+      await step("back", view);
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: null,
+        inspectedAgent: "",
+        inspectedOwner: null,
+        inspectedScope: null,
+        inspectedFrom: undefined,
+      });
+      expect(readPlace(history.state)?.focusKey).toBe("return-here");
+    },
+  );
+
+  it("does not revive the previous comparison under another record with the same key", async () => {
+    setLocation("/memories?namespace=team");
+    useStore.getState().inspect("guide", { agent: "desk", memoryId: "copy", exact: true });
+    useStore.getState().navigate("runs");
+    useStore.getState().inspect("guide", { agent: "ops", memoryId: "another", exact: true, versions: ["4", "5"] });
+    await step("back", "memories");
+    expect(useStore.getState().inspectedScope?.memoryId).toBe("copy");
+    expect(useStore.getState().inspectedCompare).toBeNull();
+  });
+
+  it("drops the blank key, its ID and versions when the namespace changes", () => {
+    setLocation("/memories?namespace=team");
+    useStore.getState().inspect("", { agent: "bot", memoryId: "ref", exact: true, versions: ["1", "2"] });
+    useStore.getState().setIdentity({ ...identity, namespace: "elsewhere" });
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: null,
+      inspectedAgent: "",
+      inspectedScope: null,
+      inspectedCompare: null,
+    });
+    expect(new URLSearchParams(location.search).has("memory")).toBe(false);
+    useStore.getState().bootView("memories");
+    expect(useStore.getState().inspectedScope).toBeNull();
+  });
+
+  it("keeps a bare blank key without an ID out of an exact inspection", () => {
+    setLocation("/memories?memory=");
+    useStore.getState().bootView("memories");
+    expect(useStore.getState().inspectedScope).toBeNull();
     expect(useStore.getState().inspectedOwner).toBeNull();
   });
 
@@ -1044,7 +1168,7 @@ describe("a navigation leaves a place for Back to restore", () => {
   });
 });
 
-describe("savePick: a pick only platform reach opens stays in the browser", () => {
+describe("savePick: a pick only an org admin's reach opens stays in the browser", () => {
   const row = (namespace: string, status = "active", role = "writer") => ({ namespace, role, status, kind: "memory" });
   const as = (roles: string[]) => ({
     authenticated: true,
@@ -1052,6 +1176,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     org: "dev",
     namespaces: ["own", "outlived"],
     roles,
+    reads_org: roles.includes("ORG_ADMIN"),
   });
   // list_mine answers `listed` (or fails); each me/set-default-namespace body is recorded.
   const serve = (listed: unknown[] | "failing") => {
@@ -1079,7 +1204,7 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("saves an account's pick server-side at once when it holds no platform admin role", async () => {
+  it("saves an account's pick server-side at once when it holds no org admin role", async () => {
     const seen = serve([]);
     useStore.setState({ whoami: as(["ADMIN"]) as never, identity: here });
     savePick("unlisted");
@@ -1091,11 +1216,11 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     ]);
   });
 
-  it("saves a platform admin's pick server-side only where a fresh list_mine has an active row for it", async () => {
+  it("saves an org admin's pick server-side only where a fresh list_mine has an active row for it", async () => {
     // "own" is a live claim (a token row); "outlived" a claim whose grant went, so list_mine omits it.
     const seen = serve([row("own", "active", "jwt"), row("joined"), row("waiting", "pending")]);
     useStore.setState({
-      whoami: as(["PLATFORM_ADMIN"]) as never,
+      whoami: as(["ORG_ADMIN"]) as never,
       identity: here,
       // Read at boot: the grant on "left" has since been left or revoked.
       myNamespaces: [row("left")] as never,
@@ -1129,16 +1254,16 @@ describe("savePick: a pick only platform reach opens stays in the browser", () =
     }
   });
 
-  it("keeps a platform admin's pick in the browser when list_mine fails", async () => {
+  it("keeps an org admin's pick in the browser when list_mine fails", async () => {
     const seen = serve("failing");
-    useStore.setState({ whoami: as(["PLATFORM_ADMIN"]) as never, identity: here });
+    useStore.setState({ whoami: as(["ORG_ADMIN"]) as never, identity: here });
     savePick("own");
     await settle();
     expect([localStorage.getItem("loom_namespace_v1"), seen.posted, seen.reads()]).toEqual(["own", [], 1]);
   });
 });
 
-describe("losing the platform admin role", () => {
+describe("losing an org admin's reach", () => {
   afterEach(() => useStore.setState({ whoami: null, myNamespaces: null, reachedNamespaces: [] }));
 
   it("drops only the reached rows, keeping a grant list_mine later named on the same namespace", () => {
@@ -1146,7 +1271,11 @@ describe("losing the platform admin role", () => {
     const grant = { namespace: "group-b", role: "writer", status: "active" } as never;
     const reached = { namespace: "group-b", role: "jwt", kind: "memory" } as never;
     const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
-    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: [own], reachedNamespaces: [] });
+    useStore.setState({
+      whoami: { ...who, roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: [own],
+      reachedNamespaces: [],
+    });
     useStore.getState().addReachedNamespace(reached);
     // A grant arrived since: list_mine now names group-b, so its own row stands.
     useStore.getState().setMyNamespaces([own, grant]);
@@ -1162,7 +1291,11 @@ describe("losing the platform admin role", () => {
     ];
     const mine: MineRows = Object.assign([own], { token_roles_read: false, completes_registration: completes });
     const who = { authenticated: true, subject: "ada", org: "dev", namespaces: ["own"] };
-    useStore.setState({ whoami: { ...who, roles: ["PLATFORM_ADMIN"] }, myNamespaces: mine, reachedNamespaces: [] });
+    useStore.setState({
+      whoami: { ...who, roles: ["ORG_ADMIN"], reads_org: true },
+      myNamespaces: mine,
+      reachedNamespaces: [],
+    });
     useStore.getState().addReachedNamespace(reached);
     expect(useStore.getState().myNamespaces).toContain(reached);
     useStore.getState().setWhoami({ ...who, roles: ["ADMIN"] });

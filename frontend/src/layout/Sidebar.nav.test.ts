@@ -21,7 +21,8 @@ import { isMemoryNamespace } from "../lib/namespace";
 import { ALL_VIEWS, viewHref, type AdminBadges } from "../lib/state";
 import { must } from "../test/must";
 
-const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["PLATFORM_ADMIN"] };
+// An org admin of the org who is also the deployment's platform admin: every entry.
+const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] };
 const writer = { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] };
 const NS = "team-a";
 const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
@@ -76,13 +77,12 @@ describe("the rail reads as groups", () => {
       "profile",
     ]);
     expect(RAIL_GROUPS[1].items.map((i) => i.id)).toEqual(["sessions", "runs", "tasks", "sharing"]);
-    expect(RAIL_GROUPS[2].items.map((i) => i.label)).toEqual(["Repositories", "Document sources"]);
+    expect(RAIL_GROUPS[2].items.map((i) => i.label)).toEqual(["Repositories"]);
     expect(SETTINGS_ITEM).toMatchObject({ id: "setup", label: "Settings" });
   });
 
-  // Fails when two entries share a React key: Documents and Document sources open one view.
   it("keys every entry apart", () => {
-    const keys = MAIN.map((m) => m.key ?? m.id);
+    const keys = MAIN.map((m) => m.id);
     expect(new Set(keys).size).toBe(keys.length);
   });
 

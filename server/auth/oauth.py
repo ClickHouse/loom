@@ -1,12 +1,11 @@
 """OAuth 2.1 Authorization Server: sign-in for the CLI, the SDK and MCP clients.
 
-`router` (mounted whenever auth is on) serves the device grant (device.py),
-the token and revocation endpoints, the IdP callback and the dashboard's SSO
-sign-in; `connect_router` adds MCP one-click connect when
-`LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
-`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py),
-and members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as
-platform_admin. On an org's host, an org with its own sign-in connection
+`router` (mounted whenever auth is on) serves the device grant (device.py), the token and
+revocation endpoints, the IdP callback and the dashboard's SSO sign-in; `connect_router`
+adds MCP one-click connect when `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py), and members of
+one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in with platform_admin beside
+their member role. On an org's host, an org with its own sign-in connection
 (`org_connections`) signs in through its IdP instead, which calls back on that host and
 confers no platform role. State lives in oauth_store.py. The flows, sessions and threat
 model are in docs/architecture/security.md ("OIDC and OAuth").
@@ -45,7 +44,16 @@ from server.auth import (
     sign_in_client,
     sso_links,
 )
-from server.auth.attempts import Attempts, Busy, address_key, admit, client_address, slot
+from server.auth.attempts import (
+    Attempts,
+    Busy,
+    address_key,
+    admit,
+    allow_all_or_busy,
+    client_address,
+    known_over,
+    slot,
+)
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.oauth_store import (
     PENDING_TTL,
@@ -614,9 +622,10 @@ async def authorize_submit(request: Request) -> Response:
     # exchange, so a revocation landing after that read postdates it. Its 60 s
     # lifetime counts from here, so the password check comes out of it.
     issued_at = int(time.time())
+    address = client_address(request)
     try:
         resolved = await resolve_user_credentials(
-            f.get("identifier", ""), f.get("password", ""), address=client_address(request), org=org
+            f.get("identifier", ""), f.get("password", ""), address=address, org=org
         )
     except LoginThrottled as e:
         raise OAuthError("temporarily_unavailable", 429, headers={"Retry-After": "900"}) from e
@@ -627,6 +636,8 @@ async def authorize_submit(request: Request) -> Response:
         await refuse_unadmitted_org(resolved[1])
     except (OrgSuspendedError, OrgNotFoundError) as e:
         raise OAuthError("access_denied", 403, description=e.message) from None
+    # Before the consent page or the code: either leads to a session.
+    await admit_password_session(resolved, address=address)
     if client_metadata.is_url_client(client_id):
         # A public client reads as the person: they approve what it reads before any code.
         pending = {
@@ -720,6 +731,12 @@ _starts_by_address = Attempts("oidc.start", 300, 900)
 # Callbacks that failed (cancelled, or a code the IdP would not exchange): a
 # flood of them costs audit rows and calls to the IdP.
 _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
+# Good passwords that start a session, per account and per address in an hour, whatever
+# became of the session (`admit_password_session`, on every password sign-in and sign-up):
+# each session holds a sign-in state key for 30 days (docs/operations/sso.md), so a loop of
+# good passwords cannot fill the store.
+_password_sessions_by_account = Attempts("signin.session.account", 20, 3600)
+_password_sessions_by_address = Attempts("signin.session.address", 100, 3600)
 
 
 def seal_pending(record: dict[str, Any]) -> str:
@@ -900,13 +917,15 @@ async def _org_not_active_here(org: str, request: Request) -> Response | None:
     raise OAuthError("invalid_request", 404, description="no such org here")
 
 
-async def signin_denied(email: str, reason: str) -> None:
+async def signin_denied(email: str, reason: str, *, provider: str = "oidc") -> None:
+    """Audit a sign-in that reached a person and was refused: who, why and through which
+    `provider` (`oidc`, `password`), never a credential."""
     await audit.emit(
         "auth.signin_denied",
         org="-",
         namespace="-",
         actor=email or "-",
-        subject={"provider": "oidc", "reason": reason},
+        subject={"provider": provider, "reason": reason},
     )
 
 
@@ -1410,7 +1429,9 @@ async def _signed_in_as(
         # be finished after the operator changed or cleared the setting.
         matched = pending.get("matched_admin_group")
         if matched and matched == settings.oidc_platform_admin_group:
-            identity = (identity[0], identity[1], identity[2], ["platform_admin"])
+            from server.auth.login import with_platform_admin
+
+            identity = (identity[0], identity[1], identity[2], with_platform_admin(identity[3]))
     if verified_claims is not None:
         try:
             await sso_links.attest_domain(email, identity[1], identity[0], verified_claims)
@@ -1861,6 +1882,42 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     )
 
 
+def session_access_token(
+    subject: str,
+    org: str,
+    namespaces: list[str],
+    roles: list[str],
+    *,
+    family: str,
+    issued_at: int,
+    client_id: str,
+) -> str:
+    """The access token of sign-in session `family`, minted at its sign-in and at each
+    refresh: the person's own, for `oauth_access_token_ttl_seconds`, naming the session
+    (`sid`) so that ending the session ends it. A session of Loom's own sign-in (the
+    dashboard's, `loom login`'s) is first-party: what it mints is bounded like the person,
+    not by this token's lifetime (`delegation._child_ttl`), and an act only the person may
+    take accepts it (`sessions.is_primary_session`). A third-party MCP client's session is
+    not, and mints nothing that outlives it. The dashboard's carries its sign-in mark
+    (`sign_in_client`)."""
+    from server.auth.device import DEVICE_CLIENT_ID
+
+    dashboard = client_id == sign_in_client.CLIENT_ID
+    return mint_token(
+        subject=subject,
+        org=org,
+        namespaces=namespaces,
+        roles=roles,
+        ttl_seconds=settings.oauth_access_token_ttl_seconds,
+        is_service_account=False,
+        session_id=family or None,
+        first_party=dashboard or client_id == DEVICE_CLIENT_ID,
+        issued_at=issued_at,
+        sign_in_client=sign_in_client.DASHBOARD if dashboard else None,
+        credential_kind="person",
+    )
+
+
 async def _dashboard_signed_in(
     identity: Identity, pending: dict[str, Any], *, verified_email: str = "", upstream: str = ""
 ) -> Response:
@@ -1887,20 +1944,14 @@ async def _dashboard_signed_in(
         await signin_denied(subject, "revoked")
         return denied_page("this account's tokens are revoked")
     family = new_jti()
-    token = mint_token(
-        subject=subject,
-        org=org,
-        namespaces=namespaces,
-        roles=roles,
-        ttl_seconds=settings.oauth_access_token_ttl_seconds,
-        is_service_account=False,
-        # A sign-in session like the CLI's: revocable as one, and what it mints
-        # is bounded like the person, not by its access-token lifetime.
-        session_id=family,
-        first_party=True,
+    token = session_access_token(
+        subject,
+        org,
+        namespaces,
+        roles,
+        family=family,
         issued_at=issued_at,
-        sign_in_client=sign_in_client.DASHBOARD,
-        credential_kind="person",
+        client_id=sign_in_client.CLIENT_ID,
     )
     await audit.emit(
         "auth.sso_signin",
@@ -1959,9 +2010,26 @@ async def _refuse_unadmitted_grant(org: str) -> None:
         raise _invalid_grant(f"org {quoted_name(org)} is not registered here") from None
 
 
+class Issued(NamedTuple):
+    """A session's tokens, as the token endpoint answers them, and what its access token
+    carries that a caller reports: the roles read at the issue and the expiry (unix
+    seconds)."""
+
+    body: dict[str, Any]
+    roles: list[str]
+    expires_at: int
+
+
 async def issue_tokens(
     grant: Grant | Device, client_id: str, since: int, generation: int = 0
 ) -> dict[str, Any]:
+    """`issue_session`'s token endpoint body."""
+    return (await issue_session(grant, client_id, since, generation)).body
+
+
+async def issue_session(
+    grant: Grant | Device, client_id: str, since: int, generation: int = 0
+) -> Issued:
     """An access token for the grant's session, and the next refresh token.
     Under OIDC, or through an org's own connection, a session with no IdP refresh token
     gets no Loom refresh token: nothing could tell Loom the user was deactivated, so the
@@ -1972,7 +2040,6 @@ async def issue_tokens(
     registry does not admit gets nothing (`_refuse_unadmitted_grant`): these grants mint with
     no call the gate checks. A subject no token carries (`login.handle_refusal`) gets
     nothing either, from a grant an older build saved for it too."""
-    from server.auth.device import DEVICE_CLIENT_ID
     from server.auth.login import handle_refusal, roles_at_issue
     from server.auth.revocation import subjects_revoked
 
@@ -1996,18 +2063,14 @@ async def issue_tokens(
     )
     if await subjects_revoked([grant["subject"]], issued_at=since, org=grant["org"]):
         raise _invalid_grant("this account's tokens are revoked")
-    access = mint_token(
-        subject=grant["subject"],
-        org=grant["org"],
-        namespaces=list(grant["namespaces"]),
-        roles=roles,
-        ttl_seconds=settings.oauth_access_token_ttl_seconds,
-        is_service_account=False,
-        session_id=grant["family"] or None,
-        # A third-party MCP client's session mints nothing that outlives it.
-        first_party=client_id == DEVICE_CLIENT_ID,
+    access = session_access_token(
+        grant["subject"],
+        grant["org"],
+        list(grant["namespaces"]),
+        roles,
+        family=grant["family"],
         issued_at=issued_at,
-        credential_kind="person",
+        client_id=client_id,
     )
     body = {
         "access_token": access,
@@ -2015,9 +2078,10 @@ async def issue_tokens(
         "expires_in": settings.oauth_access_token_ttl_seconds,
         "scope": "loom",
     }
+    done = Issued(body, roles, issued_at + settings.oauth_access_token_ttl_seconds)
     by_idp = settings.oauth_login_provider == "oidc" or from_connection
     if by_idp and not grant["upstream_refresh"]:
-        return body
+        return done
     refresh = secrets.token_urlsafe(32)
     await store.save_refresh(
         refresh,
@@ -2040,7 +2104,100 @@ async def issue_tokens(
         },
     )
     body["refresh_token"] = refresh
-    return body
+    return done
+
+
+async def password_session(identity: Identity, since: int, *, address: str) -> Issued:
+    """The first tokens of the dashboard session a password sign-in or a self sign-up starts
+    (`login.login` after the password, the login handle and the org were checked;
+    `self_signup` once the account is written): a new session family for the dashboard's
+    client (`sign_in_client.CLIENT_ID`), its access and refresh tokens issued as every
+    session's first tokens are (`issue_first_session`: the provisioning policy, the org admin row
+    and the revocations of the subject since `since`, read before the mint). The dashboard
+    refreshes the access token at `/oauth/token` and ends the session at `/oauth/revoke`,
+    as `loom login` does. At most `_password_sessions_by_account` and, from the client
+    `address`, `_password_sessions_by_address` start an hour. Audited as
+    `auth.password_signin`, and a refused person as `auth.signin_denied`. Raises OAuthError:
+    429 past a limit (`Retry-After`), a refusal, or 503 `temporarily_unavailable` when the
+    limits could not be read or the session could not be issued in time, which the person
+    retries."""
+    subject, org, namespaces, roles = identity
+    await admit_password_session(identity, address=address)
+    family = new_jti()
+    grant: Grant = {
+        "client_id": sign_in_client.CLIENT_ID,
+        "redirect_uri": "",
+        "code_challenge": "",
+        "subject": subject,
+        "org": org,
+        "namespaces": namespaces,
+        "roles": roles,
+        "exp": since + _REFRESH_TTL,
+        "family": family,
+        "upstream_refresh": "",
+    }
+    try:
+        done = await issue_first_session(grant, sign_in_client.CLIENT_ID, since, _nothing_spent)
+    except OAuthError as e:
+        if e.status_code != 503:  # the person refused, not Loom unable to answer
+            await signin_denied(subject, e.description or e.error, provider="password")
+        raise
+    await audit.emit(
+        "auth.password_signin",
+        org=org,
+        namespace="-",
+        actor=subject,
+        subject={
+            "client": "dashboard",
+            "family": family,
+            "namespaces": namespaces,
+            "roles": done.roles,
+        },
+    )
+    return done
+
+
+async def admit_password_session(identity: Identity, *, address: str) -> None:
+    """Count a good password that starts a session (a dashboard sign-in, a sign-up, the
+    authorize form's, the device page's) against its account's and its client address's
+    hourly limits, or raise: 429 past either, or while this process checks as many as it
+    takes at once; 503 when the counts cannot be read, so an unread limit admits nothing."""
+    subject, org, _namespaces, _roles = identity
+    account, by_address = f"{org}/{subject}", address_key(address)
+    gates = [(_password_sessions_by_account, account), (_password_sessions_by_address, by_address)]
+    try:
+        admitted = await allow_all_or_busy(gates)
+    except Busy:
+        raise _sessions_throttled("Too many sign-ins at once; try again in a second.", 1) from None
+    except Exception as e:  # a limit that cannot be read admits no session
+        log.warning("oauth: the password session limits could not be read: %r", e)
+        raise _unavailable() from e
+    if admitted:
+        return
+    if known_over(_password_sessions_by_account, account):
+        _warn_once_a_minute(
+            "account session",
+            "oauth: too many sign-in sessions for %s in org %s; refused",
+            subject,
+            org,
+        )
+    if known_over(_password_sessions_by_address, by_address):
+        log_refused("session", address)
+    message = "Too many sign-ins for this account or from this address; try again later."
+    raise _sessions_throttled(message, _password_sessions_by_account.window_s)
+
+
+def _sessions_throttled(message: str, retry_after_s: int) -> OAuthError:
+    return OAuthError(
+        "temporarily_unavailable",
+        429,
+        description=message,
+        headers={"Retry-After": str(retry_after_s)},
+    )
+
+
+async def _nothing_spent() -> None:
+    """A password sign-in spends no credential that a failed issue would put back."""
 
 
 def setting_cap(field: str) -> int:
@@ -2102,7 +2259,7 @@ def _row_until(end: FamilyEnd | None) -> datetime:
 async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
     """End the grant's session family: its key refuses its refresh tokens, and a
     revocation row stops its access tokens. Tokens minted from a `loom login` or
-    dashboard SSO session are their owner's to revoke: an automatic verdict
+    dashboard sign-in session are their owner's to revoke: an automatic verdict
     that could be wrong (a lost answer looks like a replay) never reaches them.
     Those a third-party MCP client's session minted name the session in their
     `parents` (`delegation.delegate`) and end with it. The IdP refresh token
@@ -2289,6 +2446,16 @@ async def issue_first_tokens(
     since: int,
     put_back_credential: Callable[[], Coroutine[Any, Any, None]],
 ) -> dict[str, Any]:
+    """`issue_first_session`'s token endpoint body."""
+    return (await issue_first_session(grant, client_id, since, put_back_credential)).body
+
+
+async def issue_first_session(
+    grant: Grant | Device,
+    client_id: str,
+    since: int,
+    put_back_credential: Callable[[], Coroutine[Any, Any, None]],
+) -> Issued:
     """The first tokens of a code's or a device grant's session, within
     _REFRESH_DEADLINE_S (the issue-in-flight term of _late_issue_s). After
     Loom's own failure or a cancellation, `put_back_credential` returns the
@@ -2297,7 +2464,7 @@ async def issue_first_tokens(
     _refuse_lost_upstream(grant)
     try:
         async with asyncio.timeout(_REFRESH_DEADLINE_S):
-            return await issue_tokens(grant, client_id, since=since)
+            return await issue_session(grant, client_id, since=since)
     except OAuthError:
         raise  # a refusal stands
     except SessionEnded as e:  # a replay of the credential ended the session meanwhile
@@ -2514,7 +2681,7 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if grant.get("kind") == "delegation":
         return await _refresh_delegation(grant)
     _refuse_lost_upstream(grant)  # first: a failure below puts the grant back
-    from server.auth.login import refreshed_roles
+    from server.auth.login import refreshed_roles, with_platform_admin
 
     # exp is always saved as mint time + _REFRESH_TTL.
     issued_at = int(grant["exp"]) - _REFRESH_TTL
@@ -2561,9 +2728,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if connection is not None:
         roles = await _connection_roles(grant, connection, id_token, access_token)
     # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
-    elif roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
+    elif "platform_admin" not in roles and "platform_admin" in grant["roles"]:
         if await _still_in_group(grant, oidc.env(), id_token, access_token):
-            roles = ["platform_admin"]
+            roles = with_platform_admin(roles)
         else:
             log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
     return await issue_tokens(
@@ -2880,7 +3047,7 @@ async def _delegation_exchange_grant(
     except machines.Refused as e:
         raise _refused(e) from None
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
-    await _admit_exchange(m["name"], "")
+    await _admit_exchange(m["name"], "", org=m["org"])
     try:
         audience = _aud_principal(f)
         if member:
@@ -2919,7 +3086,7 @@ async def _token_exchange_grant(f: dict[str, str], *, jkt: str = "") -> dict[str
             m, proof = await machines.verify_any_workload(token)
         if m["agent_claim"]:
             agent = agents.agent_of(m, proof)
-        await _admit_exchange(m["name"], agent)
+        await _admit_exchange(m["name"], agent, org=m["org"])
         if agent:
             own = await agents.ensure_namespace(m, agent)
     except machines.Refused as e:
@@ -2940,9 +3107,10 @@ async def _token_exchange_grant(f: dict[str, str], *, jkt: str = "") -> dict[str
 _EXCHANGE_WINDOW_S = 600  # not a setting: the window both limits are stated over
 
 
-async def _admit_exchange(trust: str, agent: str) -> None:
-    """Count a verified exchange against its trust and, if any, its agent;
-    refuse it with 429 over a limit, 503 when this process is saturated."""
+async def _admit_exchange(trust: str, agent: str, *, org: str) -> None:
+    """Count a verified exchange against its trust and, if any, its agent, in a check
+    slot that counts under `org`, the org of the trust; refuse it with 429 over a limit,
+    503 when this process hands that org no check slot."""
     per_trust = Attempts(
         "oauth.exchange", settings.workload_exchanges_per_trust, _EXCHANGE_WINDOW_S
     )
@@ -2956,7 +3124,7 @@ async def _admit_exchange(trust: str, agent: str) -> None:
     # refused at its recount (renewals of one agent racing) is released under
     # every gate it was counted under, so it spends none of the trust's room.
     try:
-        async with slot():
+        async with slot(org):
             admitted = await admit(gates) is not None
     except Busy:
         _warn_once_a_minute(

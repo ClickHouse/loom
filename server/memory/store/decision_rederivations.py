@@ -30,7 +30,9 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.decision_rederive import (
     DONE,
+    MOVED,
     NEVER_QUEUED,
+    ON_FAIL_MOVE,
     ON_FAIL_PURGE,
     PENDING,
     PURGED,
@@ -77,7 +79,16 @@ PENDING_KEYS_SQL: Final = (
 )
 # The rows of versions a removal queued, which its cap counts (`was_queued`).
 _NEVER_QUEUED: Final = ", ".join(f"'{r}'" for r in NEVER_QUEUED)
-_QUEUED: Final = f"NOT (state = '{PURGED}' AND reason IN ({_NEVER_QUEUED}))"
+_ENDED: Final = f"('{PURGED}', '{MOVED}')"
+_QUEUED: Final = f"NOT (state IN {_ENDED} AND reason IN ({_NEVER_QUEUED}))"
+# The decisions of one namespace whose active record a narrowing's row stated again from
+# the collection's sources (a version a person stood behind among them), as (agent,
+# user_id, session_id, memory_key, record_id); it binds `org` and `ns`.
+RETURNED_SQL: Final = (
+    f"SELECT agent, user_id, session_id, memory_key, record_id FROM {TABLE} FINAL"
+    " WHERE org = {org:String} AND namespace = {ns:String}"
+    f" AND on_fail = '{ON_FAIL_MOVE}' AND state = '{DONE}'"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,17 +226,54 @@ async def pending_of(
         "keys",
         ceiling=_ROWS_MAX,
     )
+    return _record_ids(rows)
+
+
+async def returned_of(
+    org: str, keys: Collection[MemoryKey], *, ch: _CHClient | None = None
+) -> dict[MemoryKey, dict[str, tuple[int, ...]]]:
+    """The record ids of each of `keys` that a narrowing's row stated again from the
+    collection's sources (`RETURNED_SQL`'s rows), each with the memory versions that held
+    its words before (`Rederivation.scrub`); a key with none is absent. Keyed reads of a
+    form field's worth of keys each."""
+    if not keys:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT namespace, agent, user_id, session_id, memory_key, record_id, scrub
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              IN {{keys:Array(Tuple(String, String, String, String, String))}}
+          AND on_fail = '{ON_FAIL_MOVE}' AND state = '{DONE}'
+        LIMIT {{lim:UInt32}}""",
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
+        ceiling=_ROWS_MAX,
+    )
+    out: dict[MemoryKey, dict[str, tuple[int, ...]]] = {}
+    for r in rows:
+        out.setdefault(_key_of(r), {})[str(r["record_id"])] = tuple(int(n) for n in r["scrub"])
+    return out
+
+
+def _record_ids(rows: Sequence[Mapping[str, Any]]) -> dict[MemoryKey, set[str]]:
+    """The record ids of `rows` by the decision key each names."""
     out: dict[MemoryKey, set[str]] = {}
     for r in rows:
-        key = (
-            str(r["namespace"]),
-            str(r["agent"]),
-            str(r["user_id"]),
-            str(r["session_id"]),
-            str(r["memory_key"]),
-        )
-        out.setdefault(key, set()).add(str(r["record_id"]))
+        out.setdefault(_key_of(r), set()).add(str(r["record_id"]))
     return out
+
+
+def _key_of(row: Mapping[str, Any]) -> MemoryKey:
+    """The decision key a row names."""
+    return (
+        str(row["namespace"]),
+        str(row["agent"]),
+        str(row["user_id"]),
+        str(row["session_id"]),
+        str(row["memory_key"]),
+    )
 
 
 async def late(
@@ -300,7 +348,8 @@ async def removal_count(org: str, removal_id: str, *, ch: _CHClient | None = Non
 @dataclass(frozen=True, slots=True)
 class Receipt:
     """What one removal's re-derivation came to: the versions written again from their
-    remaining sources, those purged, those still waiting, and what the model calls cost."""
+    remaining sources, those purged (a narrowing's moved among them), those still waiting,
+    and what the model calls cost."""
 
     rederived: int
     purged: int
@@ -312,7 +361,7 @@ async def receipt(org: str, removal_id: str, *, ch: _CHClient | None = None) -> 
     """The removal's counts, read from its rows: a version a later removal stripped again
     is that removal's, one row a version."""
     row = await (ch or _default_client()).query_one(
-        f"""SELECT countIf(state = '{DONE}') AS rederived, countIf(state = '{PURGED}') AS purged,
+        f"""SELECT countIf(state = '{DONE}') AS rederived, countIf(state IN {_ENDED}) AS purged,
                countIf(state = '{PENDING}') AS pending, sum(spent_usd) AS spent
         FROM {TABLE} FINAL WHERE org = {{org:String}} AND removal_id = {{rid:String}}""",
         {"org": org, "rid": removal_id},
@@ -327,6 +376,7 @@ async def receipt(org: str, removal_id: str, *, ch: _CHClient | None = None) -> 
 __all__ = [
     "COLUMNS",
     "PENDING_KEYS_SQL",
+    "RETURNED_SQL",
     "TABLE",
     "Receipt",
     "Rederivation",
@@ -336,5 +386,6 @@ __all__ = [
     "pending_of",
     "receipt",
     "removal_count",
+    "returned_of",
     "write",
 ]

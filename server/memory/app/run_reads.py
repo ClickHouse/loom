@@ -64,7 +64,7 @@ from server.auth import (
     reader_identity,
 )
 from server.core import grant_cache, instances, label_scope, naming, pg
-from server.core.ch import get_client
+from server.core.ch import get_client, uncounted_in_request
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms, to_naive_utc
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import (
@@ -74,7 +74,7 @@ from server.core.errors import (
     ScopeTooLargeError,
 )
 from server.core.label_scope import ItemRef
-from server.core.principals import bot_of
+from server.core.principals import bot_of, subject_in
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
@@ -235,9 +235,10 @@ def request_run() -> str:
 
 
 def claims_of(auth: AuthInfo) -> Claims:
-    """What the writer rule reads of a request's token."""
+    """What the writer rule reads of a request's token, its subject as it is in the org of
+    the request's reach (`subject_in`)."""
     return Claims(
-        subject=str(auth.subject or ""),
+        subject=subject_in(auth, reach.org_of(auth)) if auth.subject else "",
         token_id=str(auth.token_id or ""),
         act=str(auth.act or ""),
         impersonated_by=str(auth.impersonated_by or ""),
@@ -245,7 +246,7 @@ def claims_of(auth: AuthInfo) -> Claims:
         creator=str(auth.creator or ""),
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.in_token()),
-        person=own_namespace.person_behind(auth),
+        person=own_namespace.person_behind(auth, reach.org_of(auth)),
         credential_kind=str(auth.credential_kind or ""),
     )
 
@@ -289,13 +290,14 @@ def writer_key(p: Principal | None, auth: AuthInfo | None) -> str:
 def person_read_as(auth: AuthInfo) -> str:
     """The person a request's item reads are made as: the person a delegated or strict
     acting-for read reads as, '' for a bot reading under its own roles, else the person
-    of the caller's own credential (`reader_subject`)."""
+    of the caller's own credential as it reads in the org of the request's reach
+    (`reader_in`: an operator in another org is `platform:<subject>` there)."""
     bound = reach.current()
     if bound is not None and bound.mode in ("delegated", "strict"):
         return bound.person
     if bound is not None and bound.mode == "attribution":
         return ""
-    return reader_identity.reader_subject(auth)
+    return reader_identity.reader_in(auth, reach.org_of(auth))
 
 
 def item_reader(auth: AuthInfo) -> str:
@@ -324,13 +326,17 @@ async def unrecorded_until() -> datetime:
     below `PER_ITEM_MIGRATION` records none, and keeps every process of its deployment from
     recording any while it is live, so it is that process's newest beat and
     `_unrecorded_margin_s`. The beat is kept after the process is gone
-    (`instances.read_below`) and read at most once every `instances.FLEET_CACHE_S`. Raises
-    `RunReadsUnavailable` when it cannot be read, and keeps that for no later call."""
+    (`instances.read_below`) and read at most once every `instances.FLEET_CACHE_S`, as the
+    request's private work (`ch.uncounted_in_request`). Raises `RunReadsUnavailable` when it
+    cannot be read, and keeps that for no later call."""
     global _unrecorded
     now = time.monotonic()
     if _unrecorded is None or now - _unrecorded[0] >= instances.FLEET_CACHE_S:
         try:
-            age_ms, _live = await instances.read_below(get_client(), label_scope.PER_ITEM_MIGRATION)
+            with uncounted_in_request():
+                age_ms, _live = await instances.read_below(
+                    get_client(), label_scope.PER_ITEM_MIGRATION
+                )
         except Exception as e:
             raise RunReadsUnavailable(type(e).__name__) from e
         beat = naive_utc_now_ms() - timedelta(milliseconds=age_ms)
@@ -582,7 +588,8 @@ async def _record_served(
     replay: bool = False,
 ) -> None:
     try:
-        names = served_names(op, namespace, served, answer) | set(checked)
+        # The rows noted beside the reply's own are recorded whatever it noted.
+        names = served_names(op, namespace, served, answer) | set(checked) | served.aside
     except AnswerTooLarge:
         await _failed(rec, ANSWER_TOO_LARGE, item_keys=await _lost_item_keys(rec))
         return
@@ -592,23 +599,26 @@ async def _record_served(
         # A handler that noted no row may still have served one of each shadow its label
         # scopes let in: every set the request reads there.
         served.fallback_shadows.update(served.admitted)
-    await _record(rec, names, served)
+    await _record(rec, names, served, op=op.name)
 
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
 # read's `found`, the items of a search, a list page, a bulk read, an export page, a
-# history or a timeline, the hits and documents of a file's read, the sections of a pack
-# or a profile, what points at a key, and the pages of briefs, proposals, conflicts and
-# link suggestions, whose counts and keys serve no row. An answer whose fields are all
-# empty served no row (`_served_none`).
+# history or a timeline, the matches and source entities of a related read, the hits and
+# documents of a file's read, the sections of a pack or a profile, what points at a key,
+# and the pages of briefs, proposals, conflicts and link suggestions, whose counts and
+# keys serve no row; and what a write's conflict check answers of other rows. An answer whose
+# fields are all empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
+    "memory.set": ("peers", "older", "merged_into_key", "duplicate_of"),
     "memory.search": ("results", "taken_up_results", "private_results"),
     "memory.list": ("entries", "private_entries"),
     "memory.bulk_get": ("results",),
     "memory.export_evidence": ("chunks", "digests", "edges"),
     "memory.history": ("rows",),
     "memory.timeline": ("events",),
+    "memory.related": ("results", "source_entities"),
     "memory.for_file": ("hits", "documents", "document_marks", "anchored_symbols"),
     "memory.backlinks": (
         "versions",
@@ -666,7 +676,7 @@ async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
         served.capped.setdefault(shadow, set()).update(entries)
 
 
-async def _record(rec: Recording, names: set[str], served: Served) -> None:
+async def _record(rec: Recording, names: set[str], served: Served, *, op: str) -> None:
     """Store `names`, and what the label columns of the rows of `served` add
     (`label_entries`), as the reads of `rec`'s run keys, and each item served (`items_of`,
     a served task or run line's included) under the keys its reads go under
@@ -684,7 +694,9 @@ async def _record(rec: Recording, names: set[str], served: Served) -> None:
         # new incarnation and deletes its rows, so a read after it is a row to write again.
         # Without a run key, only the item reads are recorded.
         entries = await _entries(rec.org, names, bot=working_bot(p)) if rec.keys else []
-        label_held, item_sets = await label_entries(rec.org, served, namespaces=bool(rec.keys))
+        label_held, item_sets = await label_entries(
+            rec.org, served, op=op, namespaces=bool(rec.keys)
+        )
         if label_held:
             entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
         if item_keys and served.item_sets:
@@ -992,21 +1004,21 @@ def _own_entry(name: str, f: NamespaceLabelFacts, bot: str) -> tuple[str, ...]:
 
 
 async def label_entries(
-    org: str, served: Served, *, namespaces: bool = True
+    org: str, served: Served, *, op: str, namespaces: bool = True
 ) -> tuple[set[ServedEntry], set[int]]:
     """What the label columns of the served rows add to the record: each entry of each
-    shadow row's label set, read again for a set this process has not seen, a person
-    entry at incarnation 0; the namespace part of each removal a row carries. A shadow
-    noted without set ids records every set the request may read there, and a target or
-    shadow noted without removals every removal of its target's summary, each counted
-    (`loom.run.reads_label_fallback`). On a shadow whose sets its statements judged in SQL
-    (`Served.capped`), a set the loader did not read records every entry the request held
-    there, which that set is made of. With them, the item set each of those label sets
-    carries (`items_of`); a set the loader did not read carries none, since such a
-    statement admits no set that carries items unread. With `namespaces` false, for a
-    reply recorded under no run key, only the item sets: no removal is read and no
-    fallback counted. LabelStateUnavailable when a set or the summary cannot be read, or a
-    shadow row's set is not found: the record fails closed."""
+    shadow row's label set, read again for a set this process has not seen, a person entry
+    at incarnation 0; the namespace part of each removal a row carries. A shadow noted
+    without set ids records every set the request may read there, and a target or shadow
+    noted without removals every removal of its target's summary, each counted under `op`,
+    the op that served the reply (`loom.run.reads_label_fallback`). On a shadow whose sets
+    its statements judged in SQL (`Served.capped`), a set the loader did not read records
+    every entry the request held there, which that set is made of. With them, the item set
+    each of those label sets carries (`items_of`); a set the loader did not read carries
+    none, since such a statement admits no set that carries items unread. With `namespaces`
+    false, for a reply recorded under no run key, only the item sets: no removal is read and
+    no fallback counted. LabelStateUnavailable when a set or the summary cannot be read, or
+    a shadow row's set is not found: the record fails closed."""
     wanted: dict[str, set[int]] = {}
     for shadow, set_id in served.label_sets:
         wanted.setdefault(shadow, set()).add(set_id)
@@ -1019,9 +1031,9 @@ async def label_entries(
     for shadow in served.fallback_shadows:
         # The statement may have served a set the loader did not read.
         out |= {_served_entry(e) for e in served.capped.get(shadow, ())}
-        metrics.count_run_reads_label_fallback("shadow")
+        metrics.count_run_reads_label_fallback("shadow", op)
     for _ in served.fallback_targets:
-        metrics.count_run_reads_label_fallback("target")
+        metrics.count_run_reads_label_fallback("target", op)
     # A shadow row's removals are its target's too.
     summary = served.fallback_targets | {naming.target_of(s) for s in served.fallback_shadows}
     if summary:

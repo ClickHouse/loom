@@ -9,9 +9,10 @@ in-process pass over the mirror (`search_repo_decisions`), which writes no trace
 or credit of its own, and takes its decisions whatever that search's own verdict, which
 weighs decisions the caller may not read. It admits them before the section's `top_k`,
 widening the mirror's ranking while too few are admitted (`decision_mirror.first_admitted`),
-and serves each under the home namespace's name with `access: per_item`, recorded as
-exposed under that name with no recall credit and noted as read from the item it governs
-from, so what its reader writes from it reaches only the people that item's list admits.
+and serves each under the home namespace's name with `access: per_item`. Each is credited
+no recall and recorded in no exposure row, whose counts the namespace's admins read, and is
+noted as read from the item it governs from, so what its reader writes from it reaches only
+the people that item's list admits.
 The mirror is never named: a hit cites its governing item under the address the namespace
 serves the copy at, keeps its outcome quote, and its check flags with it, only when said in
 that item, then read through the namespace's per-item check, and names no `memory.get`
@@ -28,7 +29,6 @@ from collections.abc import Awaitable, Sequence
 from typing import Any
 
 from server.core.background import read_beside
-from server.knowledge.app import source_access
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import decision_mirror
 from server.memory.app.loom_search.repo_decisions import merge_memory_hits, search_repo_decisions
@@ -43,11 +43,9 @@ async def with_item_decisions(
     """`base`, the memory section of `mem_input`'s home namespace, with the per-item
     decisions of that namespace the caller is admitted to merged in by similarity, read
     beside it (`admitted_hits`), and answering it when it abstained (`_answered_by`); the
-    section itself when none joins. Those merged are recorded as exposed under the
-    namespace, in the section's window, as the repository's decisions are, and credited
-    no recall. A failure of `base` stops the per-item pass and propagates."""
+    section itself when none joins. Those merged are recorded in no exposure row and
+    credited no recall. A failure of `base` stops the per-item pass and propagates."""
     from server.memory.app.search.request import apply_explain_default
-    from server.memory.app.search.telemetry import credit_merged_hits
 
     found, admitted = await read_beside(
         base, admitted_hits(mem_input), name="memory.search.item_decisions.cleanup"
@@ -55,9 +53,7 @@ async def with_item_decisions(
     merged, added = merge_memory_hits(found.results, admitted, mem_input.namespace)
     if not added:
         return found
-    home = found._settled_input or mem_input
-    await credit_merged_hits(home.model_copy(update={"auto_touch": False}), added)
-    apply_explain_default(added, home)
+    apply_explain_default(added, found._settled_input or mem_input)
     update: dict[str, Any] = {
         "results": merged,
         "candidates_total": found.candidates_total + len(added),
@@ -93,9 +89,9 @@ async def admitted_hits(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
     """The per-item decisions of `mem_input`'s home namespace the caller is admitted to, at
     most its `top_k`, best first, each served as a reader of the namespace reads it
     (`_as_collection`). None, with no read, for an empty query or a request served no
-    mirrored copy, and with one read for a namespace with no live mirror they are read
-    from; none when any read of the pass fails (noted `item_decisions_dropped`)."""
-    if not mem_input.query.strip() or not source_access.serves_copies([mem_input.namespace]):
+    mirrored copy, and with at most one read for a namespace with no live mirror they are
+    read from; none when any read of the pass fails (noted `item_decisions_dropped`)."""
+    if not mem_input.query.strip():
         return []
     try:
         return await _admitted(mem_input)
@@ -105,15 +101,17 @@ async def admitted_hits(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
 
 
 async def _admitted(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
-    """`admitted_hits` for a request that may be served a mirrored copy: the home
-    namespace's live mirror read, then its decisions ranked and admitted, each noted as read
-    from the item it governs from (`decision_mirror.Admission.note_served`), as a search
-    notes each copy it ranks for its page."""
+    """`admitted_hits` for a non-empty query: none, with no read, for a request served no
+    mirrored copy, and with at most one read for a namespace with no live mirror, whose
+    lookup is kept for seconds (`decision_mirror.item_admission`); else the home
+    namespace's live mirror read, then its decisions ranked and admitted, each noted as
+    read from the item it governs from (`decision_mirror.Admission.note_served`), as a
+    search notes each copy it ranks for its page."""
     collection = mem_input.namespace
-    mirrors = await decision_mirror.item_mirrors(mem_input.org, [collection])
-    if not (mirror := mirrors.get(collection, "")):
+    admission = await decision_mirror.item_admission(mem_input.org, collection)
+    if admission is None:
         return []
-    admission = decision_mirror.Admission(mem_input.org, collection, mirror)
+    mirror = admission.mirror
     settled: MemorySearchInput | None = None
 
     async def rank(pool: int) -> list[_MemorySearchHit]:
@@ -125,6 +123,10 @@ async def _admitted(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
         if not isinstance(found, tuple):
             return []
         ranked, settled = found
+        # The empty pass already reports a failed vector search. Report the same
+        # failure when a supplemental lookup found a hit, before checking access.
+        if ranked._looked.failed:
+            degradations.partial("loom_search", decision_mirror.DROPPED, "vector_leg_empty")
         return ranked.results
 
     hits = await decision_mirror.first_admitted(admission, rank, mem_input.top_k)
@@ -151,15 +153,14 @@ def _as_collection(h: _MemorySearchHit, collection: str, mirror: str, item: str)
     )
     h.next, h.explanation = "", ""
     quoted = h._quote
-    if quoted is not None and quoted.quote_source == (mirror, item):
+    if quoted is not None and decision_mirror.said_in_item(quoted.quote_source, mirror, item):
         served = (collection, decision_mirror.served_address(item))
         h._quote = dataclasses.replace(quoted, quote_source=served)
         return
     # Said in another item, or where no quote was read: its quote goes, and so do the
     # check flags, which carry that statement's words and its recording's times.
     h._quote = None
-    if h.check_flags:
-        h.check_flags = []
+    decision_mirror.withhold_words(h)
 
 
 __all__ = ["admitted_hits", "with_item_decisions"]

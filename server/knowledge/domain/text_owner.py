@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from server.code.domain.index.repo_documents import repo_document_of
 from server.core.content_tag import CONTENT
 from server.core.ifc import UNTRUSTED_CLASSES
+from server.core.naming import target_of
 from server.knowledge.domain.code_doc_meta import redraft_command
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -102,8 +103,8 @@ class Noted:
         title = ""
         if titled and self.left_out_title:
             nonce = prompt_fence.new_nonce(self.left_out_title)
-            fenced = prompt_fence.fence_data("title", self.left_out_title, nonce)
-            title = " (title: " + fenced.replace("\n", " ") + ")"
+            fenced = prompt_fence.data_on_line("title", self.left_out_title, nonce)
+            title = " (title: " + fenced + ")"
         path = named_path(line, self.repo_path, prompt_fence.new_nonce(self.repo_path))
         return line + title + path
 
@@ -132,14 +133,15 @@ def noted(owner: TextOwner, source_class: str, title: str, *, fenced: bool) -> N
 def named_path(note: str, repo_path: str, nonce: str | None = None) -> str:
     """What follows a note that names a copied file by its field (`FIELD_NAMED_PATH`) where
     the reader is served no `text_owner`: that field and `repo_path`, fenced on one line
-    under `nonce` (one drawn for it when None), as the field is, exactly as written
-    (`prompt_fence.UNTRUSTED_EXACT_FIELDS`); '' when the note names no field or there is
+    under `nonce` (one drawn for it when None), as the field is, its links kept
+    (`prompt_fence.UNTRUSTED_EXACT_FIELDS`), a line break in it written as a blank before
+    it is fenced (`prompt_fence.one_line`); '' when the note names no field or there is
     no path."""
     if not repo_path or FIELD_NAMED_PATH not in note:
         return ""
     fence = nonce or prompt_fence.new_nonce()
-    fenced = prompt_fence.fence_block("data", "repo_path", repo_path, fence)
-    return " (text_owner.repo_path: " + fenced.replace("\n", " ") + ")"
+    fenced = prompt_fence.fence_block("data", "repo_path", prompt_fence.one_line(repo_path), fence)
+    return " (text_owner.repo_path: " + prompt_fence.one_line(fenced) + ")"
 
 
 def owned_outside_loom(source_uri: str, tags: Sequence[str], actor: str) -> bool:
@@ -175,7 +177,8 @@ def text_owner(
 
     `namespace` and `content_sha256` are the document's: a caller that sends them gets, for
     a document drafted from code whose live text is the drafted text, its redraft command
-    in `redraft` (`code_doc_meta.redraft_command`)."""
+    in `redraft` (`code_doc_meta.redraft_command`), which names the namespace a write
+    names: the target of a document stored in its derived shadow."""
     found = repo_document_of(source_uri, tags)
     if found is not None:
         rid, path = found
@@ -194,7 +197,7 @@ def text_owner(
         return TextOwner(kind="file")
     command = redraft_command(
         source_uri=source_uri,
-        namespace=namespace,
+        namespace=target_of(namespace),
         tags=tags,
         metadata=metadata,
         content_sha256=content_sha256,

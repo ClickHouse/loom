@@ -93,7 +93,7 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  of their text) and Jobs (the backfill a profile change started, which it cancels and
  *  resumes, and a chat source's history imports, which it stops and undoes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
- *  subject that assigned it, a platform administrator). A section a caller does not see is
+ *  subject that assigned it, an org admin). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
  *  where its copies are stored. Where the source keeps an exclusion list, the
  *  administrator excludes a listed document, and whoever may change the list lets an
@@ -253,6 +253,8 @@ export function SourceDetailsDialog({
   const reloadChannels = async (focus: string | null) => {
     channelReads.current += 1;
     const read = channelReads.current;
+    // The server took the change: the page hears of it whatever this read answers.
+    onChanged();
     try {
       const listed = await listKnowledgeSources({ org, namespace });
       // It started before a later change of the channels, whose own read shows both: its
@@ -269,11 +271,12 @@ export function SourceDetailsDialog({
         }));
       }
     } catch (e) {
+      // The later read draws the channels: this one's failure says nothing of them.
+      if (read !== channelReads.current) return;
       setError(e);
       return;
     }
     setChannelFocus({ row: focus });
-    onChanged();
   };
   const removeChannel = async (c: KnowledgeSourceChannel) => {
     if (removing) return;

@@ -179,6 +179,9 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Items, Rows, bool]]:
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:
         return 4200
 
+    async def readable_shadow_version(org: str, label: LabelScope, **kw: Any) -> int:
+        return 4200
+
     async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
         return []
 
@@ -189,6 +192,7 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Items, Rows, bool]]:
 
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
+    monkeypatch.setattr(memory_repo, "readable_shadow_version", readable_shadow_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
     monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
     return seen
@@ -343,8 +347,12 @@ def _at(
         return {(key, v): _version(key) for key, v in served}
 
     async def _bounds_and_heads(_o: str, _n: str, ids: Any, *_a: Any, **_k: Any) -> Any:
-        heads = {key: _head(version + (5 if key[3] in pending else 0)) for key in ids}
-        return {key: _bounds(version) for key in ids}, heads, None
+        # Each key under the name its version is stored under (`store.ByName`).
+        heads = {
+            key: {rows[key]["namespace"]: _head(version + (5 if key[3] in pending else 0))}
+            for key in ids
+        }
+        return {key: {rows[key]["namespace"]: _bounds(version)} for key in ids}, heads, None
 
     async def _behind(_q: Any, _ns: int, *, after: Any, up_to: Any, keeps: Any, **_k: Any) -> Any:
         found = {("a", "-", "-", name): cols for name, cols in (headless or {}).items()}

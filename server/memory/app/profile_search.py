@@ -42,7 +42,8 @@ from server.core.label_scope import LabelScope
 from server.embedding.bound import fit_search_query
 from server.embedding.documents import fit_inputs
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.llm import endpoint_posture
+from server.llm import embedding_route, endpoint_posture
+from server.llm.embedding_route import Reads
 from server.memory.domain.excerpt import readable_json
 from server.memory.domain.temporal_sql import served_status_sql
 from server.observability import degradations
@@ -224,16 +225,16 @@ async def search_profile(
     # (profile rows are a handful per namespace; the consistent read is ~10 ms
     # and runs beside the search's vector legs).
     with own_write_reads():
-        label = await label_scope.scope(org, namespaces)
+        label = label_scope.without_requested(await label_scope.scope(org, namespaces))
         params: dict[str, Any] = {"org": org, "lim": 200}
-        names = label_scope.key_sql(label, params)
+        names = label_scope.key_sql(label, params, table="loom.memory")
         located = await ch.query_all(
             profile_locate_sql(names, scope_and(scope, params)), params=params
         )
         if not located:
             return []  # the common case: no profile, no fetch, no embed
         fetch: dict[str, Any] = {"org": org, "keys": [_ident(r) for r in located]}
-        where = f" AND {label_scope.namespaces_sql(label, fetch)}"
+        where = f" AND {label_scope.namespaces_sql(label, fetch, table='loom.memory')}"
         rows = list(await ch.query_all(profile_fetch_sql(where), params=fetch) or [])
     if not rows:
         return []
@@ -263,8 +264,10 @@ async def _similarities(
         from server.embedding import get_embedder
 
         embedder = get_embedder()
+    reads = Reads.of(org, (str(r["namespace"]) for r in rows))
     try:
-        qv = await embedder.embed(await fit_search_query(embedder, query))
+        with embedding_route.reading(reads):
+            qv = await embedder.embed(await fit_search_query(embedder, query))
     except Exception as e:  # noqa: BLE001 — the leg degrades to lexical, never fails the search
         degradations.partial("embedder", "profile_vector_dropped", e)
         log.debug("profile leg: query embed failed: %s", e)
@@ -278,7 +281,10 @@ async def _similarities(
         "qv": [float(x) for x in qv],
     }
     vecs = await ch.query_all(
-        profile_vectors_sql(label_scope.namespaces_sql(label, params)), params=params
+        profile_vectors_sql(
+            label_scope.namespaces_sql(label, params, table="loom.memory_embeddings")
+        ),
+        params=params,
     )
     sims: dict[Ident, float] = {}
     settled: set[Ident] = set()  # fresh, or a re-embed already queued
@@ -357,7 +363,9 @@ def _queue_detached(org: str, rows: list[dict[str, Any]], embedder: Any) -> None
 
         register_deferred_task(
             detached_task(
-                queue_profile_reembed(org, rows, embedder=embedder), name="loom-profile-reembed"
+                queue_profile_reembed(org, rows, embedder=embedder),
+                name="loom-profile-reembed",
+                keep_keys=True,
             )
         )
     except Exception as e:  # noqa: BLE001 — a missed heal costs one more stale read
@@ -445,12 +453,15 @@ async def reembed_after_write(org: str, ident: Ident, *, ch: Any = None) -> int:
 
 
 def schedule_reembed_after_write(org: str, ident: Ident) -> None:
-    """`reembed_after_write`, detached: the profile write never waits on it."""
+    """`reembed_after_write`, detached with the write's keys: the profile write never
+    waits on it."""
     try:
         from server.core.background import detached_task, register_deferred_task
 
         register_deferred_task(
-            detached_task(reembed_after_write(org, ident), name="loom-profile-reembed-write")
+            detached_task(
+                reembed_after_write(org, ident), name="loom-profile-reembed-write", keep_keys=True
+            )
         )
     except Exception as e:  # noqa: BLE001 — a missed stub costs one stale read, then heals
         log.debug("profile re-embed not scheduled: %s", e)

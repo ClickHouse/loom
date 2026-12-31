@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -477,10 +478,16 @@ async def cluster_peers(
     if not found:
         return Cluster([], frozenset())
     rows = await ch.query_all(_PEER_ROWS_SQL, params={**params, "ids": list(found)})
+    # A verdict names each side by ID. Count before filtering or ranking:
+    # a restored copy could otherwise appear unique or take a flag's place.
+    counts = Counter(str(r["memory_id"]) for r in rows)
+    target = str(row.get("memory_id") or "")
     peers = [
         {**dict(r), "similarity": 1.0 - float(found[key_identity(r)]["dist"])}
         for r in rows
         if key_identity(r) in found
+        and str(r["memory_id"]) != target
+        and counts[str(r["memory_id"])] == 1
         and (
             str(r["memory_id"]) in prefer
             or (

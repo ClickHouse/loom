@@ -35,6 +35,7 @@ from server.core.background import create_deferred_task
 from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
+    ErasureUnfinished,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
     caller_text,
@@ -48,7 +49,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import label_reach, owner_notices, speaker_saga
+from server.erasure.app import import_guard, label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -107,8 +108,13 @@ _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
 # Failures of the moment (an erasure backend that failed or timed out, a store that cannot
 # answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
-# be read): one warning line, no traceback.
-_TRANSIENT_FAILURES = (ErasureBackendError, *pg.STORE_NOT_NOW, HoldsUnreadableError)
+# be read, a write another unfinished erasure holds back): one warning line, no traceback.
+_TRANSIENT_FAILURES = (
+    ErasureBackendError,
+    *pg.STORE_NOT_NOW,
+    HoldsUnreadableError,
+    ErasureUnfinished,
+)
 
 
 def _gives_back_attempt(e: BaseException) -> bool:
@@ -129,14 +135,20 @@ def _gives_back_attempt(e: BaseException) -> bool:
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
     does a user saga's hypothesis status step that waits for another unfinished erasure
-    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. A
-    step whose rows still wait for mutations on their table once its wait ran out
-    (`MutationsAhead`) counts: such a mutation may keep failing, and other writers'
-    may never leave the table idle."""
+    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
+    does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
+    speaker rewrite in a namespace under erasure): no namespace, list or session step
+    writes through a held path, so that erasure ends. A step whose rows still wait for
+    mutations on their table once its wait ran out (`MutationsAhead`) counts: such a
+    mutation may keep failing, and other writers' may never leave the table idle. A
+    person erasure's step whose removal found a document written after the removal read
+    it (`SpeakerDocumentsWrittenSince`), or a head ClickHouse does not hold
+    (`SpeakerHeadsUnpublished`), counts: the next attempt reads the address again, a
+    writer may write it at every attempt, and only a reconcile ends the second."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
-    if isinstance(cause, WaitsForErasure):
+    if isinstance(cause, (WaitsForErasure, ErasureUnfinished)):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
         return True
@@ -623,6 +635,7 @@ async def run_saga(
     previously_completed: set[str],
     residue: Mapping[str, Any] | str | None = None,
     resumes_abandoned: bool = False,
+    answers_its_id: bool = False,
 ) -> ErasureRequestOutput:
     """Execute (or resume) the Saga. Recovery worker calls this too.
 
@@ -634,6 +647,10 @@ async def run_saga(
 
     `resumes_abandoned`: a run again of a saga the recovery worker abandoned (`loom
     erasure-re-verify --resume`), whose row reads `in_progress` before any step runs.
+
+    `answers_its_id`: a run that raises, such as when its own row could not be written,
+    answers `in_progress` with the steps done so far. Its row stays open and
+    erasure_recovery resumes it. Without it the error goes to the caller.
 
     A saga a call runs, in its handler or in a task it spawned, is held to the call's
     write deadline (`write_deadline`). Its steps are stopped `HANDOFF_BEFORE_DEADLINE_S`
@@ -654,28 +671,71 @@ async def run_saga(
         scope_value=input.scope_value,
         resumes_abandoned=resumes_abandoned,
     )
+    try:
+        return await _run_to_its_answer(run, residue)
+    except Exception as e:  # the answer names the recorded erasure
+        if not answers_its_id:
+            raise
+        if isinstance(e, pg.STORE_NOT_NOW):
+            log.warning("erasure %s: left to recovery: %s", erasure_id, error_summary(e))
+        else:
+            log.exception("erasure %s: its run raised; left to recovery", erasure_id)
+        return _in_progress(run)
+
+
+async def _run_to_its_answer(
+    run: _Run, residue: Mapping[str, Any] | str | None
+) -> ErasureRequestOutput:
+    """`run_saga`'s steps up to the hand-off before the call's deadline, then its terminal
+    rows."""
     left = write_deadline.left_s()
     handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
-    if left is None and input.scope_type == "speaker":
+    if left is None and run.input.scope_type == "speaker":
         left = speaker_saga.SPEAKER_RUN_S + handoff
     if left is not None and left <= handoff:
+        if run.resumes_abandoned:
+            return _not_resumed(run, residue)
         return await _handed_off(run)  # not started
     stop = asyncio.timeout(None if left is None else left - handoff)
+    waiting_for_import = True
     try:
         async with stop:
+            if not await import_guard.drained(run.input.org):
+                if run.resumes_abandoned:
+                    return _not_resumed(run, residue)
+                return _in_progress(run)
+            waiting_for_import = False
             error = await _run_steps(run, residue)
     except TimeoutError:
         if not stop.expired():
             raise  # the saga's own, not the hand-off
+        if waiting_for_import and run.resumes_abandoned:
+            return _not_resumed(run, residue)
         return await _handed_off(run)
     if error is None:
         return await _record_completed(run)
     if _held_by_another_run(error):
         log.info(
-            "erasure %s: another run of the saga holds a claim; leaving the row to it", erasure_id
+            "erasure %s: another run of the saga holds a claim; leaving the row to it",
+            run.erasure_id,
         )
         return _in_progress(run)
     return await _record_failed(run, error)
+
+
+def _not_resumed(run: _Run, residue: Mapping[str, Any] | str | None) -> ErasureRequestOutput:
+    # Recovery cannot pick up an abandonment before the reopening checkpoint.
+    counts = erasure_census.parse_residue(residue)
+    return ErasureRequestOutput(
+        erasure_id=run.erasure_id,
+        status="failed",
+        failure_reason="Erasure remains abandoned. Retry --resume when the import lease clears.",
+        steps=[],
+        requested_at=run.requested_at,
+        steps_completed=sorted(run.completed),
+        residue=counts,
+        residue_count=sum(counts.values()),
+    )
 
 
 def _in_progress(run: _Run) -> ErasureRequestOutput:
@@ -1381,6 +1441,9 @@ async def _saga_user_id(
             await _step(name, _beside_holds_by_user, fn, org, user_id)
         else:
             await _step(name, fn, org, user_id)
+    # The deletes write no mark: one after the last of them, so a stored answer retrieved
+    # before this point is not served without a fresh retrieval.
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
 
     # External backends fail closed: they raise ErasureBackendError on a
     # transient failure and return 0 only for "nothing to erase". `_do_step`
@@ -1467,6 +1530,11 @@ async def _saga_namespace(
 
         return run
 
+    # The deletes write no mark: the org is marked as moved before the first step, so a
+    # stored answer retrieved before this point is not served without a fresh retrieval.
+    from server.core import namespace_write_marks as _marks
+
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
     # Before the sources retire: what each table and push source's owner is told.
     await _step(
         owner_notices.CAPTURE_STEP,
@@ -1481,6 +1549,8 @@ async def _saga_namespace(
                 await _step(name, _marked, _held(fn))
             else:
                 await _step(name, _marked, fn)
+    # And after the last delete, for a stored answer retrieved while the steps ran.
+    await _marks.bump(org, _marks.ORG_WIDE, "erasure")
     # Once Loom's own deletes are done, the outbox's among them: each owner told, and what
     # was sent checkpointed even when the call's deadline stops the step. The external
     # backends below hold no source copies.

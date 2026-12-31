@@ -121,7 +121,8 @@ statement timeout, and a connect that fails answers 503 `POSTGRES_UNAVAILABLE`, 
 connection on its own, and `loom.pg.pool.heartbeat_in_use` and `loom.pg.pool.heartbeat_max`
 the heartbeat connection: `loom.pg.pool.size` counts them, and `loom.pg.pool.in_use` and
 `loom.pg.pool.max` do not. A chart workers pod runs the same process with
-`LOOM_SERVES_TRAFFIC=false`: it beats, so it opens the heartbeat connection too.
+`LOOM_SERVES_TRAFFIC=false`: it beats, so it opens the heartbeat connection too, and it
+keeps no tenant reserve, so it opens neither of the 2.
 
 Sessions outside the pool take a place of their class first, waiting as above (the
 election's without a wait: a renewal that finds its place held fails at once):
@@ -504,6 +505,12 @@ Every Loom connection to this database also turns `jit` off. Its statements are 
 lookups that run in milliseconds, and one that binds a page's worth of users or
 fingerprints is estimated past `jit_above_cost`: compiling it would take longer than
 running it.
+
+Every Loom connection to this database also starts with `TimeZone` set to `UTC`, whatever
+zone the server, the database or the role names, as Loom's ClickHouse sessions set
+`session_timezone`: a statement counts a day as 24 hours and renders a time in UTC, so a
+bound of N days in a Postgres statement is the N times 24 hours a ClickHouse statement of
+Loom counts. Loom's sessions do not read the server's own `timezone`.
 
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,

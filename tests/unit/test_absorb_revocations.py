@@ -315,3 +315,22 @@ def test_the_revocation_reads_send_the_condition_cache_off() -> None:
     # The names other orgs' bots hold here, which `ch_bots` and `bot_filter` leave out.
     assert cc.held_bots(dst, "loom", ["acme"]) == []
     assert [settings for _, settings in dst.sent] == [{"use_query_condition_cache": 0}]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "",
+        revocation.CUTOFF_PREFIX,
+        revocation.SCIM_PREFIX,
+        revocation.IN_ORG_PREFIX,
+        revocation.CUTOFF_PREFIX + revocation.IN_ORG_PREFIX,
+        revocation.CUTOFF_PREFIX + revocation.ORG_ADMIN_PREFIX,
+    ],
+)
+def test_an_absorb_renames_only_the_org_in_revocation_keys(prefix: str) -> None:
+    row = _row(prefix + "acme/user:acme")
+    assert ar._renamed(row, "acme", "west") == _row(prefix + "west/user:acme")
+    assert ar._renamed(row, "other", "west") == row
+    for key in ("acme", "sa:acme", "alice/acme"):
+        assert ar._renamed(_row(key), "acme", "west") == _row(key)

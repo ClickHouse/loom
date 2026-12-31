@@ -27,7 +27,7 @@ from server.core import ch_params
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.hashing import sha256_text
-from server.core.naming import MIRROR_PREFIX, not_reserved_sql
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
@@ -73,6 +73,9 @@ CARD_DEFAULTS: dict[str, Any] = {
     "owner_webhook": "",
     "derived": False,
     "mail": "",
+    # What the table profile a worker source's turn last reported does with the access
+    # columns its table holds (`exposure.HONOURED_ACL`); '' for none reported.
+    "acl_columns": "",
 }
 ROW_COLUMNS = (
     "org",
@@ -141,6 +144,7 @@ class CardRow(TypedDict):
     owner_webhook: str
     derived: bool
     mail: str
+    acl_columns: str
 
 
 def card_row(
@@ -260,6 +264,32 @@ async def read_mail(
             ch,
         )
     return {(str(r["card_key"]), str(r["source_id"])): str(r["mail"]) for r in rows}
+
+
+async def read_ack_fields(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, str]]:
+    """{(card_key, source_id): its `mail` and `acl_columns` columns} of the cards among
+    `keys` that hold either: what the acknowledgement's stamp pass reads to decide whether
+    a worker source's card says it needs one (`exposure.card_needs_ack`). A decision
+    read."""
+    with decision_reads():
+        rows = await _select(
+            ("card_key", "source_id", "mail", "acl_columns"),
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))} "
+            "AND (mail != '' OR acl_columns != '')",
+            {"org": org, "ns": namespace},
+            keys,
+            ch,
+        )
+    return {
+        (str(r["card_key"]), str(r["source_id"])): {
+            "mail": str(r["mail"]),
+            "acl_columns": str(r["acl_columns"]),
+        }
+        for r in rows
+    }
 
 
 async def read_card_tags(
@@ -1223,10 +1253,10 @@ async def source_costs(
 ) -> SourceCosts:
     """{source id: (embedding, extraction) dollars} of `source_ids` over the last `days`,
     from the rows of `namespace`, the sources' own; a source with no spend is absent. A
-    mirrored source's mirror rows are `mirror_costs_of`'s. The ledger's sort key `(org,
-    namespace, agent, ts)` holds no source, so the read scans up to every row of the
-    namespace in the window's monthly partitions, narrow columns first: its cost follows
-    the namespace's traffic, not the number of sources asked for."""
+    mirrored source's mirror rows are no card's. The ledger's sort key
+    `(org, namespace, agent, ts)` holds no source, so the read scans up to every row of the
+    namespace in the window's monthly partitions, narrow columns first: its cost follows the
+    namespace's traffic, not the number of sources asked for."""
     return await _costs(
         "loom.agent_events",
         "namespace = {ns:String}",
@@ -1234,22 +1264,6 @@ async def source_costs(
         source_ids,
         ch,
         days,
-    )
-
-
-async def mirror_costs_of(
-    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> SourceCosts:
-    """`source_costs` of the org's mirror rows in loom.agent_events_private: the spend of
-    mirrored sources' copies, which shows to platform admins alone. The `source_id` filter
-    leaves out the table's marked requests, whose args carry no source id; the mirror
-    prefix bounds the read to the mirror namespaces' range of the sort key."""
-    return await _costs(
-        "loom.agent_events_private",
-        "startsWith(namespace, {mirror:String})",
-        {"org": org, "mirror": MIRROR_PREFIX},
-        source_ids,
-        ch,
     )
 
 

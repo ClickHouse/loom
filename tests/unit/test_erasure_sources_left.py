@@ -76,7 +76,7 @@ class _Reads:
             self._read("tree")
             return sharing.Tree(parent=self.parent)
 
-        async def reader_counts(org: str, namespaces: list[str]) -> dict[str, int]:
+        async def reader_counts(org: str, namespaces: list[str], **_: Any) -> dict[str, int]:
             self._read("grants")
             self.asked["names"] = namespaces
             return {name: n for name, n in self.readers.items() if name in namespaces}
@@ -87,6 +87,11 @@ class _Reads:
         monkeypatch.setattr(sources_unread.sources_repo, "collection_sources", collection_sources)
         monkeypatch.setattr(sources_unread.sharing, "tree", tree)
         monkeypatch.setattr(grants_app.grants_repo, "reader_counts", reader_counts)
+
+        async def public_on(org: str) -> bool:
+            return True
+
+        monkeypatch.setattr(grants_app.public_grants, "enabled", public_on)
 
     def _read(self, name: str) -> None:
         self.calls.append(name)
@@ -99,7 +104,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def no_writes_left(*_: Any) -> tuple[list[Any], bool]:
         return [], False  # read apart: test_erasure_writes_left.py
 
-    monkeypatch.setattr(handlers, "_written_left", no_writes_left)
+    monkeypatch.setattr(handlers, "written_left", no_writes_left)
     degradations.begin()
     return _Reads(monkeypatch)
 

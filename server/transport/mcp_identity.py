@@ -31,7 +31,7 @@ from server.identity.app.caller_home import (
     home_subject,
 )
 from server.observability.assistant_call import assistant_call
-from server.operations.base import Operation, Role
+from server.operations.base import Operation
 from server.transport import gates
 from server.transport._common import row_takes
 from server.transport.arg_check import names_an_org
@@ -269,9 +269,6 @@ async def _caller_defaults(
     if not namespace:
         # What a token with no default names on its calls, and searches.
         defaults["readable"] = readable
-        if here and not readable and auth is not None and auth.has_role(Role.PLATFORM_ADMIN):
-            # Its own claims and grants open none here, and the gate admits it by name.
-            defaults["names_any"] = True
     return defaults
 
 
@@ -287,13 +284,10 @@ def other_orgs_note(defaults: dict[str, Any]) -> str:
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
-    """What a token with no default namespace names on its calls. A platform admin whose
-    own reach opens none in its org names a namespace there (`names_any`); another token
-    that may act in other orgs and reads nothing in its own (not held here, say) names the
-    org too."""
+    """What a token with no default namespace names on its calls. One that may act in
+    other orgs and reads nothing in its own org here names the org too: a platform admin
+    reaches another org's namespaces only through the platform grants that org gives."""
     readable = defaults.get("readable") or []
-    if not readable and defaults.get("names_any"):
-        return "This token has no default namespace: name a namespace on each call."
     if not readable and defaults.get("crosses_orgs"):
         return (
             "This token has no default namespace and can read no namespace of its own org "

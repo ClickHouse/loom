@@ -165,15 +165,15 @@ operator step.
 
 ## Backfills and repairs
 
-| Command                          | What it does                                                                                                                                              | Write flag |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows are listed only)    | `--apply`  |
-| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them and tombstones a `high` row's embedding rows                        | `--apply`  |
-| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                | `--apply`  |
-| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                 | `--apply`  |
-| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                        | `--apply`  |
-| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                   | `--erase`  |
-| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 on a critical finding | read-only  |
+| Command                          | What it does                                                                                                                                               | Write flag |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `loom integrity-repair`          | prints the integrity gauges and the rows behind them; re-emits `dim0_with_vector` rows so search sees them (drift and `valid_to` rows are listed only)     | `--apply`  |
+| `loom sensitivity-sweep`         | counts live unlabelled rows the sensitivity detector would label; writing labels them and tombstones a `high` row's embedding rows                         | `--apply`  |
+| `loom reconcile-status`          | re-emits `memory_embeddings` rows whose status diverged from `loom.memory`                                                                                 | `--apply`  |
+| `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                  | `--apply`  |
+| `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                         | `--apply`  |
+| `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                    | `--erase`  |
+| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 when it is not healthy | read-only  |
 
 The integrity gauges these repairs answer are listed in
 [monitoring](./monitoring.md#integrity-invariants). Reworking a namespace whose rows
@@ -226,7 +226,8 @@ every listed namespace, its restorable memories and graph history included.
 
 The saga checkpoints each step in `loom.erasure_requests` (`ReplacingMergeTree`, rows read
 for 89 days, dropped at 90). After its steps it runs a residue census over every table the
-read paths touch; any row still in scope fails the saga, and the final row carries
+read paths touch; any row it counts fails the saga (in some of the tables reads keep adding
+to, it counts only up to the request's second), and the final row carries
 `residue_count`, `residue`, `verified_at` and `census`. A backend that cannot confirm
 deletion fails the saga closed; the `erasure_recovery` worker retries it idempotently until
 `max_attempts`, then leaves it `failed`. Every saga deletes the rows in scope, a tombstoned

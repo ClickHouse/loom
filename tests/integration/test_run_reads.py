@@ -1,7 +1,8 @@
 """A run's record of the namespaces it read against a real ClickHouse
 (`server.memory.store.run_reads`): a record reads back through its chain, a run of
 another org is no run, rows past their expiry are not read, and each erasure step's
-statement is pruned by its skip index and leaves none of its scope's rows. Over HTTP, in
+statement is pruned by its skip index and leaves none of its scope's rows, and a read
+recorded after an erasure was asked for is not its residue. Over HTTP, in
 `label_world`: a bot's read under its run goes under the run and its token, and so does
 its read as a person, whose erasure leaves the bot's own; a header naming a run another
 family or another org began adds nothing to it; and of the world's callers reading under
@@ -21,6 +22,7 @@ from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError
 from server.erasure.store import census, steps_ledgers
+from server.erasure.store.mutations import recorded_scope
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.settings import settings
@@ -111,6 +113,50 @@ async def _residue(org: str, scope_type: str, value: str, **kw: Any) -> int:
     # No user of these cases holds an entity record: a user scope binds no contact key.
     counts = await census.table_residue(org, scope_type, value, contact_keys=[], **kw)
     return counts["loom.run_reads"]
+
+
+async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue(
+    client: Any,
+) -> None:
+    """A reader who goes on reading in an erased namespace or session, or as an erased user,
+    records reads behind the step: counted, they would fail the erasure for as long.
+    One recorded in the erasure's own second is still its residue, and so is every item
+    read of a namespace, which serves no document once erased."""
+    org = unique_org("runreads")
+    asked = naive_utc_now().replace(microsecond=500_000) - timedelta(minutes=1)
+    session = json.dumps({"namespace": "team", "session_id": "s1"})
+    row = _read(org, "run:a", "r1", PERSON, user="p1@example.com", session="s1")
+    scopes: list[tuple[str, str, dict[str, Any]]] = [
+        ("namespace", "r1", {}),
+        ("session", session, {}),
+        ("user_id", "p1@example.com", {"spellings": ["p1@example.com"]}),
+    ]
+    for recorded, left in ((asked + timedelta(seconds=1), 0), (asked, 1)):
+        await _seed(client, [{**row, "first_read_at": recorded}])
+        with recorded_scope(asked):
+            for scope_type, value, kw in scopes:
+                assert await _residue(org, scope_type, value, **kw) == left, scope_type
+    late = {"first_read_at": asked + timedelta(seconds=1), "namespace": "r2", "session_id": "s2"}
+    await _seed(client, [{**row, **late, "kind": "item", "item": "doc-1"}])
+    with recorded_scope(asked):
+        assert await _residue(org, "namespace", "r2") == 1
+        value = json.dumps({"namespace": "team", "session_id": "s2"})
+        assert await _residue(org, "session", value) == 0
+
+
+async def test_a_latency_reading_after_an_erasure_was_asked_for_is_not_its_residue(
+    client: Any,
+) -> None:
+    """A slow read of an erased namespace records a reading in `loom.events` under its name,
+    behind the step; one recorded in the erasure's own second is still residue."""
+    org = unique_org("runreads")
+    asked = naive_utc_now().replace(microsecond=500_000) - timedelta(minutes=1)
+    for ts, left in ((asked + timedelta(seconds=1), 0), (asked, 1)):
+        row = {"kind": "budget_violation", "org": org, "namespace": "r1", "ts": ts}
+        await client.insert("loom.events", [row])
+        with recorded_scope(asked):
+            counts = await census.residue_census(org, "namespace", "r1")
+            assert counts["loom.events"] == left
 
 
 async def test_each_erasure_step_leaves_none_of_its_scope(client: Any, raw: Any) -> None:

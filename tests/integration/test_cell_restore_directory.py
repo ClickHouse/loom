@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import copy
 import json
@@ -21,6 +22,13 @@ from tests.integration.test_cell_place import ROUTER
 async def stores(monkeypatch):
     async for value in placement_tests.stores.__wrapped__(monkeypatch):
         yield value
+
+
+def _args(**given: object) -> argparse.Namespace:
+    """The arguments of `loom cell restore` for the cell `first`, as its parser fills
+    them: no restore point named and no loss accepted."""
+    points = {"postgres_point": None, "clickhouse_point": None, "accept_loss": []}
+    return argparse.Namespace(**{"cell": "first", **points, **given})
 
 
 async def seed(orgs):
@@ -162,9 +170,13 @@ class OfflineClickHouse:
             return None if self.nonce is None else {"holder": self.nonce}
         raise AssertionError(sql)
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, settings=None):
         if "loom._provider_participants" in sql:
             return []  # every process stopped
+        if "system.clusters" in sql:
+            return [{"n": 1}]  # one server
+        if "loom_out_" in sql:
+            return []  # no table holds a move's constraint
         if "loom._migrations" in sql:
             from server.core.paths import MIGRATIONS_DIR
             from server.core.schema.migrate import _checksum
@@ -187,8 +199,6 @@ class OfflineClickHouse:
 
 
 async def test_complete_offline_cli_repairs_stale_own_and_retries_noop(stores, monkeypatch):
-    import argparse
-
     import asyncpg
 
     from server.cli import cell_restore_pg as local
@@ -210,7 +220,7 @@ async def test_complete_offline_cli_repairs_stale_own_and_retries_noop(stores, m
     finally:
         conn.terminate()
     ch = OfflineClickHouse()
-    args = argparse.Namespace(cell="first", wait=15)
+    args = _args(wait=15)
     runner = cell_restore.Restore(args, ROUTER, cell_restore.Budget(args.wait))
     first = await runner.run(ch)
     assert first["snapshot_orgs"] == 2 and first["inserted_tenancy"] == 2
@@ -228,8 +238,6 @@ async def test_complete_offline_cli_repairs_stale_own_and_retries_noop(stores, m
 
 
 async def test_wrong_directory_identity_precedes_every_schema_or_probe_write(stores, monkeypatch):
-    import argparse
-
     from server.core import pg
     from server.settings import settings
 
@@ -241,9 +249,7 @@ async def test_wrong_directory_identity_precedes_every_schema_or_probe_write(sto
         )
     ch = OfflineClickHouse()
     with pytest.raises(ValueError, match="refused"):
-        await cell_restore.Restore(
-            argparse.Namespace(cell="first", wait=5), ROUTER, cell_restore.Budget(5)
-        ).run(ch)
+        await cell_restore.Restore(_args(wait=5), ROUTER, cell_restore.Budget(5)).run(ch)
     assert ch.writes == []
     async with pg.dedicated() as conn:
         assert await conn.fetchval("SELECT count(*) FROM loom.tenancy") == 0
@@ -252,8 +258,6 @@ async def test_wrong_directory_identity_precedes_every_schema_or_probe_write(sto
 async def test_pending_cell_postgres_file_applies_offline_before_repair(
     stores, monkeypatch, tmp_path
 ):
-    import argparse
-
     from server.core import pg
     from server.core.schema import pg_migrate
     from server.settings import settings
@@ -265,9 +269,7 @@ async def test_pending_cell_postgres_file_applies_offline_before_repair(
     file.write_text("CREATE TABLE IF NOT EXISTS loom.restore_fixture (id integer PRIMARY KEY);")
     monkeypatch.setattr(pg_migrate, "migration_files", lambda *args: [*files, file])
     ch = OfflineClickHouse()
-    await cell_restore.Restore(
-        argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
-    ).run(ch)
+    await cell_restore.Restore(_args(wait=15), ROUTER, cell_restore.Budget(15)).run(ch)
     async with pg.dedicated() as conn:
         assert await conn.fetchval("SELECT to_regclass('loom.restore_fixture') IS NOT NULL")
         assert await conn.fetchval(
@@ -277,7 +279,6 @@ async def test_pending_cell_postgres_file_applies_offline_before_repair(
 
 @pytest.mark.parametrize("ending", ["deadline", "cancel", "second_cancel"])
 async def test_offline_cli_cancellation_releases_its_actual_backend(stores, monkeypatch, ending):
-    import argparse
     import asyncio
     import time
 
@@ -323,9 +324,9 @@ async def test_offline_cli_cancellation_releases_its_actual_backend(stores, monk
     stack.push_async_callback(observer.close, timeout=1)
     try:
         task = asyncio.create_task(
-            cell_restore.Restore(
-                argparse.Namespace(cell="first", wait=seconds), ROUTER, cell_restore.Budget(seconds)
-            ).run(OfflineClickHouse())
+            cell_restore.Restore(_args(wait=seconds), ROUTER, cell_restore.Budget(seconds)).run(
+                OfflineClickHouse()
+            )
         )
         stack.push_async_callback(asyncio.gather, task, return_exceptions=True)
         stack.callback(lambda: task.cancel() if not task.done() else None)
@@ -367,8 +368,6 @@ async def test_offline_cli_cancellation_releases_its_actual_backend(stores, monk
 
 
 async def test_full_restore_restarts_count_growth_without_losing_its_session(stores, monkeypatch):
-    import argparse
-
     from server.core import pg
     from server.settings import settings
 
@@ -387,9 +386,9 @@ async def test_full_restore_restarts_count_growth_without_losing_its_session(sto
             await seed(["a-new-before-cursor"])
 
     monkeypatch.setattr(cell_restore.Restore, "copy", copy_then_grow)
-    result = await cell_restore.Restore(
-        argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
-    ).run(OfflineClickHouse())
+    result = await cell_restore.Restore(_args(wait=15), ROUTER, cell_restore.Budget(15)).run(
+        OfflineClickHouse()
+    )
     assert grew and result["snapshot_orgs"] == 2 and result["inserted_tenancy"] == 2
     async with directory._connection() as conn:
         assert (
@@ -423,8 +422,6 @@ async def command_loop(monkeypatch):
 def test_public_cli_uses_real_org_free_gate_before_repair(
     stores, command_loop, monkeypatch, capsys, shape
 ):
-    import argparse
-
     import asyncpg
 
     from server.core import ch as ch_module
@@ -479,7 +476,7 @@ def test_public_cli_uses_real_org_free_gate_before_repair(
             await conn.close(timeout=1)
 
     command_loop.run_until_complete(setup())
-    args = argparse.Namespace(cell="first", wait=15, router=str(ROUTER))
+    args = _args(wait=15, router=str(ROUTER))
     result = cell_restore.cmd_restore(args)
     assert result == (0 if shape in ("partial", "stale") else 1)
     printed = capsys.readouterr()
@@ -497,8 +494,6 @@ def test_public_cli_uses_real_org_free_gate_before_repair(
 async def test_retained_own_configuration_recovery_is_reported_without_changing_approval(
     stores, monkeypatch, own_case
 ):
-    import argparse
-
     import asyncpg
 
     from server.settings import settings
@@ -555,9 +550,9 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
         monkeypatch.setattr(local, "schema_current", after)
         # A session timeout past --wait, so the migration's own bound is what the check sees.
         monkeypatch.setattr(settings, "pg_statement_timeout_ms", 60_000)
-        result = await cell_restore.Restore(
-            argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
-        ).run(OfflineClickHouse())
+        result = await cell_restore.Restore(_args(wait=15), ROUTER, cell_restore.Budget(15)).run(
+            OfflineClickHouse()
+        )
         # The migration ran under the rest of --wait, cancelled with its client; the
         # session's own settings were back for the repair after it (both in ms): RESET
         # returns to the 10 s dead-client check every session starts with.
@@ -581,8 +576,6 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
 
 @pytest.mark.parametrize("failure", ["pair", "type", "claim_shape", "claim_ack"])
 async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkeypatch, failure):
-    import argparse
-
     import asyncpg
 
     from server.cli import cell_control, cell_restore_stores
@@ -623,9 +616,7 @@ async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkey
     try:
         before = await conn.fetchval("SELECT row_to_json(s)::text FROM loom.cell_self s")
         with pytest.raises((ValueError, cell_control.Refused)) as caught:
-            await cell_restore.Restore(
-                argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
-            ).run(ch)
+            await cell_restore.Restore(_args(wait=15), ROUTER, cell_restore.Budget(15)).run(ch)
         if failure in ("pair", "type"):  # refused before the claim request
             assert isinstance(caught.value, cell_restore.NotRestored)
             assert "registration or fingerprints changed" in str(caught.value)
@@ -638,8 +629,6 @@ async def test_full_restore_claim_refuses_before_any_repair_write(stores, monkey
 
 @pytest.mark.parametrize("moment", ["restart", "final"])
 async def test_delayed_prior_claim_invalidates_restore_without_reclaim(stores, monkeypatch, moment):
-    import argparse
-
     from server.cli import cell_control
     from server.settings import settings
 
@@ -693,15 +682,13 @@ async def test_delayed_prior_claim_invalidates_restore_without_reclaim(stores, m
     with pytest.raises(
         cell_restore.RefusedAfterClaim, match="control generation or registration changed"
     ):
-        await cell_restore.Restore(
-            argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
-        ).run(OfflineClickHouse())
+        await cell_restore.Restore(_args(wait=15), ROUTER, cell_restore.Budget(15)).run(
+            OfflineClickHouse()
+        )
     assert delayed and own_claims == 1
 
 
 async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypatch):
-    import argparse
-
     import asyncpg
 
     from server.cli import cell_control
@@ -731,15 +718,11 @@ async def test_lost_restore_session_never_reconnects_or_probes(stores, monkeypat
     monkeypatch.setattr(cell_restore, "_migrate", lose_backend)
     ch = OfflineClickHouse()
     with pytest.raises(cell_control.Refused, match="lock session lost|operator lock lost"):
-        await cell_restore.Restore(
-            argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
-        ).run(ch)
+        await cell_restore.Restore(_args(wait=15), ROUTER, cell_restore.Budget(15)).run(ch)
     assert opens == 1 and ch.writes == []
 
 
 async def test_normal_restore_requires_owned_public_close_success(stores, monkeypatch):
-    import argparse
-
     import asyncpg
 
     from server.core import pg
@@ -766,9 +749,9 @@ async def test_normal_restore_requires_owned_public_close_success(stores, monkey
     monkeypatch.setattr(pg, "connect_dedicated", remember)
     monkeypatch.setattr(pg, "close_owned", bad_close)
     with pytest.raises(RuntimeError) as caught:
-        await cell_restore.Restore(
-            argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
-        ).run(OfflineClickHouse())
+        await cell_restore.Restore(_args(wait=15), ROUTER, cell_restore.Budget(15)).run(
+            OfflineClickHouse()
+        )
     assert caught.value is failure
     observer = await asyncpg.connect(stores["first"])
     try:
@@ -1065,7 +1048,6 @@ async def test_restore_directory_exit_stall_keeps_original_page_deadline(stores,
 def test_public_preflight_deadline_releases_its_actual_backend_before_returning(
     stores, command_loop, monkeypatch, capsys
 ):
-    import argparse
     import asyncio
     import time
 
@@ -1163,12 +1145,7 @@ def test_public_preflight_deadline_releases_its_actual_backend_before_returning(
             lambda work: command_loop.run_until_complete(supervised(work)),
         )
         began = time.monotonic()
-        assert (
-            cell_restore.cmd_restore(
-                argparse.Namespace(cell="first", wait=seconds, router=str(ROUTER))
-            )
-            == 1
-        )
+        assert cell_restore.cmd_restore(_args(wait=seconds, router=str(ROUTER))) == 1
         assert time.monotonic() - began < seconds + 0.5
         assert len(closes) == 1 and closes[0][0] == owned["pid"]
         assert 0 < closes[0][1] <= seconds and aborts == []

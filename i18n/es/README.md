@@ -2,6 +2,10 @@
 > Esta página es una traducción automática de la [página en inglés](https://github.com/ClickHouse/loom/blob/main/README.md), que prevalece.
 > Machine-translated from the [English page](https://github.com/ClickHouse/loom/blob/main/README.md), which is authoritative.
 
+<!-- i18n: keep -->
+ClickHouse Loom: el plano de contexto para agentes de programación. Memoria, índice de código y documentación enlazados en un solo servidor ClickHouse autoalojado, compartido por Claude Code, Codex y Cursor. Si cambia el código del que habla un recuerdo, ese recuerdo queda marcado.
+<!-- /i18n: keep -->
+
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
@@ -20,7 +24,7 @@
 
 <p align="center">
   <!-- languages -->
-  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · Español
+  <a href="../../README.md">English</a> · <a href="../zh-CN/README.md">简体中文</a> · <a href="../ja/README.md">日本語</a> · <a href="../ko/README.md">한국어</a> · <a href="../pt-BR/README.md">Português (Brasil)</a> · Español · Русский
   <br>
   <a href="https://loom.clickhouse.com/docs/es/use-cases/">Documentación</a>
   <!-- /languages -->

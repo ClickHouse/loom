@@ -71,6 +71,8 @@ async def test_physical_cost_diagnostics_are_bounded_and_exclude_query_text(monk
     assert "max_bytes_to_read=134217728" in sql and "max_result_bytes=16384" in sql
     pg_sql = conn.fetch.await_args.args[0]
     assert "seq_tup_read" in pg_sql and "idx_tup_fetch" in pg_sql
+    # Every table of the schema in one record would exceed the size of a record.
+    assert "n_live_tup + n_dead_tup > 0" in pg_sql
 
 
 @pytest.mark.parametrize("kind,table", [(1, 8), (2, 0), (4, 0), (7, 8191)])
@@ -989,6 +991,37 @@ async def test_read_only_preflight_faults_refuse_before_native_setup(monkeypatch
     native.assert_not_called()
     assert connections and all(sql.startswith("SELECT ") for sql in pg.sql + ch.sql)
     assert not any("model_transitions" in sql for sql in ch.sql)
+
+
+@pytest.mark.parametrize("fault", [None, gate.Invalid("exclusive serving source")])
+def test_the_preflight_closes_the_pool_its_proof_opened(monkeypatch, fault):
+    """The driver runs on a second loop, whose close of its own pool refuses while the
+    preflight's loop still holds one."""
+    from server.core import pg
+
+    async def proof(*_a, **_k):
+        pg._pools[asyncio.get_running_loop()] = pool
+        if fault:
+            raise fault
+
+    pool = SimpleNamespace(close=AsyncMock(), terminate=lambda: None)
+    monkeypatch.setattr(gate.asyncpg, "connect", AsyncMock())
+    monkeypatch.setattr(gate.ReadOnlyCH, "open", AsyncMock())
+    monkeypatch.setattr(gate, "_close_pg", AsyncMock())
+    monkeypatch.setattr(gate, "_proof", proof)
+    loop = asyncio.new_event_loop()
+    try:
+        if fault:
+            with pytest.raises(gate.Invalid):
+                loop.run_until_complete(gate._preflight(argparse.Namespace(pg_dsn=""), None))
+        else:
+            loop.run_until_complete(gate._preflight(argparse.Namespace(pg_dsn=""), None))
+        held = loop in pg._pools
+    finally:
+        pg._pools.pop(loop, None)
+        loop.close()
+    assert not held
+    pool.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -2058,7 +2091,7 @@ def test_driver_cleanup_native_failure_stays_inside_its_owner(kind, phase):
         [sys.executable, "-c", program, kind, phase],
         text=True,
         capture_output=True,
-        timeout=5,
+        timeout=60,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

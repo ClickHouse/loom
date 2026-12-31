@@ -16,6 +16,8 @@ from server.knowledge.app.source_access import Admitted
 from server.memory.domain import corpus_synthesis as cs
 
 URI = "gdrive:private#native"
+# The address as a prompt prints it, which the model cites: its `#` is written `_`.
+PRINTED = "gdrive:private_native"
 
 
 @pytest.fixture
@@ -63,7 +65,7 @@ def world(monkeypatch):
         async def complete(self, system, user, **kwargs):
             self.calls.append((system, user))
             events.append("provider")
-            return SimpleNamespace(text=f"Private prose [{URI}#0]")
+            return SimpleNamespace(text=f"Private prose [{PRINTED}#0]")
 
     model = Model()
     loader = AsyncMock(return_value=corpus)
@@ -100,6 +102,21 @@ async def test_preparation_precedes_budget_and_checked_loader_supplies_counts(wo
     assert result.cited_chunks[0].revision == 3 and result.cited_chunks[0].locator == {"page": 2}
     assert len(world.model.calls) == 2
     assert world.plan.check.await_count == 5
+
+
+async def test_the_checked_loader_is_given_each_named_address_once(world):
+    """A marked read of a call that names an address again, around another one: the
+    checked loader is given each address once, in the order first named, as the
+    ordinary read reads them. Fails when the loader is given the addresses as named: it
+    reads each address where it stands, so the chunks of the repeated one would stand
+    twice in the windows."""
+    await app.handle_knowledge_synthesize(
+        KnowledgeSynthesizeInput(
+            org="acme", namespace="team", source_uris=[URI, "other", URI, "other"], task="Read"
+        )
+    )
+    world.loader.assert_awaited_once()
+    assert world.loader.call_args.args[:3] == (world.plan, "team", [URI, "other"])
 
 
 async def test_preparation_also_precedes_a_budget_abstention(world, monkeypatch):

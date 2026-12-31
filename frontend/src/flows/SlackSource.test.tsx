@@ -665,7 +665,7 @@ describe("editing a slack source's channels", () => {
 });
 
 describe("a slack source's details", () => {
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
 
   it("lists its channels with when reading started, its window and its notice", async () => {
     const detail: KnowledgeSourceDetail = { ...SOURCE, documents: [] };
@@ -762,7 +762,7 @@ describe("a slack source's details", () => {
 });
 
 describe("a slack source's stopped channels", () => {
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
   const OLD = "C0000OLD1";
   const GONE = "C0000GON1";
   const STOPPED: KnowledgeSourceDetail = {
@@ -943,6 +943,77 @@ describe("a slack source's stopped channels", () => {
     expect(screen.queryByText(GONE)).toBeNull();
     expect(screen.getByText(`Reading since ${listTimeTitle(now)}`)).toBeInTheDocument();
     expect(screen.queryByText(/#leadership became private/)).toBeNull();
+  });
+
+  // The source's details where Read again on #leadership answers its notice before it is
+  // taken, and the list answers `listed` to every read a case does not answer itself.
+  function withReadAgain(listed: KnowledgeSourceChannel[]) {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: …",
+          detail: { reason: "members_not_notified", notice: NOTICE },
+        }),
+      )
+      .mockResolvedValue(UPDATED);
+    const list = vi.mocked(listKnowledgeSources);
+    list.mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: listed }] });
+    return list;
+  }
+
+  async function readLeadershipAgain() {
+    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    await userEvent.click(await within(dialog).findByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Read #leadership again" })).toBeNull());
+  }
+
+  // Fails when the page learns of a change from the list read that follows it: the read a
+  // later change overtook tells nothing, and the later change's own read failed.
+  it("tells the page of each change the server took, whatever its list read answers", async () => {
+    const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok") : c));
+    const list = withReadAgain(read.filter((c) => c.id !== GONE));
+    const { onChanged } = details();
+    // The Content section's read of the source's extractors.
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    // The list read that Read again starts stays in flight.
+    let answer: (listed: Awaited<ReturnType<typeof listKnowledgeSources>>) => void = () => {};
+    list.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await readLeadershipAgain();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    // The list read that the removal starts fails.
+    list.mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }));
+    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await act(async () => answer({ enabled: true, sources: [{ ...SOURCE, channels: read }] }));
+    expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when the failure of a list read that a later change overtook is shown: the dialog
+  // draws the channels the later read answered, and that read did not fail.
+  it("shows no error for a failed list read that a later change overtook", async () => {
+    const now = "2026-12-15T12:00:00+00:00";
+    const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok", now) : c));
+    const list = withReadAgain(read.filter((c) => c.id !== GONE));
+    details();
+    // The Content section's read of the source's extractors.
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    // The list read that Read again starts stays in flight.
+    let fail: (e: unknown) => void = () => {};
+    list.mockImplementationOnce(() => new Promise((_, reject) => void (fail = reject)));
+    await readLeadershipAgain();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+    await act(async () => fail(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" })));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(`Reading since ${listTimeTitle(now)}`)).toBeInTheDocument();
   });
 
   it("focuses the Channels heading when opened to read a channel again", async () => {

@@ -27,6 +27,7 @@ from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
     DocumentLockedError,
+    ErasureUnfinished,
     LegalHoldError,
     NotFoundError,
     OverloadedError,
@@ -2180,6 +2181,74 @@ def test_a_postgres_refusal_that_committed_nothing_retries_the_job(world: World)
     assert world.job(job_id)["error_code"] == "dependency_hold"  # type: ignore[index]
 
 
+def _resets(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The index resets asked for a write that raced an erasure, from now on."""
+    asked: list[tuple[str, str]] = []
+
+    async def reset(org: str, ns: str) -> None:
+        asked.append((org, ns))
+
+    monkeypatch.setattr(ingest_run.chunk_writes, "reset_after_erasure", reset)
+    return asked
+
+
+def test_a_publish_an_unfinished_erasure_holds_back_deletes_its_chunks_and_retries(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the run reads ErasureUnfinished at its document insert as an insert that
+    may yet land: the job is left processing with its chunks and tables in, which the
+    erasure's step may already have passed. Raised before the row is sent, it wrote
+    nothing: the run deletes its chunk version and its tables (not retired, which would
+    keep their text), the index is asked to drop their vectors, and the job waits for the
+    erasure with its attempt given back, holding no store."""
+    resets = _resets(monkeypatch)
+    world.fail_document = ErasureUnfinished(
+        "A document write waits for an unfinished erasure that may reach it",
+        whole_namespace=True,
+    )
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "pending" and world.left_to_expire == 0
+    job = world.job(job_id)
+    assert job is not None
+    assert (job["state"], job["error_code"], job["attempts"]) == ("pending", "retrying", 0)
+    assert job["failure_class"] == "dependency" and job["next_attempt_at"] > _now()
+    assert job["error_message"].startswith("A document write waits")
+    version = job["doc_version"]
+    assert world.deleted == [("repo://retention.sql", version)]
+    assert ("repo://retention.sql", 0, version) in world.forgotten
+    assert world.chunks == [] and world.documents == [] and resets == [("o", "ns")]
+    assert dependency_holds.held_shared() is None
+    world.fail_document = None
+    assert _run(world, job_id) == "ready"
+    assert [d["source_uri"] for d in world.documents] == ["repo://retention.sql"]
+
+
+def test_a_job_waits_for_an_unfinished_erasure_before_it_embeds(
+    world: World, settings_override: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a job of a namespace an unfinished erasure may reach is extracted and
+    embedded: the store refuses its document row after the embed is spent. The ledger is
+    read before the parse, and the job waits with nothing written and no attempt spent,
+    however many times it is held."""
+    from server.knowledge.store import erasure_hold
+
+    asked: list[tuple[str, str]] = []
+
+    async def held(org: str, namespace: str, *, what: str, **_: Any) -> None:
+        asked.append((org, namespace))
+        raise ErasureUnfinished(f"{what} waits", whole_namespace=True)
+
+    monkeypatch.setattr(erasure_hold, "hold", held)
+    settings_override(knowledge_ingest_max_attempts=2)
+    job_id = _ingest(world, _upload(world))
+    for _ in range(3):
+        assert _run(world, job_id) == "pending"
+    job = world.job(job_id)
+    assert job is not None and (job["error_code"], job["attempts"]) == ("retrying", 0)
+    assert asked == [("o", "ns")] * 3
+    assert world.embedded == [] and world.chunks == [] and world.documents == []
+
+
 def test_a_cancel_after_an_uncertain_insert_waits_for_the_job_to_settle(world: World) -> None:
     """The job stopped mid-publish, so a cancel answers `processing` (the
     worker stops it before it publishes, if it can): its row may already have
@@ -2521,6 +2590,46 @@ def test_a_publish_stores_no_name_an_erasure_replaced_after_it_read_the_source(
     assert _run(world, _ingest(world, _upload(world))) == "ready"
     published = world.documents[-1]
     assert (published["revision"], published["hidden_visible_by"]) == (2, ERASED)
+
+
+@pytest.mark.parametrize(
+    ("held", "declared", "stored"),
+    [
+        ("imported", None, "imported"),
+        ("external", None, "external"),
+        ("imported", "external", "imported"),
+        # A document that stores no class is read as copied text and stays as stored,
+        # and takes the copied class a job declares.
+        ("", None, ""),
+        ("", "external", "external"),
+        # Neither class is copied: the job's.
+        ("derived", None, "asserted"),
+    ],
+)
+def test_an_ingest_of_the_text_a_live_document_holds_stores_no_weaker_class(
+    world: World, held: str, declared: str | None, stored: str
+) -> None:
+    """Fails when a job whose parsed text is the text the live document at its address
+    holds as copied publishes it under the job's weaker class, on the row or on a chunk
+    row, so a read no longer fences that text; or when a job of other text stores
+    another class than its own."""
+    _run(world, _ingest(world, _upload(world)))
+    world.documents[-1]["source_class"] = held
+    job_id = _ingest(world, _upload(world), source_class=declared)
+    assert _run(world, job_id) == "ready"
+    kept = world.documents[-1]
+    assert (kept["revision"], kept["source_class"]) == (2, stored)
+    chunks = [c for c in world.chunks if c["doc_version"] == kept["version"]]
+    assert chunks and {c["source_class"] for c in chunks} == {stored}
+    # Other text is the job's own.
+    edited = _upload(world, SQL + b"\n-- kept for a year\n")
+    assert _run(world, _ingest(world, edited, source_class=declared)) == "ready"
+    changed = world.documents[-1]
+    own = declared or "asserted"
+    assert (changed["revision"], changed["source_class"]) == (3, own)
+    assert {c["source_class"] for c in world.chunks if c["doc_version"] == changed["version"]} == {
+        own
+    }
 
 
 def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(

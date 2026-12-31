@@ -2,15 +2,20 @@
 
 Every read is of one namespace and one embedding model, the prefix of the table's sort
 key, under the namespace condition of the label scope, and of live chunks only
-(`live_chunk_sql`); a placeholder chunk (`embedding_dim = 0`) and a chunk of a passage the
-original hid (`hidden = 1`) are never compared. The vectors are read as fixed-width
-RowBinary rows (`server.knowledge.domain.near_duplicates.decode_rows`), never decoded into
-Python lists: pages of chunks as BFloat16 for the projection, and the full vectors of the
-candidate sections alone, summed as Float32, for the verification. With `copy` the
-vectors come from the namespace's coded copy, joined to the chunks the comparison selects
-by key, and those of a readable shadow, whose copy may lack rows until its fill, from its
-chunks beside; the caller asks for it for every namespace but a derived shadow. Every
-list a statement binds is cut to what one form field carries (`server.core.ch_params`).
+(`live_chunk_sql`, its retirements read in every namespace that condition reads, the
+readable shadow included: `label_scope.read_names`, bound as `nss`); a placeholder chunk
+(`embedding_dim = 0`) and a chunk of a passage the original hid (`hidden = 1`) are never
+compared. The vectors are read as fixed-width RowBinary rows
+(`server.knowledge.domain.near_duplicates.decode_rows`), never decoded into Python lists:
+pages of chunks as BFloat16 for the projection, and the full vectors of the candidate
+sections alone, summed as Float32, for the verification. With `copy` the vectors come from
+the namespace's coded copy, joined to the chunks the comparison selects by key, and those
+of a readable shadow, whose copy may lack rows until its fill, from its chunks beside; the
+caller asks for it for every namespace but a derived shadow. A compared document is the
+one a namespace stores at an address, so a person's kept document in the derived shadow
+and the shared one in the target at one address are two, each read by its namespace,
+address and version. Every list a statement binds is cut to what one form field carries
+(`server.core.ch_params`).
 """
 
 from __future__ import annotations
@@ -23,21 +28,27 @@ from server.core.repo_base import _default_client
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.near_duplicates import VectorPage
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
+from server.knowledge.store import document_parses
 from server.knowledge.store.lexical import IN_SHADOWS, KEY
 
 # not a setting: the documents one count reads; past it a report is partial
 COUNTS_MAX = 200_000
 
-_LIVE = f"{live_chunk_sql(namespace='ns', model='model')} AND hidden = 0"
+_LIVE = f"{live_chunk_sql(namespaces='nss', model='model')} AND hidden = 0"
 _SECTION_IDX = "toUInt32(JSONExtractUInt(chunk_metadata, 'section_idx'))"
 _PATH_RAW = "JSONExtractRaw(chunk_metadata, 'section_path')"
 _START = "JSONExtractUInt(chunk_metadata, 'char_start')"
+# The compared documents, each (namespace, source_uri, doc_version).
+_VERSIONS = "{versions:Array(Tuple(String, String, UInt64))}"
 # The chunks of a page of `section_vectors_page`, and the documents `section_vectors` reads.
-_PAGE_AT = """source_uri >= {first:String} AND source_uri <= {last:String}
-  AND (source_uri, doc_version) IN {versions:Array(Tuple(String, UInt64))}
-  AND chunk_idx >= {from_idx:UInt32} AND chunk_idx < {to_idx:UInt32}"""
-_SECTIONS_AT = """source_uri IN {uris:Array(String)}
-  AND (source_uri, doc_version) IN {versions:Array(Tuple(String, UInt64))}"""
+_PAGE_AT = f"""source_uri >= {{first:String}} AND source_uri <= {{last:String}}
+  AND (namespace, source_uri, doc_version) IN {_VERSIONS}
+  AND chunk_idx >= {{from_idx:UInt32}} AND chunk_idx < {{to_idx:UInt32}}"""
+_SECTIONS_AT = f"""source_uri IN {{uris:Array(String)}}
+  AND (namespace, source_uri, doc_version) IN {_VERSIONS}"""
+# The sections `section_vectors` sums, each (namespace, source_uri, section_idx, path_raw).
+_SECTIONS = "{sections:Array(Tuple(String, String, UInt64, String))}"
+_SECTION_KEY = "(namespace, source_uri, section_idx, path_raw)"
 
 
 def _copied(at: str) -> str:
@@ -54,8 +65,11 @@ def _copied(at: str) -> str:
 
 async def _compared(params: dict[str, Any], org: str, namespace: str) -> str:
     """The chunks a comparison reads of the namespace under the model bound as `model`:
-    those the request reads (`label_scope.where`), live and not hidden."""
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    those the request reads (`label_scope.namespaces_sql`), live and not hidden, the
+    namespaces of their retirements bound in `params` as `nss`."""
+    scope = await label_scope.scope(org, [namespace])
+    params["nss"] = label_scope.read_names(scope)
+    names = label_scope.namespaces_sql(scope, params)
     return f"org = {{org:String}} AND {names} AND embedding_model = {{model:String}} AND {_LIVE}"
 
 
@@ -88,15 +102,14 @@ def _section_keys(where: str) -> str:
                        {_PATH_RAW} AS path_raw
                 FROM loom.chunks
                 WHERE {where} AND {_SECTIONS_AT} AND embedding_dim = {{dim:UInt16}}
-                  AND (source_uri, section_idx, path_raw)
-                      IN {{sections:Array(Tuple(String, UInt64, String))}}"""
+                  AND {_SECTION_KEY} IN {_SECTIONS}"""
 
 
 def _page_chunks(where: str) -> str:
     """The chunk rows of a page of `section_vectors_page` that `where` selects, each with
     its vector from the chunk row."""
     return f"""
-        SELECT source_uri, chunk_idx, {_SECTION_IDX} AS section_idx,
+        SELECT namespace, source_uri, doc_version, chunk_idx, {_SECTION_IDX} AS section_idx,
                CAST(embedding AS Array(BFloat16)) AS v
         FROM loom.chunks
         WHERE {where} AND {_PAGE_AT}
@@ -107,7 +120,8 @@ def _section_chunks(where: str) -> str:
     """The chunk rows of the sections `section_vectors` reads that `where` selects, each
     with its vector from the chunk row."""
     return f"""
-        SELECT source_uri, JSONExtractUInt(chunk_metadata, 'section_idx') AS section_idx,
+        SELECT namespace, source_uri,
+               JSONExtractUInt(chunk_metadata, 'section_idx') AS section_idx,
                {_PATH_RAW} AS path_raw, CAST(embedding AS Array(Float32)) AS v
         FROM loom.chunks
         WHERE {where}
@@ -115,21 +129,29 @@ def _section_chunks(where: str) -> str:
           AND {_SECTIONS_AT}"""
 
 
-def _checked_out(names: str) -> str:
-    """The documents a person or an agent kept out of the content checks, by its own switch
-    or by `loom-check: false` frontmatter, among the namespaces `names` (`key_sql`) names."""
+def _checked_out(names: str, keys: str) -> str:
+    """The (namespace, source_uri) of the documents a person or an agent kept out of the
+    content checks: by its own switch, among the documents the label condition `names`
+    (`namespaces_sql`) keeps, or by `loom-check: false` frontmatter, in a record current for
+    one of them (`document_parses.current_of_live`) among the records of the namespaces
+    `keys` (`key_sql` under the alias `p`) names. Matched by namespace and address, as a
+    target and its shadow can each hold a document at one address, so neither a document
+    the reader does not read nor a version hidden from it keeps another one out."""
     return f"""
-    SELECT source_uri FROM loom.documents FINAL
+    SELECT namespace, source_uri FROM loom.documents FINAL
     WHERE org = {{org:String}} AND {names} AND check_off = 1
     UNION ALL
-    SELECT source_uri FROM loom.document_parses FINAL
-    WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL AND fm_check = 0"""
+    SELECT p.namespace, p.source_uri FROM loom.document_parses AS p FINAL
+    WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL AND p.fm_check = 0
+      AND {document_parses.current_of_live("", names)}"""
 
 
 class SectionCount(TypedDict):
-    """A document's live chunks under the model: its newest live version, its sections,
-    one past its highest chunk_idx (of every live version) and the vectors' width."""
+    """A document's live chunks under the model, the document the namespace stores at the
+    address: its newest live version, its sections, one past its highest chunk_idx (of
+    every live version) and the vectors' width."""
 
+    namespace: str
     source_uri: str
     doc_version: int
     sections: int
@@ -140,29 +162,37 @@ class SectionCount(TypedDict):
 async def section_counts(
     org: str, namespace: str, *, model: str, ch: Any = None
 ) -> list[SectionCount]:
-    """Each live document of the namespace with chunks embedded by `model`, in source_uri
-    order, at most COUNTS_MAX, documents kept out of the content checks left out. Reads
-    no text and no vector."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "n": COUNTS_MAX}
+    """Each live document of the namespace with chunks embedded by `model`, in (source_uri,
+    namespace) order, at most COUNTS_MAX, documents kept out of the content checks left
+    out: a person's kept document in the derived shadow and the shared one in the target
+    at one address are two, each counted of its own chunks. Reads no text and no vector."""
     scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": label_scope.read_names(scope),
+        "model": model,
+        "n": COUNTS_MAX,
+    }
     names = label_scope.namespaces_sql(scope, params)
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, max(doc_version) AS newest_version,
+        SELECT namespace, source_uri, max(doc_version) AS newest_version,
                uniqExact({_SECTION_IDX}, {_PATH_RAW}) AS sections,
                max(chunk_idx) + 1 AS idx_end, max(embedding_dim) AS dim
         FROM loom.chunks
         WHERE org = {{org:String}} AND {names} AND embedding_model = {{model:String}}
           AND {_LIVE} AND embedding_dim > 0
-          AND source_uri NOT IN ({_checked_out(label_scope.key_sql(scope, params))})
-        GROUP BY source_uri
-        ORDER BY source_uri
+          AND (namespace, source_uri)
+              NOT IN ({_checked_out(names, label_scope.key_sql(scope, params, alias="p"))})
+        GROUP BY namespace, source_uri
+        ORDER BY source_uri, namespace
         LIMIT {{n:UInt32}}
         """,
         params,
     )
     return [
         SectionCount(
+            namespace=str(r["namespace"]),
             source_uri=str(r["source_uri"]),
             doc_version=int(r["newest_version"]),
             sections=int(r["sections"]),
@@ -178,6 +208,7 @@ class SectionSpan(TypedDict):
     path in the chunks' metadata, where it starts and how many characters its chunks
     cover."""
 
+    namespace: str
     source_uri: str
     section_idx: int
     path_raw: str  # the chunks' `section_path` as JSON text; '' for none
@@ -190,41 +221,41 @@ async def section_spans(
     namespace: str,
     *,
     model: str,
-    versions: Sequence[tuple[str, int]],
+    versions: Sequence[tuple[str, str, int]],
     min_chars: int,
     limit: int,
     ch: Any = None,
 ) -> list[SectionSpan]:
     """The sections whose compared chunks cover at least `min_chars` characters, of the
-    documents `versions` names, each (source_uri, doc_version) in source_uri order: at most
-    `limit`, in (source_uri, section_idx, path) order. Overlapping windows count once, and
-    a hidden passage between two chunks not at all. Reads no vector; one statement for the
-    versions one parameter carries."""
+    documents `versions` names, each (namespace, source_uri, doc_version) in source_uri
+    order: at most `limit`, in (source_uri, namespace, section_idx, path) order.
+    Overlapping windows count once, and a hidden passage between two chunks not at all.
+    Reads no vector; one statement for the versions one parameter carries."""
     client = ch or _default_client()
-    scoped: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
+    scoped: dict[str, Any] = {"org": org, "model": model}
     compared = await _compared(scoped, org, namespace)
     rows: list[dict[str, Any]] = []
-    for part in ch_params.chunks([(u, int(v)) for u, v in versions]):
+    for part in ch_params.chunks([(ns, u, int(v)) for ns, u, v in versions]):
         if len(rows) >= limit:
             break
         rows += await client.query_all(
             f"""
-            SELECT source_uri, {_SECTION_IDX} AS section_idx, {_PATH_RAW} AS path_raw,
-                   min({_START}) AS char_start,
+            SELECT namespace, source_uri, {_SECTION_IDX} AS section_idx,
+                   {_PATH_RAW} AS path_raw, min({_START}) AS char_start,
                    intervalLengthSum({_START}, {_START} + lengthUTF8(content)) AS chars
             FROM loom.chunks
             WHERE {compared} AND embedding_dim > 0
               AND source_uri >= {{first:String}} AND source_uri <= {{last:String}}
-              AND (source_uri, doc_version) IN {{versions:Array(Tuple(String, UInt64))}}
-            GROUP BY source_uri, section_idx, path_raw
+              AND (namespace, source_uri, doc_version) IN {_VERSIONS}
+            GROUP BY namespace, source_uri, section_idx, path_raw
             HAVING chars >= {{min_chars:UInt32}}
-            ORDER BY source_uri, section_idx, path_raw
+            ORDER BY source_uri, namespace, section_idx, path_raw
             LIMIT {{n:UInt32}}
             """,
             {
                 **scoped,
-                "first": part[0][0],
-                "last": part[-1][0],
+                "first": part[0][1],
+                "last": part[-1][1],
                 "versions": part,
                 "min_chars": int(min_chars),
                 "n": limit - len(rows),
@@ -232,6 +263,7 @@ async def section_spans(
         )
     return [
         SectionSpan(
+            namespace=str(r["namespace"]),
             source_uri=str(r["source_uri"]),
             section_idx=int(r["section_idx"]),
             path_raw=str(r["path_raw"]),
@@ -242,10 +274,10 @@ async def section_spans(
     ]
 
 
-def page_widths(uri: str, version: int) -> tuple[int, int]:
-    """The bytes one document adds to `section_vectors_page`'s `uris` and `versions`
-    parameters (`nd.vector_pages` cuts a page before either passes a form field)."""
-    return ch_params.rendered_width(uri), ch_params.rendered_width((uri, version))
+def page_widths(namespace: str, uri: str, version: int) -> tuple[int]:
+    """The bytes one document adds to `section_vectors_page`'s `versions` parameter
+    (`nd.vector_pages` cuts a page before it passes a form field)."""
+    return (ch_params.rendered_width((namespace, uri, version)),)
 
 
 async def section_vectors_page(
@@ -260,7 +292,7 @@ async def section_vectors_page(
 ) -> bytes:
     """The chunk vectors of one page as RowBinary rows (page-local document ordinal
     UInt16, section_idx UInt32, the vector as Array(BFloat16) of `dim`), in (source_uri,
-    chunk_idx) order, from the copy with `copy` (a readable shadow's from its chunks
+    namespace, chunk_idx) order, from the copy with `copy` (a readable shadow's from its chunks
     beside). BFloat16 is the type of both columns: a cast to Float32 would double the
     bytes and take most of the statement's time."""
     ch = ch or _default_client()
@@ -268,7 +300,8 @@ async def section_vectors_page(
     compared = await _compared(params, org, namespace)
     if copy:
         rows = f"""
-            SELECT source_uri, chunk_idx, section_idx, cp.embedding AS v
+            SELECT namespace, source_uri, doc_version, chunk_idx, section_idx,
+                   cp.embedding AS v
             FROM ({_page_keys(compared)}
             ) AS c
             INNER JOIN ({_copied(_PAGE_AT)}) AS cp USING ({KEY})"""
@@ -277,10 +310,11 @@ async def section_vectors_page(
     else:
         rows = _page_chunks(compared)
     sql = f"""
-        SELECT toUInt16(indexOf({{uris:Array(String)}}, source_uri) - 1) AS doc_ord,
+        SELECT toUInt16(indexOf({_VERSIONS}, (namespace, source_uri, doc_version)) - 1)
+                   AS doc_ord,
                section_idx, v
         FROM ({rows})
-        ORDER BY source_uri, chunk_idx
+        ORDER BY source_uri, namespace, chunk_idx
         LIMIT {{n:UInt32}}
         FORMAT RowBinary
         """
@@ -289,10 +323,9 @@ async def section_vectors_page(
             sql,
             {
                 **params,
-                "uris": list(page.uris),
                 "first": page.uris[0],
                 "last": page.uris[-1],
-                "versions": list(zip(page.uris, page.versions, strict=True)),
+                "versions": list(zip(page.namespaces, page.uris, page.versions, strict=True)),
                 "from_idx": page.from_idx,
                 "to_idx": page.to_idx,
                 "dim": int(dim),
@@ -308,17 +341,17 @@ async def section_vectors(
     *,
     model: str,
     dim: int,
-    sections: Sequence[tuple[str, int, str]],
-    versions: Mapping[str, int],
+    sections: Sequence[tuple[str, str, int, str]],
+    versions: Mapping[tuple[str, str], int],
     copy: bool = False,
     ch: Any = None,
 ) -> bytes:
     """The full vector (the sum of its live chunks' vectors) of each of `sections`, each a
-    (source_uri, section_idx, path_raw) of a document whose compared version `versions`
-    gives, as RowBinary rows: the section's ordinal in `sections` (UInt16) and the vector
-    as Array(Float32) of `dim`, in ordinal order, from the copy with `copy` (a readable
-    shadow's from its chunks beside). A section with no live chunk has no row. One
-    statement for the sections one parameter carries."""
+    (namespace, source_uri, section_idx, path_raw) of a document whose compared version
+    `versions` gives by (namespace, source_uri), as RowBinary rows: the section's ordinal
+    in `sections` (UInt16) and the vector as Array(Float32) of `dim`, in ordinal order,
+    from the copy with `copy` (a readable shadow's from its chunks beside). A section with
+    no live chunk has no row. One statement for the sections one parameter carries."""
     ch = ch or _default_client()
     scoped: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
     compared = await _compared(scoped, org, namespace)
@@ -326,7 +359,8 @@ async def section_vectors(
         # The copy rows of the documents stream through the join, whose table holds the
         # keys of the candidate sections' chunks alone, never a vector.
         chunk_vectors = f"""
-            SELECT source_uri, section_idx, path_raw, CAST(cp.embedding AS Array(Float32)) AS v
+            SELECT namespace, source_uri, section_idx, path_raw,
+                   CAST(cp.embedding AS Array(Float32)) AS v
             FROM ({_copied(_SECTIONS_AT)}) AS cp
             INNER JOIN ({_section_keys(compared)}
             ) AS c USING ({KEY})"""
@@ -337,25 +371,23 @@ async def section_vectors(
     out: list[bytes] = []
     offset = 0
     for part in ch_params.chunks_multi(
-        [(u, int(i), p) for u, i, p in sections],
+        [(ns, u, int(i), p) for ns, u, i, p in sections],
         widths=lambda s: (
             ch_params.rendered_width(s),
-            ch_params.rendered_width(s[0]),
-            ch_params.rendered_width((s[0], versions[s[0]])),
+            ch_params.rendered_width(s[1]),
+            ch_params.rendered_width((s[0], s[1], versions[(s[0], s[1])])),
         ),
     ):
-        uris = sorted({s[0] for s in part})
+        docs = sorted({(s[0], s[1]) for s in part})
         out.append(
             await ch.raw_bytes(
                 f"""
-                SELECT toUInt16(indexOf({{sections:Array(Tuple(String, UInt64, String))}},
-                                        (source_uri, section_idx, path_raw))
-                                - 1 + {{offset:UInt32}}) AS sec_ord,
+                SELECT toUInt16(indexOf({_SECTIONS}, {_SECTION_KEY}) - 1 + {{offset:UInt32}})
+                           AS sec_ord,
                        CAST(sumForEach(v) AS Array(Float32)) AS vector
                 FROM ({chunk_vectors})
-                WHERE (source_uri, section_idx, path_raw)
-                      IN {{sections:Array(Tuple(String, UInt64, String))}}
-                GROUP BY source_uri, section_idx, path_raw
+                WHERE {_SECTION_KEY} IN {_SECTIONS}
+                GROUP BY namespace, source_uri, section_idx, path_raw
                 ORDER BY sec_ord
                 LIMIT {{n:UInt32}}
                 FORMAT RowBinary
@@ -363,8 +395,8 @@ async def section_vectors(
                 {
                     **scoped,
                     "dim": int(dim),
-                    "uris": uris,
-                    "versions": [(u, int(versions[u])) for u in uris],
+                    "uris": sorted({u for _, u in docs}),
+                    "versions": [(ns, u, int(versions[(ns, u)])) for ns, u in docs],
                     "sections": part,
                     "offset": offset,
                     "n": len(part),
@@ -377,14 +409,16 @@ async def section_vectors(
 
 async def other_model_documents(org: str, namespace: str, *, model: str, ch: Any = None) -> int:
     """How many of the namespace's documents have live chunks under another model, hidden
-    passages' chunks left out as the comparison leaves them."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    passages' chunks left out as the comparison leaves them: a person's kept document and
+    the shared one at one address count as two, as the comparison counts them."""
+    scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {"org": org, "nss": label_scope.read_names(scope), "model": model}
+    names = label_scope.namespaces_sql(scope, params)
     row = await (ch or _default_client()).query_one(
         f"""
-        SELECT uniqExact(source_uri) AS documents FROM loom.chunks
+        SELECT uniqExact(namespace, source_uri) AS documents FROM loom.chunks
         WHERE org = {{org:String}} AND {names}
-          AND embedding_model != {{model:String}} AND {live_chunk_sql(namespace="ns")}
+          AND embedding_model != {{model:String}} AND {live_chunk_sql(namespaces="nss")}
           AND hidden = 0
         LIMIT 1
         """,

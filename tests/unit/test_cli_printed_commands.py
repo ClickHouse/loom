@@ -95,6 +95,9 @@ _NO_OPTIONS = {
     "code_ship._build": _HOLDER,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "doctor._doctor_collection_wide_ack_check": "a worklist named in a sentence with its namespace left "
+    "open; the check reads the deployment's store, and the doctor's `--server-url` names the "
+    "client's server, not that store",
     "evaluate.<module>": "a walkthrough step's claim: what the command it ran is expected to do",
     "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,
@@ -1744,7 +1747,8 @@ def test_a_printed_loom_code_command_names_the_org_and_namespace_given(
     namespace, or names one the run read from the settings."""
     init = server_parser().parse_args(["code", "init", *given])
     assert code_maintenance.next_line(init) == (
-        f"next: loom code backfill --embed{tail}   (or --phase index, then --phase embed)"
+        f"next: loom code backfill --embed{tail}   "
+        "(searchable when the index phase ends; embeddings follow in the same run)"
     )
     backfill = server_parser().parse_args(["code", "backfill", *given])
     assert code_backfill.embed_line(backfill) == f"run: loom code backfill --phase embed{tail}"

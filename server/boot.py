@@ -608,15 +608,24 @@ def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
     return capture_boot.mode_step(ch)
 
 
-async def start_model_switches() -> None:
-    """Under the Postgres authority, the content namespaces that serve another embedding
-    model than `content_embedding_model` names switch to it, a few at a time, and those
-    switching to another model switch to it instead (`model_switch.start_at_boot`). A
-    previous model the settings refuse stops the boot, and so does a content model they
-    refuse in a cell with content namespaces; a namespace serving a model this process
-    cannot embed with switches too, and is logged. Under ClickHouse-only, nothing."""
-    from server.knowledge.app import model_switch
+async def start_content_plane() -> None:
+    """Under the Postgres authority, refuse to start while a content warehouse Loom backs up
+    has no `content_backup_destination` to back its shards up to, or a ClickHouse Cloud one
+    no API key to read its backup configuration with, and log a Cloud configuration that
+    falls short (`content_backups.check_at_boot`). Then the content namespaces that serve
+    another embedding model than `content_embedding_model` names switch to it, a few at a
+    time, and those switching to another model switch to it instead
+    (`model_switch.start_at_boot`). A previous model the settings refuse stops the boot, and
+    so does a content model they refuse in a cell with content namespaces; a namespace
+    serving a model this process cannot embed with switches too, and is logged. Under
+    ClickHouse-only, nothing, and no backup setting is read."""
+    from server.core import pg
 
+    if not pg.enabled():
+        return
+    from server.knowledge.app import content_backups, model_switch
+
+    await content_backups.check_at_boot()
     await model_switch.start_at_boot()
 
 
@@ -1019,6 +1028,22 @@ def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
     )
 
 
+# Each org's embedding route (`server.core.embedding_routes`), whose ClickHouse rows stay.
+COPY_ROUTES = "table_copied:org_embedding_endpoints"
+
+
+def _copy_embedding_routes(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import embedding_routes, pg_embedding_routes
+
+    return _org_copy(
+        ch,
+        embedding_routes.TABLE,
+        ("org", "role"),
+        embedding_routes.COLUMNS,
+        pg_embedding_routes.copy_rows,
+    )
+
+
 def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
     from server.core import pg_namespace_types
 
@@ -1169,6 +1194,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_OVERRIDES: _copy_overrides,
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
+    COPY_ROUTES: _copy_embedding_routes,
     COPY_TYPES: _copy_types,
     COPY_ORG_RETENTION: _copy_org_retention,
     COPY_SQL_ACCESS: _copy_sql_access,
@@ -1203,9 +1229,11 @@ async def carry_moved_queues(ch: Any) -> list[str]:
     sagas not completed are read once and handed to each step, which leaves their scopes'
     rows out unless it orders itself against erasure another way or says why it copies
     them. Every open step is made before the first runs, so a step that refuses those
-    scopes stops the boot before any step has copied or cleared a row. The names of the
-    steps it ran: none under the ClickHouse authority."""
-    from server.core import mode_steps, pg
+    scopes stops the boot before any step has copied or cleared a row. The steps run inside
+    `shard_replaced_tables.migrating()`: `state_copied:chunk_vector_state` reads a cell
+    table content shards replace. The names of the steps it ran: none under the ClickHouse
+    authority."""
+    from server.core import mode_steps, pg, shard_replaced_tables
     from server.core.ch import query_tag
 
     if not pg.enabled() or not MODE_STEPS:
@@ -1220,14 +1248,15 @@ async def carry_moved_queues(ch: Any) -> list[str]:
         left_out = unfinished(await pg_ledger.uncompleted_scopes())
     steps: dict[str, Step | Split] = {}
     try:
-        for name in pending:
-            steps[name] = MODE_STEPS[name](ch, left_out)
-        for name, step in steps.items():
-            with query_tag(f"boot.{name}"):
-                if isinstance(step, mode_steps.Split):
-                    await mode_steps.run_split(name, step)
-                else:
-                    await mode_steps.run_once(name, step)
+        with shard_replaced_tables.migrating():
+            for name in pending:
+                steps[name] = MODE_STEPS[name](ch, left_out)
+            for name, step in steps.items():
+                with query_tag(f"boot.{name}"):
+                    if isinstance(step, mode_steps.Split):
+                        await mode_steps.run_split(name, step)
+                    else:
+                        await mode_steps.run_once(name, step)
     except Exception as e:
         # Neither a driver's error nor a step's refusal names the step: the note does, in a
         # boot's traceback and in `loom migrate`'s error.
@@ -1885,8 +1914,14 @@ _OVERRIDES_ADOPTED = False
 
 async def adopt_runtime_overrides() -> None:
     """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
-    setting, org-limit and org in-flight overrides."""
-    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
+    setting, org-limit, org in-flight and org embedding overrides."""
+    from server.core import (
+        embed_controls,
+        org_quota,
+        runtime_overrides,
+        settings_overrides,
+        tenant_slots,
+    )
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -1896,6 +1931,7 @@ async def adopt_runtime_overrides() -> None:
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
     tenant_slots.adopt(snapshot)
+    embed_controls.adopt(snapshot)
 
 
 def start_health_snapshots() -> list[asyncio.Task[None]]:

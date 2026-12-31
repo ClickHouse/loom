@@ -715,7 +715,7 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         ]
         return queue.Asserted({i: e.asserted[i] for i, _ in rows if i in e.asserted}, undos)
 
-    async def head(org: str, namespace: str, mid: str) -> Any:
+    async def head(org: str, namespace: str, mid: str, *, selected: Any = None) -> Any:
         return e.heads.get(mid)
 
     async def retire(org: str, namespace: str, row: Any, peer: Any, *, why: Any) -> Any:
@@ -6098,6 +6098,126 @@ async def test_an_unsure_or_self_contradicting_answer_changes_nothing_but_stamps
     assert counts.skipped_no_action == 1
 
 
+def _open_pair(e: NS, *, user_id: str = "u") -> None:
+    e.mem.status = e.heads["m2"].status = "conflicted"
+    e.mem.user_id = e.heads["m2"].user_id = user_id
+    e.mem.conflict_with = ["m2"]
+    e.heads["m2"].conflict_with = ["m1"]
+    e.peers[0].update(status="conflicted", user_id=user_id, conflict_with=["m1"])
+
+
+@pytest.mark.parametrize(
+    ("entry", "user_id", "reason"),
+    [
+        (_entry("p1", "update", 0.94), "u", "low_confidence"),
+        (_entry("p1", "contradiction", 0.93), "u", "low_confidence"),
+        (_entry("p1", "unrelated", 0.89), "-", "low_confidence"),
+        (_entry("p1", "update", 0.99), "-", "different_sessions"),
+        (_entry("p1", "contradiction", 1.0), "-", "different_sessions"),
+        ({**_entry("p1"), "same_entity": False}, "u", "different_fact"),
+        ({**_entry("p1"), "same_attribute": False}, "u", "different_fact"),
+    ],
+)
+async def test_a_comparison_can_explain_an_open_pair_without_settling_it(
+    row_env: NS, entry: dict[str, Any], user_id: str, reason: str
+) -> None:
+    _open_pair(row_env, user_id=user_id)
+    row_env.answer = _answer({**entry, "reason": "private explanation"})
+    counts = await _resolve()
+    assert row_env.llm_calls == 1 and row_env.acted == []
+    assert row_env.stamped == ["office_city"] and counts.skipped_no_action == 1
+    assert row_env.audits == [
+        [
+            {
+                "peer_id": "m2",
+                "action": cr.NOTHING,
+                "reason": reason,
+                "memory_sha256": "sha-new",
+                "peer_sha256": "sha-m2",
+                **{k: entry[k] for k in ("verdict", "confidence", "same_entity", "same_attribute")},
+            }
+        ]
+    ]
+
+
+@pytest.mark.parametrize("change", ["hash", "pinned", "sensitive", "unlinked", "erasing", "policy"])
+async def test_a_review_explanation_needs_both_current_unprotected_flags(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    _open_pair(row_env)
+    judge = resolver.judge
+    row_env.answer = _answer(_entry("p1", "update", 0.85))
+
+    async def changed(*args: Any, **kwargs: Any) -> Any:
+        result = await judge(*args, **kwargs)
+        peer = row_env.heads["m2"]
+        if change == "erasing":
+            row_env.erasing = True
+        elif change == "pinned":
+            peer.pinned = True
+        elif change == "sensitive":
+            peer.sensitivity = "high"
+        elif change == "unlinked":
+            peer.conflict_with = []
+            peer.version += 1
+        elif change == "policy":
+            row_env.captured_settings["default_conflict_policy"] = "append_only"
+        else:
+            peer.content_sha256 = "other text"
+        return result
+
+    monkeypatch.setattr(resolver, "judge", changed)
+    await _resolve()
+    assert row_env.llm_calls == 1 and row_env.audits == row_env.acted == []
+
+
+async def test_a_missing_answer_never_counts_as_a_comparison(row_env: NS) -> None:
+    _open_pair(row_env)
+    row_env.answer = _answer()
+    await _resolve()
+    assert row_env.llm_calls == 1 and row_env.audits == row_env.acted == row_env.stamped == []
+
+
+async def test_recording_a_skip_cannot_adopt_a_lower_captured_threshold(row_env: NS) -> None:
+    _open_pair(row_env)
+    row_env.answer = _answer(_entry("p1", "update", 0.8))
+    row_env.mem.capture_origin = "codex"
+    row_env.heads["m2"].capture_origin = "claude-code"
+    row_env.captured_settings = {
+        "captured_conflict_policy": "resolver_update",
+        "captured_conflict_confidence": 0.75,
+    }
+    await _resolve(captured_policy="resolver_update", captured_confidence=0.98)
+    assert row_env.acted == []
+    assert row_env.audits[0][0]["reason"] == "low_confidence"
+
+
+@pytest.mark.parametrize("case", ["ordinary", "mixed", "disabled", "order", "eligible"])
+async def test_an_open_pair_below_the_general_threshold_checks_capture_first(
+    row_env: NS, case: str
+) -> None:
+    _open_pair(row_env)
+    row_env.answer = _answer(_entry("p1", "update", 0.8))
+    row_env.mem.capture_origin = "" if case == "ordinary" else "codex"
+    row_env.heads["m2"].capture_origin = "" if case in ("ordinary", "mixed") else "claude-code"
+    row_env.captured_settings = {
+        "captured_conflict_policy": "manual_review" if case == "disabled" else "resolver_update",
+        "captured_conflict_confidence": 0.75,
+    }
+    if case == "order":
+        row_env.asserted = {"m1": _PEER_AT, "m2": _ROW_AT}
+    counts = await _resolve(captured_policy="resolver_update", captured_confidence=0.75)
+    assert row_env.llm_calls == 1
+    pair = row_env.audits[0][0]
+    if case == "eligible":
+        assert counts.retired == 1
+        assert pair["action"] == cr.RETIRE and pair["applied_policy"] == "captured_resolver_update"
+    else:
+        assert counts.skipped_no_action == 1 and row_env.acted == []
+        assert pair["action"] == cr.NOTHING and pair["reason"] == "low_confidence"
+        assert "applied_policy" not in pair
+
+
 @pytest.mark.parametrize("bad", [_answer(), "not json", ""])
 async def test_the_judge_asks_once_more_after_an_answer_with_nothing_usable(
     monkeypatch, bad: str
@@ -6620,6 +6740,43 @@ async def test_a_flag_against_a_row_no_longer_live_is_cleared_with_its_audit(
     assert row_env.stamped == ["office_city"]
 
 
+@pytest.mark.parametrize("case", ["target", "same_key", "flags", "undecided"])
+async def test_an_ambiguous_peer_is_excluded_before_ranking(case: str) -> None:
+    key = "office_city" if case == "same_key" else "first"
+    rows = [_peer_row("m2", "s2", "valid", "Paris")]
+    near = [_near("s2", "valid", 0.3), _near("s3", key, 0.1)]
+    if case == "target":
+        rows.append(_peer_row("m1", "s3", key, "London"))
+    else:
+        near.append(_near("s4", "other", 0.2))
+        rows.append(_peer_row("m3", "s3", key, "London"))
+        rows.append(_peer_row("m3", "s4", "other", "Rome") | {"undecided": case == "undecided"})
+    flagged = frozenset({"m2", "m3"}) if case == "flags" else frozenset()
+    cluster = await queue.cluster_peers(
+        _q(memory_id="m1"), floor=0.6, limit=2, prefer=flagged, ch=_ClusterCH(near, rows)
+    )
+    assert [p["memory_id"] for p in cluster.peers] == ["m2"]
+    assert not cluster.flags_left
+
+
+async def test_a_restored_copy_cannot_replace_the_queued_row_before_the_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _mem()
+    copy = _mem(session_id="other", version=2)
+
+    async def get_by_id(memory_id: str, **kw: Any) -> Any:
+        return row if kw.get("at_key") == queue.key_identity(row) else copy
+
+    async def protected(*args: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(resolver.memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(queue, "protected_ids", protected)
+    fresh, _ = await resolver._still_unprotected("o", row, [])
+    assert fresh is row
+
+
 async def test_a_row_whose_flags_are_all_dead_is_released_and_never_left_conflicted(
     row_env: NS,
 ) -> None:
@@ -6716,6 +6873,11 @@ async def test_unlinking_a_pair_leaves_other_flags_and_reactivates_a_row_left_wi
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", mirror)
+    # The same id and hash under a different lock cannot lose its flag.
+    original = _mem("m1", agent="other", status="conflicted", conflict_with=["m2"])
+    assert not await resolver._unlink("o", original, "m2")
+    assert written == []
+
     assert await resolver._clear("o", stored["m1"], stored["m2"]) is True
     by_id = {w["memory_id"]: w for w in written}
     assert by_id["m1"]["conflict_with"] == ["m9"] and by_id["m1"]["status"] == "conflicted"
@@ -6811,7 +6973,7 @@ def retire_env(monkeypatch: pytest.MonkeyPatch) -> NS:
 
     e.heads = {}  # the loser's head, read when nothing was tracked
 
-    async def head(org: str, namespace: str, mid: str) -> Any:
+    async def head(org: str, namespace: str, mid: str, *, selected: Any = None) -> Any:
         return e.heads.get(mid)
 
     monkeypatch.setattr(resolver, "_head", head)

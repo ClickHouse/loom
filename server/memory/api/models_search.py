@@ -51,7 +51,13 @@ from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.provenance import copied_with
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
+from server.memory.domain.search_types import (
+    ChunkRef,
+    Looked,
+    PageFilters,
+    RecordParent,
+    SupersededMatch,
+)
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -554,9 +560,9 @@ class MemorySearchFields(BaseModel):
     # `asserted`.
     _query_class: str = ""
     # Internal: a composed query (`_query_class` set) whose text the trace row and the
-    # query node may store, its composer having read its records as no copy that may be
-    # rolling (`rolling.may_be_rolling`); any other composed query is stored as not
-    # captured.
+    # query node may store, its composer having read its records as no rolling source's
+    # copy (`rolling.marked`, or the source's window it read); any other composed query is
+    # stored as not captured.
     _query_storable: bool = False
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
@@ -628,8 +634,9 @@ class MemorySearchFields(BaseModel):
     # other in-process search read none.
     _names_replaced: bool = False
     # Internal: True makes `include_superseded` also read what the facts found replaced, by
-    # the stored link (`search.replaced`). An op that serves them sets it; memory.ask and
-    # any other in-process search serve the replaced facts their own legs find.
+    # the stored link (`search.replaced`), and a search without it seat the live fact behind a
+    # replaced one the query names (`search.promoted`). An op that serves them sets it;
+    # memory.ask and any other in-process search serve the replaced facts their own legs find.
     _follow_replaced: bool = False
     # Internal: how many hits the caller keeps of a search it sends a larger `top_k`, so that
     # the replaced facts that move up fill at most half of those. 0 = all of them.
@@ -769,6 +776,8 @@ class _MemorySearchHit(
         # hidden duplicate.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
+        if self.matched_via_superseded is None:
+            data.pop("matched_via_superseded", None)
         if self.entity_via is None:
             data.pop("entity_via", None)
         # The successor rides only on a superseded hit.
@@ -811,6 +820,12 @@ class _MemorySearchHit(
     # The fact or exact key read can be newer than the published entities.
     # None means unread. An empty tuple means this version has no entities.
     _row_entities: tuple[str, ...] | None = None
+    # How the replaced memory of `matched_via_superseded` writes the names of the query,
+    # private: the identifier check of the verdict reads them beside this hit's text.
+    _superseded_names: tuple[str, ...] = ()
+    # That memory's row and this hit's own similarity, private: a later page serves the key
+    # and the raised similarity only to a reader of the row.
+    _superseded_match: SupersededMatch | None = None
     # The namespace the stored memory is in as the leg read it, private and never on the
     # wire: a labelled row's derived shadow, which `namespace` names by its target. Every
     # read of the row by its key (its head, its receipt, the run's record) takes it. '' =
@@ -1174,8 +1189,14 @@ class _MemorySearchHit(
     # `(session ended)` or `(branch feat/x merged)`; set by memory.search and by
     # search.query with `include_scoped`, only when true.
     fact_scope_ended: bool = False
-    # For a digest hit (source="summary"): the memory keys it compressed;
-    # empty for every other row.
+    # The keys of the memories the hit quotes under its own key: for a digest hit
+    # (source="summary") the memory keys it compressed, for a current-state observation
+    # (source="observation") the key of the memory row it repeats, as stored, and for a
+    # derived aggregate (source="derived") the keys of the memories whose derived facts
+    # its excerpt lists or reads a sum's unit from. Empty for every other served row. The
+    # note of memory.ask on the pool's memories whose code moved, a hit no response
+    # serves, carries the keys of the memories its lines name. A cached model response of
+    # memory.ask lists the hit under them (`ask.synthesis._quoted_keys`).
     derived_from: list[str] = Field(default_factory=list)
     # Score breakdown of the ranking signals and, after a reranker, its moves (rerank_*).
     score_components: dict[str, float] = Field(default_factory=dict)
@@ -1183,6 +1204,10 @@ class _MemorySearchHit(
     # `duplicate` row the legs ranked, the duplicate's memory_key; absent
     # otherwise (None = not on the wire).
     resolved_from: str | None = None
+    # When the query names something only a replaced memory mentions and this hit is the
+    # current memory that replaced it, the replaced memory's key; absent otherwise. The hit's
+    # `similarity` is then at least the replaced text's.
+    matched_via_superseded: str | None = None
     # The stored name an asked entity matched this hit through, when the hit names none
     # of the asked name's own spellings but another name of its cluster in the hit
     # namespace's identity (`tommy` for an asked `Tom`); absent otherwise.
@@ -1465,7 +1490,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # temporal_diff) over per-occurrence rows — what the vector planes structurally
     # can't produce. None otherwise / on no match. Shape:
     #   {op, count, sum, avg, first_at, last_at, span_days, subject, predicate,
-    #    category, items: [...]}
+    #    category, items: [{object, numeric_value, unit, occurred_at, memory_key}, ...]}
+    # An item names the memory its derived fact was read from (`memory_key`).
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold

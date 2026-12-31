@@ -110,10 +110,13 @@ def test_import_specs_and_bindings_cover_every_form():
 def test_candidates_follow_the_interpreter():
     # the stub forms (`.pyi`) come after the interpreter's two
     assert import_candidates("app/main.py", ".local")[:2] == [
-        "app/local.py",
         "app/local/__init__.py",
+        "app/local.py",
     ]
-    assert import_candidates("pkg/sub/m.py", "..impl")[:1] == ["pkg/impl.py"]
+    assert import_candidates("pkg/sub/m.py", "..impl")[:2] == [
+        "pkg/impl/__init__.py",
+        "pkg/impl.py",
+    ]
     cands = import_candidates("tests/unit/test_x.py", "server.core.ch")
     assert "server/core/ch.py" in cands and "src/server/core/ch.py" in cands
     assert cands.index("tests/unit/server/core/ch.py") < cands.index("server/core/ch.py"), (

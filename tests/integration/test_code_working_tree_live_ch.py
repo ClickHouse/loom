@@ -118,8 +118,8 @@ async def test_nothing_sent_is_written(
     ch_client: Any,
 ) -> None:
     """Every read that takes a working tree is asked with a marker in the sent text: the
-    statements it runs only read, the org gains no row but the code traces, which are
-    written past the query tag, and none of its rows holds the marker."""
+    statements it runs only read, the org gains no row but the code traces and the read
+    receipts, which are written past the query tag, and none of its rows holds the marker."""
     from server.code.app import common
     from server.core.ch import query_tag
 
@@ -162,7 +162,8 @@ async def test_nothing_sent_is_written(
     assert kinds == ["Select"]
 
     held = residue(ch_client, database, org)
-    assert {t for t, rows in held.items() if rows > before.get(t, 0)} == {"code_search_trace"}
+    gained = {t for t, rows in held.items() if rows > before.get(t, 0)}
+    assert gained <= {"code_search_trace", "read_receipts"} and "code_search_trace" in gained
     for table in held:
         [[found]] = ch_client.query(
             f"SELECT count() FROM `{database}`.`{table}` WHERE org = {{org:String}}"

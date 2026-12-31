@@ -14,21 +14,51 @@ detected hidden passage, which a report never scores (`ds.hides_passages`).
 
 Both samples are drawn from what the caller's own read serves: a document the caller's
 label condition leaves out, or a copy a read withholds (`copy_freshness`), is not drawn,
-nor is a decision first said in one or whose record the caller's read does not return. A
-reply names an item by reference and only when the reader's own read admits it: an item
-of the namespace when the reader's label condition admits its document, a per-item item
-when the reader's access list admits its copy now, the exact-address check a get of a
-mirrored copy runs, whose proof the reply's publication checks again, and a decision
-also while the reader's read serves its sampled row by id: the miner's live row at the
-key holds the sampled id, the reader's label admits that row, and it is not a `high` row
-past its retention. The rest are counted in `hidden_items`. A per-item item reads as the
-namespace with `access: per_item`, never as its mirror.
+nor is a decision first said in one or whose record the caller's read does not return.
+The decisions mined from the namespace's per-item items, held in its live mirror, are
+drawn with its own, each only while the current list of the item it governs from admits
+the caller (`decision_mirror.Admission`); a draw whose lists cannot be read is refused
+(503 `mirror_unread`) rather than drawn without them. Where a decision is stored decides
+how it is drawn, read and reviewed, never the document it was first said in: one moved
+from the mirror into the namespace keeps its id and key and edges naming the mirror's
+documents, and is the namespace's, drawn once while both hold it. A reply names an item
+by reference and only when the reader's own read admits it: an item of the namespace
+when the reader's label condition admits its document, a per-item item when the reader's
+access list admits its copy now, the exact-address check a get of a mirrored copy runs,
+whose proof the reply's publication checks again, and a decision also while the reader's
+read serves its sampled row by id where it is stored: the miner's live row at the key
+holds the sampled id, the reader's label admits that row, it is not a `high` row past
+its retention, and a decision held in the namespace's live mirror is admitted to the
+reader as it is at a draw. The rest are counted in `hidden_items`. A per-item item reads
+as the namespace with `access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
-documents' settled gold, each figure with its interval. Its latest is stored with the task
-and read back by `get`. It writes nothing else: whether mining stays on is the admin's
-call.
+documents' settled gold, each figure with its interval. The latest report is stored with
+the task and read back by `get`, and a report writes nothing else: whether mining stays on
+is the admin's call. The stored figures count only what every admin's read serves: no
+per-item item, one drawn from a mirror's document, no per-item decision, which the
+namespace's mirror holds, and no item, sampled decision or mined decision whose row
+carries a label (`audit_label.label_of`), a mined decision judged by one record of its
+key whoever reports (`MinedOn.carries_label`). So `get`, the gauge and the alert read
+the same figures for every admin whoever reported, and none counts what any admin's
+list or label condition could refuse. A report's own answer adds, for its caller alone,
+the per-item items whose copy the caller's list admits now, the per-item decisions the
+caller is admitted to, and the items and decisions that carry a label the caller's label
+condition admits, and names how many in `caller_counted`. A copy whose access could not
+be confirmed now leaves out of it each per-item item drawn from it, each sampled decision
+governed from it and each per-item item a per-item decision governed from it quotes, and
+the answer names in `caller_unchecked` how many of those items a figure might count.
+
+A sampled decision's review is read where the decision is stored now: in the namespace
+for every caller, under the caller's label, and in the namespace's live mirror only for a
+caller the current list of the item it governs from admits (and, for a per-item item, the
+list of the copy it was first said in), as private work (`caller_reviews`). So
+`precision_reviewed`, like the figures, counts a review of a decision the mirror stores,
+one drawn from a per-item item or one a narrowing moved there from the namespace, only
+for such a caller, and a caller its lists refuse reads what it would with no review. A
+decision whose review in the mirror is left unread because a copy could not be confirmed
+now, and on which no review read stands, is counted in `precision_unread`.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -41,15 +71,15 @@ import json
 import secrets
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import machines
+from server.auth import fail_closed, machines, namespace_labels
 from server.auth.context import current_auth
-from server.core import ch_params, leases
+from server.core import audit_label, ch_params, label_scope, leases
 from server.core.background import bounded_gather
-from server.core.ch import get_client
+from server.core.ch import decision_reads, get_client
 from server.core.datetimes import (
     as_aware_utc,
     naive_utc_now_ms,
@@ -57,7 +87,9 @@ from server.core.datetimes import (
     to_naive_utc,
 )
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
+from server.core.diagnostics import private_work
 from server.core.errors import (
+    BackendUnavailableError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -72,7 +104,7 @@ from server.knowledge.api.models_decision_strata import (
     SampleRuleIn,
     SourceFigures,
 )
-from server.knowledge.app import copy_freshness, item_links_read
+from server.knowledge.app import copy_freshness, item_links_read, source_windows
 from server.knowledge.app.document_reads import copy_name, known_documents
 from server.knowledge.domain import addresses, rolling
 from server.knowledge.domain import decision_strata as ds
@@ -102,10 +134,13 @@ from server.knowledge.store.discussion_turns import turn_maps_many
 from server.knowledge.store.mirrors import mirrors_of
 from server.knowledge.store.source_controls import read_controls
 from server.knowledge.store.sources import list_sources
-from server.memory.app import decision_sample
+from server.memory.app import decision_mirror, decision_sample
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.lineage import origin_of
 from server.memory.domain.provenance import source_class_for
+
+if TYPE_CHECKING:
+    from server.knowledge.app.source_access import ReadPlan
 
 # not a setting: the links read per sampled document, of which the first LINKED_MAX live
 # documents of mining sources not drawn already join its set
@@ -165,7 +200,12 @@ async def _named_task(input: DecisionSampleInput) -> dict[str, Any] | None:
 
 async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     """Draw a new task by `input.rule` and answer it as `get` does. 409 `task_open` while
-    a task is open, 503 `draw_busy` while another draw of the namespace holds its claim."""
+    a task is open, 503 `draw_busy` while another draw of the namespace holds its claim,
+    and 503 `mirror_unread` while the lists that decide which per-item decisions the
+    caller reads cannot be read (`_require_decided`). The answer's reads of the drawn
+    items run before the insert, so a check of those lists that fails there answers
+    `mirror_unread` too and stores nothing, where a resend would answer `task_open` once
+    the task was stored."""
     await require_fleet()
     org, namespace = input.org, input.namespace
     claim = "decision-strata:" + json.dumps([org, namespace])
@@ -191,27 +231,34 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
         rule = resolve_rule(input.rule or SampleRuleIn(), [s.name for s in sources])
         # An assigned source's switch is in its controls row.
         controls = await read_controls(org, namespace, [s.name for s in sources if is_assigned(s)])
+        windows = await source_windows.windows(sources)
         mining = [
             s.name
             for s in sources
             if drawn_from(
-                s, mining_json_of(controls.get(s.name), kind=s.kind, source_id=s.source_id)
+                s,
+                windows[s.source_id],
+                mining_json_of(controls.get(s.name), kind=s.kind, source_id=s.source_id),
             )
             and (not rule.sources or s.name in rule.sources)
         ]
         mirrors = await mirrors_of(org, [namespace], live_only=True)
         rows = await _drawn_rows(org, namespace, rule, mining, mirrors)
+        try:
+            read = await _read_of(org, namespace, [r for r in rows if r["row_kind"] == "item"])
+        except decision_mirror.ListsUnread as e:
+            raise _mirror_unread() from e
         await store.insert_rows(rows)
-    return await get(input, rows[0])
+    return await get(input, rows[0], read=read)
 
 
-def drawn_from(src: KnowledgeSource, mining_json: str) -> bool:
-    """A source whose items a stratum draws, as `rule_text` states it: one that is not
-    rolling (`rolling.rolling_of`), and either the miner mines it (`mining.mines`, with
-    `mining_json`, its stored mining options) or it is mirrored, so the per-item
-    documents a mirror holds are measured too. A rolling copy's expiry would take its
-    labels with it."""
-    return rolling.rolling_of(src) is None and (
+def drawn_from(src: KnowledgeSource, window: rolling.Rolling | None, mining_json: str) -> bool:
+    """A source whose items a stratum draws, as `rule_text` states it: one under no window
+    (`window`, its own as `source_windows.window` reads it), and either the miner mines it
+    (`mining.mines`, with `mining_json`, its stored mining options) or it is mirrored, so
+    the per-item documents a mirror holds are measured too. A rolling copy's expiry would
+    take its labels with it."""
+    return window is None and (
         mines(src, mining_json) or src.access == source_rules.MIRRORED_ACCESS
     )
 
@@ -319,15 +366,28 @@ async def _drawn_rows(
 async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, str]) -> None:
     """Each origin's first mined decisions of the namespace in the hash order whose first
     item, of the namespace or a mirror of it, the caller's read serves, by that item, with
-    the people fields its mined version states. A decision whose active record the
-    caller's read does not return is left out, and its origin reads short: a draw records
-    what a record states only for a record its caller reads. Its reply reads the sampled
-    row by id in the namespace (`admitted`), where every mined decision is."""
+    the people fields its mined version states. The decisions its live mirror stores,
+    mined from its per-item items, are candidates beside its own while the caller may be
+    admitted to one (`_draw_admission`). A decision stored in the mirror that the current
+    list of the item it governs from does not admit the caller to (`Admission.admit`,
+    checked as private work), or a decision whose active record the caller's read does
+    not return, is left out, and its origin reads short: a draw records what a record
+    states only for a record its caller reads. The namespace that stores a decision
+    decides, not its first item's: one moved from the mirror into the namespace is the
+    namespace's, though its first item is a mirror's, and one held in both while it moves
+    is drawn once, as the namespace's. Its reply reads the sampled row by id where it is
+    stored (`admitted`). A draw of no precision share, or with no source to draw from,
+    reads nothing here, so its lists are never asked."""
     rule = out.rule
+    if not rule.origins or not mining or rule.precision_per_origin <= 0:
+        return
+    admission = await _draw_admission(out.org, out.namespace)
+    mirror = admission.mirror if admission is not None else ""
     found = await decision_sample.mined_candidates(
         out.org,
         out.namespace,
         list(mirrors),
+        item_mirror=mirror,
         origins=rule.origins,
         per_origin=rule.precision_per_origin,
         seed=rule.seed,
@@ -336,6 +396,15 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
         sources=mining,
         exclude=out.exclude,
     )
+    if admission is not None:
+        # Private work: what a caller's draw counts is the same whether or not its lists
+        # refuse a candidate the mirror stores.
+        with private_work():
+            admitted = await admission.admit(
+                [r["memory_key"] for r in found if r["namespace"] == mirror]
+            )
+        await _require_decided(admission)
+        found = [r for r in found if r["namespace"] != mirror or r["memory_key"] in admitted]
     stated = await decision_sample.people_stated(
         out.org, [(r["namespace"], r["memory_key"]) for r in found]
     )
@@ -357,6 +426,39 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
             memory_key=r["memory_key"],
             body=json.dumps(people),
         )
+
+
+async def _draw_admission(org: str, namespace: str) -> decision_mirror.Admission | None:
+    """Who a draw admits to the decisions the namespace's live mirror stores
+    (`decision_mirror.item_admission`): None, and the mirror is not read, for a request
+    that may be served no mirrored copy or whose per-item scope admits none, as for a
+    namespace with no live mirror or several. Refused while the lists that decide it
+    cannot be read (`_require_decided`)."""
+    admission = await decision_mirror.item_admission(org, namespace)
+    if admission is None:
+        return None
+    await _require_decided(admission)
+    return admission if await admission.opens() else None
+
+
+async def _require_decided(admission: decision_mirror.Admission) -> None:
+    """503 `mirror_unread` while `admission` cannot decide who its lists admit
+    (`Admission.undecided`): drawn without its decisions, their share would go to the
+    namespace's own and the same seed would draw other items from the same data."""
+    if await admission.undecided():
+        raise _mirror_unread()
+
+
+def _mirror_unread() -> BackendUnavailableError:
+    """The 503 `mirror_unread` of a draw that could not read the lists that decide which
+    per-item decisions its caller reads: nothing was drawn."""
+    return BackendUnavailableError(
+        "the access lists that decide which per-item decisions the caller reads could "
+        "not be read; nothing was drawn, so resend the draw",
+        retry_after_s=5,
+        reason="mirror_unread",
+        retryable=True,
+    )
 
 
 def _origin(row: Mapping[str, Any]) -> str:
@@ -485,44 +587,60 @@ async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Ad
     return dict.fromkeys(at, ds.NO_TEXT) | await _per_namespace(kept, read)
 
 
+# What a report reads of a labelling item's head beside the heads: its revision, its
+# hidden-passage list and the label columns the label condition tests it by.
+_LABELLING_HEAD_COLUMNS: Final = ("revision", "hidden_json", *label_scope.DEPENDENT_COLUMNS)
+
+
 async def heads_and_hidden(
     org: str, items: Sequence[Mapping[str, Any]]
-) -> tuple[dict[ds.Address, documents.RevisionHead], set[ds.Address]]:
-    """The live head of each of `items` (`item_heads`), and the addresses of its
-    labelling items a report leaves out for a hidden passage: one withhold read for both
-    (`copy_freshness.kept_at`), then per namespace (`_per_namespace`) the heads and the
-    labelling items' revision and hidden-passage columns, no text, read together. Such an
-    item's head is at its pinned revision, and the columns read at that revision list a
-    detected passage (`ds.hides_passages`), or were read at another revision or not at
-    all: a revision that lands between the two reads is not known to hold none. One whose
-    head is gone or moved is left to the drift rules."""
+) -> tuple[dict[ds.Address, documents.RevisionHead], set[ds.Address], set[ds.Address]]:
+    """The live head of each of `items` (`item_heads`), the addresses of its labelling
+    items a report leaves out for a hidden passage, and those of its labelling items whose
+    head is not known to carry no label, which the stored report leaves out: one withhold
+    read for all three (`copy_freshness.kept_at`), then per namespace (`_per_namespace`)
+    the heads and the labelling items' revision, hidden-passage and label columns, no
+    text, read together. An item is hidden when its head is at its pinned revision, and
+    the columns read at that revision list a detected passage (`ds.hides_passages`), or
+    were read at another revision or not at all: a revision that lands between the two
+    reads is not known to hold none. One whose head is gone or moved is left to the drift
+    rules. An item with a head carries no label only when the columns, read at its head's
+    revision, carry none (`audit_label.label_of`): stored in the namespace with no label
+    set and no removal, which every admin's label condition admits."""
     at = {ds.item_address(r) for r in items}
     if not at:
-        return {}, set()
+        return {}, set(), set()
     pinned = {
         ds.item_address(r): int(r["revision"]) for r in items if r["item_kind"] == "labelling"
     }
     served = await copy_freshness.kept_at(org, sorted(at))
 
-    async def columns(ns: str, uris: list[str]) -> dict[str, tuple[int, str]]:
-        found = await documents.head_columns(
-            org, ns, uris, ("revision", "hidden_json"), deleted=False
-        )
-        return {u: (int(h["revision"]), str(h.get("hidden_json") or "")) for u, h in found.items()}
+    async def columns(ns: str, uris: list[str]) -> dict[str, dict[str, Any]]:
+        found = await documents.head_columns(org, ns, uris, _LABELLING_HEAD_COLUMNS, deleted=False)
+        return {u: {**h, "namespace": ns} for u, h in found.items()}
 
     heads, read = await asyncio.gather(
         _per_namespace(served, lambda ns, uris: documents.revision_heads(org, ns, uris)),
         _per_namespace((a for a in served if a in pinned), columns),
     )
     hidden: set[ds.Address] = set()
+    carrying: set[ds.Address] = set()
     for address, revision in pinned.items():
         head = heads.get(address)
-        if head is None or head.revision != revision:
+        if head is None:
             continue
+        pinned_head = head.revision == revision
         found = read.get(address)
-        if found is None or found[0] != revision or ds.hides_passages(found[1]):
+        if found is None or int(found["revision"]) != head.revision:
+            carrying.add(address)
+            if pinned_head:
+                hidden.add(address)
+            continue
+        if audit_label.label_of(found) is not None:
+            carrying.add(address)
+        if pinned_head and ds.hides_passages(str(found.get("hidden_json") or "")):
             hidden.add(address)
-    return heads, hidden
+    return heads, hidden, carrying
 
 
 def _key(org: str, uri: str) -> int:
@@ -659,26 +777,42 @@ def wire_rule(rule: SampleRule) -> SampleRuleIn:
 @dataclass(frozen=True, slots=True)
 class _Read:
     """What `get` answers from: the task's item, claim, label and adjudication rows, the
-    item addresses that hold a live document, the sampled decisions' reviews and the
-    task's latest report row (`body` and `ts`; None before the first). A report has read
-    or written them all, so the `get` it answers with reads none again."""
+    item addresses that hold a live document, the sampled decisions' reviews as the
+    caller reads them (`caller_reviews`) and the task's latest report row (`body` and
+    `ts`; None before the first), or the figures a report answers its caller with. A
+    draw or a report has read or written them all, so the `get` it answers with reads
+    none again."""
 
     rows: Sequence[Mapping[str, Any]]
     live: Collection[ds.Address]
-    reviews: Mapping[tuple[str, str], decision_sample.Review]
+    reviews: Reviews
     report: Mapping[str, Any] | None
 
 
 async def _read(org: str, namespace: str, task_id: str) -> _Read:
-    """The task's rows and its stored latest report, read together, then the live heads
-    of its items and the reviews of its sampled decisions, read together."""
+    """The task's rows and its stored latest report, read together, then what `_read_of`
+    reads of them."""
     rows, report = await asyncio.gather(
         store.progress(org, namespace, task_id), store.stored_report(org, namespace, task_id)
     )
+    return await _read_of(org, namespace, rows, report)
+
+
+async def _read_of(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    report: Mapping[str, Any] | None = None,
+) -> _Read:
+    """What `get` answers from for a task's rows `rows` and its latest report `report`:
+    the live heads of its items of the namespace, which `left` counts (`_progress`), and
+    the reviews of its sampled decisions as the caller reads them (`caller_reviews`), read
+    together. No head of a per-item item is read. Raises BackendUnavailableError when the
+    lists that decide those reviews could not be read."""
     items = [r for r in rows if r["row_kind"] == "item"]
-    precision = [review_ref(r) for r in items if r["item_kind"] == "precision"]
     live, reviews = await asyncio.gather(
-        item_heads(org, items), decision_sample.reviews(org, precision)
+        item_heads(org, (r for r in items if not r["per_item"])),
+        caller_reviews(org, namespace, [r for r in items if r["item_kind"] == "precision"]),
     )
     return _Read(rows, live.keys(), reviews, report)
 
@@ -686,7 +820,8 @@ async def _read(org: str, namespace: str, task_id: str) -> _Read:
 async def get(
     input: DecisionSampleInput, row: dict[str, Any], *, read: _Read | None = None
 ) -> DecisionSampleOutput:
-    """The task `row` reads, its progress per origin, its stored latest report and, with
+    """The task `row` reads, its progress per origin, its stored latest report, which
+    counts no per-item item or decision and none that carries a label, and, with
     `include_items`, a page of the items the caller's own read admits; from `read` when
     one is given, else from one `_read`."""
     rule = rule_from_json(row["body"])
@@ -699,7 +834,7 @@ async def get(
         rule=wire_rule(rule),
         rule_text=rule_text(rule),
         drawn_at=_drawn_at(row),
-        origins=_progress(rule, read),
+        origins=_progress(rule, input.namespace, read),
         public_default_origins=list(RELEASED_DEFAULT_ORIGINS),
     )
     if read.report is not None:
@@ -727,10 +862,16 @@ def _with_report(out: DecisionSampleOutput, stored: Mapping[str, Any]) -> None:
     out.reported_at = as_aware_utc(stored["ts"])
 
 
-def _progress(rule: SampleRule, read: _Read) -> dict[str, OriginProgress]:
+def _progress(rule: SampleRule, namespace: str, read: _Read) -> dict[str, OriginProgress]:
     """Per origin of the rule: what was drawn, what the draw found short of the rule, how
-    far labelling and review got, and the items whose address holds no live document the
-    caller's read serves now."""
+    far labelling and review got, and the items of the namespace whose address holds no
+    live document the caller's read serves now. A per-item item is never counted as left:
+    whether a mirrored copy was removed is shown to no one, as a mirrored source's removed
+    count is not, since only the readers its list admits may know of it. A review counts
+    as the caller reads it (`caller_reviews`): one of a decision the mirror stores only
+    for a caller the current list of the item it governs from admits. One left unread
+    because a copy could not be confirmed now is counted in `precision_unread`
+    (`Reviews.unread`)."""
     out: dict[str, OriginProgress] = {origin: OriginProgress() for origin in rule.origins}
     for r in read.rows:
         if r["row_kind"] != "item":
@@ -738,13 +879,13 @@ def _progress(rule: SampleRule, read: _Read) -> dict[str, OriginProgress]:
         p = out.setdefault(r["origin"], OriginProgress())
         if r["item_kind"] == "precision":
             p.precision_drawn += 1
-            review = read.reviews.get(review_ref(r))
-            p.precision_reviewed += review is not None and review.outcome != "pending"
+            p.precision_reviewed += read.reviews.of(r).outcome != "pending"
+            p.precision_unread += read.reviews.unread(r)
         elif r["set_id"] == r["item_id"]:
             p.documents_drawn += 1
         else:
             p.linked_drawn += 1
-        p.left += ds.item_address(r) not in read.live
+        p.left += not r["per_item"] and ds.item_address(r) not in read.live
     marks = (r for r in read.rows if r["row_kind"] != "item")
     for origin, (claimed, twice, adjudicated) in progress_counts(marks).items():
         p = out.setdefault(origin, OriginProgress())
@@ -791,14 +932,26 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
     retention (`decision_sample.served_decisions`). Its lineage, the key, the id and the
     document it names, is served only with the row, whose label is the decision's, not
     its first document's alone, so not once it is purged, whichever writer's record holds
-    the key, nor once the extractor holds the key under a new id. No token writes a
-    mirror, so a mined decision is the namespace's."""
+    the key, nor once the extractor holds the key under a new id. The id is read where
+    the decision may be stored, never only where its first item is: in the namespace, for
+    every one, as for one moved there from the mirror with its id and key; and in the
+    namespace's live mirror, for every one too, whatever its key, as for one a narrowing
+    moved or copied there, only while the current list of the item the decision governs
+    from admits the reader (`decision_sample.served_item_decisions`), as private work."""
 
     def sampled(r: Mapping[str, Any]) -> tuple[str, str]:
         return str(r["memory_key"]), str(r["memory_id"])
 
-    decisions = {sampled(r) for r in items if r["item_kind"] == "precision"}
-    read = await decision_sample.served_decisions(org, namespace, decisions)
+    precision = [r for r in items if r["item_kind"] == "precision"]
+    of_namespace, of_items = await asyncio.gather(
+        decision_sample.served_decisions(org, namespace, {sampled(r) for r in precision}),
+        decision_sample.served_item_decisions(
+            org,
+            namespace,
+            {(str(r["item_namespace"]), *sampled(r)) for r in precision},
+        ),
+    )
+    read = of_namespace | of_items
     # Item ids by their document's (namespace, address), and by their copy as
     # `known_documents` names it: (the item address, its `copy_name`).
     own: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -812,11 +965,12 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
             copies[(_served_at(r), copy)].append(item_id)
         else:
             own[(str(r["item_namespace"]), str(r["source_uri"]))].append(item_id)
-    shown = await documents.admitted_at(org, await copy_freshness.kept_at(org, own))
-    out = {i for key in shown for i in own[key]}
-    if copies:
-        known = await known_documents(org, namespace, list(copies), publish=True)
-        out.update(i for key in known for i in copies[key])
+    with decision_reads():
+        shown = await documents.admitted_at(org, await copy_freshness.kept_at(org, own))
+        out = {i for key in shown for i in own[key]}
+        if copies:
+            known = await known_documents(org, namespace, list(copies), publish=True)
+            out.update(i for key in known for i in copies[key])
     return out
 
 
@@ -825,24 +979,64 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
 
 async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSampleOutput:
     """Score the task `row` reads, open or closed, store the result as its latest report,
-    and answer as `get` does with the report it wrote. Every figure is a count over items,
-    so no reply names a per-item item's address, and nothing but the report row is
-    written."""
+    and answer as `get` does with the figures it computed. Every figure is a count over
+    items, so no reply names a per-item item's address, and nothing but the report row is
+    written.
+
+    The stored figures count only what every admin's read serves: no per-item item, one
+    drawn from a mirror's document, no per-item decision, and no item, sampled decision or
+    mined decision whose row carries a label (`audit_label.label_of`), a mined decision
+    judged by one record of its key whoever reports. So `get`, the gauge and the alert
+    read them alike for every admin, whatever each one's access lists and label condition
+    admit, and they are the same whoever reports. The answer adds, for its caller alone,
+    the per-item items whose copy the caller's list admits now and the per-item decisions
+    the caller is admitted to (`_caller_items`), a decision of the namespace's own items
+    that its mirror stores now among them, and the items and decisions that carry a label
+    the caller's label condition admits, and says how many in `caller_counted`. Those
+    checks count and serve nothing, and one whose read failed, the label condition's
+    included (`_require_label_state`), raises before anything is stored. A per-item copy
+    past its source's recheck age with no live answer from the source is left out of the
+    answer with each per-item item drawn from it, each sampled decision governed from it
+    and each item a per-item decision governed from it quotes; the answer says how many
+    in `caller_unchecked`, of those a figure might count: a precision item drawn from
+    such a copy, or one only its decision's governing copy left out on which no review
+    read stands, its review in the mirror being read only for a caller the lists admit;
+    and a labelling item whose gold holds a decision recall counts, as it settles or as
+    it might once the names its unread text holds are read (`_scored`)."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
+    await _require_label_state(org, namespace)
     rows = await store.task_sets(org, namespace, task_id)
     items = [r for r in rows if r["row_kind"] == "item"]
     precision = [r for r in items if r["item_kind"] == "precision"]
-    (heads, scored), reviews = await asyncio.gather(
-        _live_and_scored(org, namespace, rows, items),
-        decision_sample.reviews(org, [review_ref(r) for r in precision]),
+    adding = await _caller_items(org, namespace, items)
+    (heads, (stored, caller)), reviews = await asyncio.gather(
+        _live_and_scored(org, namespace, rows, items, adding),
+        read_reviews(
+            org, namespace, precision, adding.mirror, adding.reads_in_mirror, adding.withheld
+        ),
     )
+
     # A review stands on the decision, not on the document it was first said in, so a
     # decision whose document is gone counts while its review stands.
-    reviewed = [_reviewed(r, reviews[review_ref(r)]) for r in precision]
-    by_origin = ds.report_figures(reviewed, scored.labelled, scored.lineage, rule.origins)
-    by_source = ds.source_figures(reviewed, scored.recalled)
+    def reviewed(chosen: Iterable[Mapping[str, Any]], *, stored: bool) -> list[ds.Reviewed]:
+        return [_reviewed(r, reviews.of(r, stored=stored)) for r in chosen]
+
+    def adds(r: Mapping[str, Any]) -> bool:
+        """Whether precision item `r` counts in the answer alone: a per-item one, while the
+        caller's list admits its copy, or one whose decision carries a label, which the
+        review read served the caller under its label condition."""
+        if r["per_item"]:
+            return ds.item_address(r) in adding.admitted
+        return reviews.carries_label(r)
+
+    of_namespace = [r for r in precision if not r["per_item"] and not adds(r)]
+    own = reviewed(of_namespace, stored=True)
+    # The caller's view of the same items: one whose decision the mirror stores, one a
+    # narrowing moved there, counts its review only here, for a caller admitted to it there.
+    answered_own = reviewed(of_namespace, stored=False)
+    added = reviewed((r for r in precision if adds(r)), stored=False)
     reported = {
         "org": org,
         "namespace": namespace,
@@ -850,7 +1044,7 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         "row_kind": "report",
         "item_id": "",
         "labeller": "",
-        "body": ds.report_to_json(by_origin, by_source, ds.below_gate(by_origin)),
+        "body": _report_body(own, stored, rule.origins),
         "state": "",
         **written_by(default="observed"),
         "expires_at": row["expires_at"],
@@ -858,12 +1052,259 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         "ts": naive_utc_now_ms(),
     }
     await store.insert_rows([reported])
-    return await get(input, row, read=_Read(rows, heads.keys(), reviews, reported))
+    counted = (
+        sum(a.outcome != s.outcome for a, s in zip(answered_own, own, strict=True))
+        + sum(r.outcome != "pending" for r in added)
+        + caller.added
+    )
+    # Left out by its own copy: no figure counts it now, whatever its review; left out only
+    # by its decision's governing copy: counted while its review went unread.
+    unchecked = sum(adding.own_withheld(r) or reviews.unread(r) for r in precision)
+    answered = (
+        {**reported, "body": _report_body([*answered_own, *added], caller, rule.origins)}
+        if counted
+        else reported
+    )
+    out = await get(input, row, read=_Read(rows, heads.keys(), reviews, answered))
+    out.caller_counted = counted
+    out.caller_unchecked = unchecked + caller.unchecked
+    return out
 
 
-def review_ref(row: Mapping[str, Any]) -> tuple[str, str]:
-    """Where a sampled decision's review is read: its storing namespace and memory id."""
-    return str(row["item_namespace"]), str(row["memory_id"])
+async def _require_label_state(org: str, namespace: str) -> None:
+    """Refuse a report (503 `label_state_unavailable`) whose caller's label condition over
+    the namespace rests on state it could not read: the org's removals (`summary_unread`
+    after a failed read) or a grant it needed (`fail_closed`). Under it the answer would
+    leave out items and decisions that carry a label the caller reads, and read their gold
+    as missed: a count it did not take. A report reads the namespace's own rows alone,
+    never its derived shadow's: documents and memory heads by the namespace's name, and
+    decision records with the shadows left out of the condition
+    (`records.active_decision_records` with `own_rows`). The condition judges those rows by
+    their removals, so the shadows' label sets and their items' lists decide nothing it
+    reads. The per-item check reads its mirror's records under the mirror's condition, as
+    private work whose failure refuses the report; a record is stored in its namespace,
+    never in a shadow (`memory.app.records.RECORD_LABEL_TEXT`), so a shadow set it could
+    not read leaves out no record a build writes. An org past `label_removals_max`, whose
+    every read leaves out each row carrying a removal, is answered under that condition."""
+    scope, unverified = await fail_closed.noting_unverified(label_scope.scope(org, [namespace]))
+    removals = scope.summary_unread and namespace_labels.removals_unread(org)
+    if unverified or fail_closed.answered_unverified() or removals:
+        raise namespace_labels.LabelStateUnavailable(
+            "The label state of the namespace could not be read; no report was stored."
+        )
+
+
+def _report_body(reviewed: Sequence[ds.Reviewed], scored: _Scored, origins: Sequence[str]) -> str:
+    """A report's body: the precision figures of `reviewed` and the labelling half
+    `scored`, per origin of `origins` and per source, and the origins below the gate."""
+    by_origin = ds.report_figures(reviewed, scored.labelled, scored.lineage, origins)
+    by_source = ds.source_figures(reviewed, scored.recalled)
+    return ds.report_to_json(by_origin, by_source, ds.below_gate(by_origin))
+
+
+@dataclass(frozen=True, slots=True)
+class _Adding:
+    """What a report's answer adds for its caller alone, and which sampled decisions the
+    mirror stores that the caller's reviews are read for (`_caller_items`): the mirror
+    whose per-item decisions a read of the namespace folds in, the caller's counting plan
+    its checks share (`decision_mirror.counting_plan`), the addresses of the per-item
+    items whose copy the caller's access list admits now, and the keys of the sampled
+    decisions the mirror stores whose governing item's list admits the caller now; and
+    the addresses of the per-item items, and the keys of the sampled decisions, whose
+    copy's access could not be confirmed now (`decision_mirror.CountedCopies.unconfirmed`,
+    `decision_mirror.CountedRecords.unconfirmed`)."""
+
+    mirror: str = ""
+    plan: ReadPlan | None = None
+    admitted: frozenset[ds.Address] = frozenset()
+    decisions: frozenset[str] = frozenset()
+    unconfirmed: frozenset[ds.Address] = frozenset()
+    unconfirmed_decisions: frozenset[str] = frozenset()
+
+    def reads_in_mirror(self, row: Mapping[str, Any]) -> bool:
+        """Whether the precision item `row`'s decision is read in the mirror for the
+        caller: the mirror stores it and the list of the item it governs from admits the
+        caller (`decisions`), and, for a per-item item, the copy it was first said in is
+        admitted too (`admitted`), as its listing requires both."""
+        return str(row["memory_key"]) in self.decisions and (
+            not row["per_item"] or ds.item_address(row) in self.admitted
+        )
+
+    def withheld(self, row: Mapping[str, Any]) -> bool:
+        """Whether the precision item `row` is left out because a copy could not be
+        confirmed now: the per-item copy it was first said in (`own_withheld`), or the copy
+        of the item its decision governs from where the mirror stores that decision
+        (`unconfirmed_decisions`). Its review in the mirror is not read."""
+        return self.own_withheld(row) or str(row["memory_key"]) in self.unconfirmed_decisions
+
+    def own_withheld(self, row: Mapping[str, Any]) -> bool:
+        """Whether the per-item copy the precision item `row` was first said in could not be
+        confirmed now (`unconfirmed`), so no figure of the answer counts it, whatever review
+        stands on it."""
+        return bool(row["per_item"]) and ds.item_address(row) in self.unconfirmed
+
+
+async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, Any]]) -> _Adding:
+    """The mirror whose per-item decisions a read of the namespace folds in
+    (`decision_mirror.item_mirror`), the caller's counting plan, prepared once for every
+    check of the read, the addresses of the task's per-item items drawn from that mirror
+    whose copy the caller's access list admits now, checked as a read that counts them
+    (`decision_mirror.counted_copies`), which a report's answer adds for its caller alone,
+    and the keys of the sampled decisions of `items` that the mirror stores and the caller
+    is admitted to (`decision_mirror.counted_records`): those of the namespace's own items,
+    whatever their key, as one a narrowing moved or copied there, and those of the per-item
+    items whose copy is admitted. Nothing for a task with no precision item and no per-item
+    item. With several live mirrors, or before every live server reads per-item decisions,
+    no mirror is named and nothing is added: no per-item decision would be read, so each
+    decision a per-item item's gold states would read as missed. A per-item item drawn from
+    another mirror is not added either, for the same reason. A copy past its source's
+    recheck age with no live answer from the source is neither admitted nor refused, and
+    its address, or the key of a decision governed from it, is named unconfirmed. Raises
+    BackendUnavailableError when a check could not read the lists: a count it did not take
+    is never read as a refusal."""
+    precision = [r for r in items if r["item_kind"] == "precision" and r["memory_key"]]
+    if not precision and not any(r["per_item"] for r in items):
+        return _Adding()
+    mirror = await decision_mirror.item_mirror(org, namespace)
+    if not mirror:
+        return _Adding()
+    asked = sorted(
+        {ds.item_address(r) for r in items if r["per_item"] and r["item_namespace"] == mirror}
+    )
+    if not asked and all(r["per_item"] for r in precision):
+        return _Adding(mirror=mirror)
+    plan = await decision_mirror.counting_plan(org, namespace)
+    copies = (
+        await decision_mirror.counted_copies(plan, namespace, asked)
+        if asked
+        else decision_mirror.CountedCopies()
+    )
+    keys = sorted(
+        {
+            str(r["memory_key"])
+            for r in precision
+            if not r["per_item"] or ds.item_address(r) in copies.admitted
+        }
+    )
+    held = (
+        await decision_mirror.counted_records(plan, org, namespace, mirror, keys)
+        if keys
+        else decision_mirror.CountedRecords()
+    )
+    return _Adding(
+        mirror=mirror,
+        plan=plan,
+        admitted=copies.admitted,
+        decisions=frozenset(r.memory_key for r in held.admitted),
+        unconfirmed=copies.unconfirmed,
+        unconfirmed_decisions=held.unconfirmed,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Reviews:
+    """The standing reviews of a task's sampled decisions as one caller reads them
+    (`read_reviews`), by `(namespace, memory_id)`: each decision's review in the task's
+    namespace, and, for a decision of `mirror`, the namespace's live mirror, that the
+    caller is admitted to there, its review in the mirror. A ref not read is absent."""
+
+    namespace: str
+    mirror: str = ""
+    read: Mapping[tuple[str, str], decision_sample.Review] = field(default_factory=dict)
+    # The memory ids of the decisions whose review in the mirror was not read because a
+    # copy could not be confirmed now (`_Adding.withheld`).
+    withheld: frozenset[str] = frozenset()
+
+    def of(self, row: Mapping[str, Any], *, stored: bool = False) -> decision_sample.Review:
+        """The standing review of the precision item `row`'s decision: one namespace
+        stores it and the others answer `pending` or were not read, so the one that is
+        not `pending` stands. `stored`: its review in the namespace alone, which the
+        stored figures count, since they count no decision the mirror stores."""
+        memory_id = str(row["memory_id"])
+        refs = [(self.namespace, memory_id)]
+        if self.mirror and not stored:
+            refs.append((self.mirror, memory_id))
+        found = (self.read[ref] for ref in refs if ref in self.read)
+        return next((r for r in found if r.outcome != "pending"), decision_sample.PENDING)
+
+    def carries_label(self, row: Mapping[str, Any]) -> bool:
+        """Whether the decision the precision item `row` sampled carries a label where the
+        namespace stores it, reviewed or not (`Review.carries_label`): the stored figures
+        leave it out."""
+        review = self.read.get((self.namespace, str(row["memory_id"])))
+        return review is not None and review.carries_label
+
+    def unread(self, row: Mapping[str, Any]) -> bool:
+        """Whether the precision item `row`'s review in the mirror was not read because a
+        copy could not be confirmed now (`withheld`), and no review read stands on it: it
+        reads as not reviewed, though a review there may stand."""
+        return str(row["memory_id"]) in self.withheld and self.of(row).outcome == "pending"
+
+
+async def read_reviews(
+    org: str,
+    namespace: str,
+    rows: Iterable[Mapping[str, Any]],
+    mirror: str,
+    in_mirror: Callable[[Mapping[str, Any]], bool],
+    withheld: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> Reviews:
+    """The standing reviews of the decisions the precision items `rows` sampled, at each
+    one's memory id where it may be stored, which decides, never the namespace of the
+    document it was first said in: a widening moves a decision from the mirror into the
+    namespace with its id, key and review records (`decision_moves`), and a narrowing moves
+    one into the mirror with its id and review records, or a part of one under a new id, at
+    a key its part's list origin derives. Its review in the namespace, for every one, is
+    read as any read of the namespace's rows is. Its review in `mirror`, the namespace's
+    live mirror, is read only for one `in_mirror` passes, one the caller is admitted to
+    there, as private work noted for no audit row (`decision_sample.item_reviews`): what a
+    caller reads of a decision the mirror stores that its list refuses, its statements and
+    `Server-Timing` included, is what it reads with no such decision. Those `withheld`
+    passes, left out because a copy could not be confirmed now, are named in
+    `Reviews.withheld`."""
+    chosen = list(rows)
+    own = [(namespace, str(r["memory_id"])) for r in chosen]
+    held = [(mirror, str(r["memory_id"])) for r in chosen if mirror and in_mirror(r)]
+    found, there = await asyncio.gather(
+        decision_sample.reviews(org, own), decision_sample.item_reviews(org, held)
+    )
+    left = frozenset(str(r["memory_id"]) for r in chosen if withheld is not None and withheld(r))
+    return Reviews(namespace, mirror, found | there, left)
+
+
+async def caller_reviews(
+    org: str, namespace: str, precision: Sequence[Mapping[str, Any]]
+) -> Reviews:
+    """The reviews of the precision items `precision` as the caller reads them, under the
+    admission a report's answer counts by (`_caller_items`): a decision the namespace's
+    live mirror stores, a per-item one or one of the namespace's own items a narrowing
+    moved or copied there, whatever its key, has its review read only while the list of
+    the item it governs from admits the caller now, and, for a per-item item, the copy it
+    was first said in too. Those a copy left out because it could not be confirmed now are
+    named (`Reviews.withheld`). Raises BackendUnavailableError when those lists could not
+    be read."""
+    adding = await _caller_items(org, namespace, precision)
+    return await read_reviews(
+        org, namespace, precision, adding.mirror, adding.reads_in_mirror, adding.withheld
+    )
+
+
+async def listed_reviews(
+    org: str, namespace: str, precision: Sequence[Mapping[str, Any]]
+) -> Reviews:
+    """The reviews of the precision items `precision`, each listed to the caller now
+    (`admitted`), as labelling reads them: a decision is listed from the namespace's live
+    mirror, whatever its key, only while the list of the item it governs from admits the
+    caller, so its review is read in that mirror too, as private work. No mirror is read
+    for no precision item."""
+    mirror = ""
+    if precision:
+        mirror = await decision_mirror.item_mirror(org, namespace)
+
+    def in_mirror(r: Mapping[str, Any]) -> bool:
+        return r["item_namespace"] in (namespace, mirror)
+
+    return await read_reviews(org, namespace, precision, mirror, in_mirror)
 
 
 def _reviewed(row: Mapping[str, Any], review: decision_sample.Review) -> ds.Reviewed:
@@ -964,6 +1405,61 @@ class _Names:
             return ds.person_named(span, "", self.turns(item_id))
         return self.named.get((item_id, span), "")
 
+    def within(self, items: Collection[str]) -> Callable[[str, ds.Span], str]:
+        """Who a span names to a read of `items` alone: no one in any other item, as a span
+        of an item never read names no one."""
+        return lambda item_id, span: self(item_id, span) if item_id in items else ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Settled:
+    """The task's settled gold as one half of a report reads it (`_settled`)."""
+
+    # The items the half scores that have settled gold.
+    scored: frozenset[str]
+    # Each settled item's gold decisions, a label's refs prefixed with the item's id, which
+    # keeps them apart across the task.
+    gold: dict[str, list[ds.GoldDecision]]
+    # Every settled gold decision, which joins decisions within its set.
+    joining: list[ds.GoldDecision]
+    # The gold that counts in no figure: its `same_as` names an item with no settled gold.
+    unknown: frozenset[str]
+    # The sets whose every item has settled gold, which the lineage figures count.
+    complete: frozenset[str]
+    # Who a span names, to the half's own reads alone.
+    person: Callable[[str, ds.Span], str]
+
+    def recall_counted(self, items: Iterable[str]) -> list[ds.GoldDecision]:
+        """The settled gold of `items` a recall figure counts: all but `unknown`."""
+        return [g for i in items for g in self.gold.get(i, ()) if g.ref not in self.unknown]
+
+
+def _settled(
+    sets: Mapping[str, ds.SetRows], read: _ScoredSets, person: Callable[[str, ds.Span], str]
+) -> _Settled:
+    """The settled gold of every set of `sets` as a half that reads the items of `read`
+    settles it, `person` naming a span. A half names a span of the items it reads alone
+    (`_Names.within`), so an item it does not read settles only where its labels agree
+    without a name, or by its adjudication."""
+    every: dict[str, tuple[ds.GoldDecision, ...]] = {}
+    for s in sets.values():
+        settled = ds.settled_set(s.claims, s.labels, s.adjudications, person=person)
+        # An item whose row a re-pin race or partial removal took is in no set, though its
+        # labels remain.
+        every |= {i: golds for i, golds in settled.items() if i in s.items}
+    gold = {i: [replace(g, ref=f"{i}/{g.ref}") for g in golds] for i, golds in every.items()}
+    joining = [g for golds in gold.values() for g in golds]
+    return _Settled(
+        scored=frozenset(i for i in read.scored if i in every),
+        gold=gold,
+        joining=joining,
+        unknown=frozenset(g.ref for g in joining if any(p.item not in every for p in g.same_as)),
+        complete=frozenset(
+            set_id for set_id, s in sets.items() if s.items and s.items.keys() <= every.keys()
+        ),
+        person=person,
+    )
+
 
 @dataclass(frozen=True, slots=True)
 class _Scored:
@@ -976,6 +1472,12 @@ class _Scored:
     lineage: dict[str, dict[str, ds.Figure]]
     # Each settled gold decision's source, and whether a mined decision pairs with it.
     recalled: list[tuple[str, bool]]
+    # The items and decisions the stored half leaves out that enter a figure: an item with a
+    # settled gold decision recall counts, and a decision paired with one. None in the
+    # stored half.
+    added: int = 0
+    # The items it leaves out unconfirmed that a figure might count (`_scored`); 0 stored.
+    unchecked: int = 0
 
 
 async def _live_and_scored(
@@ -983,20 +1485,27 @@ async def _live_and_scored(
     namespace: str,
     rows: Sequence[dict[str, Any]],
     items: Sequence[Mapping[str, Any]],
-) -> tuple[dict[ds.Address, documents.RevisionHead], _Scored]:
-    """The live head of each of `items`, and the labelling half scored over them
-    (`heads_and_hidden`)."""
-    heads, hidden = await heads_and_hidden(org, items)
-    return heads, await _scored(org, namespace, rows, heads, hidden)
+    adding: _Adding,
+) -> tuple[dict[ds.Address, documents.RevisionHead], tuple[_Scored, _Scored]]:
+    """The live head of each of `items` of the namespace the caller's read serves and of
+    each per-item item whose copy the caller's list admits (`adding`), and the labelling
+    half scored over them (`heads_and_hidden`): stored, and for the caller (`_scored`). No
+    head of a per-item item the list refuses is read: it counts in neither half."""
+    heads, hidden, carrying = await heads_and_hidden(
+        org, [r for r in items if not r["per_item"] or ds.item_address(r) in adding.admitted]
+    )
+    return heads, await _scored(org, namespace, rows, heads, hidden, carrying, adding)
 
 
 async def _scored(
     org: str,
     namespace: str,
     rows: Sequence[dict[str, Any]],
-    heads: Mapping[ds.Address, documents.RevisionHead],
+    caller_heads: Mapping[ds.Address, documents.RevisionHead],
     hidden: Collection[ds.Address],
-) -> _Scored:
+    carrying: Collection[ds.Address],
+    adding: _Adding,
+) -> tuple[_Scored, _Scored]:
     """Score the mined decisions that quote the labelled documents against their settled
     gold. A quote's offsets count in its revision's whole text, so each is made relative
     to the turn holding its start before it is matched, and a decision is matched within
@@ -1010,11 +1519,44 @@ async def _scored(
     Until then, a gold decision whose `same_as` names an item with no settled gold counts
     in no figure (`unknown`): whether it states the decision another item's gold states
     is not known, so a mined decision that quotes both would pair with one of them and
-    read the other as missed."""
-    scoring = _scored_sets(rows, heads, hidden)
-    sets = scoring.sets
+    read the other as missed.
+
+    It answers two halves, each settled over the items it reads (`_settled`). The first,
+    which a report stores, reads no per-item item and no item whose head carries a label
+    (`carrying`): each is as an item with no live document, so its gold neither counts as
+    found nor reads as missed, and none of its names settles a set. No per-item decision,
+    and no decision whose key's judged record carries a label (`MinedOn.carries_label`),
+    pairs with any gold there. Every admin's read serves what carries no label, so the
+    first half is the same whoever reports. The second, which the report answers its
+    caller with, reads every item the caller's read serves a head of, and so adds the
+    per-item items whose copies the caller's list admits (`adding`) and the items that
+    carry a label the caller's label condition admits, the per-item decisions of its
+    mirror that quote them and that the caller is admitted to
+    (`decision_sample.per_item_on_items`), but none the caller's read of the namespace
+    keeps under its key and memory id (`decision_sample.not_held`). It also adds the
+    decisions whose judged record carries a label and is the one the caller reads
+    (`decision_sample.mined_on_items`); it is the first when it adds none. A per-item
+    item is a set of its own and the scope of its own gold, so adding it changes no other
+    item's pairs; an item that carries a label may share a set, so its names settle that
+    set in the second half alone. A per-item item the caller's list refuses, or an item
+    whose label the caller's condition leaves out, has no head here, so neither its turn
+    map nor its text is read. A per-item item that a per-item decision quotes whose
+    governing item's copy could not be confirmed now is left out of the second half, its
+    gold read neither as found nor as missed, unless the caller's read of the namespace
+    keeps that decision too. Such an item is counted in the second half's `unchecked`
+    when its settled gold holds a decision recall counts. So is a per-item item whose own
+    copy could not be confirmed now and that is not marked drifted, whose names are not
+    read: when its gold holds such a decision as it settles, or as it would settle were
+    every name its labels compare the same person's (`ds.anyone`)."""
+    per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
+    stored_heads = {
+        a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at
+    }
+    stored_sets = _scored_sets(rows, stored_heads, hidden)
+    caller_sets = _scored_sets(rows, caller_heads, hidden)
+    sets = caller_sets.sets
     by_item = {i: r for s in sets.values() for i, r in s.items.items()}
-    settling = scoring.read & set().union(
+    settling = caller_sets.read & set().union(
         *(ds.settling_items(s.claims, s.labels, s.adjudications) for s in sets.values())
     )
     keys = {i: (*ds.item_address(by_item[i]), int(by_item[i]["revision"])) for i in settling}
@@ -1022,17 +1564,13 @@ async def _scored(
     maps = await turn_maps_many(org, list(keys.values()))
     names = _Names(
         org,
-        {i: by_item[i] for i in scoring.read},
+        {i: by_item[i] for i in caller_sets.read},
         {i: maps[k] for i, k in keys.items() if k in maps},
     )
     await names.read(set().union(*(ds.settling_people(s.claims, s.labels) for s in sets.values())))
-    every: dict[str, tuple[ds.GoldDecision, ...]] = {}
-    for s in sets.values():
-        settled = ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
-        # An item whose row a re-pin race or partial removal took is in no set, though its
-        # labels remain.
-        every |= {i: golds for i, golds in settled.items() if i in s.items}
-    items = {
+    stored_settled = _settled(sets, stored_sets, names.within(stored_sets.read))
+    caller_settled = _settled(sets, caller_sets, names.within(caller_sets.read))
+    labelled = {
         i: ds.label_item(
             i,
             origin=str(by_item[i]["origin"]),
@@ -1041,53 +1579,131 @@ async def _scored(
             turns=names.turns(i),
             text_chars=0,  # `match` and `figures` never read `turn_chars`
         )
-        for i in every
-        if i in scoring.scored
+        for i in stored_settled.scored | caller_settled.scored
     }
-    # A label's refs are its own; the item's id keeps them apart across the task.
-    renamed = {i: [replace(g, ref=f"{i}/{g.ref}") for g in golds] for i, golds in every.items()}
-    gold = [g for i in items for g in renamed[i]]
-    joining = [g for golds in renamed.values() for g in golds]
-    unknown = {g.ref for g in joining if any(p.item not in every for p in g.same_as)}
-    counted = [g for g in gold if g.ref not in unknown]
-    mined = _per_set(await _mined(org, namespace, by_item, items, names), items)
-    m = ds.match(items, joining, mined, unchecked=unknown)
-    await names.read(ds.recall_people(counted, mined, m))
-    missed = set(m.missed)
-    complete = {set_id for set_id, s in sets.items() if s.items and s.items.keys() <= every.keys()}
-    whole = {i: item for i, item in items.items() if item.set_id in complete}
-    whole_gold = [g for g in joining if str(by_item[g.item]["set_id"]) in complete]
-    whole_mined = [d for d in mined if d.quotes[0][0] in whole]  # each quotes one set
-    return _Scored(
-        labelled=ds.figures(items, joining, mined, m, person=names, unchecked=unknown),
-        lineage=ds.figures(
-            whole,
-            whole_gold,
-            whole_mined,
-            ds.match(whole, whole_gold, whole_mined, unchecked=unknown),
-            person=ds.nobody,
-            unchecked=unknown,
-        ),
-        recalled=[(str(by_item[g.item]["source_name"]), g.ref not in missed) for g in counted],
+    stored_items = {i: labelled[i] for i in stored_settled.scored}
+    caller_items = {
+        i: labelled[i]
+        for i in caller_settled.scored
+        if not by_item[i]["per_item"] or ds.item_address(by_item[i]) in adding.admitted
+    }
+    added_items = {
+        i for i in caller_items if by_item[i]["per_item"] or ds.item_address(by_item[i]) in carrying
+    }
+
+    def pinned(chosen: Iterable[str]) -> list[tuple[str, str, int]]:
+        return [(*ds.item_address(by_item[i]), int(by_item[i]["revision"])) for i in chosen]
+
+    async def half(
+        settled: _Settled,
+        items: Mapping[str, ds.Item],
+        found: Sequence[ds.MinedDecision],
+        added_ids: Collection[str] = frozenset(),
+    ) -> _Scored:
+        """The figures over `items` and the decisions of `found` as `settled` settles their
+        gold, and how many of the items and decisions (by id, `added_ids`) the stored half
+        leaves out enter them: an item with a gold decision recall counts, and a decision
+        paired with one. A per-item item enters no lineage figure: alone in its set, it
+        forms no pair."""
+        counted = settled.recall_counted(items)
+        mined = _per_set(found, items)
+        m = ds.match(items, settled.joining, mined, unchecked=settled.unknown)
+        await names.read(ds.recall_people(counted, mined, m))
+        missed = set(m.missed)
+        recalled = {g.ref for g in counted}
+        # `_per_set` names a decision's part in a set `{id}#{set id}`.
+        paired = {d.rpartition("#")[0] for d, ref in m.pairs if ref in recalled}
+        whole = {i: item for i, item in items.items() if item.set_id in settled.complete}
+        whole_gold = [
+            g for g in settled.joining if str(by_item[g.item]["set_id"]) in settled.complete
+        ]
+        whole_mined = [d for d in mined if d.quotes[0][0] in whole]  # each quotes one set
+        return _Scored(
+            labelled=ds.figures(
+                items, settled.joining, mined, m, person=settled.person, unchecked=settled.unknown
+            ),
+            lineage=ds.figures(
+                whole,
+                whole_gold,
+                whole_mined,
+                ds.match(whole, whole_gold, whole_mined, unchecked=settled.unknown),
+                person=ds.nobody,
+                unchecked=settled.unknown,
+            ),
+            recalled=[(str(by_item[g.item]["source_name"]), g.ref not in missed) for g in counted],
+            added=len({g.item for g in counted if g.item in added_items})
+            + len(paired & set(added_ids)),
+        )
+
+    found = await decision_sample.mined_on_items(
+        org, namespace, pinned(stored_items.keys() | caller_items.keys())
     )
+    stored_found = [d for d in found if not d.carries_label]
+    stored_half = await half(
+        stored_settled, stored_items, _placed(stored_found, by_item, stored_items, names)
+    )
+    # A per-item item whose copy could not be confirmed now has no head here: its document was
+    # stored when the check read it, as the check refuses a removed copy before it can
+    # withhold one, but neither whether it is at its pinned revision nor any name it holds is
+    # read. Alone in its set, it settles as it would were every name its labels compare one
+    # person's (`ds.anyone`), which takes every pair a read of the names could, and counts
+    # unless that gold holds no decision recall counts.
+    own_withheld = {
+        i
+        for i, r in by_item.items()
+        if r["per_item"] and ds.item_address(r) in adding.unconfirmed and r["state"] != "drifted"
+    }
+    alike = _settled(
+        {str(by_item[i]["set_id"]): sets[str(by_item[i]["set_id"])] for i in own_withheld},
+        caller_sets,
+        ds.anyone,
+    )
+    own_unchecked = {i for i in own_withheld if alike.recall_counted([i])}
+    labelled_found = [d for d in found if d.carries_label]
+    if stored_heads.keys() == caller_heads.keys() and not labelled_found:
+        return stored_half, replace(stored_half, unchecked=len(own_unchecked))
+    per_item = [i for i in caller_items if by_item[i]["per_item"]]
+    mirrored = (
+        await decision_sample.per_item_on_items(
+            org, namespace, adding.mirror, pinned(per_item), adding.plan
+        )
+        if per_item
+        else decision_sample.PerItemOn()
+    )
+    # A per-item decision left out unconfirmed might pair with the gold of an item it quotes,
+    # so such an item's gold is read neither as found nor as missed; one the caller's read
+    # of the namespace keeps too is the namespace's, and pairs there.
+    unconfirmed_on = {
+        (ns, uri)
+        for d in decision_sample.not_held(found, mirrored.unconfirmed)
+        for ns, uri, _, _ in d.quotes
+    }
+    quoted_unconfirmed = {i for i in per_item if ds.item_address(by_item[i]) in unconfirmed_on}
+    kept = {i: item for i, item in caller_items.items() if i not in quoted_unconfirmed}
+    added_found = [
+        *_placed(labelled_found, by_item, kept, names),
+        *_placed(decision_sample.not_held(found, mirrored.found), by_item, kept, names),
+    ]
+    caller_half = await half(
+        caller_settled,
+        kept,
+        [*_placed(stored_found, by_item, kept, names), *added_found],
+        {d.id for d in added_found},
+    )
+    quoted_counted = {i for i in quoted_unconfirmed if caller_settled.recall_counted([i])}
+    return stored_half, replace(caller_half, unchecked=len(own_unchecked | quoted_counted))
 
 
-async def _mined(
-    org: str,
-    namespace: str,
+def _placed(
+    found: Sequence[decision_sample.MinedOn],
     rows: Mapping[str, Mapping[str, Any]],
     items: Mapping[str, ds.Item],
     names: _Names,
 ) -> list[ds.MinedDecision]:
-    """The mined decisions of the namespace and of the items' namespaces that quote
-    `items` (of `rows`) at their pinned revisions, each quote placed in its item's turns;
-    a quote no turn holds is left out, and so is a decision with none left."""
+    """The decisions of `found` with their quotes on `items` (of `rows`), each placed in
+    its item's turns; a quote on another item, or one no turn holds, is left out, and so
+    is a decision with none left."""
     at = {ds.item_address(rows[i]): i for i in items}
-    found = await decision_sample.mined_on_items(
-        org,
-        sorted({namespace, *(ns for ns, _ in at)}),
-        [(*ds.item_address(rows[i]), int(rows[i]["revision"])) for i in items],
-    )
     out: list[ds.MinedDecision] = []
     for d in found:
         quotes = tuple(

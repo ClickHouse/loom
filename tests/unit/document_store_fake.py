@@ -33,24 +33,34 @@ class _Embedder(CountsTokens):
         return [[0.0] * self.dim for _ in texts]
 
 
+def chunk_key(chunk: dict[str, Any]) -> tuple[str, str, int]:
+    """A chunk's version as a retirement names it: by name, address and version, so the
+    two names of an address retire apart."""
+    return (str(chunk.get("namespace", "")), str(chunk["source_uri"]), int(chunk["doc_version"]))
+
+
 class DocumentStore:
     """Documents and chunks in memory, with the stores' rules: the newest version row of
     a source is its document, live or a tombstone, a write retires a source's older
-    chunk versions only when asked, and under the Postgres authority a write over a
-    version that is no longer the head is refused. A delete made on another replica
-    reaches a read of the documents only when that read is sequentially consistent or
-    an own write's (`own_write` of `documents.get_many_by_uris`).
+    chunk versions under its own name only when asked, and under the Postgres authority
+    a write over a version that is no longer the head is refused. A delete made on
+    another replica reaches a read of the documents only when that read is sequentially
+    consistent or an own write's (`own_write` of `documents.get_many_by_uris`).
     Source claims are taken in memory (`claims`) and exclude no other writer, as an
-    older build's write takes none."""
+    older build's write takes none. `documents` holds a source by its address alone; a
+    test that needs both names of an address, a target and its derived shadow, holds one
+    of them in `apart`, by name and then address, which its reads, writes and deletes
+    take instead."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.postgres = postgres
         self.documents: dict[str, documents_repo.DocumentRow] = {}
+        self.apart: dict[str, dict[str, documents_repo.DocumentRow]] = {}
         # A source's row on the replica that has not received its delete.
         self.behind: dict[str, documents_repo.DocumentRow] = {}
         self.chunks: list[dict[str, Any]] = []
-        self.retired: set[tuple[str, int]] = set()
-        self.own_retirements: list[tuple[str, int]] = []  # what a load retired of its own
+        self.retired: set[tuple[str, str, int]] = set()  # by `chunk_key`
+        self.own_retirements: list[tuple[str, str, int]] = []  # what a load retired of its own
         self.document_inserts = 0
         self.retirement_fails = False
         self.embedder = _Embedder()
@@ -83,6 +93,7 @@ class DocumentStore:
     ) -> list[documents_repo.DocumentRow]:
         current = own_write or sequential_reads_active()
         rows = self.documents if current else {**self.documents, **self.behind}
+        rows = self.apart.get(namespace, rows)
         found = [rows[u] for u in uris if u in rows]
         return [d for d in found if include_superseded or d.superseded_at is None]
 
@@ -118,16 +129,16 @@ class DocumentStore:
         *,
         deleted: bool,
         own_write: bool = False,
+        ch: Any = None,
     ) -> dict[str, dict[str, Any]]:
+        """Each row's address, version and `superseded_at`, and `columns` as the row holds
+        them (None for one it does not, such as a measure of its text)."""
         found = await DocumentStore.get_many_by_uris(
             self, org, namespace, uris, include_superseded=deleted, own_write=own_write
         )
         return {
-            d.source_uri: {
-                "source_uri": d.source_uri,
-                "version": d.version,
-                "superseded_at": d.superseded_at,
-            }
+            d.source_uri: {c: getattr(d, c, None) for c in columns}
+            | {"source_uri": d.source_uri, "version": d.version, "superseded_at": d.superseded_at}
             for d in found
         }
 
@@ -144,21 +155,24 @@ class DocumentStore:
         self.document_inserts += len(rows)
         for row in rows:
             uri = row["source_uri"]
-            held = self.documents.get(uri)
+            stored = self.apart.get(row["namespace"], self.documents)
+            held = stored.get(uri)
             if self.postgres and over.get(uri, 0) != (held.version if held else 0):
                 raise HeadMoved(uri)
             if held is None or held.version < row["version"]:
-                self.documents[uri] = documents_repo.DocumentRow(**row)
+                stored[uri] = documents_repo.DocumentRow(**row)
             elif uri in self.behind:  # the replica this write reached lacks the newer row
                 self.behind[uri] = documents_repo.DocumentRow(**row)
         if self.retirement_fails:
             raise documents_repo.OlderNotRetired(RuntimeError("the retirement was cut off"))
-        for row in rows:
+        for row in rows:  # under the row's own name, as the store retires them
             if row["source_uri"] in retire_older:
                 self.retired |= {
-                    (c["source_uri"], c["doc_version"])
+                    chunk_key(c)
                     for c in self.chunks
-                    if c["source_uri"] == row["source_uri"] and c["doc_version"] < row["version"]
+                    if c["source_uri"] == row["source_uri"]
+                    and c.get("namespace", row["namespace"]) == row["namespace"]
+                    and c["doc_version"] < row["version"]
                 }
         return len(rows)
 
@@ -173,42 +187,59 @@ class DocumentStore:
     async def live_versions_by_uri(
         self, org: str, namespace: str, uris: list[str], *, embedding_model: str
     ) -> dict[str, set[int]]:
-        return {u: live for u in uris if (live := self.live(u))}
+        return {u: live for u in uris if (live := self.live(u, namespace))}
 
     async def retire_versions(
         self, org: str, namespace: str, versions: Any, *, embedding_models: Any, when: Any
     ) -> None:
-        self.own_retirements += [(u, int(v)) for u, v in versions]
-        self.retired |= set(self.own_retirements)
+        own = [(namespace, u, int(v)) for u, v in versions]
+        self.own_retirements += own
+        named = {(u, v) for _, u, v in own}
+        self.retired |= set(own) | {
+            chunk_key(c)
+            for c in self.chunks
+            if (c["source_uri"], c["doc_version"]) in named
+            and c.get("namespace", namespace) == namespace
+        }
 
-    def delete(self, uri: str, *, past: int, elsewhere: bool = False) -> None:
+    def delete(self, uri: str, *, past: int, elsewhere: bool = False, namespace: str = "") -> None:
         """A delete of `uri` as it lands under the ClickHouse authority: the chunk
         versions stored at that moment and older than its tombstone are retired, then
         the tombstone, newer than `past`, is the source's row. With `elsewhere` it lands
-        on another replica, and the one a load writes to has not received it."""
-        held = self.documents[uri]
+        on another replica, and the one a load writes to has not received it. With a
+        `namespace` it deletes the document under that name, in `apart` when held there,
+        and retires that name's chunks alone."""
+        stored = self.apart.get(namespace, self.documents)
+        held = stored[uri]
         if elsewhere:
             self.behind[uri] = held
         version = max(held.version, past) + 1
         self.retired |= {
-            (uri, c["doc_version"])
+            chunk_key(c)
             for c in self.chunks
-            if c["source_uri"] == uri and c["doc_version"] < version
+            if c["source_uri"] == uri
+            and c["doc_version"] < version
+            and (not namespace or c.get("namespace", namespace) == namespace)
         }
         tombstone = {"version": version, "superseded_at": datetime(2024, 5, 1, 10)}
-        self.documents[uri] = held.model_copy(update=tombstone)
+        stored[uri] = held.model_copy(update=tombstone)
 
-    def live(self, uri: str) -> set[int]:
-        """The versions of `uri` that hold live chunks."""
-        versions = {c["doc_version"] for c in self.chunks if c["source_uri"] == uri}
-        return {v for v in versions if (uri, v) not in self.retired}
-
-    def live_text(self, uri: str) -> set[str]:
-        return {
-            c["content"]
+    def live_chunks(self, uri: str, namespace: str = "") -> list[dict[str, Any]]:
+        """The live chunks of `uri`, under `namespace` alone when one is named."""
+        return [
+            c
             for c in self.chunks
-            if c["source_uri"] == uri and (uri, c["doc_version"]) not in self.retired
-        }
+            if c["source_uri"] == uri
+            and (not namespace or c.get("namespace", namespace) == namespace)
+            and chunk_key(c) not in self.retired
+        ]
+
+    def live(self, uri: str, namespace: str = "") -> set[int]:
+        """The versions of `uri` that hold live chunks, under `namespace` when named."""
+        return {c["doc_version"] for c in self.live_chunks(uri, namespace)}
+
+    def live_text(self, uri: str, namespace: str = "") -> set[str]:
+        return {c["content"] for c in self.live_chunks(uri, namespace)}
 
 
 class DocumentWrites(DocumentStore):
@@ -293,7 +324,7 @@ class DocumentWrites(DocumentStore):
     def restore(self, uri: str) -> None:
         """A restore of `uri`: its delete's retirement of the chunks is taken back, a
         write's retirement of its own chunks stays, and the row is live again."""
-        self.retired = {r for r in self.retired if r[0] != uri or r in self.own_retirements}
+        self.retired = {r for r in self.retired if r[1] != uri or r in self.own_retirements}
         held = self.documents[uri]
         live = {"version": held.version + 1, "superseded_at": None}
         self.documents[uri] = held.model_copy(update=live)

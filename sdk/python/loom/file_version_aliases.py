@@ -8,7 +8,7 @@ from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_flow_roles import _stops
-from loom.file_intent import LocationPair, simple_report
+from loom.file_intent import LocationPair, paired_locations, simple_report
 from loom.file_lookups import _assigned, _body, _params
 from loom.file_scoped_pairs import restricted_location
 from loom.file_selection import _EXCLUSION
@@ -65,6 +65,15 @@ class Request(NamedTuple):
 
     def names(self, caller: str, target: str) -> bool:
         return caller.strip("_") == self.caller and target.strip("_") == self.target
+
+
+def requested(query: str) -> bool:
+    """Both questions can fit the form while the report names no versions."""
+    pair = paired_locations(query)
+    return pair is not None and any(
+        _ALIAS.fullmatch(one.lower()) and _FORWARD.fullmatch(two.lower())
+        for one, two in ((pair.first, pair.second), (pair.second, pair.first))
+    )
 
 
 def request(query: str, pair: LocationPair) -> Request | None:

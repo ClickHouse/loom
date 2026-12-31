@@ -1,16 +1,12 @@
-"""A point read of loom.memory touches one small granule, filtered on its
-key before the merge.
+"""Point reads use small granules and restrict the sort keys before the FINAL merge.
 
-Two independent levers: the table is created with a small granule, and the
-two hot point reads — `get_by_key` and the second phase of `get_by_id` — put
-their sort-key columns in PREWHERE while every non-key filter (tombstone, expiry,
-as-of window, created_at, memory_id) stays in WHERE, after the FINAL merge.
+A lookup by ID finds every candidate key by the ID index. Only the merged row's
+ID, label and tombstone decide whether the row can be served.
 """
 
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -27,13 +23,12 @@ def test_the_point_read_tables_carry_a_small_granule() -> None:
 
 
 class _CH:
-    def __init__(self, rows: list[dict[str, Any] | None] | None = None) -> None:
+    def __init__(self) -> None:
         self.sqls: list[str] = []
-        self.rows = list(rows or [])
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.sqls.append(sql)
-        return self.rows.pop(0) if self.rows else None
+        return None
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list:
         self.sqls.append(sql)
@@ -94,9 +89,8 @@ async def test_get_by_key_without_filters_has_no_empty_where() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_by_id_second_phase_prewheres_only_the_key_columns_it_found() -> None:
-    key = {"created_at": datetime(2026, 9, 13), "memory_key": "k"}
-    ch = _CH(rows=[key, None])  # phase 1 finds the key; phase 2 reads nothing
+async def test_get_by_id_merges_every_candidate_key_before_testing_the_current_id() -> None:
+    ch = _CH()
     assert (
         await memory_repo.get_by_id(
             "00000000-0000-0000-0000-000000000001",
@@ -107,13 +101,18 @@ async def test_get_by_id_second_phase_prewheres_only_the_key_columns_it_found() 
         )
         is None
     )
-    assert len(ch.sqls) == 2
-    phase1, phase2 = ch.sqls
-    assert "FINAL" not in phase1 and "memory_id = {mid:UUID}" in phase1
-    pre, where = _split(phase2)
-    assert "org = {" in pre and "namespace IN {" in pre and "memory_key = {" in pre
-    # The label condition is no key column: it is tested after FINAL picks the head.
-    assert "namespace = {" not in pre and "(namespace = {ls_t0:String})" in where
-    for non_key in ("created_at", "memory_id", "tombstoned_at"):
-        assert non_key not in pre, pre
-        assert non_key in where, where
+    (sql,) = ch.sqls
+    pre, where = _split(sql)
+    keys = "namespace, agent, user_id, session_id, memory_key"
+    scope = "org = {org:String} AND namespace IN {lk_n:Array(String)}"
+    # The inner read may find several keys, including one whose ID has changed.
+    assert " ".join(pre.split()).replace("( ", "(") == (
+        f"{scope} AND ({keys}) IN (SELECT {keys} FROM loom.memory "
+        f"WHERE {scope} AND memory_id = {{mid:UUID}})"
+    )
+    assert "(namespace = {ls_t0:String})" in where
+    assert "memory_id = {mid:UUID}" in where and "tombstoned_at IS NULL" in where
+    assert "created_at" not in where
+    # At one version of the namespace's row and its shadow's, the namespace's own: ordered
+    # by version alone, either could be the answer.
+    assert "ORDER BY version DESC, namespace LIMIT 1" in " ".join(where.split())

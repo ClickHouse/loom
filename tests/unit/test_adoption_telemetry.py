@@ -832,7 +832,7 @@ async def test_boot_reports_unacknowledged_windows_without_a_stagger(
 
     assert state.cursor == cursor
     assert (delay, state.trigger) == (
-        (0, "first_pass") if due else (supervisor.first_pass_delay(worker), "boot")
+        (0, "first_pass") if due else (supervisor.boot_stagger(worker), "boot")
     )
 
 

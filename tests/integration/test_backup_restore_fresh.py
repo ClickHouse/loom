@@ -219,7 +219,7 @@ async def test_a_mutation_in_flight_starts_the_replay_and_a_fold_behind_it_fails
     await asyncio.to_thread(own.lose)
     restored = await asyncio.to_thread(own.restore, paths)
     assert (
-        f"memory: mutations were in flight from {iso_utc_ms(created)}; the replay starts there"
+        f"memory: mutations were in flight from {iso_utc_ms(created)}; its point is that time"
     ) in restored.stdout
     # The backup holds the row the mutation deletes: the replay from its start removes it.
     assert await _memory_keys(ch) == ["k1", "k2"]

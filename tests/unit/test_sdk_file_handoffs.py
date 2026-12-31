@@ -33,12 +33,13 @@ def _catalog(
     *,
     kind: str = "calls",
     function_kind: str = "function",
+    nested: bool = False,
 ) -> FileCatalog:
     files: list[dict[str, Any]] = []
     for path, text in sources.items():
         decls = []
         for node in ast.parse(text).body:
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 decls.append(
                     {
                         "name": node.name,
@@ -53,11 +54,11 @@ def _catalog(
                         "end_line": node.end_lineno,
                     }
                 )
-                if isinstance(node, ast.ClassDef):
+                if isinstance(node, ast.ClassDef) or nested:
                     owner = decls[-1]["qualified_name"]
                     assert isinstance(owner, str)
                     for method in node.body:
-                        if isinstance(method, ast.FunctionDef):
+                        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
                             decls.append(
                                 dict(
                                     name=method.name,
@@ -117,6 +118,23 @@ def test_a_report_can_identify_two_parts_of_a_cross_file_operation():
         _SOURCE,
         "A shipment contains fragile items. Which helper validates the delivery zone and where does the shipment prepare the label?",
         _FILES[::-1],
+    )
+
+
+@pytest.mark.parametrize(
+    "symptom",
+    [
+        "A shipment of fragile items keeps timing out.",
+        "A shipment with fragile items fails outside its delivery zone.",
+        "A shipment with fragile items keeps failing.",
+    ],
+)
+def test_an_observed_failure_keeps_the_verified_handoff(symptom):
+    _check(
+        _SOURCE,
+        symptom
+        + " Where does the shipment prepare the label and which helper validates the delivery zone?",
+        _FILES,
     )
 
 

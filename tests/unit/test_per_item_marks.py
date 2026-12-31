@@ -111,6 +111,38 @@ async def test_a_read_that_cannot_mark_its_answer_leaves_those_rows_out(
     assert await per_item_marks.serves(ORG, NS, [own, foreign]) == [True, False]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("can_mark", [True, False])
+async def test_by_id_checks_the_served_row_even_if_the_lookup_did_not_mark_it(
+    marks: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, can_mark: bool
+) -> None:
+    from server.memory import store
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers, id_namespace
+    from tests.unit.test_memory_get_if_version import _row as stored_row
+
+    marks.bag = can_mark
+    kept = stored_row().model_copy(update=vars(_row(SHADOW, "human:bo", PLAIN, "user:bo#kept")))
+
+    async def holder(*_a: Any, **_kw: Any) -> str:
+        return NS
+
+    async def current(*_a: Any, **_kw: Any) -> Any:
+        return kept
+
+    async def admitted(*_a: Any, **_kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", holder)
+    monkeypatch.setattr(id_namespace, "requested_only", admitted)
+    monkeypatch.setattr(store, "get_by_id", current)
+    out = await handlers.handle_memory_get_by_id(
+        MemoryGetByIdInput(org=ORG, memory_id=str(kept.memory_id))
+    )
+    assert out.found is can_mark
+    assert marks.marked == int(can_mark)
+
+
 def _answers(**rows: Any) -> dict[str, KeyAnswer]:
     """An answer at another time that serves each of `rows` by key, and one that serves
     none."""

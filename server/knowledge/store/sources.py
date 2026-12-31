@@ -75,6 +75,7 @@ from server.knowledge.domain import access_list, audience_admission, email_threa
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
+    MAX_STORED_CONFIG_BYTES,
     assigned_prefix,
     copy_source_sql,
     decode_assigned_source,
@@ -85,6 +86,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_keys_sql,
     live_chunk_sql,
 )
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.restore import RestoreRefused
@@ -103,7 +105,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
-from server.knowledge.domain.source_fields import BYTES_KEY, ITEM_TYPE_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, DERIVED_AT_KEY, ITEM_TYPE_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     ACK_DUE_AT,
@@ -206,11 +208,16 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
-# What a grant's check reads of an acknowledged source (`acknowledged_in`): its address,
-# kind, mode, worker and options, which hold the acknowledgement; no secret, config or item.
+# What a grant's check and the stamp pass read of a source read collection-wide
+# (`acknowledged_in`, `collection_wide_page`): its address, kind, mode, worker, options,
+# which hold the acknowledgement, and an assigned one's config, which names the reader that
+# decides whether it needs one (`exposure.needs_ack`), up to the longest a stored
+# assignment holds. No secret or item is read.
 _ACKNOWLEDGED_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
-    "worker_subject, options_json, active"
+    "worker_subject, options_json, active, "
+    f"if(credential_mode = 'worker' AND length(config_json) <= {MAX_STORED_CONFIG_BYTES}, "
+    "config_json, '') AS config_json"
 )
 # What a list of sources names each by (`index_sources_of`, `active_with_access`): its
 # address, kind and access, whether it is a worker's, and when it was registered. No
@@ -610,6 +617,34 @@ async def names_by_id(
     return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
 
 
+async def registered_source_ids(
+    org: str, namespace: str, kind: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The id of each source the registry holds for the namespace, active or retired and
+    whatever its access now: of `kind`, no worker source among them, or of every kind when
+    `kind` is '', sorted, `limit` at most. A native source's copy in a mirror is stored at
+    its item's address followed by its source's id (`mirror_uri`); a worker's is stored at
+    an address the server builds (`assigned_source.copy_uri`), never at a link's. On
+    ClickHouse every version row is read, not FINAL's latest alone, so the earlier
+    registration of a name added again counts until a merge folds it; under Postgres one
+    row a name holds the newest; and a registration an owner's erasure deleted is in
+    neither. One statement on the registry's sorting-key prefix (org, namespace)."""
+    if pg.enabled():
+        return await pg_sources.registered_source_ids(org, namespace, kind, limit=limit)
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": limit}
+    of_kind = ""
+    if kind:
+        of_kind = f" AND {MERGED_KIND} = {{kind:String}} AND NOT {WORKER_HISTORY}"
+        params["kind"] = kind
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT toString(source_id) AS source_id FROM {TABLE} "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{of_kind} "
+        "ORDER BY source_id LIMIT {lim:UInt32}",
+        params=params,
+    )
+    return [str(r["source_id"]) for r in rows]
+
+
 async def reads_as_rows(
     org: str,
     labels: Sequence[str],
@@ -731,7 +766,7 @@ async def acknowledged_in(
 ) -> list[KnowledgeSource]:
     """The active sources of `namespaces` read collection-wide whose options hold a
     collection-wide acknowledgement, by namespace and name, with only
-    `_ACKNOWLEDGED_COLUMNS`: their secrets, config and items are left empty. A grant's
+    `_ACKNOWLEDGED_COLUMNS`: their secrets and items are left empty. A grant's
     check reads them to count readers; a write reads the source again under its lease."""
     if not namespaces:
         return []
@@ -759,7 +794,7 @@ async def collection_wide_page(
 ) -> list[KnowledgeSource]:
     """Every org's active sources read collection-wide whose options hold a due stamp
     (`stamped`) or hold none, by (org, namespace, name) after `after`, at most `limit`,
-    with only `_ACKNOWLEDGED_COLUMNS`: their secrets, config and items are left empty. The
+    with only `_ACKNOWLEDGED_COLUMNS`: their secrets and items are left empty. The
     acknowledgement's stamp pass reads them; its write reads each source again under its
     lease."""
     if pg.enabled():
@@ -1219,18 +1254,20 @@ async def removed_sources(
 ) -> list[KnowledgeSource]:
     """The removed sources of a kind in `kinds`: each name whose latest row is inactive,
     by its kind as `_source` merges it from the two kind columns, in (org, namespace, name)
-    order. One statement over the registry."""
+    order. One statement over the registry. A decision statement: it picks which removed
+    sources the rolling leg sweeps."""
     if not kinds:
         return []
     if pg.enabled():
         found = await pg_sources.removed_of_kinds(kinds)
     else:
-        found = await (ch or _default_client()).query_all(
-            f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
-            f"WHERE NOT active AND {MERGED_KIND} IN {{kinds:Array(String)}} "
-            "ORDER BY org, namespace, name",
-            params={"kinds": list(kinds)},
-        )
+        with decision_reads():
+            found = await (ch or _default_client()).query_all(
+                f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+                f"WHERE NOT active AND {MERGED_KIND} IN {{kinds:Array(String)}} "
+                "ORDER BY org, namespace, name",
+                params={"kinds": list(kinds)},
+            )
     return [src for r in found if (src := _source(r)).kind in kinds]
 
 
@@ -3267,6 +3304,8 @@ _CONTAINER = "JSONExtractString(metadata, 'source_container')"
 # `revisions_at`.
 _PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
 _LISTED = "source_uri IN (SELECT source_uri FROM listed)"
+# The copies of the store's files `copies_of_files` names.
+_FILES = "JSONExtractString(metadata, 'ingested_from') IN (SELECT file_id FROM files)"
 # A read in key order stops near its LIMIT only in blocks of one granule of
 # loom.documents (index_granularity 64) and without buffering: by default each part's
 # first block runs to max_block_size rows, and buffering reads further ahead.
@@ -3419,19 +3458,51 @@ async def revisions_at(
     found: list[dict[str, str]] = []
     with decision_reads():
         for i in range(0, len(wanted), REVISIONS_PAGE):
-            listed = ExternalData(
-                file_name="listed",
-                data="\n".join(
-                    json.dumps({"source_uri": u}) for u in wanted[i : i + REVISIONS_PAGE]
-                ).encode(),
-                fmt="JSONEachRow",
-                structure=["source_uri String"],
-            )
+            listed = _external("listed", "source_uri", wanted[i : i + REVISIONS_PAGE])
             rows = await _copy_rows(
                 client, _LISTED, params, access=access, pictures=False, listed=listed
             )
             found += await _with_liveness(client, rows, _LISTED, params, "only", listed)
     return found
+
+
+async def copies_of_files(
+    org: str,
+    namespace: str,
+    tag: str,
+    file_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The searchable copies of the store's `file_ids` (the item each was ingested from), as
+    `revisions_at` answers them, for a caller that knows a file by its id alone: two
+    statements per `REVISIONS_PAGE` ids, the copies by id and their live chunk keys by
+    address. The ids travel as the external table `files`, as `revisions_at`'s addresses
+    do."""
+    client = ch or _default_client()
+    params = _revision_params(org, namespace, tag, False)
+    wanted = sorted(set(file_ids))
+    found: list[dict[str, str]] = []
+    with decision_reads():
+        for i in range(0, len(wanted), REVISIONS_PAGE):
+            ids = _external("files", "file_id", wanted[i : i + REVISIONS_PAGE])
+            rows = await _copy_rows(
+                client, _FILES, params, access=False, pictures=False, listed=ids
+            )
+            if rows:
+                at = _external("listed", "source_uri", sorted({r["source_uri"] for r in rows}))
+                found += await _with_liveness(client, rows, _LISTED, params, "only", at)
+    return found
+
+
+def _external(name: str, column: str, values: list[str]) -> ExternalData:
+    """`values` as the external table `name` of one String `column`."""
+    return ExternalData(
+        file_name=name,
+        data="\n".join(json.dumps({column: v}) for v in values).encode(),
+        fmt="JSONEachRow",
+        structure=[f"{column} String"],
+    )
 
 
 async def copy_titles(
@@ -3858,19 +3929,20 @@ async def sync_copies(
     return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
 
 
-# The metadata keys that place a copy in an email thread, as `_STORED_COLUMNS` and
-# `_LATER_PART` bind them.
+# The metadata keys that place a copy in an email thread, and the one that marks a copy
+# a mail upload wrote, as `_STORED_COLUMNS` and `_LATER_PART` bind them.
 _THREAD_KEYS = {
     "item_type_key": ITEM_TYPE_KEY,
     "part_key": email_thread.PART_KEY,
     "parts_key": email_thread.PARTS_KEY,
+    "upload_key": MAIL_UPLOAD_KEY,
 }
 # The partition a copy was put with, as its metadata names it; '' for none.
 _PARTITION = "JSONExtractString(metadata, 'source_partition')"
 # What a turn reads of a copy: its address, the host's document id, revision and
 # partition its metadata names, its document hash, and its item type with the part of a
 # thread it holds and, on a thread's first part, how many parts there are
-# (`_THREAD_KEYS`).
+# (`_THREAD_KEYS`), and whether a mail upload wrote it (`MAIL_UPLOAD_KEY`).
 _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
@@ -3880,7 +3952,8 @@ _STORED_COLUMNS = (
     "JSONExtractString(access_json, 'checked_at') AS access_checked_at, "
     "JSONExtractString(metadata, {item_type_key:String}) AS item_type, "
     "JSONExtractUInt(metadata, {part_key:String}) AS part, "
-    "JSONExtractUInt(metadata, {parts_key:String}) AS parts"
+    "JSONExtractUInt(metadata, {parts_key:String}) AS parts, "
+    "JSONExtractString(metadata, {upload_key:String}) != '' AS uploaded"
 )
 
 
@@ -3896,6 +3969,7 @@ def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
         "item_type": str(row.get("item_type") or ""),
         "part": int(row.get("part") or 0),
         "parts": int(row.get("parts") or 0),
+        "uploaded": bool(row.get("uploaded")),
     }
 
 
@@ -3987,9 +4061,10 @@ async def document_at(
 ) -> dict[str, Any] | None:
     """The live document at `uri`, whoever wrote it: its actor, its title, the revision
     and partition its metadata names, the digest of the bytes it was read from
-    (`BYTES_KEY`, '' for none), its document hash, whether its chunks are live, its access
-    list and its quoted sections (`unfurl_json`, which the unchanged check binds to the
-    hash, so no text is read); None when no live document is there."""
+    (`BYTES_KEY`, '' for none), when it was derived (`DERIVED_AT_KEY`, '' for none), its
+    document hash, whether its chunks are live, its access list and its quoted sections
+    (`unfurl_json`, which the unchanged check binds to the hash, so no text is read); None
+    when no live document is there."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         _LIVE_SQL,
@@ -3998,7 +4073,13 @@ async def document_at(
         f"SELECT {_held_columns(has_live_chunks)} FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL LIMIT 1",
-        params={"org": org, "ns": namespace, "uri": uri, "bytes_key": BYTES_KEY},
+        params={
+            "org": org,
+            "ns": namespace,
+            "uri": uri,
+            "bytes_key": BYTES_KEY,
+            "derived_key": DERIVED_AT_KEY,
+        },
     )
     return None if row is None else _held_of(row)
 
@@ -4026,7 +4107,13 @@ async def documents_at(
             f"SELECT source_uri, {_held_columns(has_live_chunks)} "
             f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
             "LIMIT 1 BY source_uri LIMIT {n:UInt32}",
-            params={"org": org, "ns": namespace, "n": len(wanted), "bytes_key": BYTES_KEY},
+            params={
+                "org": org,
+                "ns": namespace,
+                "n": len(wanted),
+                "bytes_key": BYTES_KEY,
+                "derived_key": DERIVED_AT_KEY,
+            },
             external_data=listed,
         )
     return {str(row["source_uri"]): _held_of(row) for row in rows}
@@ -4034,12 +4121,13 @@ async def documents_at(
 
 def _held_columns(has_live_chunks: str) -> str:
     """The columns `_held_of` reads, whether the chunks are live from `has_live_chunks`;
-    the statement binds `bytes_key` to `BYTES_KEY`."""
+    the statement binds `bytes_key` to `BYTES_KEY` and `derived_key` to `DERIVED_AT_KEY`."""
     return (
         "actor, title, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         f"{_PARTITION} AS source_partition, "
         "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
+        "JSONExtractString(metadata, {derived_key:String}) AS derived_at, "
         f"content_sha256, {has_live_chunks} AS searchable, access_json, unfurl_json"
     )
 
@@ -4056,6 +4144,8 @@ def _held_of(row: Mapping[str, Any]) -> dict[str, Any]:
         "searchable": bool(row.get("searchable")),
         "access": access_list.from_json(str(row.get("access_json") or "")),
         "unfurl_json": str(row.get("unfurl_json") or ""),
+        # When a rolling copy was derived ('' for none), from which its window counts.
+        "derived_at": str(row.get("derived_at") or ""),
     }
 
 
@@ -4079,6 +4169,122 @@ async def assigned_held(
         },
     )
     return [str(r["source_uri"]) for r in rows]
+
+
+async def mailbox_access(
+    org: str, namespace: str, source_id: str, mailbox: str, *, ch: _CHClient | None = None
+) -> str | None:
+    """The `access_json` of the newest live email thread copy the assigned source
+    `source_id` owns at `namespace` (`assigned_copies`) read from `mailbox`; None when it
+    holds none. One row: the list is compared in Python, never hashed here. A decision
+    read: its answer decides whether an upload is written."""
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT access_json {_ASSIGNED_COPIES} "
+            "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+            "AND JSONExtractString(metadata, {mailbox_key:String}) = {mailbox:String} "
+            "ORDER BY ingested_at DESC, version DESC LIMIT 1",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "item_type_key": ITEM_TYPE_KEY,
+                "thread": email_thread.FORMAT,
+                "mailbox_key": email_thread.MAILBOX_KEY,
+                "mailbox": mailbox,
+            },
+        )
+    return None if row is None else str(row.get("access_json") or "")
+
+
+async def count_mailbox_threads(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """{mailbox: how many email threads from it the assigned source `source_id` holds at
+    `namespace`} (`assigned_copies`), each thread counted once by its first part, by the
+    mailbox that part names: '' for the threads whose first part names none. A mailbox
+    with none is absent. One statement over the source's key range."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT JSONExtractString(metadata, {mailbox_key:String}) AS mailbox, count() AS n "
+        f"{_ASSIGNED_COPIES} "
+        "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+        f"AND NOT {_LATER_PART} GROUP BY mailbox",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "mailbox_key": email_thread.MAILBOX_KEY,
+            **_THREAD_KEYS,
+            "thread": email_thread.FORMAT,
+        },
+    )
+    return {str(r["mailbox"]): int(r["n"]) for r in rows}
+
+
+# A copy's list as `access_list.to_json` stores one with no time it was read: the keys are
+# sorted, so `checked_at` is always followed by another key.
+_LIST_ENTRIES = 'replaceRegexpOne(access_json, \'"checked_at":"[^"]*",\', \'\')'
+
+
+async def uploaded_threads(
+    org: str,
+    namespace: str,
+    source_id: str,
+    mailbox_sha256: str,
+    entries_json: str,
+    due_ms: int,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live copies of the assigned source `source_id` at `namespace`
+    (`assigned_copies`) that a mail upload wrote for the mailbox whose hash is
+    `mailbox_sha256` (`MAIL_UPLOAD_KEY`): each one's address, when its list was read, and
+    whether it is to be renewed (`stale`): its list, less that time, is not `entries_json`,
+    or was read before `due_ms` (epoch milliseconds, a list with no time read at 0); with
+    the title, tags and metadata its renewal writes again only for a stale one (empty for
+    the others). At most `limit`, those off the entries first, then the oldest, then in
+    address order, so each page renews the copies the one before left. One statement: no
+    row says no such copy is left, and a row not stale says every stale one was read, the
+    first such the oldest. A decision read, after the turn's own writes of the mailbox's
+    threads: its answer decides which copies take the mailbox's list."""
+    with sequential_reads(), decision_reads():
+        # Aliased apart from the columns, which the filter reads.
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri, {_LIST_ENTRIES} != {{entries:String}} AS moved, "
+            f"{_LIST_CHECKED_MS} AS checked_ms, "
+            "JSONExtractString(access_json, 'checked_at') AS list_checked_at, "
+            "moved OR checked_ms < {due_ms:Int64} AS stale, "
+            "if(stale, title, '') AS stale_title, "
+            "if(stale, tags, emptyArrayString()) AS stale_tags, "
+            f"if(stale, metadata, '') AS stale_metadata {_ASSIGNED_COPIES} "
+            "AND JSONExtractString(metadata, {upload_key:String}) = {mailbox:String} "
+            "ORDER BY moved DESC, stale DESC, checked_ms, source_uri LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "upload_key": MAIL_UPLOAD_KEY,
+                "mailbox": mailbox_sha256,
+                "entries": entries_json,
+                "due_ms": due_ms,
+                "limit": limit,
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "checked_at": str(r["list_checked_at"] or ""),
+            "title": str(r["stale_title"]),
+            "tags": [str(t) for t in r["stale_tags"]],
+            "metadata": json_object(str(r["stale_metadata"] or "")),
+            "stale": bool(r["stale"]),
+        }
+        for r in rows
+    ]
 
 
 async def count_assigned_copies(
@@ -4291,6 +4497,7 @@ __all__ = [
     "count_copies_by_source",
     "count_documents",
     "count_items",
+    "count_mailbox_threads",
     "directory_row",
     "document_at",
     "every_copy",
@@ -4305,6 +4512,7 @@ __all__ = [
     "latest_source",
     "lent_by",
     "list_sources",
+    "mailbox_access",
     "member_entry",
     "page_addresses",
     "pending_delete_sources",
@@ -4327,6 +4535,7 @@ __all__ = [
     "sync_copies",
     "trust_made",
     "upload_addresses",
+    "uploaded_threads",
     "worker_history_owners",
     "write_backfill_state",
     "write_erased",

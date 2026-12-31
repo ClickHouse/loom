@@ -21,8 +21,8 @@ const FAILS = "Failed graded runs allowed";
 // The third count's label follows the mode: it rejects only when rejecting is automatic.
 const REJECT_AFTER = "Failed graded runs that reject";
 const MARK_AFTER = "Failed graded runs that mark ready to reject";
-const NEVER_ACCEPTS =
-  "Loom never accepts a proposal. An admin of this namespace accepts it: one who did not propose it while independent review is on.";
+const MANUAL_REVIEW =
+  "An admin reviews proposals here. Independent review requires a different person from the proposer.";
 const REVIEW = "Independent review";
 
 const base: NamespaceInfo = {
@@ -255,15 +255,59 @@ describe("NamespaceSettingsDialog proposal policy", () => {
     );
   });
 
-  it("says that Loom never accepts a proposal", async () => {
+  it("explains manual review when the server omits automatic publication", async () => {
     await open({ proposal_policy: { mode: "auto", min_passes: 3, max_fails: 1, reject_after_fails: 4 } });
     const group = screen.getByRole("group", { name: "Proposals" });
-    expect(within(group).getByText(NEVER_ACCEPTS)).toBeInTheDocument();
+    expect(within(group).getByText(MANUAL_REVIEW)).toBeInTheDocument();
     expect(group).toHaveTextContent("A proposal is marked ready to accept after");
-    // No wording under which the policy, or Loom, accepts or decides: the lines that say
-    // who accepts name an admin.
-    const text = (group.textContent ?? "").replace(NEVER_ACCEPTS, "").replace(COVERS, "");
+    expect(screen.queryByRole("button", { name: "Set up publication" })).toBeNull();
+    const text = (group.textContent ?? "").replace(MANUAL_REVIEW, "").replace(COVERS, "");
     expect(text).not.toMatch(/accepts|accepted|accepting|decide/i);
+  });
+
+  it("offers setup when an eligible team has no publication rule yet", async () => {
+    await open({
+      kind: "memory",
+      own: false,
+      classification: "standard",
+      curator_mode: "findings",
+      memory_protection: "off",
+      proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0, promotion: null },
+    });
+    expect(screen.getByRole("button", { name: "Set up publication" })).toBeEnabled();
+    expect(screen.queryByText(MANUAL_REVIEW)).toBeNull();
+  });
+
+  it("keeps a publication draft when a proposal count saves and confirms the effective pass count", async () => {
+    await open({
+      kind: "memory",
+      own: false,
+      curator_mode: "findings",
+      memory_protection: "off",
+      proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0, promotion: null },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Set up publication" }));
+    fireEvent.change(field("Key starts with"), { target: { value: "ops/" } });
+    fireEvent.change(field("Required topic tag"), { target: { value: "outage" } });
+    const consent = () => screen.getByRole("checkbox", { name: /I trust this team/ });
+    await userEvent.click(consent());
+    await type(FAILS, "1");
+    expect(field("Required topic tag")).toHaveValue("outage");
+    expect(consent()).toBeChecked();
+    await type(PASSES, "4");
+    expect(field("Key starts with")).toHaveValue("ops/");
+    expect(screen.getByText(/4 passed runs/)).toBeVisible();
+    const submit = screen.getByRole("button", { name: "Save publication rule" });
+    expect(submit).toBeDisabled();
+    await userEvent.click(consent());
+    await userEvent.click(submit);
+    await settle();
+    expect(registered().at(-1)?.proposal_policy).toMatchObject({
+      max_fails: 1,
+      min_passes: 4,
+      promotion: { key_prefix: "ops/", topic: "outage" },
+    });
+    expect(screen.getByRole("button", { name: "Edit rule" })).toBeVisible();
   });
 
   it("a refused save shows the server's message and returns to the stored value", async () => {
@@ -414,7 +458,7 @@ describe("NamespaceSettingsDialog policy and sweep, by caller and kind", () => {
     }
     // The stored values stay in view.
     expect(field(PASSES)).toHaveValue(3);
-    expect(screen.getByText(NEVER_ACCEPTS)).toBeInTheDocument();
+    expect(screen.getByText(MANUAL_REVIEW)).toBeInTheDocument();
   });
 
   it("shows neither control on a repository", async () => {
@@ -424,7 +468,7 @@ describe("NamespaceSettingsDialog policy and sweep, by caller and kind", () => {
     expect(screen.queryByLabelText(PASSES)).toBeNull();
     expect(screen.queryByLabelText("Coverage sweep")).toBeNull();
     expect(screen.queryByLabelText(REVIEW)).toBeNull();
-    expect(screen.queryByText(NEVER_ACCEPTS)).toBeNull();
+    expect(screen.queryByText(MANUAL_REVIEW)).toBeNull();
   });
 });
 
@@ -705,4 +749,35 @@ describe("NamespaceSettingsDialog independent review", () => {
     expect(review()).toBeEnabled();
     expect(screen.queryByTestId("ns-review-policy-on")).toBeNull();
   });
+});
+
+it("pausing keeps changes a second administrator saved since the dialog opened", async () => {
+  const user = userEvent.setup();
+  const schedule = {
+    mode: "apply" as const,
+    key_prefix: "tips/",
+    actions: ["pin" as const],
+    max_changes: 2,
+    expiry_days: 20,
+    pin_cap: 3,
+    pin_sessions: 5,
+    pin_days: 4,
+    convert_days: 31,
+  };
+  const policy: ProposalPolicy = {
+    mode: "manual",
+    min_passes: 3,
+    max_fails: 0,
+    reject_after_fails: 0,
+    maintenance: schedule,
+  };
+  await open({ kind: "memory", curator_mode: "findings", proposal_policy: policy });
+  await user.click(screen.getByText(/Scheduled maintenance/));
+  const current = { ...schedule, key_prefix: "lessons/", max_changes: 7 };
+  stored = { ...stored, proposal_policy: { ...policy, maintenance: current } };
+  await user.click(screen.getByRole("button", { name: "Pause maintenance" }));
+  await waitFor(
+    () => expect(registered().at(-1)?.proposal_policy?.maintenance).toEqual({ ...current, mode: "paused" }),
+    WAIT,
+  );
 });

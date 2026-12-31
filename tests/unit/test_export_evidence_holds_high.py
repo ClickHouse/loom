@@ -24,17 +24,43 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if "session_summaries" in sql:
             return self.digests
+        # The chunks the caller admits at the page's positions (`_links_of`).
+        if "AS sha" in sql:
+            return []
 
         return [
-            {"session_id": "s", "chunk_index": 0, "content": "plain talk", "embedding_dim": 2},
-            {"session_id": "s", "chunk_index": 1, "content": "about the vault", "embedding_dim": 2},
             {
+                "namespace": "n",
                 "session_id": "s",
+                "import_user_id": "",
+                "chunk_index": 0,
+                "content": "plain talk",
+                "embedding_dim": 2,
+            },
+            {
+                "namespace": "n",
+                "session_id": "s",
+                "import_user_id": "",
+                "chunk_index": 1,
+                "content": "about the vault",
+                "embedding_dim": 2,
+            },
+            {
+                "namespace": "n",
+                "session_id": "s",
+                "import_user_id": "",
                 "chunk_index": 2,
                 "content": f"the key is {_KEY}",
                 "embedding_dim": 2,
             },
-            {"session_id": "s", "chunk_index": 3, "content": "plain words", "embedding_dim": 0},
+            {
+                "namespace": "n",
+                "session_id": "s",
+                "import_user_id": "",
+                "chunk_index": 3,
+                "content": "plain words",
+                "embedding_dim": 0,
+            },
         ]
 
 
@@ -42,8 +68,13 @@ class _CH:
 def evidence(
     monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None, every_row_read: None
 ) -> list[list[dict[str, Any]]]:
-    async def _links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
-        return {("s", 0): ["k"], ("s", 1): ["vault"], ("s", 2): [], ("s", 3): []}
+    async def _links(_ch: Any, **_k: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
+        return {
+            ("n", "s", 0, "", ""): ["k"],
+            ("n", "s", 1, "", ""): ["vault"],
+            ("n", "s", 2, "", ""): [],
+            ("n", "s", 3, "", ""): [],
+        }
 
     async def _marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault` had a high version; its current source is a plain fact.

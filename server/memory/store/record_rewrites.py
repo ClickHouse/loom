@@ -33,6 +33,11 @@ SELECT *, toString(record_id) AS rid, toString(status) AS state
 FROM loom.memory_records FINAL
 WHERE {_KEY} AND {_IDS}
 LIMIT {{lim:UInt32}}"""
+_VERSIONS: Final = f"""
+SELECT toString(record_id) AS rid, version
+FROM loom.memory_records FINAL
+WHERE {_KEY} AND {_IDS}
+LIMIT {{lim:UInt32}}"""
 _ACTIVE: Final = f"""
 SELECT toString(record_id) AS rid
 FROM loom.memory_records FINAL
@@ -45,8 +50,8 @@ _FIELD_ROWS: Final = (
     " AND field_name IN {names:Array(String)} AND record_id IN {ids:Array(UUID)}"
 )
 _FIELDS: Final = f"""
-SELECT toString(record_id) AS rid, field_name, value_string, toString(value_state) AS state,
-  toString(evidence_id) AS evidence
+SELECT toString(record_id) AS rid, field_name, field_type, value_string, value_number, value_bool,
+  toString(value_state) AS state, toString(evidence_id) AS evidence
 FROM loom.memory_record_fields FINAL
 WHERE {_FIELD_ROWS}
 LIMIT {{lim:UInt32}}"""
@@ -150,9 +155,16 @@ class StoredRecord(NamedTuple):
 
 
 class StoredField(NamedTuple):
+    """A record's stored field row, as a rewrite reads it: its text, state and evidence,
+    and the type, number and boolean it holds, which a rewrite that writes the row again
+    as stored takes from it."""
+
     value_string: str
     value_state: str
     evidence_id: str | None
+    field_type: str = "string"
+    value_number: float = 0.0
+    value_bool: bool = False
 
 
 def _params(org: str, namespace: str, schema: str, memory_key: str) -> dict[str, Any]:
@@ -193,9 +205,34 @@ async def stored(
     for f in fields:
         evidence = str(f["evidence"] or "")
         by_record.setdefault(str(f["rid"]), {})[str(f["field_name"])] = StoredField(
-            str(f["value_string"]), str(f["state"]), evidence or None
+            str(f["value_string"]),
+            str(f["state"]),
+            evidence or None,
+            str(f["field_type"]),
+            float(f["value_number"]),
+            bool(f["value_bool"]),
         )
     return records, {str(r["rid"]) for r in active}, by_record
+
+
+async def versions(
+    org: str,
+    namespace: str,
+    schema: str,
+    memory_key: str,
+    record_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[dict[str, int], set[str]]:
+    """Read sequentially: the version of each record of `record_ids` the key holds, any
+    status, and the key's active record ids; no column else."""
+    client = ch or _default_client()
+    ids = sorted(set(record_ids))
+    params = _params(org, namespace, schema, memory_key) | {"ids": ids}
+    with own_write_reads():
+        rows = await client.query_all(_VERSIONS, params | {"lim": len(ids)})
+        active = await client.query_all(_ACTIVE, params | {"lim": 1_000})
+    return {str(r["rid"]): int(r["version"]) for r in rows}, {str(r["rid"]) for r in active}
 
 
 async def restamp(

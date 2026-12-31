@@ -6,14 +6,17 @@ beside the leg's `NOT IN loom.memory FINAL` and its parent dates, classes and pr
 flag). The rows are written to the test ClickHouse and to a Postgres database of the
 test's own: a key's session copies, another user's copy and a deleted head, read by a
 whole-namespace and a scoped reader; a memory.set chunk and a chunk of a key held in other
-sessions, under their classes and attestations. Each head is stored as a commit stores it,
-without the fields at their default (`pg_memory.sparse_row`)."""
+sessions, under their classes and attestations, read by a reader of every session and by
+one bounded to a set of them, and parents in the namespace's shadow under label sets the
+reader does or does not read. Each head is stored as a commit stores it, without the
+fields at their default (`pg_memory.sparse_row`)."""
 
 from __future__ import annotations
 
 import os
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -28,9 +31,16 @@ from tests.unit.test_chunk_leg_pg_heads import (
     _ATTESTED,
     _CHUNKS,
     _PARENTS,
+    _READER,
     _SERVED,
     _SERVED_CLASSES,
     _SERVED_HELD,
+    _SERVED_IN_SET,
+    _SESSION_SET,
+    _SHADOW,
+    _SHADOW_CHUNKS,
+    _SHADOW_PARENTS,
+    _TOP_K,
     _class,
     _user,
 )
@@ -58,6 +68,7 @@ _COLUMNS = [
     "source_class",
     "verified_by",
     "verified_sha256",
+    "label_set_id",
 ]
 _DATES = ("tombstoned_at", "temporal_anchor", "valid_at")
 # The content hash every row stores, which an attestation binds by naming it.
@@ -86,9 +97,12 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, An
             await conn.close()
 
 
-async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
+async def _write(
+    ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """Each row as its `loom.memory` row and as its key's Postgres head, sealed, its
-    content hash `_SHA`."""
+    content hash `_SHA`; the rows as written, each field a row does not name at its
+    default."""
     full = [
         {
             "org": org,
@@ -107,6 +121,7 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
             "source_class": "asserted",
             "verified_by": "",
             "verified_sha256": "",
+            "label_set_id": 0,
             **r,
         }
         for r in rows
@@ -130,6 +145,7 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
             stored | {"version": 1},
         )
     await seal_as_boot(conn)
+    return full
 
 
 _DELETED = datetime(2026, 1, 1)
@@ -145,14 +161,22 @@ _COPIES = [
 
 
 @pytest.mark.parametrize(
-    ("scope", "copies"), [({}, 3), ({"uid": "u1"}, 2), ({"uid": "u1", "sid": "s1"}, 1)]
+    ("scope", "copies"),
+    [
+        ({}, 3),
+        ({"user_id": "u1"}, 2),
+        ({"user_id": "u1", "session_id": "s1"}, 1),
+        ({"session_ids": ["s1", "s3"]}, 2),
+        ({"user_id": "u1", "session_ids": ["s2", "s3"]}, 1),
+    ],
 )
 async def test_usage_rows_answer_as_the_clickhouse_statement(
-    stores: tuple[Any, Any], ch_client: Any, scope: dict[str, str], copies: int
+    stores: tuple[Any, Any], ch_client: Any, scope: dict[str, Any], copies: int
 ) -> None:
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.search.payload import _usage_rows_sql
+    from server.memory.domain.search_sql import user_session_bounds
 
     conn, ch = stores
     org = unique_org("search-heads-usage")
@@ -170,11 +194,19 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
             for r in rows
         }
 
-    params = {"org": org, "keys": keys, **scope}
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    bounds = user_session_bounds(
+        scope.get("user_id"), scope.get("session_id"), scope.get("session_ids", []), params, ""
+    )
     names = label_scope.namespaces_sql(LabelScope(targets=tuple(nss)), params)
-    on_clickhouse = await ch.query_all(_usage_rows_sql(scope, names), params)
+    on_clickhouse = await ch.query_all(_usage_rows_sql(bounds, names), params)
     on_postgres = await pg_memory.usage_rows(
-        org, nss, keys, user_id=scope.get("uid"), session_id=scope.get("sid")
+        org,
+        nss,
+        keys,
+        user_id=scope.get("user_id"),
+        session_id=scope.get("session_id"),
+        session_ids=scope.get("session_ids", []),
     )
     assert by_key(on_postgres) == by_key(on_clickhouse)
     assert len(by_key(on_clickhouse)[("n", "k1")][0]) == copies  # k1's live copies in scope
@@ -186,58 +218,110 @@ async def test_a_counter_row_raises_the_usage_rows_evidence(
     conn, _ch = stores
     org = unique_org("search-heads-counter")
     await _write(ch_client, conn, org, _COPIES[:1])
-    (row,) = await pg_memory.usage_rows(org, ["n"], ["k1"])
+    everyone: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
+    (row,) = await pg_memory.usage_rows(org, ["n"], ["k1"], **everyone)
     await conn.execute(
         "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "
         "recall_count) VALUES ($1, 'n', $2, 40, 0)",
         org,
         uuid.UUID(row["mids"][0]),
     )
-    (counted,) = await pg_memory.usage_rows(org, ["n"], ["k1"])
+    (counted,) = await pg_memory.usage_rows(org, ["n"], ["k1"], **everyone)
     assert (row["evidence_count"], counted["evidence_count"]) == (2, 40)
 
 
 async def test_set_chunk_values_answer_as_the_clickhouse_statement(
     stores: tuple[Any, Any], ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The values of the served rows, each keyed by the row it is stored as: a kept version
+    in the shadow under the set 7 the reader reads takes its own value beside the row of
+    its identity in the namespace, and a shadow row of a set the reader does not read, a
+    deleted head and a missing copy hold none."""
     from server.memory.app.retrieval.pool import _row_values
+    from server.memory.domain.search_types import RowKey
 
     conn, ch = stores
     org = unique_org("search-heads-values")
-    await _write(
-        ch_client,
-        conn,
-        org,
-        [
-            {**c, "value": f"value of {c['user_id']}/{c['session_id']}", "memory_type": "episodic"}
-            for c in _COPIES[:4]
-        ],
-    )
-    q = _q(org=org, namespace="n")
-    rows = [
-        {"agent": "a", "user_id": c["user_id"], "session_id": c["session_id"], "memory_key": "k1"}
+    copies = [
+        {**c, "value": f"value of {c['user_id']}/{c['session_id']}", "memory_type": "episodic"}
         for c in _COPIES[:4]
-    ] + [{"agent": "a", "user_id": "u9", "session_id": "s1", "memory_key": "k1"}]
+    ]
+    kept = [
+        {**c, "namespace": _SHADOW, "label_set_id": label_set, "value": f"kept {c['value']}"}
+        for c, label_set in ((copies[0], 7), (copies[2], 8))
+    ]
+    await _write(ch_client, conn, org, copies + kept)
+    q = _q(org=org, namespace="n", label=replace(_READER, org=org))
+    rows = [
+        {
+            "namespace": c.get("namespace", "n"),
+            "agent": "a",
+            "user_id": c["user_id"],
+            "session_id": c["session_id"],
+            "memory_key": "k1",
+        }
+        for c in copies + kept
+    ] + [{"namespace": "n", "agent": "a", "user_id": "u9", "session_id": "s1", "memory_key": "k1"}]
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     on_clickhouse = await _row_values(ch, q, rows)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     on_postgres = await _row_values(ch, q, rows)
     assert on_postgres == on_clickhouse
-    assert len(on_clickhouse) == 3  # the deleted head and the missing copy hold no value
+    assert {row: text for row, (text, _type) in on_clickhouse.items()} == {
+        RowKey("n", "a", "u1", "s1", "k1"): "value of u1/s1",
+        RowKey("n", "a", "u1", "s2", "k1"): "value of u1/s2",
+        RowKey("n", "a", "u2", "s1", "k1"): "value of u2/s1",
+        RowKey(_SHADOW, "a", "u1", "s1", "k1"): "kept value of u1/s1",
+    }
 
 
 def _vector(cos: float) -> list[float]:
     return [cos, (1 - cos * cos) ** 0.5] + [0.0] * 3070
 
 
+@pytest.mark.parametrize(
+    ("bound", "expected"),
+    [
+        (
+            {},
+            [
+                (*dated, cls, held)
+                for dated, cls, held in zip(_SERVED, _SERVED_CLASSES, _SERVED_HELD, strict=True)
+            ],
+        ),
+        ({"session_ids": _SESSION_SET}, _SERVED_IN_SET),
+    ],
+    ids=["every_session", "session_set"],
+)
 async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
-    stores: tuple[Any, Any], ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    stores: tuple[Any, Any],
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    bound: dict[str, Any],
+    expected: list[tuple[str, str, str, str, bool]],
 ) -> None:
+    """The unit fixture's parents and chunks, with those of the namespace's shadow, for a
+    reader of the shadow's set 7: a chunk is judged by its parent's head in the namespace
+    it is stored in, so the kept version of `near` in the shadow leaves its chunk in the
+    namespace served, the shadow chunk of `hid` is dropped for its parent's head there,
+    which the reader's labels hide, and the shadow chunk of `open` is served for its
+    parent's head there, under the set 7 the reader reads, and takes the date of its key's
+    one row, that parent. A read bounded to a set of sessions dates, classes and holds a
+    chunk by the heads of its parent's key in those sessions alone, in both modes."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
     from server.memory.app.retrieval.chunks import _search_memory_chunks
 
     conn, ch = stores
     org = unique_org("search-heads-chunks")
+    reader = replace(_READER, org=org)
+
+    async def scope(scope_org: str, targets: Any) -> LabelScope:
+        return reader
+
+    # The Postgres head reads take the request's scope as the leg's statements do.
+    monkeypatch.setattr(label_scope, "scope", scope)
 
     def when(text: str | None) -> datetime | None:
         return datetime.fromisoformat(text) if text else None
@@ -245,7 +329,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     def attested(session: str, key: str) -> bool:
         return (session, key) in _ATTESTED
 
-    parents = [
+    parents: list[dict[str, Any]] = [
         {
             "agent": "bot",
             "user_id": _user(session),
@@ -263,16 +347,28 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             ),
         }
         for session, key, status, deleted, anchor, valid in _PARENTS
+    ] + [
+        {
+            "namespace": _SHADOW,
+            "agent": "bot",
+            "user_id": "u",
+            "session_id": session,
+            "memory_key": key,
+            "temporal_anchor": when(anchor),
+            "label_set_id": label_set,
+        }
+        for session, key, label_set, anchor in _SHADOW_PARENTS
     ]
-    await _write(ch_client, conn, org, parents)
+    written = await _write(ch_client, conn, org, parents)
     ch_client.insert(
         "loom.memory_embeddings",
         [
-            [org, "n", p["agent"], p["user_id"], p["session_id"], p["memory_key"], "semantic"]
-            + ["private", "v", _vector(0.1), _vector(0.1), "m", 3072, p["status"]]
-            + [p["tombstoned_at"], p["temporal_anchor"], p["valid_at"], p["source_class"]]
-            + [int(attested(p["session_id"], p["memory_key"]))]
-            for p in parents
+            [org, p["namespace"], p["agent"], p["user_id"], p["session_id"], p["memory_key"]]
+            + ["semantic", "private", "v", _vector(0.1), _vector(0.1), "m", 3072, p["status"]]
+            + [p[c] for c in _DATES]
+            + [p["source_class"], int(attested(p["session_id"], p["memory_key"]))]
+            + [p["label_set_id"]]
+            for p in written
         ],
         column_names=[
             *_COLUMNS[:6],
@@ -287,14 +383,20 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             *_DATES,
             "source_class",
             "verified",
+            "label_set_id",
         ],
     )
+    chunks = [(*chunk, "n", 0) for chunk in _CHUNKS] + [
+        (session, index, parent, cos, "u", _SHADOW, label_set)
+        for session, index, parent, cos, label_set in _SHADOW_CHUNKS
+    ]
     ch_client.insert(
         "loom.memory_chunks",
         [
-            [org, "n", "bot", user, session, index, "a" * 64]
+            [org, ns, "bot", user, session, index, "a" * 64]
             + [f"harbor binoculars {session} {index}", _vector(cos), "m", 3072, parent]
-            for session, index, parent, cos, user in _CHUNKS
+            + [label_set]
+            for session, index, parent, cos, user, ns, label_set in chunks
         ],
         column_names=[
             "org",
@@ -309,6 +411,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             "embedding_model",
             "embedding_dim",
             "parent_memory_key",
+            "label_set_id",
         ],
     )
     ch_client.insert(
@@ -333,7 +436,9 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         query_vec=query,
         entity_filter=[],
         query_text="harbor binoculars",
-        top_k=2,
+        top_k=_TOP_K,
+        label=reader,
+        **bound,
     )
 
     async def served() -> list[tuple[str, str, str, str, bool | None]]:
@@ -353,7 +458,4 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     on_clickhouse = await served()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert await served() == on_clickhouse
-    assert on_clickhouse == [
-        (*dated, cls, held)
-        for dated, cls, held in zip(_SERVED, _SERVED_CLASSES, _SERVED_HELD, strict=True)
-    ]
+    assert on_clickhouse == expected

@@ -48,7 +48,7 @@ nothing; a leg that errors fails open and the response names it in `degraded`.
 | **BM25**              | Per-token IDF and corpus length roll-ups                | Rare-term weighting for `bm25_hybrid`, with a live tail so new rows count at once.                           |
 | **Verbatim chunks**   | `loom.memory_chunks`                                    | A passage of a long `memory.set` value folds onto the row whose value cuts it; a transcript's is a hit.      |
 | **Session digests**   | `loom.session_summaries`                                | "What happened in that session"; with digest descent the top digests pull their sessions' best facts in.     |
-| **Entity**            | `loom.entity_vectors`, `loom.entity_summaries`          | Rows about an entity the query names, even when the wording differs.                                         |
+| **Entity**            | `loom.entity_vectors`, `loom.entity_summaries`          | Rows about an entity the query names, even when the wording differs; not under a session bound.              |
 | **Graph**             | `loom.entity_edges`, `loom.entity_triples`              | Rows one hop from the query's entities, and rows carrying a matching (subject, relation, object) triple.     |
 | **Records**           | `loom.memory_records`                                   | Typed records whose fields match.                                                                            |
 | **Key match**         | Stemmed key parts                                       | A row whose key names exactly the attribute asked for, as a tie-break (`LOOM_MEMORY_SEARCH_KEY_MATCH_MODE`). |
@@ -70,7 +70,13 @@ tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 **The key axis** is on per namespace when its keys are reused (`LOOM_MEMORY_SEARCH_KEY_AXIS=auto`,
 threshold `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE`): reading two vector columns
-costs roughly twice the bytes, and it only helps where keys carry meaning.
+costs roughly twice the bytes, and it only helps where keys carry meaning. The share counts
+every live row of the namespace, so it decides only for a caller who reads all of them. A
+caller bound to its own user or session, a request made for an audience, or a caller whose
+labels hide rows of the namespace ranks by the value distance alone.
+`retrieval_work.key_axis` names the decision the search took, `off` when any of the
+namespaces it searched ranked without the axis; it does not cover the `taken_up_results`
+([the key-axis probe](../architecture/labels.md#the-key-axis-probe)).
 
 **Rows a pack never ranks.** The search `context.pack` runs for its memories reads only
 rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo-Ids`):
@@ -85,6 +91,12 @@ session's raw turns is judged by its memory's repository alone, so the turns an 
 scoped memory came from can still be printed; a chunk that belongs to no memory stays.
 `memory.search` itself ranks both, [lower than the others](#what-is-settled-here-ranks-first)
 ([what the automatic surfaces leave out](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)).
+
+**What a session bound does not read.** A search bounded to a session or to a set of sessions
+(`session_id`, `session_ids`, or `read_scope` `own_session`) reads no entity summary and no
+entity vector, as neither stores a session to test: it serves no entity summary, and a row's
+entity boost counts only the `entity_filter` entities the row carries
+([filters and scope](../features/memory/search-and-ask.md#filters-and-scope)).
 
 **Planning and budgets.** `retrieval_budget` (`fast`, `standard`, `deep`) decides which
 expensive legs run. Under `standard`, cheap recall runs first and the LLM legs
@@ -136,7 +148,7 @@ reorder near-ties but are bounded so they cannot outrank relevance
 | Term                      | What it adds                                                                                                                                                                                         | Controlled by                                                                                             |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Similarity                | `1 − cosine distance` of the best vector.                                                                                                                                                            | the embedder                                                                                              |
-| Entity boost              | Up to 0.5 × the share of `entity_filter` entities the row carries; entity-vector matches from the query.                                                                                             | `entity_filter`                                                                                           |
+| Entity boost              | Up to 0.5 × the share of `entity_filter` entities the row carries; entity-vector matches from the query, which a search bounded to a session or a set of sessions does not read.                     | `entity_filter`                                                                                           |
 | Recency, chronology, date | A lift on a recency-intent ("latest", "current") or ordering question, and for rows anchored near the asked date.                                                                                    | the query's own cues; the pool-level variant `LOOM_MEMORY_SEARCH_RECENCY_POOL_WEIGHT` defaults to 0 (off) |
 | Prior group               | Stored `confidence` × `confidence_weight`, soft tag and category boosts, the preference boost; capped together.                                                                                      | `confidence_weight`, `tags_soft`, `prior_cap` (`LOOM_MEMORY_PRIOR_CAP`)                                   |
 | Reinforcement             | Reported use, citations and positive outcomes, decaying with a half-life; a `harm` event takes earned boost back.                                                                                    | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` (0.15), `…_HALF_LIFE_DAYS` (90)                                 |

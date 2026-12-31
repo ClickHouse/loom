@@ -88,6 +88,7 @@ AUTH = AuthInfo(
 )
 M_LIST = json.dumps({"users": ["m@example.com"]})
 X_LIST = json.dumps({"users": ["x@example.com"]})
+EVERY_LIST = frozenset({M_LIST, X_LIST})  # a reader both lists admit
 
 
 def _source(name: str, **over: Any) -> KnowledgeSource:
@@ -231,7 +232,6 @@ class _World:
     admin: set[str] = field(default_factory=set)  # namespaces the caller administers
     readable: set[str] = field(default_factory=lambda: {NS})
     unverified: set[str] = field(default_factory=set)  # namespaces whose grants fail to read
-    platform: bool = False
     admitted: frozenset[str] = frozenset()
     bound: bool = True
     stats_reads: list[tuple[list[str], tuple[str, ...]]] = field(default_factory=list)
@@ -377,13 +377,11 @@ class _World:
             catalog.catalog_admin.catalog_store, "read_owner_states", read_owner_states
         )
         monkeypatch.setattr(catalog.authz, "row_reach", row_reach)
-        monkeypatch.setattr(catalog.authz, "is_platform_admin", lambda auth: self.platform)
         monkeypatch.setattr(catalog.mirrors, "live_mirror", live_mirror)
         monkeypatch.setattr(catalog.access, "prepare", prepare)
         monkeypatch.setattr(catalog.request_work, "mark_mirrored", mark_mirrored)
         store = catalog.catalog_costs.catalog_store
         monkeypatch.setattr(store, "source_costs", spend("home"))
-        monkeypatch.setattr(store, "mirror_costs_of", spend("mirror"))
         monkeypatch.setattr(catalog, "current_auth", lambda: AUTH)
         monkeypatch.setattr(settings, "auth_required", True)
         monkeypatch.setattr(catalog, "utc_now", lambda: self.now)
@@ -434,11 +432,10 @@ def test_an_admin_the_lists_do_not_admit_sees_the_item_by_name_alone(world: _Wor
     assert card.documents == 0
 
 
-def test_a_platform_admin_sees_every_count(world: _World) -> None:
-    world.platform = True
+def test_a_member_every_list_admits_sees_every_count(world: _World) -> None:
+    world.admitted = EVERY_LIST
     card = _card(_ask(), "private")
     assert card.items[0].documents == 13 and card.documents == 13
-    assert world.plans[0].asked == []  # no list needs judging
 
 
 def test_a_viewer_the_lists_do_not_admit_sees_nothing_of_the_item(world: _World) -> None:
@@ -759,9 +756,10 @@ def test_a_member_sees_a_mirrored_source_content_clock_alone(world: _World) -> N
     assert clocks is not None and clocks.deletion is not None and clocks.permissions is not None
     assert (clocks.deletion.state, clocks.deletion.at) == ("current", None)
     assert clocks.content is not None and clocks.content.at == NOW - timedelta(seconds=60)
-    world.platform = True
+    # No reader sees a time of the mirror's, an admin every copy's list admits included.
+    world.admitted = EVERY_LIST
     clocks = _card(_ask(), "private").clocks
-    assert clocks is not None and clocks.deletion is not None and clocks.deletion.at == NOW
+    assert clocks is not None and clocks.deletion is not None and clocks.deletion.at is None
 
 
 def test_a_connected_sources_items_are_no_namespace_admins(world: _World) -> None:
@@ -825,8 +823,7 @@ def test_a_channel_with_no_copies_counts_zero(world: _World) -> None:
 def test_a_mirrored_folder_admits_no_reader(world: _World) -> None:
     """No folder of a mirrored source has copies counted under it, so none admits a reader:
     a member the copies' list admits sees no folder, while the card counts the copies the
-    member may read; a namespace admin sees each folder by name, a platform admin in full
-    with no count of its own."""
+    member may read; a namespace admin sees each folder by name."""
     drive = dataclasses.replace(PRIVATE, kind="gdrive")
     world.sources[NS] = [drive]
     world.stats = _folder_rows(drive, MIRROR, M_LIST)
@@ -841,11 +838,6 @@ def test_a_mirrored_folder_admits_no_reader(world: _World) -> None:
         ("folder:b", "name_only"),
     ]
     assert card.documents == 0
-
-    world.platform = True
-    card = _card(_ask(), "private")
-    assert [(i.visibility, i.documents) for i in card.items] == [("full", None)] * 2
-    assert card.documents == 5
 
 
 def test_the_clock_and_item_states_are_judged_at_read(world: _World) -> None:
@@ -862,7 +854,7 @@ def test_the_clock_and_item_states_are_judged_at_read(world: _World) -> None:
     assert clocks.discoverability.state == "not_applicable"
     assert {i.content_state for i in _card(_ask(), "chat").items} == {"behind"}
     # A mirrored source's copies withhold past the deletion bound, and its listing is stale.
-    world.platform = True
+    world.admin, world.admitted = {NS}, EVERY_LIST
     card = _card(_ask(), "private")
     assert card.clocks is not None and card.clocks.deletion is not None
     assert card.clocks.deletion.state == "withheld"
@@ -1158,8 +1150,8 @@ def test_an_admin_reads_the_budget_pause_on_the_card_a_viewer_reads_none(
 
 
 # Fails when a viewer's card carries spend or reads the ledger, a namespace admin's sums a
-# mirror's rows or does not say a mirrored source's copies are left out, a platform admin's
-# leaves them out, or a card asked without `cost_30d` reads the ledger.
+# mirror's rows or does not say a mirrored source's copies are left out, or a card asked
+# without `cost_30d` reads the ledger.
 def test_an_admin_reads_each_sources_spend_and_a_viewer_reads_none(world: _World) -> None:
     world.costs = {SHARED.source_id: (0.3, 0.05), PRIVATE.source_id: (0.01, 0.0)}
     world.mirror_costs = {PRIVATE.source_id: (0.2, 0.1)}
@@ -1173,15 +1165,6 @@ def test_an_admin_reads_each_sources_spend_and_a_viewer_reads_none(world: _World
         embedding_usd=0.01, extraction_usd=0.0, includes_mirrors=False
     )
     assert world.cost_reads == [("home", [SHARED.source_id, PRIVATE.source_id])]
-    world.platform, world.cost_reads = True, []
-    out = _ask(fields=["cost_30d"])
-    assert _card(out, "private").cost_30d == CostView(
-        embedding_usd=0.21, extraction_usd=0.1, includes_mirrors=True
-    )
-    assert world.cost_reads == [
-        ("home", [SHARED.source_id, PRIVATE.source_id]),
-        ("mirror", [PRIVATE.source_id]),
-    ]
     world.cost_reads = []
     assert _card(_ask(fields=["rate"]), "chat").cost_30d is None and world.cost_reads == []
 
@@ -1265,7 +1248,7 @@ def test_the_entries_bound_ends_a_page_that_reads_on_by_cursor(
     across cards, each under its card's `continued` header on a page that does not serve
     the card."""
     monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
-    world.platform = True
+    world.admitted = EVERY_LIST
     first = _ask()
     assert [(c.name, c.items, c.continued) for c in first.sources] == [
         ("chat", [], False),
@@ -1481,7 +1464,7 @@ def test_without_items_each_source_is_one_line_of_what_the_reader_sees(world: _W
     out = _ask(include_items=False)
     assert out.summary == [f"{NS}/chat: 3 items, 12 documents"]  # the private item is hidden
     assert all(c.items == [] for c in out.sources)
-    world.platform = True
+    world.admitted = EVERY_LIST
     assert _ask(include_items=False).summary == [
         f"{NS}/chat: 3 items, 12 documents",
         f"{NS}/private: 1 item, 13 documents",
@@ -1606,7 +1589,7 @@ def _paged(chars: int, **over: Any) -> list[KnowledgeCatalogOutput]:
 
 
 def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _World) -> None:
-    world.platform = True
+    world.admitted = EVERY_LIST
     _with_waiting(world)
     _with_sets(world)
     answer = _ask()
@@ -1638,7 +1621,7 @@ def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _Worl
 def test_a_budget_too_small_for_the_first_entry_names_the_least_that_serves_it(
     world: _World,
 ) -> None:
-    world.platform = True
+    world.admitted = EVERY_LIST
     with bind_budget(ReplyBudget(1000, "call")), pytest.raises(ReplyBudgetTooSmallError) as caught:
         _ask()
     detail = caught.value.to_detail()
@@ -1652,7 +1635,7 @@ def test_a_budget_too_small_for_the_first_entry_names_the_least_that_serves_it(
 def test_a_page_after_the_answer_changed_says_so_and_serves_nothing_twice(
     world: _World,
 ) -> None:
-    world.platform = True
+    world.admitted = EVERY_LIST
     with bind_budget(ReplyBudget(5200, "call")):
         first = _ask()
     assert first.next is not None
@@ -1670,7 +1653,7 @@ def test_a_page_after_the_answer_changed_says_so_and_serves_nothing_twice(
 def test_a_page_after_a_card_was_edited_says_the_answer_changed(world: _World) -> None:
     """A card's description and an item's description, edited after the first page, do
     not move an entry, and each says so on the next page; an unedited chain does not."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
     with bind_budget(ReplyBudget(5200, "call")):
         first = _ask()
@@ -1688,7 +1671,7 @@ def test_a_later_page_orders_by_the_counts_its_first_page_read(
 ) -> None:
     """A refresh after the first page writes a generation with other counts: the chain
     keeps reading the first page's, a new read the new one."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     monkeypatch.setattr(catalog, "CATALOG_ENTRIES_MAX", 2)
     first = _ask(fields=["items"])
     assert [c.name for c in first.sources] == ["chat", "private"] and first.next is not None
@@ -1815,7 +1798,7 @@ def test_a_cursor_with_an_edited_time_serves_nothing_a_fresh_read_hides(
 def test_a_cursor_older_than_a_chain_may_run_is_refused_as_invalid(world: _World) -> None:
     """A chain's first page may have read CHAIN_MAX_S before the newest stats a later page
     reads, and no earlier."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     with bind_budget(ReplyBudget(5200, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
         oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
@@ -1859,7 +1842,7 @@ def test_the_least_budget_a_refusal_names_serves_a_page_sent_as_reply_chars(
 ) -> None:
     """The arguments `next` carries hold the call's `reply_chars`: the least budget is
     measured with the widest a call may send, so sent back as `reply_chars` it serves."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     with bind_budget(ReplyBudget(1, "call")), pytest.raises(ReplyBudgetTooSmallError) as caught:
         _ask(reply_chars=1)
     least = caught.value.to_detail()["min_reply_chars"]
@@ -1876,7 +1859,7 @@ def test_an_archive_date_reached_or_a_replacement_reached_is_no_card_edit(
     """A card's lifecycle is versioned by what its row holds: the archive date coming
     into force, or a replacement's namespace coming into the caller's reach, between two
     pages changes no entry; an edited replacement list does."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     world.cards[("chat", SHARED.source_id)] = {
         "archived_on": date(2026, 3, 3),
         "preferred_sources": [f"{OTHER}/wiki"],
@@ -1901,7 +1884,7 @@ def test_an_archive_date_reached_or_a_replacement_reached_is_no_card_edit(
 def test_a_cursor_forged_past_the_latest_time_is_refused_as_invalid(world: _World) -> None:
     """A cursor the server made, its time moved past what a datetime holds, keeps its
     filters digest and is refused CURSOR_INVALID, never failed as an overflow."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     with bind_budget(ReplyBudget(5200, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
     fields = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
@@ -1916,7 +1899,7 @@ def test_a_refused_request_is_no_failed_catalogue_read(
 ) -> None:
     """A cursor past its chain's age or a budget too small is the caller's to fix: the
     request is refused and counted as no read, while a read that fails counts as failed."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     recorded: list[str] = []
     monkeypatch.setattr(catalog, "record_catalog_request", recorded.append)
     with bind_budget(ReplyBudget(5200, "call")):
@@ -1940,7 +1923,7 @@ def test_a_refused_request_is_no_failed_catalogue_read(
 def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.platform = True
+    world.admitted = EVERY_LIST
     with bind_budget(ReplyBudget(5200, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
     with pytest.raises(CursorFiltersChangedError):
@@ -1967,7 +1950,7 @@ def test_a_pages_next_names_the_audience_the_request_named_by_header(
     by the `audience` field, names no audience, so following it as named reads for the
     caller alone, where the cursor is refused; or when it names one for the caller
     alone."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     with bind_budget(ReplyBudget(5200, "call")), _for(sent):
         first = _ask()
     assert first.next is not None and first.cut is not None and first.cut.next == first.next
@@ -1983,7 +1966,7 @@ def test_a_cursor_is_refused_under_another_audience_than_its_own(world: _World) 
     """Fails when a cursor minted for one audience pages for another or for the caller
     alone, or one minted for the caller alone pages for an audience: each reads other
     namespaces and items."""
-    world.platform = True
+    world.admitted = EVERY_LIST
     cursors = {}
     for sent in ("group:g", ""):
         with bind_budget(ReplyBudget(5200, "call")), _for(sent):
@@ -2169,6 +2152,82 @@ def test_over_mcp_a_card_whose_description_holds_a_marker_is_measured_with_the_n
     text = tool_text(KnowledgeCatalogOutput, budget.as_sent(page.model_dump(mode="json")))
     assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
     assert len(text) + PAGE_MARGIN_CHARS <= marked
+
+
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_over_mcp_a_pushed_set_s_tag_is_fenced_as_data(
+    world: _World, monkeypatch: pytest.MonkeyPatch, explain: bool
+) -> None:
+    """The pushed sets count a namespace's documents by a tag their writers chose, over
+    documents of every class and with no class of them. Over MCP each tag is fenced as
+    data, in the text block and in `structuredContent`, a tag shaped like a fence marker
+    inside its block and a tag that spells a memory type Loom ships too; the namespace
+    and every count are the handler's. The handler's answer, which HTTP sends, holds
+    every tag as written. Fails when a tag is served as written over MCP, or when a
+    count changes."""
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TAG,
+        _count_name,
+        _mcp_reply,
+    )
+
+    tags = [(_WRITER_S_TAG, 9), (_OWN_TYPE, 5), (_MARKED_NAME, 2)]
+    world.sets = SetsRead(
+        rows={NS: [_set_row("pushed", tag, n, NOW) for tag, n in tags]}, newest=WRITTEN
+    )
+    out = _ask()
+    assert [(s.namespace, s.tag, s.documents) for s in out.pushed_sets] == [
+        (NS, tag, n) for tag, n in tags
+    ]
+
+    shown, noted = _mcp_reply(monkeypatch, "knowledge.catalog", out, explain=explain)
+    for sent in shown:
+        assert [(s["namespace"], s["tag"], s["documents"]) for s in sent["pushed_sets"]] == [
+            (NS, _count_name("tag", tag, tag=True), n) for tag, n in tags
+        ]
+    assert noted
+
+
+def test_over_mcp_a_pushed_set_is_measured_with_its_tag_fenced(world: _World) -> None:
+    """MCP fences each pushed set's tag and writes the line that says what the markers
+    mean before the JSON (`lean_results.tool_text`). Fails when a pushed set's entry is
+    measured as dumped: a page that keeps twenty sets is then longer as MCP writes it
+    than as measured by twenty fences and that line, past the room a page keeps. Under
+    each budget every page fits it as MCP writes it, with that room, and following
+    `next` serves every set once."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    world.sources = {}
+    tags = [f"archive:{n:02}" for n in range(40)]
+    world.sets = SetsRead(
+        rows={NS: [_set_row("pushed", tag, 90 - n, NOW) for n, tag in enumerate(tags)]},
+        newest=WRITTEN,
+    )
+    with pytest.raises(ReplyBudgetTooSmallError) as caught:
+        _ask_over_mcp(1000)
+    least = int(caught.value.to_detail()["min_reply_chars"])
+    most = 0  # the most sets a page that names a next page kept
+    for chars in range(least, least + 6000, 500):
+        served: list[str] = []
+        paging: dict[str, Any] = {}
+        for _ in range(len(tags)):
+            budget = _over_mcp(chars, **paging)
+            with bind_budget(budget):
+                page = _ask(reply_chars=chars, **paging)
+            text = tool_text(KnowledgeCatalogOutput, budget.as_sent(page.model_dump(mode="json")))
+            assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
+            assert len(text) + PAGE_MARGIN_CHARS <= chars, (chars, len(page.pushed_sets))
+            served += [s.tag for s in page.pushed_sets]
+            if page.next is None:
+                break
+            most = max(most, len(page.pushed_sets))
+            paging = {"cursor": page.next.arguments["cursor"]}
+        assert served == tags, chars
+    assert most >= 20
 
 
 def test_over_mcp_a_page_sent_whole_keeps_every_card_the_transport_sends(

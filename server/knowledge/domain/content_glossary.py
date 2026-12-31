@@ -8,7 +8,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 from server.core import bm25
-from server.knowledge.domain.content_postings import ScopeStats, Summed, term_id
+from server.knowledge.domain.content_postings import ScopeStats, Summed, chunks_of, term_id
 
 
 def name_terms(text: str) -> tuple[int, ...]:
@@ -101,8 +101,7 @@ def summed(base: Summed, stats: ScopeStats, leg: Synonyms) -> Summed:
     counted as its rarest word's; every other scored term as it is."""
 
     def df(t: int) -> int:
-        held = stats.terms.get(t)
-        return max(held.chunks, 0) if held is not None else 0
+        return chunks_of(stats, t)
 
     names = sum(min(df(t) for t in name) for name in leg.names)
     idfs = {

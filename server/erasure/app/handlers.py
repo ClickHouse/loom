@@ -21,6 +21,7 @@ import pydantic
 
 from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
+from server.auth.aliases import WHOLE_TIE_ROWS, TooManySpellings
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
@@ -36,6 +37,7 @@ from server.core.errors import (
     BackendUnavailableError,
     NamespaceNotFoundError,
     OverloadedError,
+    PreconditionFailedError,
     ValidationError,
     unverified_class,
 )
@@ -43,7 +45,7 @@ from server.core.hashing import valid_unicode
 from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
-from server.core.principals import COLLECTION_PREFIX, personal_name
+from server.core.principals import COLLECTION_PREFIX, personal_name, subject_in
 from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
@@ -143,12 +145,12 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import writes_left
 from server.erasure.store.ledger import REACHED_NAMESPACES
-from server.erasure.store.rows import RequestStatusRow
+from server.erasure.store.rows import RequestRow, RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces
 from server.identity.domain.label_settings_audit import names_an_admin
-from server.insights.app import export_receipts
+from server.insights.app import audit_pages, export_receipts
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
 from server.memory.app.copy_rule_audit import readable_names, scoped_ledger_row
@@ -159,15 +161,6 @@ from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-
-
-def _scope_for_reader(auth: AuthInfo | None, scope_type: str, scope_value: str) -> str:
-    """A saga's scope as its reader gets it: whole to a platform admin, the only reader of
-    a mirror's saga; without its mirrors (`shown_scope`) to everyone else; a speaker
-    scope as its summary to every reader."""
-    if authz.is_platform_admin(auth) and scope_type != "speaker":
-        return scope_value
-    return shown_scope(scope_type, scope_value)
 
 
 async def _admin_of_scope_namespace(input: ErasureRequestInput) -> bool:
@@ -327,7 +320,31 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
         )
 
 
-async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOutput:
+async def _run_recorded(
+    input: ErasureRequestInput,
+    row: RequestRow,
+    erasure_id: str,
+    now: datetime,
+    *,
+    answers_its_id: bool = True,
+) -> ErasureRequestOutput:
+    """The first run of a saga `begin_erasure` recorded, which answers its id even when it
+    raises: an error would hide from the caller an erasure that will run."""
+    return await run_saga(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        answers_its_id=answers_its_id,
+    )
+
+
+async def handle_erasure_request(
+    input: ErasureRequestInput, *, answers_its_id: bool = True
+) -> ErasureRequestOutput:
+    """`erasure.request`. `answers_its_id`: as `run_saga` takes it, False for a caller that
+    reads an error as its failure (`namespace_purge.erase_namespaces`)."""
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
@@ -335,16 +352,14 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     auth = auth_context.current_auth()
     if input.scope_type == "speaker":
         return await _request_speaker(input, auth)
-    # Only a platform admin's token names a reserved name; with auth off nobody does.
-    if names_reserved(input.scope_type, input.scope_value) and not authz.is_platform_admin(auth):
-        refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
-        raise AuthInsufficientError(
-            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
-        )
+    # A mirror, a code store or a derived shadow goes with what it derives from, by the
+    # org's own act (a namespace erasure, a repository's retirement, the org's deletion): no
+    # caller names one, with auth off too.
+    if names_reserved(input.scope_type, input.scope_value):
+        raise AuthInsufficientError(RESERVED_REFUSED)
     if auth is not None:
-        # A platform admin erases any scope: the role alone decides, reading no gate.
-        allowed = authz.is_platform_admin(auth) or await _admin_of_scope_namespace(input)
-        if not allowed and authz.org_wide_admin(auth, input.org):
+        allowed = await _admin_of_scope_namespace(input)
+        if not allowed and authz.org_reach(auth, input.org):
             await _refuse_hidden_namespace(input, auth)
             allowed = True
         if not allowed:
@@ -353,13 +368,9 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 named = scope_namespaces(input.scope_type, input.scope_value)[0]
                 target = f"admin on the target {quoted_name(named)}, "
             raise AuthInsufficientError(
-                authz.unwielded_note(
-                    f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
-                    f"of org {quoted_name(input.org)} signed in itself, or a platform admin; "
-                    f"principal {quoted_name(auth.subject)} doesn't have it",
-                    authz.wielding_admits(auth),
-                    auth,
-                )
+                f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
+                f"of org {quoted_name(input.org)} signed in itself; principal "
+                f"{quoted_name(auth.subject)} doesn't have it"
             )
     if input.scope_type == "session":
         await require_session_rollout()
@@ -375,16 +386,10 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 input.org, scope_namespaces(input.scope_type, input.scope_value)
             )
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now, answers_its_id=answers_its_id)
     out.ignored_args = ignored
     if input.scope_type == "user_id":
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.request", input.org, input.scope_value
         )
     if row.get("mirror_marked"):
@@ -423,8 +428,12 @@ async def _request_speaker(
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
     )
     erasure_id = await _run_for_report(input, report, started_s, detail)
-    with ch.sequential_reads():
-        row = await erasure_ledger.fetch_request_status(erasure_id)
+    row = None
+    try:
+        with ch.sequential_reads():
+            row = await erasure_ledger.fetch_request_status(erasure_id)
+    except Exception as e:  # noqa: BLE001 — the caller must get the id of an erasure that runs
+        log.warning("erasure %s: its request time was not read: %s", erasure_id, e)
     return ErasureRequestOutput(
         erasure_id=erasure_id,
         status="in_progress",
@@ -484,13 +493,7 @@ async def erase_session(
     await require_session_rollout()
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
-        return await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 async def erase_namespace(org: str, namespace: str, *, requester: str) -> ErasureRequestOutput:
@@ -507,18 +510,25 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
     async with saga_session():
         detail = await label_reach.plan_detail(org, [namespace])
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
-        out = await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
+        out = await _run_recorded(input, row, erasure_id, now)
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
         else out
     )
+
+
+async def erase_user(org: str, user_id: str, *, requester: str) -> ErasureRequestOutput:
+    """A `user_id` erasure run to its end, for an op that removes the user (`person.remove`,
+    whose caller is an org admin of the org on its own token). The answer is the saga's,
+    without the writes left and the hold fields `erasure.request` reads for its caller."""
+    input = ErasureRequestInput(
+        org=org, scope_type="user_id", scope_value=user_id, requester=requester
+    )
+    await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
+    async with saga_session():
+        input, row, erasure_id, now = await begin_erasure(input)
+        return await _run_recorded(input, row, erasure_id, now)
 
 
 def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
@@ -536,8 +546,8 @@ def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
 # A section's page: its rows as served, and the position of its next page (None: the last).
 _Page = tuple[list[dict[str, object]], dict[str, Any] | None]
 # A per-user section's page within one subject: its rows and, while more follow, the key
-# the next page reads past, which is the key of its last row or, for a user's audit rows,
-# of the last stored row it read; an empty key reads the subject again from its first row.
+# the next page reads past, which is the key of its last row or, for audit rows, of the
+# last stored row it read; an empty key reads the subject again from its first row.
 _KeyPage = tuple[list[dict[str, object]], tuple[Any, ...] | None]
 
 
@@ -652,6 +662,17 @@ async def _export_knowledge(
     return _page(rows, limit, erasure_exports.KNOWLEDGE_KEY)
 
 
+async def _refuse_hidden_classes(org: str, rows: list[dict[str, object]]) -> None:
+    """403 `field_class_not_granted`, or 503 `field_classes_unavailable` where the classes
+    cannot be read, for a page of chunks when a field class is hidden from the request in
+    a namespace that stores one of them (`speaker_added.refuse_hidden_classes`): a chunk
+    is exported with its text and metadata whole. A page that holds no chunk reads no
+    declaration."""
+    stored = {str(row["namespace"]) for row in rows}
+    if stored:
+        await speaker_added.refuse_hidden_classes(org, sorted(stored), export_pages.OP)
+
+
 def _label_high(rows: list[dict[str, object]], fields: tuple[str, ...]) -> None:
     """Set `sensitivity` to 'high' on each row whose text reads as high, as a
     labelled memory row carries it, so the export audits it the same way."""
@@ -757,7 +778,7 @@ async def _export_audit_log(
     """A page of the audit rows stored about this subject. A namespace scope filters by
     tag, each name of a list's; a user_id scope by substring over the stored JSON
     `subject` (the table has no user_id column), which reads the candidates
-    `_user_audit_page` keeps or leaves out."""
+    `_audit_page` keeps or leaves out."""
     if scope_type != "user_id":
         rows = await erasure_exports.export_audit_namespaces(
             org,
@@ -779,23 +800,33 @@ async def _export_audit_log(
     return _page(rows, limit, erasure_exports.AUDIT_KEY)
 
 
-async def _as_the_caller_reads(
-    org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
+async def _label_served(org: str, rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The audit rows of `rows` whose labels the caller's label scope admits
+    (`audit_label.served`). Run inside `audit_pages.decided`, whose caller notes the rows
+    it answers (`audit_label.answered`)."""
+    shown = await audit_label.served(org, [str(r.get("subject")) for r in rows])
+    return [r for r, kept in zip(rows, shown, strict=True) if kept]
+
+
+async def _as_answered(
+    org: str,
+    evt_rows: list[dict[str, object]],
+    aud_rows: list[dict[str, object]],
+    *,
+    notes: bool = True,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """The ledger and audit sections as the caller reads them: an audit row that names a
-    labelled row only when the caller's label scope admits its label
-    (`audit_label.served`), an erasure failure an older build wrote with the driver's text
-    is cut, a copy's source is named only to a caller who reads it, with one check per
-    source of the rows given (each call passes the rows of one read of one section), the
-    namespaces of a changed default label, the namespace at the other end of a document
-    move, the namespaces a declassification dropped, the namespace a restored snapshot
-    was taken from and the namespace of a forked procedure's original only to one who
-    reads them, the namespaces an account's, a token's or a consent's row lists as held
-    only as the caller's read of the whole org shows them, beside the namespace the row
-    is filed under, and a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to."""
-    shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
-    aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
+    """The ledger rows and the audit rows the caller is served as it reads them: an
+    erasure failure an older build wrote with the driver's text is cut, a copy's source is
+    named only to a caller who reads it, with one check per source of the rows given (each
+    call passes the rows of one page of one section), the namespaces of a changed default
+    label, the namespace at the other end of a document move, the namespaces a
+    declassification dropped, the namespace a restored snapshot was taken from and the
+    namespace of a forked procedure's original only to one who reads them, the namespaces
+    an account's, a token's or a consent's row lists as held only as the caller's read of
+    the whole org shows them, beside the namespace the row is filed under, and a
+    repository group edit's members, or a trunk access change's branches, only to one
+    `code.repos` lists them to. With `notes` false, for rows the call only decides about,
+    a restricted namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
         org,
@@ -803,6 +834,7 @@ async def _as_the_caller_reads(
         op="erasure.export",
         ledger_rows=evt_rows,
         filed_under=[str(r.get("namespace")) for r in aud_rows],
+        notes=notes,
     )
     listed = await listed_namespaces(org, events)
     # The admins a label settings change names, only to an admin of the row's namespace.
@@ -833,59 +865,82 @@ async def _as_the_caller_reads(
     return ledger, audited
 
 
-# The stored rows one page of a user's audit section reads for one user id: at most
-# `_USER_AUDIT_READS` reads, the first of `section_limit` rows and each later one of
-# `_USER_AUDIT_BATCH`, or `section_limit` when that is more. A page that stops at the
-# bound names the position the next call reads on from.
-# not a setting: with `_USER_AUDIT_READS` it bounds the reads a call makes for a user id
-_USER_AUDIT_BATCH = 1_000
-_USER_AUDIT_READS = 8
-# The stored subject of a row, carried beside it through `_as_the_caller_reads`.
-_STORED_SUBJECT = "_stored_subject"
+async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
+    """One page of the audit section of the scope at index `subject`: the rows stored
+    about it that the caller is served. A row the caller's label scope does not admit
+    (`_label_served`) is not served and takes no place on the page.
 
+    For a user id, the store matches the id as a substring of the stored subject, which can
+    hold a name this caller is not answered, so a stored match only makes a row a
+    candidate: the id is looked for in what the answer keeps of the stored subject
+    (`kept_as_stored`), and a row that holds it nowhere there is not served either. A row
+    is served under the first of a person's user ids that this part holds: once when it
+    names several of them, or one id inside another, and never by a name only the stored
+    row holds or a word only the answer holds (`source_counts`).
 
-async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
-    """One page of the audit section of the user at index `subject`: the rows whose
-    subject names the user id in a part the caller is answered as stored.
-
-    The store matches the id as a substring of the stored subject, which can hold a name
-    this caller is not answered (`_as_the_caller_reads`), so a stored match only makes a
-    row a candidate: the id is looked for in what the answer keeps of the stored subject
-    (`kept_as_stored`), and a row that holds it nowhere there is not served and takes no
-    place on the page. A row is served under the first of a person's user ids that this
-    part holds: once when it names several of them, or one id inside another, and never
-    by a name only the stored row holds or a word only the answer holds
-    (`source_counts`). The page reads on until it holds `section_limit` rows or the rows
-    end, within the bound above; at the bound it serves the rows it has, with the
-    position it read to."""
+    The page is filled as every audit page is (`audit_pages.fill`): it reads on until it
+    holds `section_limit` rows and one more or the rows end, within the scan's bounds, so
+    neither its count nor its `truncated` tells of a row left out; at a bound it serves the
+    rows it has, with the position it read to, which the sealed cursor carries
+    (`export_pages.encode`). Its reads run as private work, and what decides which rows
+    it serves (the label filter and, for a user id, `_naming`) as a listing's label filter
+    runs (`audit_pages.decided`): neither leaves on the request what depends on the rows
+    it reads past, but a check that could not be verified marks the answer, and a failure
+    is logged. The page is answered once it is filled (`audit_label.answered`,
+    `_as_answered`), so the label scopes it notes, its handler checks and the
+    restricted-access and platform-access rows its checks leave are those of the rows it
+    serves, whatever it read past."""
     limit, key = export.limit, erasure_exports.AUDIT_KEY
-    user = export.subjects[subject][1]
-    earlier = [value for _type, value in export.subjects[:subject]]
-    served: list[dict[str, object]] = []
-    last: tuple[Any, ...] | None = None
-    batch = limit
-    for _ in range(_USER_AUDIT_READS):
+    scope_type, value = export.subjects[subject]
+    earlier = [v for _type, v in export.subjects[:subject]]
+
+    async def batch(at: Sequence[Any] | None, n: int) -> tuple[list[dict[str, object]], bool]:
         rows, last = await _export_audit_log(
             export.org,
-            "user_id",
-            user,
-            limit=batch,
+            scope_type,
+            value,
+            limit=n,
             shown=export.shown,
-            after=after,
+            after=at,
             as_of=export.as_of,
         )
-        rows = [{**row, _STORED_SUBJECT: str(row.get("subject"))} for row in rows]
-        _, answered = await _as_the_caller_reads(export.org, [], rows)
-        for row in answered:
-            kept = kept_as_stored(str(row.pop(_STORED_SUBJECT)), str(row.get("subject")))
-            if user in kept and not any(other in kept for other in earlier):
-                served.append(row)
-        if len(served) > limit:
-            return erasure_exports.page_cut(served, limit, key)
-        if last is None or len(served) == limit:
-            return served, last
-        after, batch = last, max(limit, _USER_AUDIT_BATCH)
-    return served, last
+        return rows, last is not None
+
+    async def decide(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+        rows = await _label_served(export.org, rows)
+        if scope_type == "user_id":
+            rows = await _naming(export.org, value, earlier, rows)
+        return rows
+
+    async def keep(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+        return await audit_pages.decided(decide(rows))
+
+    def cut(rows: list[dict[str, object]]) -> tuple[list[dict[str, object]], bool]:
+        page, last = erasure_exports.page_cut(rows, limit, key)
+        return page, last is not None
+
+    page, last = await audit_pages.fill(batch, keep, cut, key.of, after, size=limit)
+    await audit_label.answered(export.org, (str(r.get("subject")) for r in page))
+    _, answered = await _as_answered(export.org, [], page)
+    return answered, None if last is None else tuple(last)
+
+
+async def _naming(
+    org: str, value: str, earlier: Sequence[str], rows: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """The rows of `rows` whose subject, as the caller is answered it (`_as_answered`),
+    names the user id `value` and none of the `earlier` ids in the part its stored row
+    holds at the same place (`kept_as_stored`). The answers decide and are not served, so
+    their checks leave no restricted-access row (`notes=False`), and, run inside
+    `audit_pages.decided`, no platform-access row and no check a repeat of the call must
+    pass: the page's answer checks the rows it serves again."""
+    _, answered = await _as_answered(org, [], rows, notes=False)
+    served: list[dict[str, object]] = []
+    for row, shown in zip(rows, answered, strict=True):
+        kept = kept_as_stored(str(row.get("subject")), str(shown.get("subject")))
+        if value in kept and not any(other in kept for other in earlier):
+            served.append(row)
+    return served
 
 
 async def _user_rows(
@@ -905,9 +960,11 @@ async def _user_rows(
             after=after,
         )
     if section == "knowledge":
-        return await _export_knowledge(
+        page = await _export_knowledge(
             org, scope_type, scope_value, limit=limit, shown=shown, after=after
         )
+        await _refuse_hidden_classes(org, page[0])
+        return page
     if section == "conversations":
         return await _export_conversations(export, scope_type, scope_value, after)
     if section == "conversation_threads":
@@ -916,15 +973,9 @@ async def _user_rows(
         rows, last = await _export_agent_events(
             org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
         )
-        ledger, _ = await _as_the_caller_reads(org, rows, [])
+        ledger, _ = await _as_answered(org, rows, [])
         return ledger, last
-    if scope_type == "user_id":
-        return await _user_audit_page(export, subject, after)
-    rows, last = await _export_audit_log(
-        org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
-    )
-    _, audited = await _as_the_caller_reads(org, [], rows)
-    return audited, last
+    return await _audit_page(export, subject, after)
 
 
 _SECTION_KEYS: dict[str, erasure_exports.Key] = {
@@ -967,19 +1018,36 @@ async def _user_page(export: _Export, section: str, after: Mapping[str, Any] | N
 async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _Page:
     """The read receipts of the scope the caller reads, as `audit.reads` decides who reads
     which: a namespace's, a list's names', a user's under each of their spellings
-    (`folded_spellings`), or a person's identifiers in the namespaces the preview searched."""
+    (`folded_spellings`), or a person's identifiers in the namespaces the preview searched.
+    A user id that more pairs of handle and address name than the spellings read takes
+    answers 409 `too_many_spellings` to an org-wide requester, the only one a user's
+    export admits, and a retryable 503 to any other requester of a person's export, whose
+    answer names no user id of the person."""
     request = export.request
     org, scope_type, scope_value = request.org, request.scope_type, request.scope_value
     namespace = scope_value if scope_type == "namespace" else None
     names: list[str] | None = None
     people: list[str] | None = None
-    if scope_type == "user_id":
-        people = await folded_spellings(org, scope_value)
-    elif export.person is not None:
-        names = list(export.person.namespaces)
-        people = await person_export.receipt_people(export.person)
-    elif scope_type == "namespace_list":
-        names = scope_namespaces(scope_type, scope_value)
+    try:
+        if scope_type == "user_id":
+            people = await folded_spellings(org, scope_value)
+        elif export.person is not None:
+            names = list(export.person.namespaces)
+            people = await person_export.receipt_people(export.person)
+        elif scope_type == "namespace_list":
+            names = scope_namespaces(scope_type, scope_value)
+    except TooManySpellings as e:
+        if export.person is not None and not export.person.org_wide:
+            raise OverloadedError(
+                "the read receipts of this person could not be read; retry", retry_after_s=2
+            ) from e
+        raise PreconditionFailedError(
+            f"more than {WHOLE_TIE_ROWS:,} pairs of handle and address name this user id, "
+            "more than an export reads: nothing is read or recorded; release the accounts "
+            "that store the address without holding it (`loom claim-release`), then export "
+            "again",
+            reason="too_many_spellings",
+        ) from e
     return await export_receipts.export_page(
         org,
         namespace=namespace,
@@ -992,22 +1060,43 @@ async def _receipts_page(export: _Export, after: Mapping[str, Any] | None) -> _P
 
 
 async def _section_page(export: _Export, section: str, after: Mapping[str, Any] | None) -> _Page:
-    """One page of `section` from `after` (None: its first), each high row it serves
-    audited as a read by key is."""
+    """One page of `section` from `after` (None: its first) as read, with no row audited:
+    a memory row keeps its label columns (`_served`)."""
     if section == export_pages.RECEIPTS:
         return await _receipts_page(export, after)
     if section in export_pages.PERSON_SECTIONS:
         assert export.person is not None  # a person section is a `speaker` export's alone
         rows, nxt = await person_export.page(export.person, section, after, export.limit)
-        page: _Page = (cast(list[dict[str, object]], rows), nxt)
-    else:
-        page = await _user_page(export, section, after)
+        return cast(list[dict[str, object]], rows), nxt
+    return await _user_page(export, section, after)
+
+
+async def _read_pages(
+    export: _Export, sections: Sequence[str], after: Mapping[str, Any] | None
+) -> dict[str, _Page]:
+    """The page of each of `sections` from `after` as read (`_section_page`), in the order
+    of `sections`, the answer's."""
+    # The receipts first, then the chunks: each can refuse the export, the receipts by
+    # their directory read (`_receipts_page`) and the chunks where a field class is hidden
+    # in a namespace that stores one (`_refuse_hidden_classes`), before another section's
+    # rows are read.
+    order = sorted(sections, key=lambda name: (name != export_pages.RECEIPTS, name != "knowledge"))
+    read = {section: await _section_page(export, section, after) for section in order}
+    return {name: read[name] for name in sections}
+
+
+async def _served(
+    export: _Export, section: str, rows: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """The rows of a section's page as the answer carries them, each high one audited as a
+    read by key is. Called once every section of the page is read, so a page that a read
+    refuses or fails writes no `memory.sensitive_read` row."""
     if subject := _HIGH_SUBJECTS.get(section):
-        await _audit_high_rows(export.org, page[0], subject, labelled=section == "memory")
+        await _audit_high_rows(export.org, rows, subject, labelled=section == "memory")
     if section == "memory":
         # Read for the audit rows alone: no reader is served a row's label columns.
-        page = ([{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in page[0]], page[1])
-    return page
+        return [{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in rows]
+    return rows
 
 
 async def _export_shown(
@@ -1023,7 +1112,7 @@ async def _export_shown(
     not hold and the collections this caller may not read (an org admin may erase what it
     may not read); the personal collections of `users` are theirs to have exported."""
     hidden: set[str] = set()
-    # The collections the export may show; None: every one (no auth, a platform admin).
+    # The collections the export may show; None: every one (no auth).
     readable_collections: list[str] | None = None
     if auth is not None:
         if input.scope_type == "namespace":
@@ -1039,14 +1128,10 @@ async def _export_shown(
                 hidden = set(await auth_context.org_wide_read_hidden(input.org))
                 readable_collections = await auth_context.readable_collections(input.org)
         else:
-            if not authz.org_wide_admin(auth, input.org):
+            if not authz.org_reach(auth, input.org):
                 raise AuthInsufficientError(
-                    authz.unwielded_note(
-                        f"erasure.export scope_type={input.scope_type!r} needs an org admin "
-                        f"of org {quoted_name(input.org)} signed in itself, or a platform admin",
-                        authz.wielding_admits(auth),
-                        auth,
-                    )
+                    f"erasure.export scope_type={input.scope_type!r} needs an org admin "
+                    f"of org {quoted_name(input.org)} signed in itself"
                 )
             hidden = set(await auth_context.org_wide_read_hidden(input.org))
             if "*" in hidden:  # the restricted set or the registry is unread: an outage
@@ -1079,7 +1164,6 @@ def _next_call(
 
 def _export_sections(
     input: ErasureExportInput,
-    auth: AuthInfo | None,
     person: person_export.Person | None,
     per_user: bool,
     cursor: export_pages.Cursor | None,
@@ -1093,12 +1177,8 @@ def _export_sections(
         return sections
     if person is not None and not person.org_wide and cursor.section in export_pages.USER_SECTIONS:
         raise AuthInsufficientError(
-            authz.unwielded_note(
-                f"erasure.export section {cursor.section!r} of a person needs an org admin "
-                f"of org {quoted_name(input.org)} signed in itself, or a platform admin",
-                authz.wielding_admits(auth),
-                auth,
-            )
+            f"erasure.export section {cursor.section!r} of a person needs an org admin "
+            f"of org {quoted_name(input.org)} signed in itself"
         )
     if cursor.section not in sections:
         raise not_issued()
@@ -1120,7 +1200,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
     scope = export_pages.cursor_scope(
-        auth.subject if auth is not None else "",
+        subject_in(auth, input.org) if auth is not None else "",
         input.org,
         input.scope_type,
         input.scope_value,
@@ -1139,26 +1219,34 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         )
     subjects: tuple[tuple[str, str], ...] = ((input.scope_type, input.scope_value),)
     if person is not None:
-        # Resolving who is a Loom user can read the org's whole ledger: the first page
-        # does, and its cursors carry the answer.
+        # Resolving who is a Loom user can read the org's whole ledger, or the exported
+        # namespaces' for a namespace admin: the first page does, and its cursors carry the
+        # answer.
         if cursor is not None:
             loom_users = cursor.user_ids
         else:
-            loom_users = await person_export.loom_users(input.org, person.scope)
+            loom_users = await person_export.loom_users(person)
         person = replace(person, loom_users=loom_users)
         # The per-user sections are an org-wide requester's alone, read with its view,
         # and only for a person who is a Loom user.
         subjects = tuple(("user_id", u) for u in person.user_ids)
         if subjects:
             shown = await _export_shown(input, auth, users=person.user_ids)
-    sections = _export_sections(input, auth, person, bool(subjects), cursor)
+    sections = _export_sections(input, person, bool(subjects), cursor)
     as_of = to_naive_utc(cursor.as_of) if cursor is not None else now
     export = _Export(input, shown, as_of, subjects, person)
     issued = int(time.time())
     carried = person.loom_users if person is not None else ()
+    read = await _read_pages(export, sections, cursor.after if cursor else None)
+    # A person's fields, beside the sections on its first page. Every read of the page
+    # comes before its first `memory.sensitive_read` row: one that refuses or fails
+    # leaves none of those written.
+    person_fields: dict[str, Any] = {}
+    if person is not None and cursor is None:
+        person_fields = person_export.fields(person, await person_export.matched_ids(person))
     pages: dict[str, ErasureExportSection] = {}
-    for section in sections:
-        rows, nxt = await _section_page(export, section, cursor.after if cursor else None)
+    for section, (page_rows, nxt) in read.items():
+        rows = await _served(export, section, page_rows)
         follow = None
         if nxt is not None:
             at = export_pages.Cursor(section, nxt, as_of, issued, carried)
@@ -1168,10 +1256,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         )
     _note_exported(input, tuple(section.rows for section in pages.values()))
     counts = {name: section.count for name, section in pages.items()}
-    # The answer's sections, and a person's fields beside them on its first page.
-    body: dict[str, Any] = dict(pages)
-    if person is not None and cursor is None:
-        body |= person_export.fields(person, await person_export.matched_ids(person))
+    body: dict[str, Any] = {**pages, **person_fields}
     recorded: dict[str, Any] = {
         "scope_type": input.scope_type,
         "scope_value": _recorded_scope(input.org, input.scope_type, input.scope_value),
@@ -1219,19 +1304,18 @@ def _note_exported(
 
 async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
     """Who reads the status of an erasure of a namespace no call may name, one past the
-    bound a call may send (`sent_name_refusal`), which the row check opens to nobody:
-    every caller with auth off, a platform admin, whose role alone requests that erasure,
-    and an org-wide admin of the saga's org from whom an org-wide read does not hide the
-    namespace (`auth_context.org_wide_read_shows`, the one name decided as a namespace
-    list's status and `erasure.request` decide each of theirs). One it hides from that
-    admin is an erasure `erasure.request` refuses. Where a grant or the restricted set
-    could not be read the refusal is the server's, as the list's is. None for a namespace
-    within the bound."""
+    bound a call may send (`sent_name_refusal`), which the row check opens to nobody: every
+    caller with auth off, and an org-wide admin of the saga's org from whom an org-wide read
+    does not hide the namespace (`auth_context.org_wide_read_shows`, the one name decided as
+    a namespace list's status and `erasure.request` decide each of theirs). One it hides
+    from that admin is an erasure `erasure.request` refuses. Where a grant or the restricted
+    set could not be read the refusal is the server's, as the list's is. None for a
+    namespace within the bound."""
     if not sent_name_refusal("namespace", namespace):
         return None
-    if auth is None or authz.is_platform_admin(auth):
+    if auth is None:
         return True
-    if not authz.org_wide_admin(auth, row_org):
+    if not authz.org_reach(auth, row_org):
         return False
     shown = await auth_context.org_wide_read_shows(authz.CachedGate(auth, row_org), namespace)
     if shown is None:
@@ -1252,25 +1336,26 @@ async def _authorize_status_read(
     token to cover (org, scope_value), grant fallback included. A user_id saga's status
     names the erased user, and its id reaches every memory webhook of the org that takes
     `memory.erased`, so it needs the org-wide view that requesting one needs, held by a
-    token of the saga's org. A session saga names a namespace, a session and who deleted
-    it: its requester reads it while they may read the namespace, and so does an admin of
-    the namespace. A namespace list needs flat membership of the saga's org and no
-    namespace it names hidden from an org-wide read by the caller, and without the org-wide
-    view (an org-wide admin's, or a `*` claim's that is not delegated) every name one the
-    gate admits it to. False on refusal, and on a backend failure in any saga's check, so
-    the caller answers found=False exactly as for an unknown id — a 403, 503 or 504 would
-    confirm the id exists and name its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a
-    namespace or a session saga goes through the same row check, which admits a call with no
-    principal and notes the saga's namespace, so that namespace's history rules judge the
-    read; any other saga is True, but one whose scope names mirrors and code stores only,
-    which only a platform admin's token reads. A namespace or a session saga of a namespace
-    past the bound a call may send is read with auth off, by a platform admin, and by an
-    org-wide admin from whom an org-wide read does not hide the namespace (`_reads_unnamed`).
+    token of the saga's org. A session saga names a namespace, a session and who deleted it:
+    its requester reads it while they may read the namespace, and so does an admin of the
+    namespace. A namespace list needs flat membership of the saga's org and no namespace it
+    names hidden from an org-wide read by the caller, and without the org-wide view (an
+    org-wide admin's, or a `*` claim's that is not delegated) every name one the gate admits
+    it to. False on refusal, and on a backend failure in any saga's check, so the caller
+    answers found=False exactly as for an unknown id — a 403, 503 or 504 would confirm the
+    id exists and name its org. With auth disabled (LOOM_AUTH_REQUIRED=false) a namespace or
+    a session saga goes through the same row check, which admits a call with no principal
+    and notes the saga's namespace, so that namespace's history rules judge the read; any
+    other saga is True, but one whose scope names mirrors and code stores only, Loom's own,
+    which no caller reads (the host's `loom erasure-re-verify` lists a failed one). A
+    namespace or a session saga of a namespace past the bound a call may send is read with
+    auth off, and by an org-wide admin from whom an org-wide read does not hide the
+    namespace (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     scope_type = str(row["scope_type"])
     if only_reserved(scope_type, str(row["scope_value"])):
-        return authz.is_platform_admin(auth)
+        return False
     row_org = str(row["org"])
     if scope_type in ("namespace", "session"):
         if scope_type == "namespace":
@@ -1289,7 +1374,7 @@ async def _authorize_status_read(
                 scope_type == "namespace"
                 and auth is not None
                 and sharing.is_collection(namespace)
-                and authz.org_wide_admin(auth, row_org)
+                and authz.org_reach(auth, row_org)
             ):
                 return True
             return await authz.row_in_scope(row_org, namespace, role, files_row=True)
@@ -1303,12 +1388,12 @@ async def _authorize_status_read(
         view = await _status_view(auth, row, _detail_reached(detail))
         return False if view is None else view
     if scope_type == "user_id":
-        return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
+        return auth.claims_org(row_org) and authz.org_reach(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's. One that
     # names a namespace an org-wide read hides from the caller is not its to read, as the
     # list leaves it out: its scope would name the namespace.
-    if auth.org not in ("*", row_org) or auth.has_ns_roles():
+    if not auth.claims_org(row_org) or auth.has_ns_roles():
         return False
     try:
         named = parse_namespace_list(str(row["scope_value"]))
@@ -1318,7 +1403,7 @@ async def _authorize_status_read(
     # unmarked (the label step's own mark still applies): one refused for sure refuses, and
     # otherwise one that could not be decided marks the refusal the server's, once.
     gate = authz.CachedGate(auth, row_org)
-    member = not (authz.org_wide_admin(auth, row_org) or auth_context.flat_star_claim(auth))
+    member = not (authz.org_reach(auth, row_org) or auth_context.flat_star_claim(auth))
     unverified = False
     for ns in named:
         try:
@@ -1385,7 +1470,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         scope_value=(
             summary_of_scope(speaker)
             if scope_type == "speaker"
-            else _scope_for_reader(auth, scope_type, scope_value)
+            else shown_scope(scope_type, scope_value)
         ),
         requester=row["requester"],
         status=cast("ErasureStatus", row["status"]),
@@ -1423,12 +1508,12 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.status", str(row["org"]), scope_value
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
-    if row.get("mirror_marked") and not authz.is_platform_admin(auth):
+    if row.get("mirror_marked"):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     # After the withheld answer, as `erasure.list` withholds them: a mirror receipt names
     # no derived or added row and no held document.
@@ -1506,16 +1591,17 @@ async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, boo
     return listed, truncated
 
 
-async def _written_left(
-    op: str, org: str, user_id: str
+async def written_left(
+    op: str, org: str, user_id: str, *, spellings: list[str] | None = None
 ) -> tuple[list[MemoriesWrittenLeft] | None, bool]:
     """The memories the user wrote under their own account, deleted ones included, which a
     user erasure's scope (the rows filed under the user id) does not reach, in the
     namespaces an org-wide read shows the caller, and whether more namespaces hold one than
-    are listed. Their writers are the user's spellings and every token the person made,
-    directly or below a token of theirs, revoked or expired ones included
-    (`writes_left.memories_written_left`). `(None, False)` when a read failed: never a
-    partial list or "none"."""
+    are listed. Their writers are the user's spellings, `spellings` (lower-cased) when given,
+    else each the directory ties to them as a user erasure reads them (`folded_spellings`),
+    and every token the person made, directly or below a token of theirs, revoked or expired
+    ones included (`writes_left.memories_written_left`). `(None, False)` when a read failed:
+    never a partial list or "none"."""
     try:
         shown = erasure_exports.Shown()
         if auth_context.current_auth() is not None:
@@ -1529,8 +1615,10 @@ async def _written_left(
             )
         if pg.enabled():
             await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
+        if spellings is None:
+            spellings = await folded_spellings(org, user_id)
         counts, truncated = await writes_left.memories_written_left(
-            org, user_id, await folded_spellings(org, user_id), shown=shown
+            org, user_id, spellings, shown=shown
         )
     except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
         log.warning(
@@ -1650,7 +1738,7 @@ def _set_speaker_receipt(
 ) -> None:
     """A speaker erasure's receipt fields, from its stored scope (None: unreadable) and its
     saga's detail: the upstream ids matched, the listed documents the request left out,
-    its mirror lines (a count for a platform admin only), the source kinds whose upstream
+    its mirror lines (a count with auth off only), the source kinds whose upstream
     keeps an original, the copies no erasure reaches, and the fixed words for what it
     leaves inside a unit another author is credited with and for what it covered, worded
     for the kind of view its requester confirmed it from
@@ -1660,14 +1748,15 @@ def _set_speaker_receipt(
         out.left_out = sum(
             not labels for docs in scope.narrowed.values() for labels in docs.values()
         )
-    platform = auth is None or authz.is_platform_admin(auth)
+    # A mirror's count would tell its size to a reader its source does not admit.
+    counted = auth is None
     erased = detail.get("mirror_lines") or {}
     out.matched_ids = [SpeakerReceiptId.model_validate(i) for i in detail.get("matched_ids") or ()]
     out.mirror_lines = [
         SpeakerReceiptMirror(
             code=code,
             choice=choice,
-            count=int(erased.get(code, 0)) if platform and choice == "include" else None,
+            count=int(erased.get(code, 0)) if counted and choice == "include" else None,
         )
         for code, choice in sorted(chosen.items())
     ]
@@ -1708,16 +1797,15 @@ def _set_derived_counts(
     fields: speaker_derived.DerivedFields,
     included: Collection[str] = (),
 ) -> None:
-    """A person receipt's derived counts, and for a platform admin alone the per-item rows
-    each mirror line counts (`derived`): no other reader learns such a row exists. Each
+    """A person receipt's derived counts, and with auth off alone the per-item rows each
+    mirror line counts (`derived`): no reader with a token learns such a row exists. Each
     line `out` answers carries the figure, and a mirror whose line counts a row and that
     `out` answers no line for gets one, `include` when `included` names it, else `leave`,
     as a line the request does not name is left."""
     out.derived_erased = fields.erased
     out.derived_scrubbed = fields.scrubbed
     out.derived_outside_scope = fields.outside
-    auth = auth_context.current_auth()
-    if auth is not None and not authz.is_platform_admin(auth):
+    if auth_context.current_auth() is not None:
         return
     lines = {m.code: m for m in out.mirror_lines or ()}
     for code in fields.lines.keys() - lines.keys():
@@ -1824,35 +1912,31 @@ async def _speaker_view(
 ) -> str:
     """The set form of `speaker_authz.saga_view`'s view test: no speaker saga naming a
     namespace `hidden` from the caller, or a collection it may not read, and none whose
-    namespaces cannot be read unless the view hides nothing. No speaker saga
-    (`_NO_SPEAKER_SAGA`) while a read the view needs failed: `cut`, marking the answer the
-    server's, or the read of the collections the caller reads (`_collections_read`).
-    `shares` are those collections when the list already read them.
+    namespaces cannot be read. No speaker saga (`_NO_SPEAKER_SAGA`) while a read the view
+    needs failed: `cut`, marking the answer the server's, or the read of the collections the
+    caller reads (`_collections_read`). `shares` are those collections when the list already
+    read them.
 
     The terms read `held`, the namespaces each scope holds, a refused one's included, by
     path or from a parse as the rest of the caller's filter reads a scope (`_list_scope`)."""
     if cut:
         note_answered_unverified()
         return _NO_SPEAKER_SAGA
-    readable = None  # a platform admin reads every collection
-    if not authz.is_platform_admin(auth):
-        readable = await _collections_read(auth, org) if shares is None else shares
-        if readable is None:
-            return _NO_SPEAKER_SAGA
+    readable = await _collections_read(auth, org) if shares is None else shares
+    if readable is None:
+        return _NO_SPEAKER_SAGA
     named, bound = has_one_of(held, hidden, "sp_hidden")
     where = f" AND NOT (scope_type = 'speaker' AND {named})"
     params.update(bound)
-    if readable is not None:
-        where += (
-            f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
-            f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
-            f"{held}))"
-        )
-        params["sp_col_prefix"] = COLLECTION_PREFIX
-        params["sp_col_readable"] = readable
-    if hidden or readable is not None:
-        # A refused scope whose namespaces cannot be read is checked against no view.
-        where += f" AND NOT (scope_type = 'speaker' AND empty({held}))"
+    where += (
+        f" AND NOT (scope_type = 'speaker' AND arrayExists(n -> startsWith(n, "
+        f"{{sp_col_prefix:String}}) AND NOT has({{sp_col_readable:Array(String)}}, n), "
+        f"{held}))"
+    )
+    params["sp_col_prefix"] = COLLECTION_PREFIX
+    params["sp_col_readable"] = readable
+    # A refused scope whose namespaces cannot be read is checked against no view.
+    where += f" AND NOT (scope_type = 'speaker' AND empty({held}))"
     return where
 
 
@@ -1879,16 +1963,16 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     sees every namespace's sagas under the same restricted rule; everyone else sees the
     namespace sagas of the namespaces it may read (restricted ones only with the grant).
     Outside the org-wide view a caller sees only its own session sagas
-    (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
-    whose scope names mirrors and code stores only. A speaker saga is listed exactly when
+    (`session_owner`), in namespaces it may see. No caller sees a saga whose scope names
+    mirrors and code stores only, Loom's own. A speaker saga is listed exactly when
     `speaker_authz.saga_view` serves it: to an org-wide admin, or an admin of one of its
     namespaces or of one past them where it erased or scrubbed a decision or derived row
     (`detail.reached`), whose view reaches every namespace of its scope. One whose stored
     scope the parser refuses for the parts the list reads (its shape, version, keys,
     namespaces or identifier kinds: `SPEAKER_SCOPE_NAMESPACES`) is listed to an org-wide
     admin alone, whose view reaches every namespace the scope holds
-    (`SPEAKER_SCOPE_HELD_BY_PATH`); when those cannot be read, only through a view that
-    hides nothing. While a read the view needs failed, the
+    (`SPEAKER_SCOPE_HELD_BY_PATH`); when those cannot be read, to no one. While a read the
+    view needs failed, the
     hidden namespaces' or the collections' (`_collections_read`), no speaker saga is listed
     and the answer is the server's; a `*` claim that is no org admin's, whose namespace
     sagas the collections filter, lists no saga of any type while they cannot be told, and
@@ -1901,7 +1985,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     if auth is None:
         return erasure_ledger.NOT_ONLY_RESERVED, {}
     me = session_owner()
-    admin_view = authz.org_wide_admin(auth, org)
+    admin_view = authz.org_reach(auth, org)
     if admin_view or auth_context.flat_star_claim(auth):
         # A namespace whose check failed is hidden (`cut`): its sagas are left out, and the
         # speaker view marks the answer the server's. Where the shares cannot be read and
@@ -1911,7 +1995,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
             return None
         params: dict[str, object] = {}
         shares: list[str] | None = None
-        where = "" if authz.is_platform_admin(auth) else erasure_ledger.NOT_ONLY_RESERVED
+        where = erasure_ledger.NOT_ONLY_RESERVED
         # Only a `*` claim with the admin role lists speaker sagas through an admin term.
         admin_term = not admin_view and auth.has_role(Role.ADMIN)
         if not admin_view:
@@ -2031,7 +2115,7 @@ def _person_where(
 async def _administers_any(auth: AuthInfo | None, org: str, params: Mapping[str, Any]) -> bool:
     """Whether the caller is admin anywhere in `org`; `params` are `_list_scope`'s, whose
     member and admin namespaces are not read twice."""
-    if auth is None or authz.org_wide_admin(auth, org):
+    if auth is None or authz.org_reach(auth, org):
         return True
     if auth_context.flat_star_claim(auth):
         return auth.has_role(Role.ADMIN)
@@ -2050,7 +2134,7 @@ def _person_key(input: ErasureListInput) -> str:
         return "-"  # a blank email lists nothing, and its cursor fits no other list
 
 
-def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
+def _shown_scope_of_row(r: Mapping[str, Any]) -> str:
     if str(r["scope_type"]) == "speaker":
         namespaces = list(r.get("speaker_namespaces") or [])
         if not namespaces:  # a scope the parser refuses, shown as erasure.status shows it
@@ -2062,7 +2146,7 @@ def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
             int(r.get("n_names") or 0),
             int(r.get("n_upstream") or 0),
         )
-    return _scope_for_reader(auth, str(r["scope_type"]), str(r["scope_value"]))
+    return shown_scope(str(r["scope_type"]), str(r["scope_value"]))
 
 
 async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
@@ -2090,7 +2174,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
     if input.person_email:
         if not await _administers_any(auth, input.org, params):
             return ErasureListOutput(rows=[])
-        org_admin = auth is None or authz.org_wide_admin(auth, input.org)
+        org_admin = auth is None or authz.org_reach(auth, input.org)
         where += _person_where(input.org, input.person_email, org_admin, params, where)
     read = await erasure_ledger.list_requests(
         input.org,
@@ -2106,8 +2190,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         next_cursor = encode_bound_cursor(
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
-    if not authz.is_platform_admin(auth):
-        rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
+    rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
         "erasure.list",
@@ -2115,7 +2198,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         [
             (str(r["id"]), str(r["scope_type"]), str(r["scope_value"]))
             for r in rows
-            if not (r.get("mirror_marked") and not authz.is_platform_admin(auth))
+            if not r.get("mirror_marked")
         ],
     )
     out = ErasureListOutput(
@@ -2123,7 +2206,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             ErasureListRow(
                 erasure_id=str(r["id"]),
                 scope_type=str(r["scope_type"]),
-                scope_value=_shown_scope_of_row(auth, r),
+                scope_value=_shown_scope_of_row(r),
                 requester=str(r["requester"]),
                 reference=str(r.get("reference") or ""),
                 status=cast("ErasureStatus", r["status"]),

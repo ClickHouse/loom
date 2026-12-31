@@ -21,6 +21,7 @@ from server.core.label_scope import ItemRef
 from server.memory.api.models_decision import DecisionPrecedentsInput
 from server.memory.app import decision as h
 from server.memory.app import kind_records
+from server.memory.domain.search_types import Looked
 from server.memory.store import DecisionRecord
 from server.observability import budget_shape, degradations
 from tests.unit.ch_fake import RecordingCH
@@ -46,7 +47,10 @@ def searched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         assert inp.namespace_scope == "this" and inp.memory_type == "decision"
         hits = [SimpleNamespace(memory_key=k, similarity=s) for k, s in HITS[inp.namespace]]
         return SimpleNamespace(
-            results=hits, embedding_model=f"fake-{inp.namespace}", _settled_input=inp
+            results=hits,
+            embedding_model=f"fake-{inp.namespace}",
+            _settled_input=inp,
+            _looked=Looked(),
         )
 
     def records(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -316,13 +320,14 @@ async def test_a_per_item_quote_is_served_only_when_said_in_the_governing_item(
 
 
 @pytest.mark.asyncio
-async def test_no_exposure_row_names_a_per_item_decision_the_caller_is_refused(
+async def test_no_exposure_row_names_a_per_item_decision(
     searched: list[str], per_item: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the mirror's search runs as a read of its own, which records a trace and
     an exposure row under the mirror naming every decision it ranked, the refused P
-    included, or when the per-item precedents served are not recorded as exposed under the
-    call's namespace."""
+    included, or when a per-item precedent served (Q) is recorded as exposed under the
+    call's namespace, whose admins read the ledger's counts and whom Q's item list may
+    leave out."""
     import server.memory.app.search as msearch
     from server.memory.app import exposure_ledger
 
@@ -340,9 +345,10 @@ async def test_no_exposure_row_names_a_per_item_decision_the_caller_is_refused(
         return await search(inp)
 
     monkeypatch.setattr(msearch, "handle_memory_search", recorded)
-    await _precedents(top_k=2)
+    out = await _precedents(top_k=2)
+    assert Q in [row.memory_key for row in out.precedents]
     assert merged == {"n": False, MIRROR: True}
-    assert exposed == [("n", [Q])]
+    assert exposed == []
 
 
 @pytest.mark.asyncio
@@ -414,6 +420,37 @@ async def test_a_failed_namespace_search_stops_the_per_item_read_before_any_expo
     with pytest.raises(RuntimeError, match="namespace search failed"):
         await _precedents(top_k=2)
     assert stopped.is_set() and exposed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("supplement", [None, P, Q])
+async def test_a_supplemental_match_does_not_change_a_vector_warning(
+    searched: list[str],
+    per_item: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    failed: bool,
+    supplement: str | None,
+) -> None:
+    from server.memory.app import search
+
+    original = search.handle_memory_search
+
+    async def ranked(inp: Any) -> Any:
+        out = await original(inp)
+        if inp.namespace == MIRROR:
+            out.results = [hit for hit in out.results if hit.memory_key == supplement]
+            if failed:
+                out._looked.failed.append(MIRROR)
+        return out
+
+    monkeypatch.setattr(search, "handle_memory_search", ranked)
+    with degradations.scoped():
+        out = await _precedents(top_k=2)
+        expected = [Q, "decision:a"] if supplement == Q else ["decision:a", "decision:b"]
+        assert [row.memory_key for row in out.precedents] == expected
+        warning = "decision.precedents: item_decisions_dropped (vector_leg_empty)"
+        assert degradations.current() == ([warning] if failed else [])
 
 
 @pytest.mark.asyncio

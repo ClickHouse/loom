@@ -28,8 +28,10 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
+from server.auth import namespace_labels, reach
 from server.auth.namespace_labels import ShadowSet, ShadowSets
+from server.core.errors import AuthInsufficientError
+from server.core.field_classes import Declaration
 from server.core.label_scope import ItemRef
 from server.core.per_item_scope import Rows
 from server.erasure.api.models_speaker import SpeakerMirrorLine, SpeakerPreviewNamespace
@@ -42,6 +44,8 @@ from server.knowledge.app import speaker_documents
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as label_state
 from tests.unit._fake_credentials import AWS_KEY_ID
+from tests.unit._field_class_world import parties_world, requests_with_another_party
+from tests.unit.principals import acting_as, principal
 from tests.unit.speaker_world import BEN, DEMO, WHEN, meeting
 
 ORG = "acme"
@@ -842,6 +846,61 @@ async def test_a_mirror_line_carries_its_derived_figure_for_a_platform_admin_alo
     assert shown.mirrors[0].derived is None
     assert (shown.derived_rows, shown.derived_more, shown.derived_outside_scope) == ([], 0, 0)
     assert (await answer(platform=True)).mirrors[0].derived == 2
+
+
+async def test_a_derived_document_is_not_listed_where_a_class_of_its_namespace_is_hidden(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a preview lists a derived document, whose summary is its title and the
+    start of its text, or records the blocks' derived rows, for a request a field class
+    of the document's namespace is hidden from (each request with another party); when
+    it refuses the admin alone; when the refusal names a party of the request; or when
+    it names the namespace of a derived document the caller does not administer, which
+    declares the class too and is not listed."""
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    fake.page("doc://made-up/one", f"Summary: {SAID}", PLANNING, ns="restricted")
+    parties_world(
+        monkeypatch,
+        [
+            Declaration(ns, "customer", "customer_id", "facet:plans/customer")
+            for ns in ("restricted", WIKI)
+        ],
+    )
+
+    async def answer() -> tuple[SpeakerPreviewNamespace, _Record]:
+        block = SpeakerPreviewNamespace.model_construct(namespace=NS, documents=[], mirrors=[])
+        finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+        await finder.page(_runs(), [PLANNING])
+        ctx = SimpleNamespace(
+            input=SimpleNamespace(org=ORG), may_admin=_admin, record=_Record(), counts_mirrors=False
+        )
+        try:
+            await speaker_preview._derived(ctx, [block], {NS: finder}, org_reach=True)  # type: ignore[arg-type]
+        finally:
+            recorded.append(len(ctx.record.rows))
+        return block, ctx.record
+
+    recorded: list[int] = []
+    alone = principal("admin", org=ORG, namespaces=(NS, WIKI), subject="ci", service_account=False)
+    with acting_as(alone):
+        block, _record = await answer()
+    assert [(r.namespace, r.summary) for r in block.derived_rows] == [(WIKI, "Notes")]
+    assert recorded == [2]
+
+    requests = await requests_with_another_party(
+        monkeypatch, "erasure.speaker_preview", org=ORG, namespace=WIKI
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            with pytest.raises(AuthInsufficientError) as refused:
+                await answer()
+        assert refused.value.extra == {"reason": "field_class_not_granted"}
+        message = refused.value.message
+        assert "erasure.speaker_preview" in message and "'customer_id'" in message
+        assert f"namespace '{WIKI}'" in message and "'restricted'" not in message
+        assert not any(word in message for word in ("helper", "group:g", "u1", "gateway"))
+    assert recorded == [2, 0, 0, 0, 0, 0]
 
 
 def test_the_preview_hash_covers_no_mirror_line_figure() -> None:

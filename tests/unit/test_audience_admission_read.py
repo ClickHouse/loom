@@ -16,15 +16,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import reach, reader_identity, scim
+from server.auth import audience_label, reach, reader_identity, scim
 from server.auth.jwt import AuthInfo
 from server.auth.reach import Audience, Reach
 from server.auth.reader_identity import ReaderIdentity
+from server.core import principals
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import audience_admission as app
 from server.knowledge.app import item_check, slack_sources, source_access
 from server.knowledge.app import worklist as knowledge_worklist
-from server.knowledge.app.source_access import AccessEvidence, ReadPlan
+from server.knowledge.app.source_access import AccessEvidence, Admitted, ReadPlan
 from server.knowledge.domain import audience_admission as admission
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, named_only, to_json
@@ -595,6 +596,47 @@ def test_an_admitted_copys_receipt_records_the_member_digest() -> None:
     assert read_receipts._with_admission([(copy, noted)], {}) == [(copy, noted)]
 
 
+async def test_an_admitted_copy_is_noted_for_an_answers_check(
+    lists: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check notes the copies whose lists admit everyone, and an item of the reply
+    counts only once it is served from one: not the copy a list refuses, not an admitted
+    copy the reply leaves out, and none of a plan that binds no audience."""
+
+    def copy(uri: str, *emails: str) -> Admitted:
+        row = {
+            "namespace": MIRROR,
+            "source_uri": f"{uri}#{SOURCE}",
+            "tags": [f"source-id:{SOURCE}"],
+        }
+        return Admitted(NS, candidate=row, document=row, access=AccessList(emails=emails))
+
+    every, refused, unserved = (
+        copy("a", ANN, BO, CY),
+        copy("b", ANN, BO),
+        copy("c", ANN, BO, CY),
+    )
+    monkeypatch.setattr(ReadPlan, "_refresh_scope", AsyncMock())
+    monkeypatch.setattr(ReadPlan, "_items", AsyncMock(return_value=[every, refused, unserved]))
+    monkeypatch.setattr(source_access, "now", lambda: AT)
+
+    def served() -> None:
+        for uri in ("a", "b"):
+            audience_label.note_labelled_item((MIRROR, f"{uri}#{SOURCE}"), NS, uri)
+
+    plan = _plan(BOUND)
+    plan.listing_starts = {(MIRROR, SOURCE): AT}
+    with audience_label.watch_admitted_items() as admitted:
+        assert await plan._check([], chunks=False) == [every, unserved]
+        assert admitted == set()
+        served()
+    assert admitted == {(NS, "a")}
+    with audience_label.watch_admitted_items() as own:
+        ReadPlan(ORG)._note_admitted([every])
+        served()
+    assert own == set()
+
+
 def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:
     """Fails when an item entry of a bot's read under a group audience names the person
     the bot acts for, whose own read it is not; or when that changes whom the request
@@ -622,18 +664,14 @@ def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:
 
 # ------------------------------------------------------------------ the worklist
 
+# The most characters a principal id takes (`principals.ID_PATTERN`), a group's among them.
+ID_CHARS = 128
 
-async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a binding whose accountable person left is not listed for each source
-    that holds it, or when a person two sources name is read once a source."""
-    ops = Binding("group:ops", "", True, BO)
-    src = dataclasses.replace(_source(Enrolment(BOT, (ENG, ops))), created_at=AT, updated_at=AT)
-    other = dataclasses.replace(src, name="plans", source_id="5" * 8 + SOURCE[8:])
-    monkeypatch.setattr(
-        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src, other])
-    )
+
+@pytest.fixture
+def people(monkeypatch: pytest.MonkeyPatch) -> tuple[list[list[str]], list[list[str]]]:
+    """Every address is a person of the org and ANN is deactivated: the subjects of each
+    read of the people, and the addresses of each deactivation check."""
     resolved: list[list[str]] = []
     checked: list[list[str]] = []
 
@@ -647,6 +685,21 @@ async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
 
     monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
     monkeypatch.setattr(scim, "any_deactivated", any_deactivated)
+    return resolved, checked
+
+
+async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
+    monkeypatch: pytest.MonkeyPatch, people: tuple[list[list[str]], list[list[str]]]
+) -> None:
+    """Fails when a binding whose accountable person left is not listed for each source
+    that holds it, or when a person two sources name is read once a source."""
+    ops = Binding("group:ops", "", True, BO)
+    src = dataclasses.replace(_source(Enrolment(BOT, (ENG, ops))), created_at=AT, updated_at=AT)
+    other = dataclasses.replace(src, name="plans", source_id="5" * 8 + SOURCE[8:])
+    monkeypatch.setattr(
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src, other])
+    )
+    resolved, checked = people
     total, capped, entries = await knowledge_worklist.accountable_people_needed(
         ORG,
         NS,
@@ -662,6 +715,65 @@ async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
     ]
     # The entry never names the person.
     assert ANN not in repr([dataclasses.asdict(e) for e in entries])
+
+
+@pytest.mark.usefixtures("people")
+@pytest.mark.parametrize(
+    "chars",
+    [knowledge_worklist.LABEL_CHARS + 1, ID_CHARS],
+    ids=["past the cut of other labels", "the longest id"],
+)
+async def test_two_bindings_whose_groups_start_alike_are_two_entries_each_named_whole(
+    monkeypatch: pytest.MonkeyPatch, chars: int
+) -> None:
+    """Fails when an entry's label is its group cut short, anywhere up to the longest group
+    an audience names: the label is the one field of the entry that names the group, so
+    two bindings of a bot on a source whose groups start alike read as one binding listed
+    twice."""
+    ids = ["e" * (chars - 1) + last for last in "ab"]
+    # Each is an id a group takes, and no id is longer than the longest row's.
+    assert all(principals.is_principal_id(i) for i in ids)
+    assert not principals.is_principal_id("e" * (ID_CHARS + 1))
+    groups = [f"group:{i}" for i in ids]
+    src = dataclasses.replace(
+        _source(Enrolment(BOT, tuple(Binding(group, "", True, ANN) for group in groups))),
+        created_at=AT,
+        updated_at=AT,
+    )
+    monkeypatch.setattr(
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src])
+    )
+    total, _, entries = await knowledge_worklist.accountable_people_needed(
+        ORG,
+        NS,
+        10,
+        None,  # type: ignore[arg-type]
+    )
+    assert total == 2
+    assert [(e.target_key, e.ref, e.label) for e in entries] == [
+        ("design-decks", BOT, group) for group in groups
+    ]
+
+
+@pytest.mark.usefixtures("people")
+async def test_two_bindings_of_a_bot_under_one_group_are_one_entry_counted_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the kind lists or counts a bot's group twice on a source: an entry is a
+    source, a bot and a group, however many of the group's bindings wait."""
+    second = Binding(ENG.group, "C0PLANS", False, ANN)
+    src = dataclasses.replace(_source(Enrolment(BOT, (ENG, second))), created_at=AT, updated_at=AT)
+    monkeypatch.setattr(
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src])
+    )
+    total, _, entries = await knowledge_worklist.accountable_people_needed(
+        ORG,
+        NS,
+        10,
+        None,  # type: ignore[arg-type]
+    )
+    assert total == 1
+    assert [(e.target_key, e.ref, e.label) for e in entries] == [("design-decks", BOT, ENG.group)]
 
 
 # ------------------------------------------------------------------ the plan

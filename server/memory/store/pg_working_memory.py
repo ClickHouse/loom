@@ -105,6 +105,15 @@ def unstorable_key(identity: Mapping[str, Any], block_key: str) -> bool:
     return pg.unstorable_key(_key(identity, block_key))
 
 
+def refuse_unstorable_content(content: str) -> None:
+    """ValidationError (422) for block content Postgres cannot store. `write` makes the
+    check before its row; a write that stores elsewhere before its row makes it there."""
+    if pg.unstorable(content):
+        raise ValidationError(
+            "content holds a NUL character or a lone surrogate, which Postgres cannot store"
+        )
+
+
 def _key(identity: Mapping[str, Any], block_key: str) -> list[str]:
     return [str(identity[c]) for c in IDENTITY] + [block_key]
 
@@ -130,7 +139,12 @@ def _read(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def write[T](
-    identity: Mapping[str, Any], block_key: str, decide: Decide[T], *, actor: str = ""
+    identity: Mapping[str, Any],
+    block_key: str,
+    decide: Decide[T],
+    *,
+    actor: str = "",
+    held: bool = True,
 ) -> Decided[T]:
     """Write the block in one transaction from its committed rows under both names:
     `decide(rows)`, then its row stored under its name and the block deleted under the
@@ -138,11 +152,21 @@ async def write[T](
     spares (`Decided.spared`). Returns the decision. A write whose commit's answer was
     lost raises `pg.PostgresUnavailableError` with `outcome_unknown`; every other failure
     wrote nothing. The content is checked for what Postgres cannot store before the
-    row."""
+    row. With `held` (all but a delete, which writes no text) an unfinished erasure that
+    may reach the block refuses it (`refusals.hold_stored`)."""
     key = _key(identity, block_key)
     names = _names(identity)
     async with pg.transaction() as conn:
         await refusals.lock_postgres(conn, [{**identity, "namespace": n} for n in names])
+        # After the refusal locks, which an erasure page takes alone, so a write this read
+        # lets through commits before the page deletes.
+        if held:
+            await refusals.hold_stored(
+                str(identity["org"]),
+                str(identity["namespace"]),
+                what="A working-memory write",
+                conn=conn,
+            )
         await conn.execute(_LOCK, *key)
         stored = await conn.fetch(_HEADS, *_identity_args(identity, names), block_key)
         rows = [_read(r) for r in stored if r["version"] != _PLACEHOLDER_VERSION]
@@ -153,10 +177,7 @@ async def write[T](
             gone = [n for n in names if n not in decided.spared]
             await conn.execute(_DELETE, *_identity_args(identity, gone), block_key)
             return decided
-        if pg.unstorable(row["content"]):
-            raise ValidationError(
-                "content holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+        refuse_unstorable_content(row["content"])
         home = str(row["namespace"])
         if unstorable_key({**identity, "namespace": home}, block_key):
             # The caller checked the key under the namespace: this is the shadow's, longer.

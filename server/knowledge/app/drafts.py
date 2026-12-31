@@ -44,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.pg_lease import PublicationPending, answered
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
@@ -139,6 +140,10 @@ class Proposal:
     metadata: str  # JSON, keys sorted, as loom.documents stores it
     change_note: str
     expected_draft_sha256: str | None
+    # The class the draft row stores: the one the write would store over the document
+    # the draft is held over (`writes._stored_class`), so a draft that holds a live
+    # document's text holds no weaker class than that document.
+    source_class: str
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
     # Who wrote the text and how its writer knows it, the class as the write sent it
@@ -493,7 +498,8 @@ async def _dry_run(
     doc = documents_repo.row_of(
         documents_repo.build_document_row(
             prior=prior,
-            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor", "source_class")},
+            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor")},
+            source_class=p.source_class,
             org=org,
             namespace=namespace,
             source_uri=source_uri,
@@ -560,7 +566,7 @@ def _draft_row(
         content=p.content,
         tags=p.tags,
         metadata=p.metadata,
-        source_class=stamp["source_class"],
+        source_class=p.source_class,
         content_sha256=sha,
         change_note=p.change_note,
         base_revision=live.revision if live.exists else 0,
@@ -1653,7 +1659,15 @@ async def _publish_claimed(
         for r in rows
         if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
     ]
-    result = await writes.commit_text(prepared)
+    unpublished: PublicationPending | None = None
+    try:
+        result = await writes.commit_text(prepared)
+    except PublicationPending as e:
+        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
+            raise e.unapplied from e
+        if not isinstance(e.answer, writes.CommitResult):
+            raise
+        result, unpublished = e.answer, e
     if isinstance(result, write_outcome.Settled):  # a writer without the claim moved the head
         raise _settled(draft, result)
     assert isinstance(result, writes.CommitResult)  # a publish is never judged a draft
@@ -1668,7 +1682,8 @@ async def _publish_claimed(
         revision=result.revision,
     )
     await store.insert([row])
-    return _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    answer = _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    return answered(answer, unpublished)
 
 
 def _relinks(draft: DraftRow, settled: write_outcome.Settled) -> bool:

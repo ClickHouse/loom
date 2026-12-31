@@ -87,7 +87,7 @@ _PROFILE_HEAD = """
 """
 
 # The actor the structured profile worker writes as. Its kind is neither `human` nor
-# `process`, the only kinds a token maps to (`trust.actor_for`), so no request can
+# `process`, the only kinds a token maps to (`principals.actor_for`), so no request can
 # write as it, whatever its token's subject.
 WORKER_ACTOR = "worker:structured-profile"
 
@@ -230,7 +230,9 @@ async def profile_row(
         "label": label,
         "actor": WORKER_ACTOR,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     row: dict[str, Any] | None = await ch.query_one(
         f"""
         SELECT toString(memory_id) AS memory_id, version, value, tags, valid_at,

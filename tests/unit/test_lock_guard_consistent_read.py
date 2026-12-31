@@ -67,6 +67,7 @@ def _lagging_replica(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, list[dict[st
         return [
             {
                 "memory_id": stale.memory_id,
+                "namespace": stale.namespace,
                 "agent": "cursor",
                 "user_id": "-",
                 "session_id": "-",
@@ -165,7 +166,8 @@ def test_every_write_feeding_head_read_is_strong() -> None:
     def calls(fn: Any) -> list[str]:
         src = inspect.getsource(fn)
         return re.findall(
-            r"(?:get_(?:many_)?by_(?:keys?|id)(?:_for_write)?|key_pair|live_heads_of_key)"
+            r"(?:get_(?:many_)?by_(?:keys?|id)(?:_for_write)?|key_pair|live_heads_of_key"
+            r"|served_heads_by_ids)"
             r"\((?:[^()]|\([^()]*\))*\)",
             src,
             flags=re.S,
@@ -186,12 +188,13 @@ def test_every_write_feeding_head_read_is_strong() -> None:
         update_mod.handle_memory_update_by_id,
         restore_mod._read_restorable,
         restore_mod._standing,
+        restore_mod._supersede_other_name,
         _memory_lock._head,
-        _memory_curation.live_head,
+        _memory_curation.live_heads,
         memory_apply.resolve,
         memory_move._load_source,
         memory_move._destination_id,
-        memory_dedup.handle_memory_dedup_resolve,
+        memory_dedup._checked_pair,
         memory_consolidate._summary_target,
     ]
     for fn in guarded:

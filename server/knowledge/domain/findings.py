@@ -17,6 +17,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
+from server.core.listed_names import quoted_name
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.domain.addresses import (
@@ -151,21 +152,23 @@ def parse_link(
     (never a built-in record kind's), the title field (another string field), then the
     relation (an accepted, stored relation from an item to a record that requires no
     attribute, `link_relation`). With no title field sent, the first required string field
-    that is no identity field titles the node."""
+    that is no identity field titles the node. A refusal writes the field or the relation
+    the link sent as an answer writes a name (`quoted_name`)."""
     by_name = {f.name: f for f in fields}
     address = by_name.get(address_field)
     if address is None:
         return LinkRefusal(
             "invalid_link",
             "link.address_field",
-            f"Not registered: link.address_field names no field of this schema: {address_field}.",
+            "Not registered: link.address_field names no field of this schema: "
+            f"{quoted_name(address_field)}.",
         )
     if address.type != "string" or not address.identity:
         return LinkRefusal(
             "invalid_link",
             "link.address_field",
             "Not registered: link.address_field must be a string identity field, so each "
-            f"finding names one item and has one key: {address_field}.",
+            f"finding names one item and has one key: {quoted_name(address_field)}.",
         )
     if schema_name in kind_schemas:
         return LinkRefusal(
@@ -181,14 +184,15 @@ def parse_link(
                 "invalid_link",
                 "link.title_field",
                 "Not registered: link.title_field must name another string field of this "
-                f"schema: {title_field}.",
+                f"schema: {quoted_name(title_field)}.",
             )
     n = link_relation(ix, relation, *_PROBE)
     if isinstance(n, relations.Refusal):
         return LinkRefusal(
             n.reason,
             "link.relation",
-            f"Not registered: link.relation {relation}: {relation_sentence(n.reason)}.",
+            f"Not registered: link.relation {quoted_name(relation)}: "
+            f"{relation_sentence(n.reason)}.",
         )
     if title_field is None:
         title_field = next(

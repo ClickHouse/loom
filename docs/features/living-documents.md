@@ -500,6 +500,20 @@ author. Each part carries its own `closed`. `interrupted` marks an episode a wri
 off before it recorded the mark's state; a later state of the section holds. Code
 details are redacted as on every read.
 
+A labelled document's marks are stored with it in the namespace's derived shadow, so a
+person's kept version and the shared one each show the anchors, open marks and edges
+stored under the name that holds it
+([labels](../architecture/labels.md#reading-a-shadow)). The shadow can hold, at one
+address, a document you read and earlier a document you cannot, so each episode there,
+open or closed, is shown only to the readers of the document version it belongs to. An
+episode of a version of another label that a later write closed or carried, and one raised
+from the replaced version before the new version's sections were read, are shown to
+nobody: not on a page, in the history, in a `stale` list, whose order, dates and counts
+take only the open marks you are shown, or in the answer of a write, and a move or a
+declassification does not carry them where the document goes. When a write moved the
+document between the namespace and its shadow, its history also lists the episodes it left
+under the other name, and none of the open marks left there.
+
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.
 
@@ -525,9 +539,11 @@ for your personal one); omitted, the page's own.
 ```
 
 Sending the field replaces the stored list and stores the text as `derived`; omitting it
-keeps the list; `[]` ends every link. A source that is missing, that you cannot read,
-that is named at a revision above its live one, the page itself or one named twice is
-refused with one 422, reason `derived_from_unknown`, whose text names only the entry
+keeps the list; `[]` ends every link. A write that keeps the text of a live document
+stored `imported` or `external`, or with no class, keeps that class whatever list it
+sends ([provenance](provenance.md#fields)). A source that is missing, that you cannot
+read, that is named at a revision above its live one, the page itself or one named twice
+is refused with one 422, reason `derived_from_unknown`, whose text names only the entry
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
 
@@ -889,8 +905,8 @@ To rename a document, write it at the new address with `replaces` naming the old
 delete the old one. A get of the old address then answers `found: false` with
 `replaced_by`, and `loom docs cat` of it names the new address. The link stays through
 the new document's later saves while they still declare it. A replacer you cannot read
-is named by `readable: false` alone. Deleting the replacer ends its links, and the
-replaced document reads as before.
+is named by `readable: false` alone, and one a label hides from you is not named at all.
+Deleting the replacer ends its links, and the replaced document reads as before.
 
 ## Repository documents are edited in their file
 
@@ -1322,6 +1338,8 @@ text when their stored text matches, hidden passages included.
 The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
 `finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
 the documents left out. A report of one document lists only that document's sections.
+A person's kept version of a document and the shared one are compared apart, never with
+each other, and a place names their address.
 `skipped` also says when more than 2,000 sections were candidates or more than 10,000
 texts are each in several documents; the count is then a floor.
 
@@ -1518,11 +1536,14 @@ Only a person sets or removes a document's protection or a namespace's prefixes:
 over HTTP with a person's token. An agent's token, and any call over MCP whatever its
 token, answers 403 `AUTH_INSUFFICIENT` with `reason: "person_only"`
 (`Only a person can change protection. Tell the user.`). Both fields are hidden from MCP
-tools.
+tools. A labelled document stored in its namespace's derived shadow is protected in that
+namespace: an admin of the namespace removes the protection, and a refusal names the
+namespace.
 
 | Case                                                                     | Answer                                                                                              |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `protected: false` from neither protector nor admin, both checks read    | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected` on a document the caller's labels hide                       | 404 `NOT_FOUND`, as for no document, before any check of who may change it; nothing is written      |
 | `protected: false` when a check cannot be read and none allows it        | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
 | `protected: true` on a repository's document                             | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
 | Turning protection on where the server does not require sign-in          | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
@@ -1820,7 +1841,11 @@ the `loom-code` and `loom-mentor` skills point an agent at them when the user as
 module's document. Each write is a draft by Loom's code drafter at the caller's request,
 whatever the namespace's review policy, the first version included, and counts against
 the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
-it was drafted from, the commit, the hash of the drafted text and the scope it covers.
+it was drafted from, the commit, the hash of the drafted text and the scope it covers,
+with the first sentence of the purpose it prints and, in `purpose_from`, where that
+purpose came from, as the call's row for the document names it: `docstring` or `readme`
+for one quoted from the repository, `model` for one a model wrote from the facts, and
+`none` for a draft that prints none.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

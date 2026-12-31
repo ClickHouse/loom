@@ -24,12 +24,13 @@ import base64
 from collections.abc import Mapping
 from typing import Any
 
-from server.core import ch_params, content_directory, pg
+from server.core import ch, ch_params, content_directory, pg
 from server.core.content_directory import Entry
 from server.knowledge.domain import content_seal, segments
+from server.knowledge.domain.content_seal import DocumentKey, SourceKey
 from server.knowledge.domain.sealed_documents import PREVIEW_BYTES
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import source_keys
+from server.knowledge.store import shard_holds, source_keys
 
 # The text a reader asks for: the document's text, and the list's preview of it.
 TEXT_COLUMNS = ("content", "content_preview")
@@ -81,9 +82,15 @@ async def _rows(
 ) -> list[dict[str, Any]]:
     client = await content_directory.search_client(shard)
     found: list[dict[str, Any]] = []
-    for part in ch_params.chunks(versions):
-        params = {"org_id": entry.org_id, "ns_id": entry.ns_id, "versions": part, "before": before}
-        found += await client.query_all(_SEGMENTS, params)
+    with ch.namespaces_tag([entry.ns_id]):
+        for part in ch_params.chunks(versions):
+            params = {
+                "org_id": entry.org_id,
+                "ns_id": entry.ns_id,
+                "versions": part,
+                "before": before,
+            }
+            found += await client.query_all(_SEGMENTS, params)
     return found
 
 
@@ -121,14 +128,20 @@ async def segments_at(
         return {}
     async with pg.connection() as conn:
         keys = await source_keys.read_keys(conn, org, refs)
+    held = await _held(entry, by_version, keys)
     out: dict[str, list[Segment]] = {}
     for (doc_key, version), rows in by_version.items():
         head = rows[0]
         source_key = keys.get((namespace, head["source_id"], int(head["key_no"])))
-        if not head["wrapped_key"] or source_key is None:
+        if not head["wrapped_key"]:
             continue
-        wrap_key, _ = content_seal.subkeys(source_key)
-        document_key = content_seal.unwrap(wrap_key, bytes.fromhex(head["wrapped_key"]))
+        if source_key is None:
+            document_key = held.get((doc_key, version))
+            if document_key is None:
+                continue
+        else:
+            wrap_key, _ = content_seal.subkeys(source_key)
+            document_key = content_seal.unwrap(wrap_key, bytes.fromhex(head["wrapped_key"]))
         sealed = [{**r, "enc": base64.b64decode(r["enc"])} for r in rows]
         found = segments.opened(sealed, document_key, entry.org_id, entry.ns_id, doc_key, version)
         # A version its write left short is missing, as one never written is: one such
@@ -136,6 +149,28 @@ async def segments_at(
         if segments.whole(found, int(head["held"]), chars):
             out[uris[doc_key]] = found
     return out
+
+
+async def _held(
+    entry: Entry,
+    by_version: Mapping[_Version, list[dict[str, Any]]],
+    keys: Mapping[source_keys.SourceKeyRef, SourceKey],
+) -> dict[_Version, DocumentKey]:
+    """The document keys `held_keys` rows keep for each version whose head holds a key that
+    was not read: a version a document hold keeps once its source key is gone."""
+    missing: dict[int, set[_Version]] = {}
+    for version, rows in by_version.items():
+        head = rows[0]
+        if (
+            head["wrapped_key"]
+            and (entry.namespace, head["source_id"], int(head["key_no"])) not in keys
+        ):
+            missing.setdefault(entry.shard_of(version[0]), set()).add(version)
+    found: dict[_Version, DocumentKey] = {}
+    for shard_id, versions in missing.items():
+        c = await content_directory.search_client(shard_id)
+        found |= await shard_holds.held_document_keys(entry, c, versions)
+    return found
 
 
 def _preview(text: str) -> str:

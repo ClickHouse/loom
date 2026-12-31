@@ -64,14 +64,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
     "assistant.ask": {"live": "live", "namespaces": "namespaces_read"},
     # A server a release behind answers every row of the namespace, unfiltered, as though
-    # each were about the document or the term, and with `mirror_purges` the namespace's
-    # rows alone, as though its mirrors held no purge; it names the fields in
-    # `ignored_args`.
+    # each were about the document or the term; it names the fields in `ignored_args`.
     "audit.list": {
         "document": "",
         "document_day": "",
         "document_source": "",
-        "mirror_purges": "",
         "term_kind": "",
         "term_name": "",
     },
@@ -106,10 +103,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
     # and stores nothing. So does a call that sends only the per-item limits, which a
-    # current server echoes. A server that does not keep decision categories or upload
-    # mining treats `decision_categories` and `mine_uploads` alike: it names the field in
-    # `ignored_args` beside another setting it writes, and refuses a call that sends only
-    # that field with that 422.
+    # current server echoes. A server that does not keep decision categories, upload
+    # mining or the embedding route's host treats `decision_categories`, `mine_uploads`
+    # and `embedding_route_host` alike: it names the field in `ignored_args` beside another
+    # setting it writes, and refuses a call that sends only that field with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
@@ -120,6 +117,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "declassify_role": "",
         "default_label": "",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "mine_uploads": "",
@@ -157,6 +155,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "people",
         "supersedes": "",
     },
+    # A server that supports previews but predates the version check echoes `dry_run`
+    # and names `if_version` in `ignored_args`. A successful preview stores nothing.
+    "decision.review": {"dry_run": "dry_run", "if_version": "", "if_record_version": ""},
     # A server a release behind signs a link for the person alone, which binds no token to
     # an audience, and answers no `audiences`.
     "delegation.consent_link": {"audiences": "audiences"},
@@ -192,7 +193,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # one that does not keep the memory protection, the automatic clean-up or the person
     # grouping names it. A server that stores `label_person_writes` echoes it; one a release
     # behind names the other label settings in `ignored_args`, a default answer set,
-    # `decision_categories` and `mine_uploads` likewise.
+    # `decision_categories`, `mine_uploads` and `embedding_route_host` likewise.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -209,6 +210,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
@@ -286,7 +288,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
     # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
     # `ignored_args`, which alone tells. A server a release behind names `profile` and
-    # `dry_run` and changes nothing.
+    # `dry_run` and changes nothing. One before a mail source's sender rules keeps the
+    # card's and names the four sender fields there.
     "knowledge.source.update": {
         "disclosure": "",
         "repo": "",
@@ -317,6 +320,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
@@ -403,8 +410,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A recheck answers a job like an upload's ingest. A server a release behind ingests an
     # audio or video upload as text and names `transcription` in `ignored_args`, as a
-    # current one does for a file that is not audio or video.
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    # current one does for a file that is not audio or video, and a `.eml` or `.mbox`
+    # upload as one text document every reader of the namespace reads, naming `mailbox`
+    # and `mail_source`, or `own_mail`, one of which a current one requires of a mail
+    # file, there, as a current one does for a file that is not mail.
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "own_mail": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
@@ -453,7 +469,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
     # `discover_org_wide` stores none and names it there. One before the contract fields
     # names `modes` and `lag_bounds` there and refuses `terms` as a near spelling of
-    # `items` (UNKNOWN_ARGUMENT), writing nothing.
+    # `items` (UNKNOWN_ARGUMENT), writing nothing. One before a mail source's sender rules
+    # stores the source with the default rules and names the four sender fields there.
     "knowledge.source.worker_assign": {
         "access": "",
         "permission_lag_bound_s": "",
@@ -462,6 +479,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -471,6 +492,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "",
         "terms": "",
         "deletion_lag_action": "",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.

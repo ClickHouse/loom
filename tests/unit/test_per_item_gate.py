@@ -19,6 +19,7 @@ from server.core.read_envelope import Applied
 from server.erasure.api.erasure import ErasureExportInput
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.memory.api.models_context import ContextPackInput, ContextPackOutput
+from server.memory.api.models_search import MemorySearchOutput
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates, mcp, mcp_call, mcp_outcome
 from tests.unit.ch_fake import RecordingCH
@@ -173,6 +174,21 @@ def test_a_counting_scope_adds_its_entry_to_an_answer_that_has_applied() -> None
     dumped = [held.model_dump(mode="json"), entry.model_dump(mode="json")]
     assert gates._with_per_item_entry({"applied": dumped[:1]}) == {"applied": dumped}
     assert gates._with_per_item_entry({"found": True}) == {"found": True, "applied": dumped[1:]}
+
+
+def test_the_part_a_ledger_row_counts_carries_the_entry_too() -> None:
+    """Fails when an answer with private notes carries the entry and the team's part of it,
+    which the ledger row describes, does not."""
+    gates.per_item(PACK, None, _pack(include_per_item=False), transport="mcp")
+    per_item_scope.note_left_out([("acl-1", "doc://a")])
+    held = Applied(field="top_k", requested=50, served=20)
+    whole = MemorySearchOutput.model_construct(results=[], applied=[held])
+    team = MemorySearchOutput.model_construct(results=[], applied=[held])
+    whole._team_part = team
+    answer = gates._with_per_item_entry(whole)
+    assert len(answer.applied) == 2 and answer._team_part.applied == answer.applied
+    # The handler's own answer and its part stay as they were.
+    assert whole.applied == team.applied == [held]
 
 
 def test_a_scope_that_does_not_count_leaves_the_answer_as_it_is() -> None:

@@ -135,6 +135,40 @@ adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-termi
 | `code.map`                | you want an orientation map of the repository's modules                                                                                                                                                             |
 | `code.trace`              | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
+For a repository tour, call `code.context_pack` without a task or PR number.
+A whole-repository question such as `where does this project start?` in
+`task` also returns the map. A specific change still gets a task briefing.
+When the root map has no summaries or caller rankings yet, Loom looks for
+TypeScript and JavaScript package entries and conventional start files.
+It follows up to three levels of imports and re-exports and shows selected
+definitions, call paths, numbered source lines and related tests.
+Each arrow links a call line to a definition. A bare line number in
+parentheses stays in the caller's file. A file and line switch to that
+file for the next step. Each path shows up to three static calls.
+With paths from multiple files, the tour leads with up to four of them.
+If the tour exceeds the token budget, Loom puts up to three paths first.
+For large factory functions, the tour also lists selected local bindings
+with their declaration lines. These locations do not imply a call.
+A test can import the module or match a file or symbol name. For example,
+`request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
+The map uses the indexed revision. Check local changes before editing.
+
+A root map with file counts and no summary text can also show a short example.
+Loom looks for a ranked JavaScript or TypeScript entry and a test linked by
+an indexed import. When both excerpts fit by shortening the count labels, the map keeps the
+file order and counts and shows numbered lines from each file. Check the
+arguments and assertions in the test before relying on its title.
+
+A coding client bound to a repository with `X-Loom-Code-Scope` can request
+`/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
+`loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
+The profile changes tool discovery. Each operation keeps its permission checks.
+
+For an unpaged tour without a task or PR, the compact MCP result can include
+`evidence` and `next.action`. An action of `answer` means the tour includes
+call paths, nearby code and test examples and fits the budget. Check the
+revision and look up any details the question needs beyond those examples.
+
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
 definition: the first function, method, class or type definition outside test
@@ -303,9 +337,12 @@ model or retrieving history or memory.
   A `source_unverified` boundary means Loom could not verify the call in
   current source. A parser match can still name the wrong target. Coverage
   is a lower bound.
-- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
-  up to eight possible dispatch sites and gaps in the evidence. A literal key
-  can help locate the missing implementation. Neither status proves absence.
+- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The frontier
+  lists up to eight symbols where the walk stopped, including callers whose
+  only calls lead back to visited symbols. Match a boundary's `owner` to a
+  symbol ID. The reply lists up to eight possible dispatch sites and gaps in
+  the evidence. A literal key can help locate the missing implementation.
+  Neither status proves absence.
   The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
   spans. `stop` names a bound that cut the read. A deadline returns
   `status: deadline`.
@@ -329,9 +366,10 @@ model or retrieving history or memory.
 `indexed_commit`. Its `source` prefixes each physical line with its one-based
 line number and a tab. Use `code.read` with that commit as `expected_commit`
 for raw text or `omitted_lines`. `include_related_source: false` limits
-numbered source to the starting definition. Compiler overrides of a method
-on the path appear separately as `siblings`. Three or more implementations
-of one method get signatures only outside the path. A flow with no positive
+numbered source to the starting definition. Exact, current compiler overrides
+of a method on the path appear separately as `siblings`. When the walk finds
+at least three distinct source ranges for implementations of one method,
+it returns only signatures for those outside the path. A flow with no positive
 `token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
 the budget, the error gives the minimum.
 
@@ -782,6 +820,22 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+For a prose question, `code.search` favors implementation files over tests,
+benchmarks, lockfiles, CI workflows and documentation trees. A question that
+names a file or asks about one of those categories keeps its usual ranking.
+For a repository tour, search can lead with the source entry declared in the
+root `package.json` or a published workspace package. It favors a package whose
+directory matches the repository name. Path filters, exact symbol lookups and
+a reranker's picks keep their order. If search finds no matches, it skips the
+package lookup.
+
+For a question about a named constructor, the default search can show its
+implementation where the class outline would appear. Both search methods
+must find the outline and the method in the same file. The index must place
+the method inside the class. This applies to Python `__init__` and JavaScript
+or TypeScript `constructor`. The file order stays the same. An ambiguous match,
+a question about the class itself or a file preview keeps the usual order.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
@@ -861,6 +915,14 @@ not start walks. The walk skips exact
 lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
+
+For an explicit question such as `How does parse_request reach write_record?`,
+the walk can put the steps of a unique shortest call path after the two exact
+matches. When only the middle step of a four-call path has support from both
+endpoints, it comes first, followed by the other two steps in call order.
+Each step needs a verified definition in the search results or in a batch the
+walk already needs. If all steps have graph support, two shortest paths tie
+or the graph is sampled, the selected method keeps its ordinary ranking.
 
 A Python function hit can start at a decorator above the definition. The
 walk accepts that earlier line only when a live chunk for the same symbol
@@ -958,6 +1020,13 @@ The reply takes the first hit per file from the ranked page, up to three
 files in rank order. A plain question about an implementation can change
 which files fit.
 
+In a plain preview, a word that also names a symbol does not give that
+symbol's file an extra boost. Tests beside the implementation can point
+to the behavior you asked about. For example, when lexical and vector
+search both find the same test in `route_test.go`, the suffix alone
+does not lower its rank. Tests in test directories and benchmarks still
+lose rank. Repository tours keep their preference for package entries.
+
 If all three files are tests and you ask where the code does something,
 Loom keeps the highest-ranked test and looks at the next two distinct files
 on the page. A function that both lexical and vector search found in a
@@ -1014,11 +1083,15 @@ always keep the hint on each hit.
 Each `body` shows up to three lines from the start of the hit. A one-based
 file line number and a tab precede the original text. Loom skips lines
 longer than 144 characters. It checks the indexed blob in the local Git
-mirror and starts no clone. The checks share a two-million-byte limit and
-take at most half a second within the search deadline. If source cannot
-be verified or fit, the location remains with `elided: true`. The token
-budget pays for locations first, then one line per file at a time. A
-file's preview stops when the next line exceeds the remaining budget.
+mirror and starts no clone. The checks share a two-million-byte limit
+and have up to 500 ms by default. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER`
+increases that limit to at most one second. If you set a deadline,
+verification leaves 50 ms for the final freshness check.
+
+If source cannot be verified or fit, the location remains with
+`elided: true`. The token budget pays for locations first, then one
+line per file at a time. A file's preview stops when the next line exceeds
+the remaining budget.
 
 Previews omit risk annotations, the history section and the shared reply
 cache. Pass `include_lessons: true` to request related lessons. A preview
@@ -1050,7 +1123,8 @@ two matching `lines` of at most 120 characters:
 - `lines` are the lines that hold most of the query's words. Each has its line number
   when the indexed body covers the span line for line; a class skeleton's lines have none.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
-  and it is the only result or its score is at least twice the second's.
+  and it is the only result or its score is at least twice the second's. The body
+  must fit alongside every place before MCP adds matching lines.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
@@ -1223,13 +1297,20 @@ that links to the trunk's Memories page, and never named. A decision
 [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor counted
 until it is restored. A draft that lists a decision copied from outside Loom is stored
 with the copied class that decision is read by (`imported` or `external`, `imported`
-when it lists both) and any other draft as `derived`. The document published from a
-draft stores the draft's class, unless the publish leaves a live document's text as it
-is, which keeps the class that document holds; a read of a copied draft or document
-fences it ([provenance](../provenance.md#copied-text-reaching-a-model)).
+when it lists both), a draft that prints prose of the repository's authors as `imported`,
+and any other draft as `derived`. The document published from a draft stores the draft's
+class. A publish that leaves a live document's text as it is keeps the class that document
+holds, unless the draft's class is a copied one: the document then stores the stricter
+of the two, `imported` over `external`. A read of a copied draft or document fences it
+([provenance](../provenance.md#copied-text-reaching-a-model)).
 
-The Purpose is the module's docstring or its README's first paragraph, cited. Without
-either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
+The Purpose is the module's docstring or its README's first paragraph, cited. Either is
+the repository's own text, which Loom stores as `imported` where it mirrors a repository
+file as a document, so a draft that prints one is stored `imported`, and so is a draft
+whose line for a listed symbol ends in the first sentence of that symbol's doc comment. A
+Purpose a model wrote, or none, adds no class to the draft, and neither does a line that
+holds only names read from the index. Without a docstring or a README paragraph, a model
+writes the Purpose from the facts when `code_draft_doc_model` (or the deployment's
 `llm_model`) is a configured, non-fake model, under the heading "Purpose (written by a
 model from the facts below)"; with no such model it reads "Purpose: not stated in the
 code.". A sentence that does not cite one of the facts sent to it is dropped; of the rest,
@@ -1255,12 +1336,20 @@ after 90 seconds. Pass its `next_cursor` as `cursor` (`--resume`) to go on; the 
 is written last, once every module was considered. `remaining` counts the modules left;
 when more than 2,000 lay past the cursor it counts no further, and `remaining_lower_bound`
 is true. The index page lists the first 500 modules, each with its first purpose sentence
-or `not drafted yet`, then how many more. A drafts cap stops a tree with `stopped` and the
-rows written so far. A document a person protected against agents' writes refuses an
-agent's call before any model is asked: a tree passes it over and reports
-`protected_skipped` in `degraded`, and a one-path call answers 423. A module whose path a
-document's `paths` entry cannot hold is passed over with `paths_refused_skipped`, and a
-one-path call on it answers 422.
+or `not drafted yet`, then how many more. Each purpose is read from the module's newest
+open draft from code, else from its live document, so every caller is given the same page.
+The page is stored with the strictest class its purposes are read by. A draft records in
+its metadata where the purpose it prints came from, in the word its row answers
+(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote for the
+caller's own open draft is read by the class that draft stores. Any other is read as
+`imported`: a purpose quoted from the repository, one whose draft records no origin, and
+one of another caller's draft or of a live document, since the row that states it does not
+show that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts
+cap stops a tree with `stopped` and the rows written so far. A document a person protected
+against agents' writes refuses an agent's call before any model is asked: a tree passes it
+over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
+module whose path a document's `paths` entry cannot hold is passed over with
+`paths_refused_skipped`, and a one-path call on it answers 422.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is not
 indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;
@@ -1329,6 +1418,22 @@ The forms are `computed_call`, `dynamic_import`, `reflection` and `keyed_dispatc
 For example, `table["paid"]()` gives the key `paid`. With `table[event]()` the
 `key` is empty. Sites suggest where to look. They leave edges, counts and
 verdicts unchanged.
+
+For a Python function that only builds a literal dictionary and calls
+one entry, the site can include `selection`. Its `name` and one-based `line`
+identify the expression in the dictionary. For example, if the dictionary
+maps `"paid"` to `notify`, the name is `notify`. An inline dictionary works too.
+Inspect the name's definition to check what runs. Duplicate or computed
+keys, updates and indirect values leave the selection out.
+
+For one such site, `code.callers` and `code.callees` can also return
+`selection.candidate`. It gives the line of a direct import in the
+dispatching file (`import_line`), the `path` and `line` of the function
+definition and the indexed `head` checked for the read. This is a static
+candidate. The check requires one matching indexed module, an include
+edge and complete retained text matching the indexed Git hash of each
+file. It skips files over 16 KiB, 16 chunks or 256 lines and spends at
+most half the remaining scan time on this lookup.
 
 The scan reads up to four current indexed function bodies, starting with
 the requested functions. It shows up to eight sites and counts additional

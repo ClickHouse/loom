@@ -57,8 +57,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
 
-from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
-from server.auth.context import current_auth, process_caller
+from server.auth.authz import row_in_scope
+from server.auth.context import current_auth
 from server.auth.single_user import single_user_person, single_user_subject
 from server.core import request_work
 from server.core.ch import get_client
@@ -66,12 +66,13 @@ from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.core.listed_names import quoted_name
+from server.core.principals import HUMAN_PREFIX, actor_for
 from server.identity.app import reviewers
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import code_state, decision_review, id_namespace
-from server.memory.app.provenance import deciding_actor, hold_mark
+from server.memory.app.provenance import deciding_actor, hold_mark, writer_actor
 from server.memory.domain import protection, trust
 from server.memory.domain.code_change import STALE
 from server.memory.store.rows import identity_key, version_over
@@ -87,13 +88,13 @@ log = logging.getLogger(__name__)
 def _actor_for_caller(requested: str) -> str:
     auth = current_auth()
     if auth is not None and auth.subject:
-        return trust.actor_for(auth.subject, is_service_account=process_caller(auth))
+        return writer_actor()  # in another org, an operator attests as `platform:<subject>`
     actor = (requested or "").strip()
     person = single_user_person()
-    you = trust.actor_for(person, is_service_account=False) if person else ""
+    you = actor_for(person, is_service_account=False) if person else ""
     if not actor and you:
         actor = you
-    if actor.startswith(trust.HUMAN_PREFIX) and actor != you and single_user_subject():
+    if actor.startswith(HUMAN_PREFIX) and actor != you and single_user_subject():
         raise AuthInsufficientError(
             f"On this single-user server only {you!r} verifies as a person."
             if you
@@ -211,13 +212,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
                 status_code=403,
                 detail={
                     "code": "FORBIDDEN",
-                    "message": unwielded_note(
-                        f"no access to namespace {quoted_name(input.namespace)}",
-                        await wielding_admits_read(
-                            current_auth(), Role.WRITER, input.org, input.namespace
-                        ),
-                        current_auth(),
-                    ),
+                    "message": f"no access to namespace {quoted_name(input.namespace)}",
                 },
             )
         # Asked before the lookup: a rule's refusal does not tell whether the key exists.
@@ -247,8 +242,9 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             # Another review of this decision may have written a version while this call
             # waited for the lease: the record and the attestation go over the head read
             # under it.
+            selected = identity_key(row)
             row = await id_namespace.live_head_by_id(row.org, row.namespace, str(row.memory_id))
-            if row is None:
+            if row is None or identity_key(row) != selected:
                 return _not_found(bool(input.memory_id))
             sha = _matched_sha(row, input.if_match_sha256)
             before = trust.verification_state(row.verified_by, row.verified_sha256, sha)

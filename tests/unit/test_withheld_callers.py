@@ -4,7 +4,7 @@ A defect these fail on: a caller of `hides_address` without its document's tags,
 serves a withheld native source's document; a caller that holds addresses alone and
 judges them itself rather than through `copy_freshness.kept`; and a module that builds its
 own answer from the fields, which misses a native withhold (`namespaces`, `sql`, `kept`,
-`head_terms`, `refuses` and `past_bound_only` are the questions a caller asks).
+`head_terms`, `refuses` and `ahead_of_legs` are the questions a caller asks).
 """
 
 from __future__ import annotations
@@ -29,6 +29,9 @@ OTHER_TYPES = {
     ),
     ("server/tracker/app/loom_gate.py", "_strong_extractors", "downgraded.pairs"): (
         "item_links_read.StrongOnly.pairs, the extractor versions whose links serve strong"
+    ),
+    ("server/knowledge/app/decision_strata.py", "half", "m.pairs"): (
+        "decision_strata.Matching.pairs, each mined decision and the gold decision it pairs with"
     ),
 }
 

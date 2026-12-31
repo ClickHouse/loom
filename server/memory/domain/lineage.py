@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
@@ -107,6 +107,10 @@ KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
 ERASURE_CAUSE: Final = "erasure"
+# The cause `decision.purge_orphaned` stamps on a retired edge of a per-item decision no one
+# can read: the cascade deletes the whole key (`decide`), whatever its head, under the
+# privacy cause behind it if any.
+ORPHANED_CAUSE: Final = "orphaned"
 # not a setting: memory.restore answers `expired` from 14 days (server/memory/app/restore.py)
 MEMORY_RESTORE_WINDOW: Final = timedelta(days=14)
 QUOTES_MAX: Final = 6  # not a setting: wire contract of the edge's `quotes`
@@ -117,6 +121,11 @@ DECIDABLE_STATUSES: Final = ("active", "conflicted", "proposed")
 
 _CITATION_PREFIX: Final = "knowledge:"
 _SOURCE_TAG: Final = "source:"
+
+
+def extractor_key(namespace: str, memory_key: str) -> MemoryKey:
+    """The extractor's decision `memory_key` of `namespace`, as a key."""
+    return (namespace, *EXTRACTOR_WRITER, memory_key)
 
 
 def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
@@ -622,15 +631,23 @@ def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
     return ([c for c in causes if c in TERMS_CAUSES] or causes or [""])[0]
 
 
+def orphan_marked(edges: Iterable[_Stamped]) -> bool:
+    """Whether an edge of the key, own or earlier, carries the orphaned purge's mark and
+    is not deleted."""
+    return any(e.cause == ORPHANED_CAUSE and e.state != "deleted" for e in edges)
+
+
 def decide(
     *, head: HeadView | None, frozen: str, edges: Sequence[EdgeView], now: datetime
 ) -> Verdict:
     """The verdict for one key (docs/architecture/decision-lineage.md, "Deciding"):
-    rules R0-R13 in order, over the own edges unless a rule names the earlier ones.
-    "Every document" needs at least one own edge. `frozen` is read only for a served
-    head."""
+    a key the orphaned purge marked is deleted whole, whatever its head (R0o); then rules
+    R0-R13 in order, over the own edges unless a rule names the earlier ones. "Every
+    document" needs at least one own edge. `frozen` is read only for a served head."""
     own = own_edges(head.memory_id if head is not None else None, edges)
     earlier = earlier_edges(head.memory_id if head is not None else None, edges)
+    if orphan_marked(edges):
+        return _orphaned(own, earlier)
     gone = bool(own) and all(not e.doc_live for e in own)
     live = bool(own) and all(e.doc_live for e in own)
     p = any(_gone_privacy(e) for e in own)
@@ -648,6 +665,16 @@ def decide(
     return _served(
         own, frozen, gone=gone, live=live, p=p, m=m, cause=removed, terms=private in TERMS_CAUSES
     )
+
+
+def _orphaned(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> Verdict:
+    """R0o: the whole key goes under the privacy cause behind it, an own `kept` edge's
+    included, so a provider's terms purge what was derived from it and an erasure deletes
+    its edges; under `orphaned` when no privacy cause reached it."""
+    cause = privacy_cause(own, earlier) or next(
+        (e.cause for e in own if e.cause in PRIVACY_CAUSES), ORPHANED_CAUSE
+    )
+    return Verdict("delete", cause)
 
 
 def _judge(head: HeadView | None, own: Sequence[EdgeView]) -> Verdict:

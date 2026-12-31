@@ -228,8 +228,7 @@ function heldSourceRow() {
 
 const DECK_URIS = ["https://docs.example.com/d/roadmap", "https://docs.example.com/d/pricing"];
 const HANDBOOK_PREFIX = "source-doc:11111111-2222-4333-8444-000000000005:";
-const ONLY_ITS_MANAGER =
-  "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+const ONLY_ITS_MANAGER = "Only sa:host-control, who assigned this source, or an org admin can change what it excludes.";
 
 /** Signs the page in as an administrator of the Research collection, which holds two
  *  sources that keep an exclusion list: `decks`, added with a shared credential, and
@@ -544,7 +543,7 @@ for (const width of [1400, 375]) {
       await expect(name).toBeFocused();
       // The destination is the place the dialog opened from, with who can see it under it.
       await expect(dialog.getByLabel("Destination", { exact: true })).toContainText("Research");
-      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No one is named on it");
+      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No members listed");
       await expect(dialog.getByRole("radio", { name: "My connected account", exact: true })).toBeChecked();
       await expect(dialog.getByText(`Using ${SUBJECT}.`, { exact: true })).toBeVisible();
       // A writer is not the collection's admin: the shared credential stays listed, unavailable.

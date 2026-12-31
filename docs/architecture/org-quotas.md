@@ -62,6 +62,10 @@ consolidation of k memories into one, a move without a redirect and a
 that replaces the one under its repository's former id add none, and are admitted whatever
 the org holds, so an org over its limit can always get back under it.
 
+A content namespace's documents are held to the same `documents` limit by its writer's
+batch, which also holds its org to the byte limits of content namespaces and counts nothing
+in `loom.org_usage_counts` ([quotas](content-shards.md#quotas)).
+
 ## Usage
 
 Each org's usage is an exact count kept where heads are committed: `loom.org_usage_counts`

@@ -29,6 +29,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import sources as app
 from server.knowledge.domain import kinds, rolling
+from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.mining import served_mines as is_mined
 from server.knowledge.domain.rolling import Rolling
 from server.knowledge.domain.source_contract import Terms
@@ -324,6 +325,28 @@ def test_an_attestation_waits_for_every_replica_and_writes_nothing(
     assert (detail["code"], detail["reason"]) == ("OVERLOADED", "rollout_incomplete")
     assert TERMS_ATTESTATION_MIGRATION in fleet["asked"]
     assert _stored(fake) == src
+
+
+def test_a_worker_fed_entry_purges_on_removal_under_terms_that_bound_its_copies() -> None:
+    """Fails when list and inspect read a source a worker feeds as unbounded for want of
+    its terms: its card's terms bound its copies, so its removal purges them."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="threads",
+        kind="mcp",
+        source_id="s-1",
+        credential_mode="worker",
+        worker_subject="sa:mail",
+    )
+    bounded = Terms("bounded", 7)
+    window = app.windows_shown([src], {}, {"threads": CardContract(terms=bounded)})["threads"]
+    assert window == rolling.worker_window(bounded)
+    assert app._terms_shown(src, window, shown=False, purge=True)["removal_purges"]
+    # No card: the terms are unstated, and nothing bounds the copies.
+    unbounded = app.windows_shown([src], {}, {})["threads"]
+    assert unbounded is None
+    assert not app._terms_shown(src, unbounded, shown=False, purge=True)["removal_purges"]
 
 
 def test_an_entry_says_whether_a_removal_purges_its_copies(

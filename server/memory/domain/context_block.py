@@ -35,9 +35,10 @@ Hard constraints:
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
-from typing import Any
+from typing import Any, Final
 
 from server.memory.domain import code_change
 from server.memory.domain.fact_quality import can_suppress, fact_words
@@ -83,6 +84,8 @@ _DENSE_SOURCES = frozenset(
 # observation is the current-state knowledge-update lever, additive here.
 _TIER0_SOURCES = frozenset({"derived", "computed", "observation"})
 _SUMMARY_SOURCES = ("summary", "entity_summary")
+# not a setting: the live facts one page seats because a replaced one matched
+PROMOTED_MAX: Final = 3
 
 # Sole-carrier signal extraction. NARROW by design: a too-broad signal (every
 # capitalized word) would protect every chunk and the budget would never bite;
@@ -158,6 +161,40 @@ def _block_rank(hit: Any) -> tuple[bool, float]:
     """A named fact also leads references added after its score was lifted,
     such as facts from digest descent. Tier zero has its own seats."""
     return is_named_match(hit), _rank_of(hit)
+
+
+def seat_promoted(ranked: list[Any], top_k: int) -> list[Any]:
+    """`ranked` with the live facts found through a replaced one (`matched_via_superseded`)
+    that a cut at `top_k` would drop moved to the last places before it: at most
+    `PROMOTED_MAX` on the page, and half of it unless places are free. They take the places
+    of the lowest-ranked rows, never of a named answer, and a score just under the rows
+    they follow, so a later sort keeps them there."""
+    page, past = ranked[:top_k], ranked[top_k:]
+    waiting = [h for h in past if getattr(h, "matched_via_superseded", None)]
+    if not waiting:
+        return ranked
+    held = sum(1 for h in page if getattr(h, "matched_via_superseded", None))
+    free = top_k - (len(ranked) - held - len(waiting))
+    room = max(0, min(PROMOTED_MAX, max(top_k // 2, free)) - held)
+    yields = [
+        h
+        for h in reversed(page)
+        if not getattr(h, "matched_via_superseded", None) and not is_named_match(h)
+    ]
+    seated = waiting[: min(room, len(yields))]
+    out = {id(h) for h in yields[: len(seated)]}
+    kept = [h for h in page if id(h) not in out]
+    score = min((_rank_of(h) for h in kept), default=_rank_of(page[0]))
+    for h in seated:
+        score = math.nextafter(score, -math.inf)
+        h.rank_score = h.score_components["rank_score"] = score
+    moved = {id(h) for h in seated}
+    return [
+        *kept,
+        *seated,
+        *(h for h in page if id(h) in out),
+        *(h for h in past if id(h) not in moved),
+    ]
 
 
 def _raw_rank_of(hit: Any) -> float:
@@ -695,6 +732,9 @@ def assemble_context_block(
          otherwise outranks the anchored fact that dates it right (conversation-QA windows carry
          3–4 digests of 15). Tier-0 rows are not counted.
 
+     10. A live fact found through a replaced one keeps one of the last places of the
+         top_k slice when its rank leaves it out (`seat_promoted`).
+
     With ``settled_only`` the caller drops the undecided rows later, so a row that may be
     undecided takes no other row's place in steps 5 to 7: it charges nothing to the dedup
     and budget, collapses no repeat and is capped apart from the decided rows of its key.
@@ -735,7 +775,7 @@ def assemble_context_block(
     # The curated budget only trims redundant / signal-free chunks WITHIN it; it
     # never imposes a relevance knee.
     if int(top_k) > 0:
-        ranked = ranked[: int(top_k)]
+        ranked = seat_promoted(ranked, int(top_k))[: int(top_k)]
 
     budget = int(max_block_tokens) if int(max_block_tokens) > 0 else DEFAULT_BLOCK_TOKEN_BUDGET
 

@@ -54,7 +54,10 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first. `before_version` cursor for pagination.
+    scope admits, newest first and of one version the namespace's own first, each with
+    the class it stores (`source_class`) and the `namespace` it is stored in, a labelled
+    row's derived shadow, where a person's kept version shares the shared row's identity
+    and id. `before_version` cursor for pagination.
 
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
@@ -62,10 +65,10 @@ async def list_conflicted(
     key, or erased, between the two statements); a stored empty value is `''`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "status = 'conflicted'",
         "tombstoned_at IS NULL",
     ]
@@ -78,15 +81,15 @@ async def list_conflicted(
     # namespace to keep the few conflicted rows (31.4 MB for 8 rows of 1,490).
     # The key columns locate the page under FINAL; the values come by
     # (memory_id, version) pairs without FINAL, the bulk-fetch shape, reading
-    # only the page's rows' granules.
+    # only the page's rows' granules, and are matched by name too.
     located = await ch.query_all(
         f"""
-        SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, valid_at, conflict_with, sensitivity,
-               {CAPTURE_ORIGIN_SQL} AS capture_origin
+        SELECT namespace, memory_id, memory_key, memory_type, version, agent, user_id,
+               session_id, pinned, created_at, valid_at, conflict_with, sensitivity,
+               source_class, {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT {{limit:UInt32}}
         """,
         params=params,
@@ -108,29 +111,42 @@ async def list_conflicted(
         for r in located
     ]
     # A high row is listed for review, but its value is read by key only.
-    pairs = [
-        (str(r["memory_id"]), int(r["version"])) for r in located if r["sensitivity"] != "high"
+    versions = [
+        (str(r["namespace"]), str(r["memory_id"]), int(r["version"]))
+        for r in located
+        if r["sensitivity"] != "high"
     ]
     values: list[dict[str, Any]] = []
-    if pairs:
-        # The located versions passed the whole condition; the fetch names them.
-        fetch: dict[str, Any] = {"org": org, "pairs": pairs}
+    if versions:
+        # The located versions passed the whole condition; the fetch names each by its id
+        # and version, and each value is matched to its row by the name it is stored in
+        # too (`by_version`): a person's kept version shares the shared row's id, and a row
+        # under the other name, one the caller may not read among them, can hold the same
+        # id at the same version, so the fetch keeps one row per name and the match drops
+        # any not located. A name in the IN set instead would cost the set test about
+        # three times the time over the same rows read.
+        fetch: dict[str, Any] = {
+            "org": org,
+            "pairs": list(dict.fromkeys((mid, version) for _ns, mid, version in versions)),
+        }
         values = await ch.query_all(
             f"""
-            SELECT memory_id, version, value
+            SELECT namespace, memory_id, version, value
             FROM loom.memory
             WHERE org = {{org:String}}
-              AND {label_scope.key_sql(label, fetch)}
+              AND {label_scope.key_sql(label, fetch, table="loom.memory")}
               AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
-            LIMIT 1 BY memory_id, version
+            LIMIT 1 BY namespace, memory_id, version
             """,
             params=fetch,
         )
-    by_pair = {(str(v["memory_id"]), int(v["version"])): v["value"] for v in values}
+    by_version = {
+        (str(v["namespace"]), str(v["memory_id"]), int(v["version"])): v["value"] for v in values
+    }
     out: list[dict[str, Any]] = []
     for r in located:
         row = dict(r)
-        row["value"] = by_pair.get((str(r["memory_id"]), int(r["version"])))
+        row["value"] = by_version.get((str(r["namespace"]), str(r["memory_id"]), int(r["version"])))
         out.append(row)
     return out
 
@@ -155,15 +171,16 @@ async def ids_in_scope(
     params: dict[str, Any] = {"org": org, "ids": sorted(ids)}
     sql = label_scope.fill(
         f"""
-        SELECT toString(memory_id) AS mid/*newest_label*/
+        SELECT toString(memory_id) AS mid/*newest_label*//*newest_writer*/
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
         GROUP BY namespace, memory_id
         HAVING /*label*/
         """,
-        label,
+        label_scope.without_requested(label),
         params,
+        table="loom.memory",
     )
     return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 
@@ -181,6 +198,8 @@ async def count_review(
     pair or a decided proposal is not counted from a stale version — but without the value
     column, which reads 33 MB per tick on a namespace of large values. `visible_to` leaves
     out the captures another actor wrote, as `proposals._pending` does; None counts them.
+    The label condition names `loom.memory`, as `proposals._pending` names it, so the
+    caller's own proposals of a set read on its own rows count as the listing serves them.
 
     An open conflict is what a person decides: two conflicted rows that name each other in
     `conflict_with` are one, and a conflicted row that no conflicted row in the scope names
@@ -191,7 +210,7 @@ async def count_review(
     proposals, which have no links, share one group that counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     proposed = "status = 'proposed'"
     if visible_to is not None:
         proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
@@ -255,10 +274,13 @@ async def count_conflict_backlog(
     params: dict[str, Any] = {"org": org}
     if label is None:
         label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(label)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    key = label_scope.key_sql(label, params, table="loom.memory")
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
     conflicted = f"""
                 FROM loom.memory FINAL
-                WHERE org = {{org:String}} AND {label_scope.namespaces_sql(label, params)}
+                WHERE org = {{org:String}} AND {names}
                   AND status = 'conflicted' AND tombstoned_at IS NULL
                   {scope_filters}"""
     rows = await ch.query_all(
@@ -294,7 +316,7 @@ async def count_conflict_backlog(
                        argMax(tuple(conflict_checked_at), version).1 AS conflict_checked_at,
                        1 AS matched
                 FROM loom.memory_embeddings FINAL
-                WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+                WHERE org = {{org:String}} AND {key}
                   AND scope = 'private' AND status IN ('active', 'conflicted')
                   AND tombstoned_at IS NULL
                   AND (agent, user_id, session_id, memory_key) IN (
@@ -336,7 +358,7 @@ async def conflicted_keys(
     column too (49.5 MB for 2.3 kB of answer on a namespace of large values)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT memory_key
@@ -426,10 +448,10 @@ async def revision_rows(
     in_scope = scope_and(scope, params)
     return await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, memory_key, value,
+        SELECT toString(memory_id) AS mid, memory_key, value, source_class,
                pinned, created_at, status, requires_review, conflict_with
         FROM (
-            SELECT memory_id, memory_key, value, pinned, created_at, status,
+            SELECT memory_id, memory_key, value, source_class, pinned, created_at, status,
                    requires_review, conflict_with
             FROM loom.memory FINAL
             WHERE org = {{org:String}}

@@ -18,13 +18,18 @@ from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import named, present
-from server.core.read_envelope import lists_at, value_at, with_values
+from server.core.read_envelope import continues, current_budget, lists_at, value_at, with_values
 from server.memory.app import read_receipts, served_reads
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.operations.reply_shape import ReplyShape
 from server.transport import mcp_tools, reply_budget, result_labels
-from server.transport._common import http_exception_note, ledger_identity, log_server_refusal
+from server.transport._common import (
+    http_exception_note,
+    ledger_identity,
+    log_server_refusal,
+    op_audit_actor,
+)
 from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -178,10 +183,11 @@ class _SentText:
     """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
     content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
     from the payload and that content). The reply sent reuses what the last measure
-    rendered, which is the fitted payload's. `lead` is the length of the text blocks the
-    reply sends before the text, `seed` a payload and the text already rendered of it,
-    shaped only when it is measured or sent, and `fenced` says the structured content is
-    sent fenced (`_AdmittedCall.fenced_structured`)."""
+    rendered where that measure was of the fitted payload, and is rendered once more where
+    the fit settled on a payload it measured earlier. `lead` is the length of the text
+    blocks the reply sends before the text, `seed` a payload and the text already rendered
+    of it, shaped only when it is measured or sent, and `fenced` says the structured
+    content is sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
         self,
@@ -482,7 +488,6 @@ async def _success_response(
     # Budget violation, audit and idempotency rows in one concurrent round,
     # not three awaited writes in a row.
     from server.transport import post_rows
-    from server.transport._common import op_audit_actor
 
     await post_rows.post_handler_rows(
         op,
@@ -498,7 +503,7 @@ async def _success_response(
         # the connection's agent, whatever the op; on a connection with no defaults it
         # writes "-".
         agent=ledger_identity(op.name, arguments)["agent"] or "-",
-        actor=op_audit_actor(auth),
+        actor=op_audit_actor(auth, rl_org or "-"),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
         response_body=result_dict,
@@ -526,6 +531,7 @@ async def _success_response(
         arguments,
         mentor_hint,
         toolset=call.toolset,
+        schema_profile=call.schema_profile,
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
     )
@@ -552,11 +558,16 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
+        # The text block is the structured content fenced (`tool_text`), for every client,
+        # so an item is measured fenced whatever `sent.fenced` says of that content. Sent
+        # unfenced, the content is the longer block where its escapes outgrow the fence's
+        # markers: an item is then measured as the longer of the two.
         measure=Measure(
             whole=sent.measure,
             ascii=True,
             form=list_form(op.name, input_obj),
-            fenced=sent.fenced,
+            fenced=True,
+            also_unfenced=not sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=ReplyShape(kind="whole") if whole_pack else None,
@@ -566,6 +577,8 @@ async def _success_response(
     await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     # A cut can page the definitions independently of the hits that quote them.
     shown = fitted.payload
+    if op.name == "code.context_pack" and not fitted.cut and not continues(input_obj):
+        shown = _complete_tour(shown, arguments, sent)
     if op.name == "code.grep" and call.fenced_structured and not fitted.cut:
         shown = structured_grep(shown, result, arguments)
     text, lean_dict = sent.blocks(shown)
@@ -586,6 +599,22 @@ async def _success_response(
             ),
         )
     )
+
+
+def _complete_tour(
+    shown: dict[str, Any], arguments: dict[str, Any], sent: _SentText
+) -> dict[str, Any]:
+    """Add optional guidance only when the entire tour and the guidance fit."""
+    from server.observability.assistant_call import assistant_call
+    from server.transport.code_lean import tour_evidence
+
+    if arguments.get("explain") or assistant_call():
+        return shown
+    enriched = tour_evidence(shown, arguments)
+    chars = current_budget().chars
+    if enriched is not shown and chars is not None and sent.measure(enriched) > chars:
+        return shown
+    return enriched
 
 
 def _handler_failed(
@@ -802,19 +831,18 @@ def _span_identity(
     names no session, and for the bound token (`current_auth()`, one object with
     `auth` in a call) pinned to a user that user, whatever they name. A session the
     ledger row does not name either is the MCP connection's id.
-    A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
-    in transport/http.py — that fallback exists so federated tokens still tag
-    traces with the real user; without it every MCP request from a federated-JWT
-    agent would carry no `enduser.id`, and per-user trace filtering would cover
-    HTTP traffic only.
+    A user the ledger row leaves empty or "-" too is the token's subject as it is in
+    the org (`op_audit_actor`), as in transport/http.py: a federated token's traces
+    carry the real user, and the request's read receipts and model calls read it.
     """
     # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
     filed = ledger_identity(getattr(op, "name", "") or "", arguments)
+    org = str(org or getattr(input_obj, "org", "") or "-")
     uid = str(getattr(input_obj, "user_id", None) or "")
     if not uid or uid == "-":
         uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
-        uid = str(getattr(auth, "subject", "") or "")
+        uid = op_audit_actor(auth, org)
     # The conversation is what an operator means by a session: the input's `session_id`,
     # which scopes memory, else the ledger row's, which is the conversation the client
     # declared when the call names none. `Mcp-Session-Id`, the transport connection, comes
@@ -826,7 +854,7 @@ def _span_identity(
     )
     return {
         "op_name": getattr(op, "name", "") or "",
-        "org": str(org or getattr(input_obj, "org", "") or "-"),
+        "org": org,
         "namespace": str(namespace or getattr(input_obj, "namespace", "") or "-"),
         "agent": str(getattr(input_obj, "agent", filed["agent"]) or "-"),
         "user_id": uid or None,

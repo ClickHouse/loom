@@ -32,6 +32,7 @@ from server.knowledge.app import (
     hold_release,
     legal_holds,
     legal_holds_boot,
+    removal_audit,
     slack_release,
 )
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
@@ -56,6 +57,11 @@ IN_THE_MS = (DEFERRED_AT.replace(microsecond=0) - datetime(1970, 1, 1, tzinfo=UT
 
 def _hash(uri: str) -> str:
     return hashlib.sha256(uri.encode()).hexdigest()
+
+
+def _keyed(uri: str) -> str:
+    """The hash the release's audit row names `uri` by."""
+    return removal_audit.address_hmac(ORG, NS, uri)
 
 
 def record(
@@ -111,6 +117,7 @@ class Leg:
     privacy: list[dict[str, Any]] = field(default_factory=list)
     reads: list[tuple[tuple[str, str], str, int]] = field(default_factory=list)
     facts_reads: list[list[str]] = field(default_factory=list)  # the addresses of each
+    handed: list[dict[str, Any]] = field(default_factory=list)  # the facts each write was handed
     param_reads: list[tuple[str, ...]] = field(default_factory=list)
     source_reads: list[str] = field(default_factory=list)
     versions: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -171,9 +178,12 @@ class Leg:
         *,
         hold_ids: Sequence[int] = (),
         pass_id: str = "",
+        heads: Mapping[str, Any] | None = None,
     ) -> list[Removal]:
         for r in removals:
             assert state in TRANSITIONS[r.state]
+        if heads is not None:
+            self.handed.append(dict(heads))
         keys = {(r.address_sha256, r.removal_id) for r in removals}
         stored = self.records.get((org, ns), [])
         self.records[(org, ns)] = [
@@ -368,7 +378,8 @@ def test_the_sync_workers_unchanged_write_is_retired(leg: Leg) -> None:
     (row,) = leg.audits
     assert row["actor"] == SYNC_WORKER_ACTOR and row["subject"]["documents"] == 1
     assert row["subject"]["reason"] == "legal_hold_released"
-    assert row["subject"]["address_sha256s"] == [_hash("u1")]
+    assert row["subject"]["address_hmacs"] == [_keyed("u1")]
+    assert _hash("u1") not in str(row)
     # The record named no mechanism: the row names its cause's, as its rewrite does.
     assert row["subject"]["mechanism"] == "lookup"
 
@@ -425,7 +436,7 @@ def test_a_mixed_batch_deletes_only_the_sync_owned_heads(leg: Leg) -> None:
     assert [leg.state(u) for u in ("u1", "u2", "u3")] == ["removed", "cancelled", "removed"]
     (row,) = leg.audits
     assert row["subject"]["documents"] == 2
-    assert sorted(row["subject"]["address_sha256s"]) == sorted([_hash("u1"), _hash("u3")])
+    assert sorted(row["subject"]["address_hmacs"]) == sorted([_keyed("u1"), _keyed("u3")])
 
 
 def test_a_hold_placed_since_keeps_the_records_deferred(leg: Leg) -> None:
@@ -932,7 +943,7 @@ def test_a_release_refused_at_a_record_it_marks_removed_keeps_the_cancels_of_its
     assert refused.value.source_uri == "u2"
     assert (leg.state("u1"), leg.state("u2")) == ("cancelled", "deferred")
     assert leg.state("u3") == "removed" and leg.deletes == [["u3"]]
-    assert [row["subject"]["address_sha256s"] for row in leg.audits] == [[_hash("u3")]]
+    assert [row["subject"]["address_hmacs"] for row in leg.audits] == [[_keyed("u3")]]
     assert (result.cancelled, result.released) == (1, 1)
     assert read.reads == [{"u1": 0}, {"u2": 0}]
 
@@ -961,6 +972,39 @@ def test_under_the_clickhouse_authority_a_release_that_cancels_sends_no_facts_re
     _, result = run_ns(leg)
     assert leg.state("u1") == "cancelled" and result.cancelled == 1
     assert (leg.facts_reads, read.reads) == ([], [])
+
+
+# Fails when the release writes its records of a deleted or absent head without the facts
+# it read of them, or hands facts to a cancel or to the retirement of a page.
+def test_a_release_hands_the_write_of_its_removed_records_the_facts_it_read(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _removing(monkeypatch)
+    leg.add(
+        record("u1", "optout"),
+        record("u2", "optout"),
+        record("u3", "optout"),
+        record("u4", "copy_expired", change_id=hold_release.QUEUE),
+        record("u5"),
+    )
+    leg.head("u1", superseded_at=DEFERRED_AT)
+    leg.head("u3")
+    leg.head("u5")  # the sync worker's unchanged write: the page retires it
+    _, result = run_ns(leg)
+    assert [leg.state(u) for u in ("u1", "u2", "u3", "u4", "u5")] == [
+        "removed",
+        "removed",
+        "removed",
+        "cancelled",
+        "removed",
+    ]
+    assert [c["uris"] for c in leg.privacy] == [["u3"]] and leg.deletes == [["u5"]]
+    assert (result.released, result.cancelled) == (4, 1)
+    # One write was handed facts: the one of the records marked removed by the record alone.
+    (facts,) = leg.handed
+    assert sorted(facts) == ["u1", "u3"]
+    assert (facts["u1"].version, facts["u1"].deleted) == (OLDER, True)
+    assert (facts["u3"].version, facts["u3"].deleted) == (OLDER, False)
 
 
 def _unread_facts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1984,6 +2028,64 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
+
+
+def _content_part_pass(
+    monkeypatch: pytest.MonkeyPatch, *, holds: Any = None, waits: Any = None
+) -> pass_context.PassContext:
+    """A pass under the Postgres authority whose other legs find nothing, with the content
+    shards' part's two steps as given (`holds`, `waits`; one not given does nothing): the
+    pass's context."""
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    async def nothing(result: Any, stop_at: float) -> None:
+        return None
+
+    monkeypatch.setattr(source_governance.content_holds, "release_holds", holds or nothing)
+    monkeypatch.setattr(source_governance.content_erasure, "finish_waits", waits or nothing)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally())
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    return ctx
+
+
+@pytest.mark.parametrize("step", ["holds", "waits"])
+def test_the_content_part_alone_marks_a_pass_behind_for_work_it_could_do_at_once(
+    monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Fails when a released hold, or a wait, the content shards' part left for its time
+    does not mark the pass behind: the next pass comes at the behind interval."""
+
+    async def out_of_time(result: Any, stop_at: float) -> None:
+        result.left = True
+
+    ctx = _content_part_pass(monkeypatch, **{step: out_of_time})
+    assert ctx.behind and ctx.behind_despite_failures and not ctx.idle and ctx.count == 0
+    assert next_interval_seconds(worker_spec(source_governance.WORKER), ctx) == 30
+
+
+def test_a_failure_that_stops_the_content_part_is_noted_and_does_not_mark_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failure that stops a step of the content shards' part marks the pass
+    behind, which runs every leg of the worker at the behind interval for as long as the
+    failure lasts: it is noted on the pass, whose next one comes at a partial pass's wait."""
+
+    async def unread(result: Any, stop_at: float) -> None:
+        raise ConnectionError("postgres is gone")
+
+    ctx = _content_part_pass(monkeypatch, holds=unread)
+    assert not ctx.behind and [what for what, *_ in ctx.failures] == ["content legal holds"]
+    spec = worker_spec(source_governance.WORKER)
+    assert next_interval_seconds(spec, ctx, partial=True) == spec.interval_seconds == 900
 
 
 def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:
