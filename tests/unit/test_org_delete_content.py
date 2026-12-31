@@ -18,7 +18,7 @@ from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.cli import doctor
 from server.clients import clickhouse_cloud
-from server.core import content_directory, content_placement, election_fence, pg
+from server.core import ch, content_directory, content_placement, election_fence, pg
 from server.core.ch_errors import error_code
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
 from server.core.content_placement import Placed
@@ -104,6 +104,8 @@ class _World:
         self.sending: set[str] = set()
         # The shards whose writer service fails, and how.
         self.down: dict[int, Exception] = {}
+        # The dedicated warehouse services, by endpoint, whose connect fails, and how.
+        self.unreached: dict[str, Exception] = {}
         # The longest each cache drop waits for the cluster's replicas, in order.
         self.waits: list[float] = []
 
@@ -210,8 +212,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.calls.append(("forget_backups", shard.shard))
         return w.backups_left
 
-    async def service_clients(warehouse: Warehouse) -> list[str]:
-        return list(dict.fromkeys((warehouse.writer, warehouse.search)))
+    async def content_shard_client(host: str, port: int, database: str) -> str:
+        # Reached through `service_clients` alone: the step's other clients are faked above.
+        endpoint = f"{host}:{port}"
+        if endpoint in w.unreached:
+            raise w.unreached[endpoint]
+        return endpoint
 
     async def drop_cache(c: str, wait_s: float) -> None:
         w.calls.append(("drop_cache", c))
@@ -239,7 +245,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_directory, "warehouse_client", warehouse_client)
-    monkeypatch.setattr(content_directory, "service_clients", service_clients)
+    monkeypatch.setattr(ch, "content_shard_client", content_shard_client)
     monkeypatch.setattr(content_directory, "forget_org", forget_org)
     monkeypatch.setattr(content_writer, "operation_leases", leases)
     monkeypatch.setattr(content_erasure, "mark_dropping", mark_dropping)
@@ -599,6 +605,31 @@ async def test_a_pooled_shard_that_answers_with_an_error_fails_the_shard_step(
     assert world.calls == []
 
 
+async def test_a_pooled_shard_whose_endpoint_is_not_host_port_fails_the_shard_step_naming_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a pooled shard whose registry row was edited by hand to a service endpoint
+    that is not host:port is taken for one that does not answer, which the deletion would
+    wait on for good, with no round; or when no log line names the shard and the endpoint,
+    which the error's own text, the round's reason, does not."""
+    world.warehouses["pool"] = Warehouse("pool", "no-port", "no-port")
+
+    async def writer_client(shard_id: int) -> int:
+        shard = world.shards[shard_id]
+        content_directory.writer_route(shard, world.warehouses[shard.warehouse])
+        return shard_id
+
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        with pytest.raises(BackendUnavailableError, match="host:port"):
+            await odc.shard_step(record, _ample)
+    assert "org 'acme' fails on pooled shard 1: " in caplog.text
+    assert "endpoint 'no-port'" in caplog.text
+    assert "waits for" not in caplog.text
+    assert world.calls == []
+
+
 async def test_a_namespace_that_turned_moving_since_its_read_refuses_its_stop(
     world: _World,
 ) -> None:
@@ -813,6 +844,65 @@ async def test_a_cache_drop_waits_for_the_replicas_at_most_the_org_s_time_left(
         assert await odc.shard_step(record, lambda: 0.0) is False
     assert not [c for c in world.calls if c[0] in ("drop_cache", "drop_database")]
     assert "caches wait for the next pass: the org's time in this pass ran out" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        _failed_connect(ConnectionRefusedError("connection refused by s.acme")),
+        # A connect queued behind one that just failed.
+        BackendUnavailableError("a content shard's ClickHouse service did not answer"),
+    ],
+)
+async def test_a_dedicated_service_that_does_not_answer_its_connect_holds_the_step_without_a_round(
+    world: _World, failure: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a dedicated warehouse's service that does not answer the connect fails the
+    step, which counts a round: three passes of it leave the deletion stuck, though a
+    process already connected to it waits at its cache drop. No database drops before it
+    answers."""
+    world.unreached["s.acme:9440"] = failure
+    record = _record("content_shards", content={"org_id": 7})
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        assert await odc.shard_step(record, _ample) is False
+    assert "waits for a service of warehouse acme-wh, which does not answer: " in caplog.text
+    assert not [c for c in world.calls if c[0] in ("drop_cache", "drop_database")]
+    world.unreached.clear()
+    assert await odc.shard_step(record, _ample) is True
+
+
+@pytest.mark.parametrize(
+    ("search", "failure", "named"),
+    [
+        (
+            "s.acme:9440",
+            _failed_connect(server_error("Authentication failed", code=516)),
+            "Authentication failed",
+        ),
+        # A registry row edited by hand: no connect is tried.
+        ("no-port", None, "endpoint 'no-port'"),
+    ],
+)
+async def test_a_dedicated_service_whose_connect_fails_otherwise_fails_the_shard_step(
+    world: _World,
+    search: str,
+    failure: Exception | None,
+    named: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a service that refused the connect, or one whose endpoint is not
+    host:port, is taken for one that does not answer: the deletion would wait on it for
+    good, with no round. Or when no log line names the warehouse and what failed, which the
+    error's own text, the round's reason, does not."""
+    world.warehouses["acme-wh"] = Warehouse("acme-wh", OWN_WH.writer, search)
+    if failure is not None:
+        world.unreached[search] = failure
+    with caplog.at_level("WARNING", logger=odc.log.name):
+        with pytest.raises(BackendUnavailableError):
+            await odc.shard_step(_record("content_shards", content={"org_id": 7}), _ample)
+    assert "org 'acme' fails on a service of warehouse acme-wh: " in caplog.text
+    assert named in caplog.text
+    assert not [c for c in world.calls if c[0] in ("drop_cache", "drop_database")]
 
 
 async def test_a_shard_whose_ids_are_kept_already_is_not_written_again(world: _World) -> None:

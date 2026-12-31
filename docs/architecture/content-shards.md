@@ -1566,8 +1566,9 @@ tables onto content shards, one namespace at a time, and verifies each. No path 
 yet. For a namespace it:
 
 1. makes its directory row, which names the served embedder's vectors cut to the content
-   width (`settings.content_provider_model()`), whatever `content_embedding_model` names,
-   and its `placement` row;
+   width (`settings.content_provider_model()`), whatever `content_embedding_model` names, or
+   sets a row a stopped copy made to that model alone when it names anything else (another
+   model, a switch, or a retired model), and inserts its `placement` row;
 2. copies its documents in address order, `content_cutover_page_documents` at a time. A
    document's head becomes a head at epoch 0 at main's version, `live`, or `deleted` for a
    deleted document, written at its commit's time. It holds the chunks it serves: those of
@@ -1616,9 +1617,13 @@ yet. For a namespace it:
    later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
-on the shard are deleted first. An org's cutover (`cutover_org`) copies its namespaces in
-name order. A namespace whose copy raises `CutoverMismatch` does not stop the others: its
-refusal is logged as a warning when it is found, and after the last namespace one
+on the shard are deleted first, and a row that names anything but the run's model alone
+(another model, a switch, or a retired model) is set to the run's model alone
+(`content_directory.set_models`), so a namespace refused under one served model copies under
+the next. That write compares the row it read, and a row another writer changed meanwhile
+ends the run. An org's cutover (`cutover_org`) copies its namespaces in name order. A
+namespace whose copy raises `CutoverMismatch` does not stop the others: its refusal is
+logged as a warning when it is found, and once every namespace is tried, one
 `CutoverMismatch` counts the namespaces that did not verify and names the leading ones,
 within the bound on listed names, so a single run finds every namespace to fix. Any other
 failure ends the run at once. ClickHouse-only and Loom Lite never run it.
@@ -2219,21 +2224,22 @@ and Loom Lite have no content shard:
    at most the shorter of the time left in the org's share and three seconds less than the
    client's own cut for a DDL statement (`ch_timeout_ddl_s`, or with none the driver's read
    timeout), so the error names the replicas that did not finish. It then reads the cache
-   back from each replica (`clusterAllReplicas`). A replica that does not answer or finish
-   the drop in that time, or a cluster name the service does not know, fails the read, and
-   the step waits rather than read one replica alone; a ClickHouse Cloud warehouse waits
-   while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its replicas. Then
-   each dedicated shard's namespaces get `dropped` rows, ids only and naming the cell, on
-   the cell's first pooled shard, read back, so a Postgres restore's reconcile still finds
-   the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where Loom backs it
-   up rather than a ClickHouse Cloud service, its backups deleted once no backup of it runs.
-   The caches are dropped again and must read back empty. The deletion records the dedicated
-   warehouses, `dropped_at`, and `backups_expire_at`, by when every backup that held the
-   org's rows has expired: the longest of two `content_backup_window_days` where Loom backs
-   shards up and each of those Cloud services' backup period and retention together. Then
-   `content_directory.forget_org` deletes the org's lease rows, `content_moves` rows,
-   `content_namespaces` rows, dedicated `content_shards` rows, the warehouses left with no
-   shard, and `content_orgs` last.
+   back from each replica (`clusterAllReplicas`). A service that does not answer the
+   connect, a replica that does not answer or finish the drop in that time, or a cluster
+   name the service does not know, fails the read, and the step waits rather than read one
+   replica alone; any other failure to reach a service fails the step. A ClickHouse Cloud
+   warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint balances over its
+   replicas. Then each dedicated shard's namespaces get `dropped` rows, ids only and naming
+   the cell, on the cell's first pooled shard, read back, so a Postgres restore's reconcile
+   still finds the ids; then its database is dropped (`DROP DATABASE … SYNC`) and, where
+   Loom backs it up rather than a ClickHouse Cloud service, its backups deleted once no
+   backup of it runs. The caches are dropped again and must read back empty. The deletion
+   records the dedicated warehouses, `dropped_at`, and `backups_expire_at`, by when every
+   backup that held the org's rows has expired: the longest of two
+   `content_backup_window_days` where Loom backs shards up and each of those Cloud services'
+   backup period and retention together. Then `content_directory.forget_org` deletes the
+   org's lease rows, `content_moves` rows, `content_namespaces` rows, dedicated
+   `content_shards` rows, the warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
 content id the deletion recorded. Both steps can run again, so a deletion stopped anywhere
