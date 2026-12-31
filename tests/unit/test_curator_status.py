@@ -2376,6 +2376,44 @@ async def test_a_pin_budget_names_the_copy_it_selected(
     assert b is not None and b.items == []
 
 
+def _pin_of_one(*keys: str) -> curator_status._Section:
+    """The `unpin` section listing a pin of id 1 at each of `keys`, at version 1 and under
+    the namespace's own name, as `_unpin` lists the pinned rows."""
+    return curator_status._Section(
+        tuple(
+            curator_status._Listed(
+                _id(1),
+                codes.UNUSED_PIN,
+                version=1,
+                at_key=("writer", "-", "-", key),
+                stored_namespace=NS,
+            )
+            for key in keys
+        )
+    )
+
+
+def test_a_cited_pin_revised_since_its_section_read_it_is_left_out() -> None:
+    """The read cites the pin at `a` at a later version, as after an unpin, beside a second
+    copy at `b`. Fails when `a` is listed again at the version the pinned rows read: the
+    id's second copy let it through as a copy the read does not cite."""
+    cited = _revision(_row(1, "a")) | {"version": 2, "ambiguous_id": True}
+    found = curator_status._findings(ORG, NS, _pin_of_one("a", "b"), {_id(1): cited})
+    assert found is not None
+    assert [(i.memory_key, i.apply) for i in found.items] == [("b", None)]
+
+
+@pytest.mark.parametrize(("key", "version"), [("a", 2), ("b", 1)])
+def test_a_pin_whose_one_copy_the_read_cites_elsewhere_is_left_out(key: str, version: int) -> None:
+    """The report reads the id at one key, under the pin's name, and cites it at another
+    version or another key than the pin listed: the pin changed after its section read it.
+    Fails when a pin the read does not cite is listed whether or not the read finds another
+    copy of its id."""
+    cited = _revision(_row(1, key)) | {"version": version}
+    found = curator_status._findings(ORG, NS, _pin_of_one("a"), {_id(1): cited})
+    assert found is not None and found.items == []
+
+
 @needs_clickhouse
 async def test_a_pin_budget_measures_each_restored_copy() -> None:
     ch = LocalCH(
