@@ -1239,11 +1239,16 @@ keeps the reason the expiry stamped, which starts with the expiry's marker,
 write gave included, and its `redacted_at` takes the call's time. A later copy of that
 version (a delete's tombstone, for one) and a profile version built from the memory whose
 reason starts with the marker are scrubbed with it the same way, at each call that reaches
-them. `memory.history` and `run.reliance` answer an earlier version that the marker alone
-redacts with the `redacted_at` of the key's newest version whose reason starts with it, so
-with the call's time once that version is scrubbed; `memory.get`, `memory.bulk_get` and
-`memory.list` at another time answer each version with its own `redacted_at`. A `reason`
-that starts with `expired:anonymize` is refused: the marker is the expiry's alone.
+them. The call's own `reason` and `redacted_by` are not written on such a version: the
+call's record in the governance journal names its actor, the memory and the version, its
+ledger row keeps a digest and the length of the `reason`, and under the Postgres memory
+authority the version's `loom.memory_redactions` row holds both until the journal's
+horizon passes. `memory.history` and `run.reliance` answer an earlier version the expiry's
+version redacts with the `redacted_at` of the key's newest version whose reason starts
+with the marker, so with the call's time once that version is scrubbed; `memory.get`,
+`memory.bulk_get` and `memory.list` at another time answer each version with its own
+`redacted_at`. A `reason` that starts with `expired:anonymize` is refused: the marker is
+the expiry's alone.
 
 | Where                                                                 | What happens                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

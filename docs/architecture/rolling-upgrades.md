@@ -33828,13 +33828,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       such a version is not stored, and the call's ledger row keeps its digest and length.
       A replay of the redaction after a restore is made with the reason the row stores,
       since the row holds no other. N refuses a `reason` that starts with
-      `expired:anonymize` (422 `VALIDATION_FAILED`). N-1 does not apply this rule. So
-      while both serve, the reason such a version holds after a redaction, and whether
-      such a `reason` is refused, follow the build that served the call: send a redaction
-      of a version an expiry anonymized once every replica runs N. A rollback needs no
-      step: a build one version older does not apply the rule to what it writes or serves.
-      `tests/unit/test_redact_anonymized_version.py` checks N's side; the mixed-version
-      gate does not check this rule
+      `expired:anonymize` (422 `VALIDATION_FAILED`). N-1 does not apply this rule: send a
+      redaction of a version an expiry anonymized once every replica runs N. A rollback
+      needs no step. `tests/unit/test_redact_anonymized_version.py` checks N's side; the
+      mixed-version gate does not check this rule
       ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
 ## What checks them

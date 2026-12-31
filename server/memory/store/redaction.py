@@ -237,9 +237,7 @@ _BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:St
 # reason left, as a build one release behind leaves it, or one an `anonymize` expiry
 # stamped, which holds the columns a redaction clears. A row an expiry stamped keeps its
 # reason, so it stays such a version: every call that reaches it rewrites it and stamps it
-# with its own time, as it does the named version. No answer counts these rows: the two
-# mutations have no count twin (`run_scrubs` counts the derived rows alone), and
-# `redact_versions` returns the copies it names, scrubbed before or not.
+# with its own time, as it does the named version.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '' OR " + _EXPIRY_STAMPED + ")"
 # The named version and the later versions of its key that copy its text, by the key; the
 # profile versions built from the memory. The copies (`redaction_lineage.later_copies`) are

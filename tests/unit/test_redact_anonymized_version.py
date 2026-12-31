@@ -23,6 +23,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.core.hashing import sha256_value
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryRedactInput
 from server.memory.app import curation
 from server.memory.domain.expire_reasons import (
@@ -30,7 +31,7 @@ from server.memory.domain.expire_reasons import (
     ANONYMIZED_SHA,
     ANONYMIZED_VALUE,
 )
-from server.memory.store import redaction
+from server.memory.store import past_time, redaction
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl
 from tests.unit.test_profile_redaction import _redact_setup, _StatefulLocalCH
 from tests.unit.test_redact_derived_facts import _LIVE, _MID, _TEXT, _head_at, _spend
@@ -56,12 +57,6 @@ _EXPIRY_REASONS = pytest.mark.parametrize(
     "stamped", [ANONYMIZED_REASON, f"{ANONYMIZED_REASON}|retention"], ids=["bare", "with-reason"]
 )
 _AUTHORITIES = pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-# The newest version of the key whose stored reason starts with the marker.
-_ANONYMIZED_THROUGH = (
-    "SELECT maxIf(version, startsWith(redaction_reason, {anonymized:String})) AS version "
-    "FROM loom.memory_versions "
-    "WHERE org = 'o' AND namespace = 'n' AND agent = 'a' AND memory_key = 'spend'"
-)
 
 
 def _expired(
@@ -196,8 +191,11 @@ async def test_a_redaction_of_an_expirys_version_scrubs_it_and_keeps_its_reason(
 
     assert out.redacted and out.redacted_at is not None
     assert (await _held(ch, "memory_versions"))[2] == _scrubbed(out.redacted_at, stamped)
-    [named] = await ch.query_all(_ANONYMIZED_THROUGH, {"anonymized": ANONYMIZED_REASON})
-    assert int(named["version"]) == 2
+    # The key's bounds as a read of its history takes them (`past_time._BOUNDS_SQL`).
+    bounds = await past_time._bounds(ch, "o", "n", [_KEY[2:]], 3, WHOLE_NAMESPACE)
+    marked = bounds[_KEY[2:]]["n"]
+    assert marked.anonymized_through == 2
+    assert _epoch(datetime.fromisoformat(str(marked.anonymized_at))) == _epoch(out.redacted_at)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

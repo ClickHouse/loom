@@ -3725,7 +3725,9 @@ async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
 def _holds_text(row: str) -> str:
     """The predicate that the stored row `row` (a jsonb expression) still holds its text:
     it is not redacted. Every stored row holds its content sealed, and a redaction seals the
-    cleared content in its place, so `redacted_at` alone tells which rows hold text."""
+    cleared content in its place. A row an `anonymize` expiry stamped is redacted too and
+    is not counted here: its value is the expiry's marker, and it holds the columns a
+    redaction clears until a redaction reaches it (`_unscrubbed`)."""
     return f"({row}->>'redacted_at' IS NULL)"
 
 

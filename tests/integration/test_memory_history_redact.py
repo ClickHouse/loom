@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import sys
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -246,6 +247,11 @@ async def _stamp(ns: str, memory_id: str, version: int) -> tuple[str, str] | Non
     return None if row is None else (str(row["value"]), str(row["redaction_reason"]))
 
 
+def _to_the_second(at: str) -> datetime:
+    """A time the wire serves, in UTC, as the store stamps a redaction: to the second."""
+    return datetime.fromisoformat(at.replace("Z", "+00:00")).replace(tzinfo=None, microsecond=0)
+
+
 @pytest.mark.asyncio
 async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_reason(
     control_plane_url,
@@ -253,7 +259,9 @@ async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_reas
 ) -> None:
     """An expiry anonymizes a key, and the key is written again. A redaction of the
     anonymized version scrubs it, and the history's row keeps the reason the expiry
-    stamped, whole: `expired:anonymize` and the expiry reason its write gave."""
+    stamped, whole: `expired:anonymize` and the expiry reason its write gave.
+    `memory.history` then lists the version below it without its text, under the marker
+    alone and with the redaction's time."""
     from loom import Agent
 
     ns = f"redact-expired-{uuid.uuid4().hex[:6]}"
@@ -300,6 +308,22 @@ async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_reas
 
         _, reason = await eventually(_scrubbed, description="the scrub visible in the history")
         assert reason == "expired:anonymize|retention"
+
+        async def _listed() -> dict[int, dict[str, Any]] | None:
+            listed = {int(r["version"]): r for r in await a.memory.history("k")}
+            return listed if int(written["version"]) in listed else None
+
+        listed = await eventually(_listed, description="the history lists the version below")
+        below, scrubbed = listed[int(written["version"])], listed[int(shell["version"])]
+        assert (below["value"], below["redaction_reason"]) == (None, "expired:anonymize")
+        assert (scrubbed["value"], scrubbed["redaction_reason"]) == (
+            None,
+            "expired:anonymize|retention",
+        )
+        # The version below answers the time of the key's newest version under the marker,
+        # which the redaction stamped with its own, to the second.
+        assert below["redacted_at"] == scrubbed["redacted_at"]
+        assert _to_the_second(scrubbed["redacted_at"]) == _to_the_second(result["redacted_at"])
 
 
 async def _shared_value(ns: str, key: str) -> str:
