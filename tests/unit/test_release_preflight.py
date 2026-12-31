@@ -422,7 +422,8 @@ def test_a_run_on_a_published_tag_builds_and_tags_no_image() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["pypi", "pypi-lite", "npm", "npm-lite", "mcp-registry", "crates-io"]
+    "name",
+    ["pypi", "pypi-server", "pypi-lite", "npm", "npm-lite", "npm-n8n", "mcp-registry", "crates-io"],
 )
 def test_the_registries_publish_after_a_release_that_skipped_its_image_jobs(name: str) -> None:
     """An implicit success() reads every job upstream: on a dispatch on a
@@ -448,9 +449,11 @@ def test_only_the_signing_jobs_and_the_registries_get_an_oidc_token() -> None:
         "sign",
         "sign-files",
         "pypi",
+        "pypi-server",
         "pypi-lite",
         "npm",
         "npm-lite",
+        "npm-n8n",
         "mcp-registry",
         "crates-io",
     }

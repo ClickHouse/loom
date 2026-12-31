@@ -220,7 +220,8 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
         help="Read the row-level integrity gauges (dim-0 rows holding "
         "a vector, tombstoned_at/status drift, active rows past valid_to) and, with "
         "--apply, re-emit the dim-0 rows with their true dimension so search can "
-        "return them again. Drift and valid_to are listed, not repaired.",
+        "return them again. Drift, valid_to and the links that end at a deleted or "
+        "expired memory are listed, not repaired.",
     )
     p_irp.add_argument("--org", default="", help="Limit the repair to one org")
     p_irp.add_argument("--namespace", default="", help="Limit the repair to one namespace")

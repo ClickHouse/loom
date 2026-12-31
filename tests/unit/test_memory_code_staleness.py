@@ -16,10 +16,13 @@ from server.memory.app.ask import synthesis
 from server.memory.store import code_links
 
 
-def _mem(key: str, memory_type: str = "semantic", user: str = "-") -> SimpleNamespace:
+def _mem(
+    key: str, memory_type: str = "semantic", user: str = "-", *, source: str = "fact"
+) -> SimpleNamespace:
     return SimpleNamespace(
         memory_key=key,
         memory_type=memory_type,
+        source=source,
         namespace="",
         content_excerpt="",
         _row_identity=("a", user, "-"),
@@ -169,7 +172,32 @@ async def test_an_edited_or_re_anchored_rename_names_where_the_code_is(monkeypat
 @pytest.mark.asyncio
 async def test_fresh_links_and_injected_code_facts_give_no_note(monkeypatch) -> None:
     _links(monkeypatch, [_head("m1"), _head("pr")], [_link("m1", "fresh"), _link("pr", "missing")])
-    assert await ma._annotate_stale_code_memories([_mem("m1"), _mem("pr", "code")], _IN) is None
+    # the pull request fact the grounding injected: a row of the code index
+    injected = _mem("pr", "code", source="code_index")
+    assert await ma._annotate_stale_code_memories([_mem("m1"), injected], _IN) is None
+
+
+@pytest.mark.asyncio
+async def test_a_memory_gets_its_line_of_the_note_whatever_type_its_writer_gave_it(
+    monkeypatch,
+) -> None:
+    """The pool holds a memory typed `semantic` and one its writer typed `code`, each
+    about code that changed, and a row of the code index whose link is missing. The note
+    names both memories, each on a line of its own, and has no line for the row of the
+    code index. Fails when the note tells a row of the code index by its type, which a
+    memory's writer chooses, or reads every row of the pool."""
+    _links(
+        monkeypatch,
+        [_head("m1"), _head("m2"), _head("unit")],
+        [_link("m1", "changed"), _link("m2", "changed"), _link("unit", "missing")],
+    )
+    pool = [_mem("m1"), _mem("m2", "code"), _mem("unit", "code", source="code_index")]
+    note = await ma._annotate_stale_code_memories(pool, _IN)
+    assert note is not None
+    assert note.derived_from == ["m1", "m2"]
+    changed = "is about DB::Reader::read, which changed after it was written"
+    lines = note.content_excerpt.split("\n- ")[1:]
+    assert lines == [f"memory [m1] {changed}", f"memory [m2] {changed}"]
 
 
 @pytest.mark.asyncio

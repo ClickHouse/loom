@@ -265,3 +265,10 @@ def statement_hashes(record_json: str, schema: str) -> set[str]:
 def is_content_hash(value: str) -> bool:
     """A real content hash, not the placeholder of a row written before hashes."""
     return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def same_text(sha: str, other: str) -> bool:
+    """Whether two versions hold the same text: their content hashes are equal and real.
+    A version stored without a content hash names no text, so two that hold the same
+    placeholder for one are not the same text."""
+    return is_content_hash(sha) and sha == other

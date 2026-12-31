@@ -62,6 +62,12 @@ COMPUTED_TARGETS = {
         "a move's copy of an org's rows from another cell, each with the stamps that cell gave it"
     ),
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
+    ("server/knowledge/store/content_moves.py", "copy_sql"): (
+        "a content shard table outside namespace retention, copied column for column in a range"
+    ),
+    ("server/knowledge/store/content_moves.py", "whole_sql"): (
+        "a content shard table outside namespace retention, copied within one namespace"
+    ),
     ("server/knowledge/store/content_restores.py", "copy_sql"): (
         "a content shard table, outside namespace retention: a restore's rows as the "
         "backup held them"
@@ -149,6 +155,9 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/held_items.py", "carry_decisions"): (
         "held-item decisions, outside namespace retention: each copied within its "
         "(org, namespace) at its document's floor revision"
+    ),
+    ("server/knowledge/store/held_items.py", "relabel"): (
+        "held-item decisions outside namespace retention, relabelled within the same namespace"
     ),
     ("server/knowledge/store/item_links.py", "<module>"): (
         "a source removal's retraction into the link, alias and derivation tables, outside "

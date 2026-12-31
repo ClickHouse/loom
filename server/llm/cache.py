@@ -265,17 +265,19 @@ class CachedLLMClient:
             async def _bg() -> None:
                 global errors
                 try:
-                    from server.core.ch import set_query_tag
+                    from server.core.ch import set_query_tag, without_quota_key
 
                     set_query_tag(PUT_QUERY_TAG)  # detached: no request tag to inherit
-                    await self._client().insert(
-                        table, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
-                    )
+                    # Every caller's writes share one async-insert buffer: no quota key.
+                    with without_quota_key():
+                        await self._client().insert(
+                            table, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
+                        )
                 except Exception as e:  # noqa: BLE001 — a lost write costs one provider call later
                     errors += 1
                     log.debug("llm response cache write failed: %s", str(e)[:120])
 
-            _TASKS.spawn(_bg(), name="llm-response-cache-put", detached=True)
+            _TASKS.spawn(_bg(), name="llm-response-cache-put", keep_keys=True)
         except Exception as e:  # noqa: BLE001 — the write is optional, the answer is not
             errors += 1
             log.debug("llm response cache write skipped: %s", str(e)[:120])

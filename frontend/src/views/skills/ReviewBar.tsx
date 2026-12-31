@@ -43,9 +43,10 @@ const NamespaceSettingsDialog = lazy(() =>
 /** The id of the section's heading, which the page focuses after a decision. */
 export const DECISION_HEADING_ID = "skill-decision";
 
-/** Whether a revision's page holds a Decision section: on a draft, and on any revision
- *  of an archived skill. */
-export const hasDecision = (detail: SkillDetail) => detail.revision_state === "draft" || detail.state === "archived";
+/** Whether a revision's page holds a Decision section: on a draft, on a superseded
+ *  revision (which can be restored), and on any revision of an archived skill. */
+export const hasDecision = (detail: SkillDetail) =>
+  detail.revision_state === "draft" || detail.revision_state === "superseded" || detail.state === "archived";
 
 /** The refusals that say the skill is no longer as the page drew it: the revision moved
  *  or is gone, or the caller may not decide on it. */
@@ -77,10 +78,11 @@ function contributorReason(
   if (part === null || detail.self_publish || (adminPerson && rule === "off")) return null;
   const who =
     part === "author" ? "You wrote this revision" : "Written by a token you created, or on top of a draft you saved";
-  if (!adminPerson && detail.revision_state === "draft") {
+  if (!adminPerson && (detail.revision_state === "draft" || detail.revision_state === "superseded")) {
     return `${who}. You can publish once an administrator of ${namespace} approves this revision. They can also publish it for you.`;
   }
-  const action = detail.revision_state === "draft" ? "approve or publish" : "publish";
+  const action =
+    detail.revision_state === "draft" || detail.revision_state === "superseded" ? "approve or publish" : "publish";
   return adminPerson && rule === "on"
     ? `${who}, and ${namespace} requires independent review. Another administrator must ${action} it.`
     : `${who}. Another administrator can ${action} it.`;
@@ -132,9 +134,12 @@ export function ReviewBar({
   const roleReason = useOpReason("skill.decide", namespace);
   const [busy, setBusy] = useState(false);
   const [sendingBack, setSendingBack] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [note, setNote] = useState("");
-  // Why the last send back did not land while the skill stayed as drawn: shown in the dialog.
+  const [restoreNote, setRestoreNote] = useState("");
+  // Why the last send back or restore did not land while the skill stayed as drawn: shown in the dialog.
   const [notSent, setNotSent] = useState<unknown>(null);
+  const [notRestored, setNotRestored] = useState<unknown>(null);
   const [served, setServed] = useState<Served | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -150,9 +155,10 @@ export function ReviewBar({
   // after it waits for nothing.
   const waiting = draft && detail.open_draft?.revision === revision;
   const archived = detail.state === "archived";
-  const decides = draft || (archived && revision === latest && reviewing);
+  const restorable = detail.revision_state === "superseded";
+  const decides = draft || restorable || (archived && revision === latest && reviewing);
   // A draft saved over a published revision is compared with that revision's source.
-  const compares = decides && detail.state === "published";
+  const compares = decides && !restorable && detail.state === "published";
   const servedKey = `${org}/${namespace}/${name}`;
 
   useAbortableEffect(
@@ -172,16 +178,16 @@ export function ReviewBar({
   // Why the draft may have nobody to publish it, as the server read it from the grants. It
   // is a hint: Publish and Send back are offered as without it.
   const noPublisher = noPublisherLine(detail.no_publisher, namespace);
-  const approved = waiting && !!detail.can_publish_approved && !detail.self_publish;
+  const approved = (waiting || restorable) && !!detail.can_publish_approved && !detail.self_publish;
   const noOtherAdmin = !approved && detail.no_publisher === "no_other_admin" ? noPublisher : "";
   const notAPerson = personReason(whoami, detail.no_publisher === "sign_in_off" ? noPublisher : "");
   const adminPerson = notAPerson === null && roleReason === null;
   // The rule decides only for an administrator, signed in as a person, who saved part of
-  // the latest revision: the one a publish serves. It is read where the server did not
-  // already answer that they may publish it themselves.
+  // the latest revision or a restorable revision: the ones a publish serves. It is read
+  // where the server did not already answer that they may publish it themselves.
   const part = singleUser(whoami) ? null : ownPart(whoami, detail);
   const ownsPart = part !== null;
-  const readsRule = ownsPart && adminPerson && revision === latest;
+  const readsRule = ownsPart && adminPerson && (revision === latest || restorable);
   const fetchesRule = readsRule && !detail.self_publish;
   const ruleKey = `${org}/${namespace}`;
   useAbortableEffect(
@@ -207,7 +213,7 @@ export function ReviewBar({
   // The reason names the rule; where it is Publish's description, the rule has a line of
   // its own, and where it is a line, the settings stand beside it.
   const ruleOn = readsRule && !detail.self_publish && rule === "on";
-  const ruleLine = ruleOn && waiting && !approved;
+  const ruleLine = ruleOn && (waiting || restorable) && !approved;
   const settings = ruleOn && (
     <Button type="secondary" htmlType="button" onClick={() => setSettingsOpen(true)}>
       Settings…
@@ -234,22 +240,68 @@ export function ReviewBar({
   const refusedForEvidence = refused instanceof ApiError && refused.detail.reason === "evidence_unavailable";
 
   const approve = async () => {
-    if (busy || !detail.can_approve || !waiting || !detail.content_sha256) return;
+    if (busy || !detail.can_approve || (!waiting && !restorable) || !detail.content_sha256) return;
     const yes = await confirmAction({
       title: `Approve revision ${revision} of ${namespace}/${name}?`,
       message: adminPerson
-        ? "Your approval lets the author publish this revision. It remains a draft until someone publishes it."
-        : "This records your review. An administrator still needs to approve or publish this revision.",
+        ? restorable
+          ? "Your approval lets the author restore this revision with a reason."
+          : "Your approval lets the author publish this revision. It remains a draft until someone publishes it."
+        : restorable
+          ? "This records your review. An administrator still needs to approve or restore this revision."
+          : "This records your review. An administrator still needs to approve or publish this revision.",
       confirmLabel: "Approve",
     });
     if (!yes || !mounted.current) return;
     setBusy(true);
     try {
       await reviewSkill({ org, namespace }, name, revision, detail.content_sha256, "approve");
-      toast(`Approved revision ${revision} of ${name}. It remains a draft.`, "ok");
+      toast(
+        restorable
+          ? `Approved revision ${revision} of ${name} for restore.`
+          : `Approved revision ${revision} of ${name}. It remains a draft.`,
+        "ok",
+      );
       onDecided();
     } catch (e) {
       onRefused(e);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  const restore = async () => {
+    const why = restoreNote.trim();
+    if (busy || !why || publishReason) return;
+    setBusy(true);
+    setNotRestored(null);
+    try {
+      if (approved) {
+        await reviewSkill({ org, namespace }, name, revision, detail.content_sha256 ?? "", "publish", why);
+        toast(`Restored revision ${revision} of ${name} with administrator approval.`, "ok");
+        setRestoring(false);
+        onDecided();
+        return;
+      }
+      const answer = await decideSkill({ org, namespace }, name, {
+        decision: "publish",
+        revision,
+        approvedSha256: detail.content_sha256 ?? "",
+        note: why,
+      });
+      const missing = unserved(answer.operations).length;
+      const names = missing ? `. It names ${counted(missing)} this server does not serve.` : "";
+      const own = answer.self_published ? " as your own, with no other administrator's review" : "";
+      toast(`Restored revision ${revision} of ${name}${own}${names}`, "ok");
+      setRestoring(false);
+      onDecided();
+    } catch (e) {
+      if (e instanceof ApiError && ABOUT_THE_SKILL.has(e.code)) {
+        setRestoring(false);
+        onRefused(e);
+      } else if (mounted.current) {
+        setNotRestored(e);
+      }
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -353,13 +405,17 @@ export function ReviewBar({
           )}
         </div>
       )}
-      {waiting && detail.can_approve && !notAPerson && (
+      {(waiting || restorable) && detail.can_approve && !notAPerson && (
         <div className="flex flex-wrap items-center gap-2">
           <BusyButton type="secondary" htmlType="button" busy={busy} onClick={() => void approve()}>
             Approve
           </BusyButton>
           <span className="text-xs text-text-muted">
-            {adminPerson ? "Let the author publish this revision later." : "Record your review without publishing."}
+            {adminPerson
+              ? restorable
+                ? "Let the author restore this revision later."
+                : "Let the author publish this revision later."
+              : "Record your review without publishing."}
           </span>
         </div>
       )}
@@ -419,7 +475,9 @@ export function ReviewBar({
       ) : (
         <>
           <p className="m-0 text-sm wrap-anywhere">
-            Publish to <strong>{namespace}</strong>
+            {restorable ? "Restore revision " : "Publish to "}
+            {restorable && <>{revision} to </>}
+            <strong>{namespace}</strong>
             {approved
               ? " with administrator approval."
               : ownPublish || singleUser(whoami)
@@ -477,11 +535,28 @@ export function ReviewBar({
             />
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <Unavailable reason={publishReason}>
-              <BusyButton type="primary" htmlType="button" busy={busy && !sendingBack} onClick={() => void publish()}>
-                Publish
-              </BusyButton>
-            </Unavailable>
+            {restorable ? (
+              <Unavailable reason={publishReason}>
+                <BusyButton
+                  type="primary"
+                  htmlType="button"
+                  busy={busy && !sendingBack}
+                  onClick={() => {
+                    setNotRestored(null);
+                    setRestoreNote("");
+                    setRestoring(true);
+                  }}
+                >
+                  Restore
+                </BusyButton>
+              </Unavailable>
+            ) : (
+              <Unavailable reason={publishReason}>
+                <BusyButton type="primary" htmlType="button" busy={busy && !sendingBack} onClick={() => void publish()}>
+                  Publish
+                </BusyButton>
+              </Unavailable>
+            )}
             {waiting && (
               <Unavailable reason={sendBackReason}>
                 <Button
@@ -528,6 +603,55 @@ export function ReviewBar({
             namespace={namespace}
           />
         </Suspense>
+      )}
+      {restoring && (
+        <Modal
+          open
+          onOpenChange={(o) => {
+            if (!o && !busy) setRestoring(false);
+          }}
+          title={`Restore revision ${revision} of ${name}?`}
+          className="w-full max-w-[520px]"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void restore();
+            }}
+          >
+            <div className="space-y-3 text-sm">
+              <p className="m-0">
+                Sessions are served revision {revision} from now on. The revision served before becomes superseded.
+                {ownPublish
+                  ? ` You contributed to this revision, and ${namespace} does not require independent review: no other administrator reviews it, and the audit log marks the restore as self-published.`
+                  : ""}
+              </p>
+              <TextAreaField
+                id="skill-restore-note"
+                label="Why this revision is restored"
+                value={restoreNote}
+                onChange={setRestoreNote}
+                rows={4}
+                maxLength={SKILL_NOTE_MAX}
+              />
+              {notRestored !== null && (
+                <Alert role="alert" state="danger" text={<span>{inline(humanizeError(notRestored))}</span>} />
+              )}
+            </div>
+            <ModalFooter>
+              <Button type="secondary" htmlType="button" disabled={busy} onClick={() => setRestoring(false)}>
+                Cancel
+              </Button>
+              <Unavailable
+                reason={restoreNote.trim() ? null : "Say why: restoring an earlier revision requires a reason."}
+              >
+                <BusyButton type="primary" htmlType="submit" busy={busy}>
+                  Restore
+                </BusyButton>
+              </Unavailable>
+            </ModalFooter>
+          </form>
+        </Modal>
       )}
       {sendingBack && (
         <Modal

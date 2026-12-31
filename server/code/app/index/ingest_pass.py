@@ -1431,10 +1431,11 @@ async def _rechunk_batch(
     cursor: int,
     total: int,
 ) -> tuple[int, int]:
-    """Heal one re-chunk batch under the pass budget; returns (paths
-    attempted, files identical). A heal the budget cut
-    advances the cursor by the rounds it started, so the next pass continues
-    at the next path."""
+    """Heal one re-chunk batch under the pass budget; returns (paths the cursor moves
+    past, files identical). A heal the budget cut advances the cursor by the rounds it
+    started, so the next pass continues at the next path. A heal that lost a write
+    moves it past none, so the next pass heals the batch again: a walked path keeps its
+    file row at head's blob, and no measure sends it again."""
     if not batch:
         return 0, 0
     from server.code.app.index.reconcile import heal
@@ -1459,6 +1460,16 @@ async def _rechunk_batch(
     result.files_done += attempted
     result.read_hits += int(getattr(healed, "read_hits", 0) or 0)
     result.read_misses += int(getattr(healed, "read_misses", 0) or 0)
+    lost = int(getattr(healed, "lost_rounds", 0) or 0)
+    if lost:
+        # The lost write holds the walk, so it fails the tier with the write's error, as
+        # one that raised out of the heal does.
+        why = f"rechunk: {lost} round(s) lost a write at {cursor}/{total}"
+        if cause := getattr(healed, "lost_error", ""):
+            why += f": {cause}"
+        result.errors.append(f"{cfg.label}: {why}")
+        result.tier_failed(cfg, "ingest", why)
+        attempted = identical = 0
     if getattr(healed, "partial", False):
         result.cut(f"{cfg.namespace}:rechunk@{cursor + attempted}/{total}", cfg=cfg)
     return attempted, identical

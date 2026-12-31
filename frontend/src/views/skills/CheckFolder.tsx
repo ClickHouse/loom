@@ -261,6 +261,7 @@ type ListLevel = 3 | 4;
 export const FINDING_DOCS: Record<string, string> = {
   builtin_name: "add-a-skill-beside-a-built-in-skill",
   builtin_text: "add-a-skill-beside-a-built-in-skill",
+  description_close: "tell-two-skills-apart-in-the-listing",
   literal_namespace: "name-the-namespace-in-a-skill",
   unknown_argument: "an-argument-the-operation-does-not-take",
 };
