@@ -4,14 +4,16 @@ code links and the out-of-date marks (`code_links.heads_by_identity`, `served_he
 they are stored under, which applies the condition after the merge, so the rows and bytes
 such a read takes grow with a row at an identity its caller is not served that shares a
 granule with a row the read takes: a version of another label set in the derived shadow.
-`Server-Timing` and the request's ledger row would tell that row from no row. So each read holds the request's store figures back by its scope
-and the org (`request_work.withhold_store_parts_under`), before the read, whatever it finds.
+`Server-Timing` and the request's ledger row would tell that row from no row. So each read
+holds the request's store figures back by its scope and the org
+(`request_work.withhold_store_parts_under`), before the read, whatever it finds.
 
-The reads that pick those memories from the links or refs they find (a symbol's lessons and
-a code answer's path hints through `code_plane_reads.lesson_names`, `memory.for_file`'s
-links, `event_ref_reads.marked_memories`) decide the same way before their first statement:
-a link or ref of a hidden memory is read too, and whether the heads read runs after it would
-otherwise tell that memory from none.
+The reads that pick those memories from the links they find (a symbol's lessons and a code
+answer's path hints through `code_plane_reads.lesson_names`, and `memory.for_file`'s links)
+decide the same way before their first statement: a link of a hidden memory is read too, and
+whether the heads read runs after it would otherwise tell that memory from none. The refs
+read of the out-of-date marks (`event_ref_reads.marked_memories`) holds them by the
+namespace's scope and the org itself before it reads (`event_refs._shown`).
 
 The link read of the hits a search annotates, a session start lists and `memory.ask`
 grounds (`code_links.live_links`) holds them the same way, by the scope of the hits'
@@ -62,7 +64,7 @@ from server.memory.store import event_refs as ref_store
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, figures_read, rows_read
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, summarized
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
@@ -313,30 +315,41 @@ _MERGED = ItemState(
 )
 
 
-def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
-    """The namespace's out-of-date memories: its cued refs, then the heads they name."""
+class _RefsCH:
+    """A ClickHouse client over loom.memory_event_refs that finds the hidden memory's ref,
+    or none."""
 
-    async def cued(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        _note(int(hidden))
-        return [dict(_REF)] if hidden else []
+    def __init__(self, hidden: bool) -> None:
+        self.hidden = hidden
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        _note(int(self.hidden))
+        return [dict(_REF)] if self.hidden else []
+
+
+def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
+    """The namespace's out-of-date memories: its cued refs, read by the real refs read
+    (`event_refs.cued_in_namespace`), then the heads they name."""
 
     async def items(org: str, refs: Any) -> dict[tuple[str, str], ItemState]:
         return {(CODE_NS, "7"): _MERGED} if refs else {}
 
-    monkeypatch.setattr(ref_store, "cued_in_namespace", cued)
+    monkeypatch.setattr(ref_store, "_default_client", lambda: _RefsCH(hidden))
     monkeypatch.setattr(event_ref_reads, "readable_namespaces", _readable)
     monkeypatch.setattr(event_ref_reads, "item_states_of", items)
     return lambda: event_ref_reads.marked_memories(ORG, NS)
 
 
 # Each read that finds memories by their links or refs and then reads their heads, built
-# over a link or ref read that finds the hidden memory's row or none, and the answer it
-# gives in both worlds.
-CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any]] = {
-    "symbol lessons": (_symbol_lessons, []),
-    "path hints": (_path_hints, set()),
-    "memory.for_file links": (_for_file_links, {}),
-    "out-of-date marks": (_marked, ([], False)),
+# over a link or ref read that finds the hidden memory's row or none; the answer it gives
+# in both worlds; and the statements its request counts where nothing holds them back: the
+# link or ref read and the heads read, but for `memory.for_file`'s links read, which counts
+# in no figure of the request (`ch.uncounted_in_request`).
+CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any, int]] = {
+    "symbol lessons": (_symbol_lessons, [], 2),
+    "path hints": (_path_hints, set(), 2),
+    "memory.for_file links": (_for_file_links, {}, 1),
+    "out-of-date marks": (_marked, ([], False), 2),
 }
 
 
@@ -360,7 +373,7 @@ async def test_a_link_or_ref_of_a_hidden_memory_leaves_the_figures_as_none(
     `Server-Timing` and ledger row, with no store figures."""
     scope_of(scope)
     org_labels(possible)
-    make, answer = CALLERS[name]
+    make, answer, _ = CALLERS[name]
     figures = {}
     for hidden in (False, True):
         ch = _world(monkeypatch, hidden)
@@ -377,25 +390,29 @@ async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """No row there is hidden from any reader, so a link or ref read that finds a row and
-    the heads read after it, which finds none, both count."""
+    the heads read after it, which finds none, both count. `memory.for_file`'s links read
+    takes the links of every memory namespace linked to the file, so it counts in no figure
+    of the request in any org (`ch.uncounted_in_request`): only its heads read counts."""
     scope_of(PLAIN)
     asked = org_labels(False)
-    make, answer = CALLERS[name]
+    make, answer, counted = CALLERS[name]
     _world(monkeypatch, False)
     found, timing, ledger = await _figures(make(monkeypatch, True))
     assert found == answer
-    assert "ch;" in timing and ledger["out_ch_statements"] == "2"
+    assert "ch;" in timing and ledger["out_ch_statements"] == str(counted)
     assert set(asked) == {ORG}
 
 
+# One month for every row, so the table's monthly partitions keep each insert in its part.
+CREATED = "2026-01-01 00:00:00"
 # Other keys of the namespace and its shadow, a part each, as a namespace written over time
 # holds them.
 _OTHER_KEYS = [
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-    "memory_id, value, version, label_set_id, status, actor) SELECT "
+    "memory_id, value, version, label_set_id, status, actor, created_at) SELECT "
     f"'{ORG}', if(number % 2 = 0, '{NS}', '{SHADOW}'), 'b', '-', '-', "
     f"concat('f', toString(number * 4 + {part})), generateUUIDv4(), repeat('x', 300), 1, "
-    "number % 2, 'active', 'human:bo' FROM numbers(2000)"
+    f"number % 2, 'active', 'human:bo', '{CREATED}' FROM numbers(2000)"
     for part in range(4)
 ]
 # The shadow's head of set 1 at key `j`, which the caller reads, asked beside the hidden
@@ -408,38 +425,58 @@ def _heads(*rows: tuple[str, str, str, int]) -> str:
     they share a part and, being few, a granule."""
     values = ", ".join(
         f"('{ORG}', '{SHADOW}', 'a', '-', '-', '{key}', '{mid}', '{value}', 1, {label}, "
-        f"['{NS}'], 'active', 'human:ana')"
+        f"['{NS}'], 'active', 'human:ana', '{CREATED}')"
         for key, mid, value, label in rows
     )
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, version, label_set_id, input_namespaces, status, actor) VALUES " + values
+        "memory_id, value, version, label_set_id, input_namespaces, status, actor, created_at) "
+        "VALUES " + values
     )
 
 
 # The two worlds: the readable head alone, and beside it the hidden head of set 2 at the
 # other asked identity, in the same part and granule, as a granule the read must take holds
-# it on main's schema whatever the skip indexes prune.
+# it on the production table's schema whatever the skip indexes prune.
 _SHADOW_HEADS = {
     "no row": _heads(("j", READABLE[5], "readable", 1)),
     "a hidden row": _heads(("j", READABLE[5], "readable", 1), ("k", MID, "h" * 4000, 2)),
 }
 
 
+def _write(path: Path, heads: str) -> None:
+    """Write the other keys and `heads` into the database kept under `path`, a part per
+    insert that no merge joins, as the worlds compare them."""
+    run(
+        [
+            ddl("memory"),
+            "ALTER TABLE loom.memory MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+            *_OTHER_KEYS,
+            heads,
+        ],
+        "SELECT 1",
+        path=path,
+    )
+    parts = run(
+        [],
+        "SELECT toUInt32(count()) AS n FROM system.parts WHERE database = 'loom' "
+        "AND table = 'memory' AND active",
+        path=path,
+    )
+    assert parts == [{"n": len(_OTHER_KEYS) + 1}], parts
+
+
 class _LocalFigures:
-    """clickhouse-local over the database kept under `path`, which `setup` wrote. Each
+    """clickhouse-local over the database kept under `path`, which the caller wrote. Each
     statement's rows and bytes read, as ClickHouse reports them, are folded into the
     request as the client folds them."""
 
-    def __init__(self, path: Path, setup: list[str]) -> None:
+    def __init__(self, path: Path) -> None:
         self.path = path
-        rows_read("SELECT 1", path=path, setup=setup)
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        rows, read, read_bytes = figures_read(sql, params, path=self.path)
-        request_work.note_ch_summary(
-            {"read_rows": read, "read_bytes": read_bytes, "elapsed_ns": 1_000_000}
-        )
+        rows, summary = summarized([], sql, params, path=self.path)
+        request_work.note_ch_summary(summary | {"elapsed_ns": 1_000_000})
         return rows
 
 
@@ -452,7 +489,7 @@ async def _asked_heads(ch: Any) -> list[str]:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_hidden_head_at_an_asked_identity_grows_the_rows_the_statement_reads(
+async def test_a_hidden_head_in_a_granule_the_read_takes_grows_the_rows_the_statement_reads(
     scope_of: Callable[[LabelScope], None],
 ) -> None:
     """Why the figures are held back: `heads_by_identity`'s statement, run on
@@ -464,15 +501,14 @@ async def test_a_hidden_head_at_an_asked_identity_grows_the_rows_the_statement_r
     ch = RecordingCH(strict=False)
     await _asked_heads(ch)
     (call,) = ch.calls
-    read: dict[str, tuple[int, int]] = {}
+    read: dict[str, dict[str, int]] = {}
     for case, heads in _SHADOW_HEADS.items():
-        setup = [ddl("memory"), *_OTHER_KEYS, heads]
         with tempfile.TemporaryDirectory() as path:
-            answer, rows = rows_read(call.sql, call.params, path=Path(path), setup=setup)
-        read[case] = (rows, bytes_read(setup, call.sql, call.params))
+            _write(Path(path), heads)
+            answer, read[case] = summarized([], call.sql, call.params, path=Path(path))
         assert [str(r["mid"]) for r in answer] == [READABLE[5]], case
-    assert read["a hidden row"][0] > read["no row"][0], read
-    assert read["a hidden row"][1] > read["no row"][1], read
+    assert read["a hidden row"]["read_rows"] > read["no row"]["read_rows"], read
+    assert read["a hidden row"]["read_bytes"] > read["no row"]["read_bytes"], read
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -488,7 +524,8 @@ async def test_on_the_production_table_a_hidden_head_leaves_the_figures_as_no_he
     figures = {}
     for case, heads in _SHADOW_HEADS.items():
         with tempfile.TemporaryDirectory() as path:
-            ch = _LocalFigures(Path(path), [ddl("memory"), *_OTHER_KEYS, heads])
+            _write(Path(path), heads)
+            ch = _LocalFigures(Path(path))
             figures[case] = await _figures(partial(_asked_heads, ch))
     assert figures["no row"] == figures["a hidden row"] == ([READABLE[5]], "app;dur=1", {})
 
@@ -672,8 +709,8 @@ _SERVED_LINK = (
 )
 _SERVED_MEMORY = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-    f"memory_id, value, version, status) VALUES ('{ORG}', '{NS}', 'a', '-', '-', 'k', '{MID}', "
-    "'retry', 1, 'active')"
+    f"memory_id, value, version, status, created_at) VALUES ('{ORG}', '{NS}', 'a', '-', '-', "
+    f"'k', '{MID}', 'retry', 1, 'active', '{CREATED}')"
 )
 # A namespace no hit is read from, which the caller may not read.
 NS_UNREAD = "vault"
@@ -684,8 +721,9 @@ def _same_id(namespace: str, label_set: int) -> list[str]:
     the same code, written together, a part each: no hit names its identity."""
     return [
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id, value, version, status, label_set_id) VALUES ('{ORG}', '{namespace}', "
-        f"'a', '-', '-', 'k', '{MID}', 'retry', 2, 'active', {label_set})",
+        f"memory_id, value, version, status, label_set_id, created_at) VALUES ('{ORG}', "
+        f"'{namespace}', 'a', '-', '-', 'k', '{MID}', 'retry', 2, 'active', {label_set}, "
+        f"'{CREATED}')",
         f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', '{PATH}', 'app.f', '{namespace}', "
         f"'{MID}', 'k', 'a', 'fresh')",
     ]
@@ -702,28 +740,29 @@ async def test_a_link_of_the_served_id_elsewhere_grows_the_rows_the_link_read_re
     case: str,
 ) -> None:
     """`live_links`' statement, run on clickhouse-local over the production tables,
-    answers the served memory's link either way, and reads more rows with the link of
-    another memory that keeps its id, a part of its own, than with none: the id's index
-    finds that link's granule, and the identity drops it only after. For the shadow's kept
-    version this is why the request holds the figures back where labels may be; a copy
-    restored into another namespace in an org that holds no labelled row is read the same
-    way, and nothing holds it back there."""
+    answers the served memory's link either way, and reads more rows and bytes with the
+    link of another memory that keeps its id, a part of its own, than with none: the id's
+    index finds that link's granule, and the identity drops it only after. For the
+    shadow's kept version this is why the request holds the figures back where labels may
+    be; a copy restored into another namespace in an org that holds no labelled row is
+    read the same way, and nothing holds it back there."""
     ch = RecordingCH(strict=False)
     await code_links.live_links(ORG, [(NS, "a", "-", "-", "k")], ch=ch)  # type: ignore[arg-type]
     (call,) = ch.calls
-    read = {}
+    read: dict[str, dict[str, int]] = {}
     for world, rows in {"none": [], case: SAME_ID[case]}.items():
+        setup = [ddl("memory"), ddl("memory_code_links"), "SYSTEM STOP MERGES"]
+        setup += [*_OTHER_LINKS, _SERVED_MEMORY, _SERVED_LINK, *rows]
         with tempfile.TemporaryDirectory() as path:
-            setup = [ddl("memory"), ddl("memory_code_links"), "SYSTEM STOP MERGES"]
-            setup += [*_OTHER_LINKS, _SERVED_MEMORY, _SERVED_LINK, *rows]
-            answer, read[world] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
+            answer, read[world] = summarized(setup, call.sql, call.params, path=Path(path))
         assert [(r["namespace"], r["memory_id"]) for r in answer] == [(NS, MID)], world
-    assert read[case] > read["none"], read
+    assert read[case]["read_rows"] > read["none"]["read_rows"], read
+    assert read[case]["read_bytes"] > read["none"]["read_bytes"], read
 
 
 _MEMORY_COLUMNS = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-    "memory_id, value, version, status, actor)"
+    "memory_id, value, version, status, actor, created_at)"
 )
 # An org that holds no labelled row: memories of the namespaces searched and their links,
 # the served memory of NS at the hits' identity and its link, the two tables merged as
@@ -732,7 +771,7 @@ _MEMORY_COLUMNS = (
 _SEARCHED = [
     f"{_MEMORY_COLUMNS} SELECT '{ORG}', if(number % 2 = 0, '{NS}', '{NS_OTHER}'), 'b', '-', "
     "'-', concat('o', toString(number)), reinterpretAsUUID(MD5(concat('o', toString(number)))), "
-    "repeat('x', 300), 1, 'active', 'human:bo' FROM numbers(4000)",
+    f"repeat('x', 300), 1, 'active', 'human:bo', '{CREATED}' FROM numbers(4000)",
     f"{_LINK_COLUMNS} SELECT org, '{CODE_NS}', "
     "concat('src/m', toString(cityHash64(memory_key) % 50), '.py'), concat('f', memory_key), "
     "namespace, memory_id, memory_key, agent, 'fresh' FROM loom.memory",
@@ -747,7 +786,7 @@ _SEARCHED = [
 OTHER_MID = "00000000-0000-0000-0000-000000000003"
 _UNREAD_AT_THE_KEY = [
     f"{_MEMORY_COLUMNS} VALUES ('{ORG}', '{NS_UNREAD}', 'a', '-', '-', 'k', '{OTHER_MID}', "
-    "'vault', 1, 'active', 'human:vi')",
+    f"'vault', 1, 'active', 'human:vi', '{CREATED}')",
     f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', 'src/zz.py', 'zz.g', '{NS_UNREAD}', "
     f"'{OTHER_MID}', 'k', 'a', 'fresh')",
 ]
@@ -779,7 +818,8 @@ async def test_another_namespaces_link_at_a_hit_key_leaves_the_figures_as_none(
     for case, rows in {"none": [], "another namespace's": _UNREAD_AT_THE_KEY}.items():
         with tempfile.TemporaryDirectory() as path:
             setup = [ddl("memory"), ddl("memory_code_links"), ddl("namespaces")]
-            ch = _LocalFigures(Path(path), [*setup, *_SEARCHED, *rows, *_PARTS_MERGED])
+            run([*setup, *_SEARCHED, *rows, *_PARTS_MERGED], "SELECT 1", path=Path(path))
+            ch = _LocalFigures(Path(path))
             monkeypatch.setattr(code_links, "_default_client", lambda ch=ch: ch)
             figures[case] = await _figures(make())
     _, timing, ledger = figures["none"]

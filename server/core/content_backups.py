@@ -104,7 +104,7 @@ def destination(url: str) -> Destination:
 
 def shard_path(cell: int, shard: int) -> str:
     """The directory of a shard's backups under the destination: the cell's number keeps
-    two cells' shards of one id apart."""
+    apart the backups of one shard that two cells hold."""
     return f"{cell}/{shard}"
 
 

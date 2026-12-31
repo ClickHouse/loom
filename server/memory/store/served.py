@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, request_work
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -116,24 +116,30 @@ async def served_by_agent(
     return await ch.query_all(sql, params=params)
 
 
-def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
+def by_key_sql(
+    label: LabelScope, params: dict[str, Any], scope: str, *, by_name: bool = False
+) -> str:
     """Served reads per key on the days after `since`: `served`, the distinct `agents` among
     them and the newest read's `last_at`, over every live copy of the key that `label`'s
     namespace condition keeps inside `scope`, a `scope_and` term (a read lands on one copy
-    only, the newest inside its reader's scope). The condition is rendered for
-    `loom.memory`, as the point lookup serves it: the caller's own rows, and the versions an
-    open publication request lets it read unless its caller leaves them out of `label`
-    (`label_scope.without_requested`, as memory.health does). Its values are bound in
-    `params` under prefixes of its own (`bs`, `bk`), apart from a statement's `ls` terms
-    beside it. The ledger holds no label column, so it takes the namespace names alone, and
-    joins a copy by its name and id together: one id can be live under both names under
-    other labels, and a reader of both copies counts each read once. The inner id list keeps
-    the FINAL read to the rows served in the window."""
+    only, the newest inside its reader's scope). With `by_name`, per key and the name its
+    copies are stored under (`namespace`), so the copies in a target and those in its
+    derived shadow are summed apart: a person's kept version there shares the shared row's
+    key, identity and id. The condition is rendered for `loom.memory`, as the point lookup
+    serves it: the caller's own rows, and the versions an open publication request lets it
+    read unless its caller leaves them out of `label` (`label_scope.without_requested`, as
+    memory.health and namespace.worklist do). Its values are bound in `params` under
+    prefixes of its own (`bs`, `bk`), apart from a statement's `ls` terms beside it. The
+    ledger holds no label column, so it takes the namespace names alone, and joins a copy
+    by its name and id together: one id can be live under both names under other labels,
+    and a reader of both copies counts each read once. The inner id list keeps the FINAL
+    read to the rows served in the window."""
     names = label_scope.namespaces_sql(label, params, table="loom.memory", prefix="bs")
     keys = label_scope.key_sql(label, params, table="loom.memory", prefix="bk")
     served_keys = label_scope.key_sql(label, params, alias="d", table="loom.memory", prefix="bk")
+    named, grouped = ("c.namespace AS namespace, ", "c.namespace, ") if by_name else ("", "")
     return f"""
-    SELECT c.memory_key AS memory_key, sum(d.served) AS served,
+    SELECT {named}c.memory_key AS memory_key, sum(d.served) AS served,
            uniqExact(d.agent) AS agents, CAST(max(d.last_at) AS DateTime) AS last_at
     FROM loom.memory_served_daily AS d
     INNER JOIN (
@@ -145,8 +151,57 @@ def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
           )
     ) AS c ON c.namespace = d.namespace AND c.memory_id = d.memory_id
     WHERE d.org = {{org:String}} AND {served_keys} AND d.day > {{since:Date}}
-    GROUP BY c.memory_key
+    GROUP BY {grouped}c.memory_key
 """
+
+
+async def sum_scope(org: str, namespace: str) -> LabelScope:
+    """The label condition `read_sum` reads `namespace` under: the request's, with no
+    version an open publication request lets in. A plain one sums the ledger alone."""
+    return label_scope.without_requested(await label_scope.scope(org, [namespace]))
+
+
+async def read_sum(org: str, namespace: str, since: date, *, ch: _CHClient | None = None) -> int:
+    """The served rows recorded on the days after `since` of the rows of `namespace` and
+    its derived shadow that the request may read, deleted ones included: one for each
+    memory an agent's read returned. The ledger holds no label column, so a row is matched
+    to its read by its name and id, under the request's label condition rendered for
+    `loom.memory` with no version an open publication request lets in
+    (`label_scope.without_requested`), as a report on the namespace reads it: a read of a
+    row the caller may not read is not summed. Its one reader, `namespace.worklist`, takes
+    no narrowed token, so the sum is a whole namespace's. A request that reads every row of
+    the namespace and none of its shadow (`LabelScope.plain`) sums the ledger's rows of the
+    namespace alone, with no read of `loom.memory`: the reads of a row since erased or
+    purged are summed too. A sum over the SummingMergeTree is the same before and after a
+    merge, so the ledger is read without FINAL. Either form scans by the names alone, so
+    it holds the request's store figures back under that condition before it reads
+    (`request_work.withhold_store_parts_under`)."""
+    from server.core.repo_base import _default_client
+
+    params: dict[str, Any] = {"org": org, "since": since}
+    label = await sum_scope(org, namespace)
+    await request_work.withhold_store_parts_under(org, label)
+    keys = label_scope.key_sql(label, params, table="loom.memory")
+    ledger = (
+        "FROM loom.memory_served_daily "
+        f"WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}"
+    )
+    if label.plain:
+        sql = f"SELECT sum(served) AS served {ledger} SETTINGS max_execution_time = 2"
+    else:
+        names = label_scope.namespaces_sql(label, params, table="loom.memory")
+        sql = f"""
+        SELECT sum(served) AS served
+        {ledger}
+          AND (namespace, memory_id) IN (
+              SELECT namespace, memory_id FROM loom.memory FINAL
+              WHERE org = {{org:String}} AND {names}
+                AND memory_id IN (SELECT memory_id {ledger})
+          )
+        SETTINGS max_execution_time = 2
+        """
+    row = await (ch or _default_client()).query_one(sql, params=params)
+    return int((row or {}).get("served") or 0)
 
 
 async def served_sum(org: str, namespace: str, since: date, *, ch: _CHClient | None = None) -> int:

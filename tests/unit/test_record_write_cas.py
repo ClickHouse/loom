@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.app import records
 from server.memory.domain import labels as rules
 from server.memory.store.records import ActiveRecord
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 
 def _input(**overrides: Any) -> MemoryRecordWriteInput:
@@ -95,7 +97,9 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
     judged by the entries the request holds, so one the request reads would be judged
     unread and a write against it would answer as over none. The store answers the
     columns the statement names alone, and the record's set, which the capped loader did
-    not reach, is read by id (`labels.with_capped_kept`)."""
+    not reach, is read by id (`labels.with_capped_kept`). The read names the user the
+    record is filed under too: without it a write would keep no value of its own user's
+    record."""
     from server.auth import namespace_labels
     from server.core import label_scope
     from server.memory.app import labels
@@ -111,6 +115,7 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
         "input_namespaces": [held],
         "label_set_id": label_scope.label_identity([held], 0),
         "reach_removed": [],
+        "user_id": "ana",
     }
 
     class _CH:
@@ -130,6 +135,7 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
     monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
     assert pair.served is not None and pair.served.input_namespaces == (held,)
+    assert pair.served.user_id == "ana"
     stored["input_namespaces"] = [held, "other#1"]
     stored["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
@@ -144,6 +150,7 @@ class _Records:
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.fields: list[dict[str, Any]] = []
         self.conflicts: list[dict[str, Any]] = []
 
     async def active(
@@ -172,6 +179,7 @@ class _Records:
                 version=r["version"],
                 source_class=r["source_class"],
                 valid_to=r["valid_to"],
+                user_id=r["user_id"],
             )
             for r in newest.values()
         ]
@@ -189,13 +197,19 @@ class _Records:
     async def insert(self, table: str, rows: list[dict[str, Any]], **_kw: Any) -> None:
         if table == "loom.memory_records":
             self.rows.extend(dict(r) for r in rows)
+        if table == "loom.memory_record_fields":
+            self.fields.extend(dict(r) for r in rows)
         if table == "loom.memory_record_conflicts":
             self.conflicts.extend(dict(r) for r in rows)
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        """The superseded record's field rows a fold keeps: none, as the kept value rides
-        the record's JSON."""
-        return []
+        """The superseded record's field rows a fold keeps, by record id and field name."""
+        params = params or {}
+        return [
+            f
+            for f in self.fields
+            if f["record_id"] == params.get("rid") and f["field_name"] in params.get("names", ())
+        ]
 
     def active_records(self) -> list[dict[str, Any]]:
         return [r for r in self.rows if r["status"] == "active"]
@@ -331,6 +345,7 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
             "record_json": "{}",
             "created_at": datetime(2030, 1, 1),
             "source_class": "asserted",
+            "user_id": "-",
             "valid_to": None,
         }
         written = build(pg_records.Prior(head, []), 13, label_scope.head_defaults())
@@ -369,10 +384,11 @@ def _under_postgres(
     monkeypatch: pytest.MonkeyPatch,
     label: dict[str, Any] | None = None,
     valid_to: datetime | None = None,
+    user_id: str = "-",
 ) -> list[Any]:
     """Postgres record writes over one head of a `contact` record holding a copied name and
-    an email, written by `_HEAD_WRITER`, whose memory row carries `label` and which ends at
-    `valid_to`; what each commits."""
+    an email, with the email's field row, written by `_HEAD_WRITER` for `user_id`, whose
+    memory row carries `label` and which ends at `valid_to`; what each commits."""
     from server.memory.app import record_publish
     from server.memory.store import pg_records
 
@@ -388,13 +404,15 @@ def _under_postgres(
             "created_at": datetime(2030, 1, 1),
             "source_class": "external",
             "identity_agent": _HEAD_WRITER,
-            "user_id": "-",
+            "user_id": user_id,
             "session_id": "-",
             "valid_to": valid_to,
         }
+        email = {"field_name": "email", "field_type": "string", "value_string": "a"}
         # The writer's own row at the key: the head's writer's, or none.
         own = label if label and kw["writer"][0] == _HEAD_WRITER else None
-        written = build(pg_records.Prior(head, [], label), 13, own or label_scope.head_defaults())
+        prior = pg_records.Prior(head, [email], label)
+        written = build(prior, 13, own or label_scope.head_defaults())
         committed.append(written)
         return None, written, False
 
@@ -430,6 +448,29 @@ async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
     assert out.fold["filled_from_prior"] == ["email"]
     assert (written.record["source_class"], out.source_class) == ("external", "external")
     assert [c["source_class"] for c in written.conflicts] == ([] if removals else ["external"])
+
+
+@pytest.mark.parametrize("writer", ["ana", "bo"])
+async def test_under_postgres_a_head_keeps_its_values_for_its_own_user_alone(
+    monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """Fails when a Postgres write keeps a value of a head another user wrote: the head the
+    write commits is filed under its own user, so the first user's erasure, which deletes
+    heads by their user, leaves that value in it and in its field rows. A write over its
+    own user's head keeps the email it leaves out."""
+    committed = _under_postgres(monkeypatch, user_id="ana")
+    out = await records.write_record(
+        _input(agent=_HEAD_WRITER, user_id=writer, fields={"name": {"value": "Grace"}})
+    )
+    [written] = committed
+    stored = json.loads(written.record["record_json"])
+    emails = [f["value_string"] for f in written.fields if f["field_name"] == "email"]
+    kept = writer == "ana"
+    assert out.superseded_record_id == "22222222-2222-2222-2222-222222222222"
+    assert out.fold["filled_from_prior"] == (["email"] if kept else [])
+    assert stored == ({"name": "Grace", "email": "a"} if kept else {"name": "Grace"})
+    assert emails == (["a"] if kept else [])
+    assert written.record["source_class"] == ("external" if kept else "asserted")
 
 
 async def test_under_postgres_a_head_past_its_valid_to_reads_as_none(
@@ -556,6 +597,59 @@ async def test_a_write_that_keeps_a_derived_value_stores_it_derived(table: _Reco
     assert [c["source_class"] for c in table.conflicts] == ["derived"]
 
 
+# What a user erasure's record step leaves of a value: the records and their versions,
+# the field rows and the conflicts.
+_LEFT = """
+SELECT record_json AS v FROM loom.memory_records
+UNION ALL SELECT record_json FROM loom.memory_record_versions
+UNION ALL SELECT value_string FROM loom.memory_record_fields
+UNION ALL SELECT concat(prior_value, incoming_value) FROM loom.memory_record_conflicts
+"""
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("writer", "sent", "stored", "conflicts"),
+    [
+        # Its own user's record: the empty name keeps "Ada".
+        ("ana", "", "Ada", 0),
+        # Another user's record: the empty name stays empty.
+        ("bo", "", "", 0),
+        # Another user's record: "Grace" replaces "Ada", and the conflict row quotes both.
+        ("bo", "Grace", "Grace", 1),
+    ],
+)
+async def test_a_record_keeps_no_value_of_another_users_record(
+    table: _Records, writer: str, sent: str, stored: str, conflicts: int, tmp_path: Path
+) -> None:
+    """Fails when a record write keeps a value of the record it folds onto that another
+    user wrote: the value is stored under the new record's user, so the first user's
+    erasure (`delete_records_by_user`, run on the rows the writes stored), which finds
+    records by their user, leaves it in the new record, its version and its field rows. A
+    write over its own user's record still keeps the value its writer left empty. A
+    conflict row that quotes the first user's value goes with their record, the prior one
+    it names."""
+    from server.erasure.store import steps_graph
+
+    await records.write_record(_input(user_id="ana", fields={"name": {"value": "Ada"}}))
+    out = await records.write_record(_input(user_id=writer, fields={"name": {"value": sent}}))
+    (active,) = table.active_records()
+    assert active["record_id"] == out.record_id
+    tables = ("records", "record_versions", "record_fields", "record_conflicts")
+    ch = KeptCH(tmp_path, *(ddl(f"memory_{t}") for t in tables), view("memory_record_versions_mv"))
+    await ch.insert("loom.memory_records", table.rows)
+    await ch.insert("loom.memory_record_fields", table.fields)
+    await ch.insert("loom.memory_record_conflicts", table.conflicts)
+    assert [r["v"] for r in await ch.query_all(_LEFT) if "Ada" in r["v"]]
+    await steps_graph.delete_records_by_user("acme", "ana", ch=ch)  # type: ignore[arg-type]
+    assert [r["v"] for r in await ch.query_all(_LEFT) if "Ada" in r["v"]] == []
+    kept = writer == "ana"
+    assert out.fold["filled_from_prior"] == (["name"] if kept else [])
+    assert json.loads(active["record_json"]) == {"name": stored}
+    assert (out.conflicts, len(table.conflicts)) == (conflicts, conflicts)
+    assert [c["prior_value"] for c in table.conflicts] == ['"Ada"'] * conflicts
+
+
 async def test_a_record_written_with_removals_records_no_conflict(table: _Records) -> None:
     """Fails when a rewrite whose writer's row carries removals (a decision's, from its
     namespace's default label) records a conflict row: the row quotes both values in a
@@ -614,7 +708,13 @@ def test_a_fold_over_a_record_that_names_no_class_reads_it_as_copied(
     import json
     from datetime import datetime
 
-    held = ActiveRecord("11111111-1111-1111-1111-111111111111", None, json.dumps(prior), None)  # type: ignore[arg-type]
+    held = ActiveRecord(
+        "11111111-1111-1111-1111-111111111111",
+        None,
+        json.dumps(prior),
+        None,  # type: ignore[arg-type]
+        user_id="-",
+    )
     fold = records._fold_onto_active_record(
         _input(fields={"name": {"value": "Grace"}}),
         "k",

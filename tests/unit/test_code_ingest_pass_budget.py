@@ -885,6 +885,16 @@ class _OwedRepo:
             return {}
         return {"dependents_owed": {"detail": json.dumps({"at": 1, "paths": self.owed})}}
 
+    async def orphan_paths(
+        self, org: str, ns: str, table: str, grace_s: int, limit: int
+    ) -> list[str]:
+        return []  # no facet row outlived its file
+
+    async def oversize_leftover_paths(
+        self, org: str, ns: str, model: str, prefix: str, grace_s: int, limit: int
+    ) -> list[str]:
+        return []
+
 
 def _wire_owed(
     monkeypatch: pytest.MonkeyPatch, repo: _OwedRepo

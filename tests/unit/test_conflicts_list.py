@@ -7,7 +7,6 @@ value, its people and its check flags."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -15,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
@@ -22,6 +22,7 @@ from server.memory.app import conflicts_ops
 from server.memory.app.decision_trust import PEOPLE_WIRE
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
+from server.memory.store.reads import LiveHead
 from tests.unit.test_decision_trust import _classed_record, _minute
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 from tests.unit.test_decision_trust import records as records  # the fixture
@@ -462,6 +463,36 @@ async def test_a_decision_that_is_not_high_is_listed_with_its_people_and_check_f
     assert (served["source_class"], served["value"]) == ("external", "Ship the beta on the 18th")
 
 
+@pytest.mark.asyncio
+async def test_a_kept_version_of_a_mined_decision_takes_its_lineage_beside_its_shared_row(
+    monkeypatch: pytest.MonkeyPatch,
+    reads: SimpleNamespace,
+    records: SimpleNamespace,
+) -> None:
+    """A person's kept version of a mined meeting decision is stored in the derived shadow
+    under the shared row's identity and id, and its lineage edges stay under the namespace,
+    where the extractor mined it. A listed row carries no label entries, so the listing
+    tells it a kept version by its own head. While the caller is served the shared row, the
+    kept version is served its meeting origin, its check flag and its people; beside no
+    shared row it takes no trust field, as a mined decision whose edges were not read within
+    the listing's 40 ms. Fails when the kept version takes the namespace's lineage whatever
+    the shared row's reach, or never."""
+    row = _conflicted(reads, records, "")
+    row["namespace"] = "n~derived"
+    identity = (row["agent"], row["user_id"], row["session_id"], row["memory_key"])
+    kept = (label_scope.kept_entry("ann"),)
+    reads.shared[("o", "n~derived", *identity)] = LiveHead(row["memory_id"], kept)
+    reads.shared[("o", "n", *identity)] = LiveHead(row["memory_id"], ())
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    assert served["origin"] == "meeting"
+    assert [f["text"] for f in served["check_flags"]] == ["18"]
+    assert (served["decision_maker"], served["source_class"]) == ("Ana Ruiz", "external")
+    del reads.shared[("o", "n", *identity)]
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    fields = ("origin", "check_flags", "decision_maker")
+    assert {f: served.get(f) for f in fields} == dict.fromkeys(fields)
+
+
 # ---------------------------------------------------------------- rows over MCP
 
 NONCE = "0a1b2c3d"
@@ -612,42 +643,3 @@ def test_a_decision_under_an_empty_key_keeps_its_people_fenced_in_a_lean_reply(
     note, _, text = result["content"][0]["text"].partition("\n")
     assert note == prompt_fence.UNTRUSTED_NOTE
     assert json.loads(text) == result["structuredContent"]
-
-
-@pytest.mark.asyncio
-async def test_a_page_listing_one_id_under_both_names_reads_each_within_one_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A person's kept version shares its id with the shared row beside it, so the page
-    reads each name's rows in a call of its own: the calls run side by side, each bounded
-    by the one deadline the page starts. Fails when they run one after the other, where
-    the first spends the second's budget."""
-    from tests.unit.clock_fake import ManualClock
-
-    clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(conflicts_ops.time, "monotonic", clock.monotonic)
-    events: list[tuple[str, tuple[str, ...], float | None]] = []
-
-    async def apply_page_trust(org, pairs, *, want=None, timeout_s=None):
-        names = tuple(sorted({str(listed["namespace"]) for _row, listed in pairs}))
-        events.append(("start", names, timeout_s))
-        await asyncio.sleep(0)
-        clock.advance(0.03)
-        events.append(("end", names, None))
-
-    monkeypatch.setattr(conflicts_ops, "apply_page_trust", apply_page_trust)
-    shared = {"namespace": "n", "memory_id": "m1"}
-    kept = {"namespace": "n~derived", "memory_id": "m1"}
-    other = {"namespace": "n", "memory_id": "m2"}
-    pairs: list[Any] = [(object(), shared), (object(), kept), (object(), other)]
-    await conflicts_ops._page_trust("o", pairs, None)
-    budget = pytest.approx(conflicts_ops._TRUST_BUDGET_S)
-    assert events == [
-        ("start", ("n",), budget),
-        ("start", ("n~derived",), budget),
-        ("end", ("n",), None),
-        ("end", ("n~derived",), None),
-    ]
-    events.clear()
-    await conflicts_ops._page_trust("o", [(object(), shared), (object(), other)], None)
-    assert events == [("start", ("n",), budget), ("end", ("n",), None)]

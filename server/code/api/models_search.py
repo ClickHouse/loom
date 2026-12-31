@@ -130,6 +130,8 @@ class CodeSearchInput(
     )
     # A re-search clears the cursor but still serves the page at its verified offset.
     _page_offset: int = PrivateAttr(default=0)
+    # Only a compact first page may need the owner of a public spelling.
+    _public_spelling: tuple[str, str] | None = PrivateAttr(default=None)
     # The caller's seen-set: unit ids not to serve again. Dropped from the
     # fused list before diversification on a computed search; skipped while
     # walking the pool on a continuation page.
@@ -448,6 +450,7 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # group left with one member is searched on that member; '' for a fanned-out answer,
     # whose units each name theirs.
     _served_namespace: str = PrivateAttr(default="")
+    _public_import: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 # ============================================================

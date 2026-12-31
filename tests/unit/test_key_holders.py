@@ -1,4 +1,5 @@
-"""`keys_held`: which memory keys a namespace holds a live row at now."""
+"""`keys_held`: which memory keys a namespace holds a live row at now; `keys_read`: which
+keys a search hit names the request is served."""
 
 from __future__ import annotations
 
@@ -182,3 +183,224 @@ def test_the_holder_read_waits_for_published_reads(monkeypatch: pytest.MonkeyPat
     with pytest.raises(ProjectionBehindError):
         asyncio.run(key_holders.keys_held(ORG, NS, ["k"]))
     assert trail.count("read") == 1
+
+
+def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_its_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `keys_read` judges keys before ClickHouse holds what the namespace and
+    its derived shadow committed under the Postgres authority, where a key moved behind a
+    label is still read as plain, or serves a key once the wait fails. A key no row holds
+    is not served."""
+    trail: list[Any] = []
+    behind = False
+
+    @asynccontextmanager
+    async def published(org: str, namespaces: Any, *args: Any, **kw: Any) -> AsyncIterator[None]:
+        trail.append(("wait", org, list(namespaces), args, kw))
+        if behind:
+            raise ProjectionBehindError("ClickHouse is behind")
+        yield
+        trail.append("left")
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        trail.append(("read", sorted(keys)))
+        return memory_repo.HiddenKeys(set(), {"k"}, {"k": [{"memory_key": "k"}]})
+
+    monkeypatch.setattr(pg_validation, "published_reads", published)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    assert asyncio.run(key_holders.keys_read(ORG, NS, ["k", "gone", ""])) == {"k"}
+    assert trail == [("wait", ORG, [NS, shadow_of(NS)], (), {}), ("read", ["gone", "k"]), "left"]
+    behind = True
+    with pytest.raises(ProjectionBehindError):
+        asyncio.run(key_holders.keys_read(ORG, NS, ["k"]))
+    assert len([t for t in trail if t[0] == "read"]) == 1
+
+
+def _admitted(monkeypatch: pytest.MonkeyPatch, *, behind: bool = False) -> list[list[str]]:
+    """The Postgres barrier (`pg_validation.admit`) counts one statement, as the client
+    counts each statement's summary, and answers that the reads need not go sequentially,
+    or refuses as ClickHouse being behind; each call's namespaces are kept."""
+    from server.core import request_work
+
+    calls: list[list[str]] = []
+
+    async def admit(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
+        calls.append(list(namespaces))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 10, "elapsed_ns": 1000})
+        if behind:
+            raise ProjectionBehindError("ClickHouse is behind")
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    return calls
+
+
+def _cold_scope(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The label scope's first load in the request reads a cold cache: one statement on
+    the request; later loads of the same targets read none. Each load's targets are
+    kept."""
+    from server.core import request_work
+
+    loads: list[Any] = []
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        if targets not in loads:
+            request_work.note_ch_summary({"read_rows": 10, "read_bytes": 100, "elapsed_ns": 1000})
+        loads.append(targets)
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return loads
+
+
+def _on_request(work: Any) -> tuple[tuple[int, int, int], Any]:
+    """The statements, rows and bytes `work` counts on its request, and its answer."""
+    from server.core import request_work
+
+    bag = request_work.begin()
+    try:
+        answer = asyncio.run(work)
+    finally:
+        request_work._current.set(None)
+    return (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), answer
+
+
+def test_a_judgment_of_no_key_reads_the_scope_on_the_request_and_waits_for_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `keys_read` given no key skips the label scope or the wait for Postgres:
+    a request whose list of keys is empty would then cost less on a cold cache, and pass
+    while ClickHouse lags, where one whose keys are all hidden costs the scope and is
+    refused, which tells of the hidden keys. The scope counts on the request; the wait is
+    private work."""
+    loads = _cold_scope(monkeypatch)
+    admitted = _admitted(monkeypatch)
+    counts, served = _on_request(key_holders.keys_read(ORG, NS, ["", ""]))
+    assert served == set()
+    assert counts == (1, 10, 100)
+    assert loads == [(NS,)] and admitted == [[NS, shadow_of(NS)]]
+    _admitted(monkeypatch, behind=True)
+    with pytest.raises(ProjectionBehindError):
+        asyncio.run(key_holders.keys_read(ORG, NS, []))
+
+
+def test_a_judgment_with_per_item_keys_waits_for_postgres_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the per-item decision check (`live_only`, `keys_held`) takes its own
+    barrier beside the judgment's: under the Postgres authority each judgment would send
+    two barrier statements and could wait twice. The check reads inside the judgment's wait
+    for the namespace and its shadow."""
+    admitted = _admitted(monkeypatch)
+    held: list[list[str]] = []
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        read = {k: [{"memory_key": k}] for k in keys}
+        return memory_repo.HiddenKeys(set(), set(keys), read)
+
+    async def rows_at_keys(org: str, namespace: str, keys: Any, **_: Any) -> list[dict[str, Any]]:
+        held.append(list(keys))
+        return [_row("item-held")]
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "rows_at_keys", rows_at_keys)
+    asked = ["k", "item-held", "item-gone"]
+    served = asyncio.run(
+        key_holders.keys_read(ORG, NS, asked, live_only=["item-held", "item-gone", "other"])
+    )
+    assert served == {"k", "item-held"}
+    assert held == [["item-gone", "item-held"]]
+    assert admitted == [[NS, shadow_of(NS)]]
+
+
+def test_the_judgments_reads_name_the_op_and_keep_their_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the judgment's reads, private work, send an empty `log_comment` or drop
+    the records they log: an operator could then neither group their statements under the
+    op in `system.query_log` nor read a barrier's warning. A record logged inside reaches
+    the handlers once the work ends; the request id stays off the comment."""
+    import logging
+
+    from server.core import ch
+
+    comments: list[str] = []
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        comments.append(ch.query_settings()["log_comment"])
+        logging.getLogger("server.memory.store.reads").warning("judged inside")
+        assert not [r for r in caplog.records if r.getMessage() == "judged inside"]
+        return memory_repo.HiddenKeys(set(), set(keys), {k: [{"memory_key": k}] for k in keys})
+
+    async def judged() -> set[str]:
+        with ch.query_tag("run.get req-123"):
+            return await key_holders.keys_read(ORG, NS, ["k"])
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(judged()) == {"k"}
+    assert comments == ["run.get"]
+    assert [r.getMessage() for r in caplog.records].count("judged inside") == 1
+
+
+def test_every_trace_page_is_read_and_judged_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the first trace page's read counts on the request, as the bytes it reads
+    include those of keys hidden from it, or when a run whose trace lists no key skips the
+    scope or the wait for Postgres, which one whose keys are all hidden takes. Only the
+    scope counts on the request, the same for both."""
+    from server.core import ch, diagnostics, request_work
+
+    pages: list[tuple[bool, str]] = []
+
+    def trace(listed: list[str]) -> None:
+        async def run_trace_keys(*_: Any, **__: Any) -> list[str]:
+            pages.append((diagnostics.codes_only(), ch.query_settings()["log_comment"]))
+            request_work.note_ch_summary({"read_rows": 5, "read_bytes": 50, "elapsed_ns": 1000})
+            return listed
+
+        monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        return memory_repo.HiddenKeys(set(keys), set(keys), {})
+
+    async def served(run_id: str) -> Any:
+        with ch.query_tag("run.get req-123"):
+            return await key_holders.run_keys_served(ORG, NS, run_id, 5)
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    counts = []
+    for listed in ([], ["secret"]):
+        _cold_scope(monkeypatch)
+        admitted = _admitted(monkeypatch)
+        trace(listed)
+        spent, answer = _on_request(served("r1"))
+        assert answer == ([], set())
+        assert admitted == [[NS, shadow_of(NS)]]
+        counts.append(spent)
+    assert counts[0] == counts[1] == (1, 10, 100)
+    assert pages == [(True, "run.get")] * 2
+
+
+def test_a_runs_pages_wait_for_postgres_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when each trace page's judgment takes its own wait for Postgres: a page past
+    the first is read only because keys left out made the cut short, so a wait that fails
+    there, or the second barrier statement, would tell of them. The run waits once, before
+    its first page, for the namespace and its shadow."""
+    admitted = _admitted(monkeypatch)
+    monkeypatch.setattr(key_holders, "TRACE_KEYS_PAGE", 1)
+
+    async def run_trace_keys(org: str, ns: str, run_id: str, after: str, limit: int, **_: Any):
+        return [k for k in ["a-hidden", "b-served"] if k > after][:limit]
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        read = {k: [{"memory_key": k}] for k in keys if k != "a-hidden"}
+        return memory_repo.HiddenKeys({"a-hidden"} & set(keys), set(keys), read)
+
+    monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    served = asyncio.run(key_holders.run_keys_served(ORG, NS, "r1", 1))
+    assert served == (["b-served"], set())
+    assert admitted == [[NS, shadow_of(NS)]]

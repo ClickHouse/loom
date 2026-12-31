@@ -791,6 +791,9 @@ function ErasureDetails({
               ) : (
                 "Counts unavailable"
               )
+            ) : residue.length === 0 && status.scope_type === "session" && status.status !== "completed" ? (
+              // A session erasure's receipt holds no count: only a completed one left nothing.
+              "Counts withheld"
             ) : residue.length === 0 ? (
               <HeldLeft
                 // A user erasure's census covers only what is filed under the user id.

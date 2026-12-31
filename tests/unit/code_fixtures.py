@@ -10,10 +10,23 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from server.code.domain.index.repos import RepoConfig
+from server.core.errors import BackendTimeoutError
 
 # A script `node` runs, which no parser reads: no extension, a shebang naming no indexed
 # language, and bash does not parse it (`lang_detect.shell_by_content`).
 NODE_SCRIPT = b"#!/usr/bin/env node\nimport('../lib/shim.mjs').then((s) => s.main('grep'));\n"
+
+
+def set_parse_memory_guard(limit: int) -> None:
+    """Cap a parser test child before it reads a large input."""
+    import resource
+
+    if sys.platform == "darwin":
+        # Python's initial mappings already exceed the entire test allowance.
+        from server.code.domain.extract.parse_child import _address_space
+
+        limit += _address_space()
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
 
 def git_config(env: dict[str, str]) -> dict[str, str]:
@@ -32,6 +45,19 @@ def free_leases(monkeypatch: Any) -> None:
         yield None
 
     monkeypatch.setattr(leases, "cluster_lease", held)
+
+
+# The default deadline of each statement class (`ch_timeout_{class}_s`).
+_CLASS_DEADLINE_S = {"read": 30.0, "write": 60.0, "ddl": 300.0}
+
+
+def deadline_error(cls: str) -> BackendTimeoutError:
+    """The error the ClickHouse client raises when a `cls` statement (read, write or ddl)
+    runs past its class deadline at the default bound (`CHClient._bounded`)."""
+    limit = _CLASS_DEADLINE_S[cls]
+    return BackendTimeoutError(
+        f"ClickHouse {cls} statement exceeded {limit:g} s", statement_class=cls, timeout_s=limit
+    )
 
 
 def repo_config(**overrides: Any) -> RepoConfig:
@@ -69,7 +95,7 @@ def configure_repositories(monkeypatch: Any, *entries: RepoConfig) -> None:
     monkeypatch.setattr(trackers, "configured_namespaces", list)
     restricted = AsyncMock(return_value=frozenset())
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted)
-    closed = {e.org: frozenset() for e in entries}
+    closed: dict[str, frozenset[str]] = {e.org: frozenset() for e in entries}
     monkeypatch.setattr(namespace_classification, "_closed", closed)
     monkeypatch.setattr(registration, "namespace_row", AsyncMock(return_value=None))
 
@@ -249,8 +275,7 @@ def grows_linearly(run: Callable[[int], object], small: int, big: int) -> None:
 def ample_disk_space(monkeypatch: Any) -> None:
     """Report far more free space than the code-index disk reserve to every
     `shutil.disk_usage` call, so a full index reaches its harness on any host."""
+    import shutil
     from types import SimpleNamespace
 
-    from server.code.app.index import disk_reserve
-
-    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))

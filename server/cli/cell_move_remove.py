@@ -13,11 +13,13 @@ flip, and `remove` then empties C1 of the org and ends the move.
    and digests the org's audit rows at C1 dated before T, one audit checkpoint window at a
    time, folded by day;
 3. records its start at the router: from here C1's copy is no longer whole;
-4. deletes the org's rows at C1 from every table removal empties
-   (`cell_move_inventory.removed`, refresh targets included), Postgres in batches,
-   `namespaces` after ClickHouse, each batch and ClickHouse delete after a read of C2's row,
-   and each batch of `code_repos` marking the org in `code_repos_changes`; then the org's
-   move records and its registry row at C1;
+4. leaves an id-only `dropped` `placement` row on each of C1's pooled content shards for
+   each namespace of the org with no row there, detaches the org's dedicated shards from C1
+   and deletes C1's backups of them (`cell_move_content.leave`); then deletes the org's
+   rows at C1 from every table removal empties (`cell_move_inventory.removed`, refresh
+   targets included), Postgres in batches, `namespaces` after ClickHouse, each batch and
+   ClickHouse delete after a read of C2's row, and each batch of `code_repos` marking the
+   org in `code_repos_changes`; then the org's move records and its registry row at C1;
 5. proves C1 empty: every removed table, and every table whose rows refuse a move, holds
    no row of the org on any replica, and no table the inventory does not name holds one;
 6. deletes the org's Postgres erasure ledger rows at C1, last;
@@ -43,7 +45,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.cli import cell_move as move
-from server.cli import cell_move_copy
+from server.cli import cell_move_content, cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
 from server.core import ch_names, org_move, pg_mirrors, shard_replaced_tables
@@ -533,6 +535,7 @@ async def remove(cells: move.Cells, directory: move.Directory, org: str) -> dict
         t = datetime.fromisoformat(taken["flipped_at"])
         result["anchor_written"] = await write_move_out(source, the, settings.cell, t)
         await directory.call("POST", f"/{the.move_id}/removing", {"owner": the.owner})
+        result["content_dropped"] = await cell_move_content.leave(cells, the, guard)
         result["deleted"] = await empty(source, the, guard)
         if left := await residue(source, org):
             raise Blocked(f"the source still holds rows of {org!r}: {'; '.join(left)}")
