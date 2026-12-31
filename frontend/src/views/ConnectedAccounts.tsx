@@ -45,6 +45,8 @@ export function ConnectedAccounts() {
   const setView = useStore((s) => s.setView);
   const person = authed && !expired && isOwnPerson(whoami) && whoami?.org === org;
   const available = person && canCallOwnConnections(whoami);
+  // Every section but the aliases is refused to a token with no sign-in session: none is read.
+  const needsSession = available && lacksSignInSession();
   // The person's connections as their own list last read them, which Present to decides by
   // too: one read for both sections. Null until read for this person in this org.
   const owner = JSON.stringify([org, whoami?.subject ?? ""]);
@@ -64,21 +66,14 @@ export function ConnectedAccounts() {
       <p className="max-w-2xl text-sm text-text-muted mb-5">
         Connect your own account to use it with document sources. These connections belong to you in this organization.
       </p>
-      {available && whoami?.subject ? (
+      {available && !needsSession && whoami?.subject ? (
         <>
-          {/* A token with no sign-in session is refused the list: none is read. */}
-          {lacksSignInSession() ? (
-            <p role="status" className="text-sm text-text-muted">
-              {SIGN_IN_SESSION_LINES.signIn}
-            </p>
-          ) : (
-            <OwnConnections
-              key={JSON.stringify([org, whoami.subject])}
-              org={org}
-              subject={whoami.subject}
-              onConnections={onConnections}
-            />
-          )}
+          <OwnConnections
+            key={JSON.stringify([org, whoami.subject])}
+            org={org}
+            subject={whoami.subject}
+            onConnections={onConnections}
+          />
           {!!namespace && (
             <PresentToSources
               key={JSON.stringify(["present", org, namespace, whoami.subject])}
@@ -92,9 +87,11 @@ export function ConnectedAccounts() {
         </>
       ) : (
         <p role="status" className="text-sm text-text-muted">
-          {isAuthDisabled()
-            ? "Sign-in is off on this server. Connected accounts need a sign-in, and a password sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with LOOM_IDENTITY_PROVIDER unset or not single-user."
-            : "Sign in with a personal account to manage connected accounts."}
+          {needsSession
+            ? SIGN_IN_SESSION_LINES.signIn
+            : isAuthDisabled()
+              ? "Sign-in is off on this server. Connected accounts need a sign-in, and a password sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with LOOM_IDENTITY_PROVIDER unset or not single-user."
+              : "Sign in with a personal account to manage connected accounts."}
         </p>
       )}
       {person && whoami?.subject && (
@@ -131,8 +128,7 @@ function OwnConnections({
       s.identity?.org === org &&
       s.whoami?.org === org &&
       s.whoami.subject === subject &&
-      canCallOwnConnections(s.whoami) &&
-      !lacksSignInSession()
+      canCallOwnConnections(s.whoami)
     );
   };
   const [connections, setConnections] = useState<ConnectionEntry[] | null>(null);
