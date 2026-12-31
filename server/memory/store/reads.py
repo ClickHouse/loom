@@ -4242,43 +4242,63 @@ async def live_keys(
     )
 
 
-async def namespace_version(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The namespace's newest memory version — the change watermark for
-    pollers. Every write path inserts a row with a
-    higher `version`, so `max(version)` moves on any set, update, delete,
-    pin or restore. No FINAL: the maximum over every version row IS the
-    newest. 0 for an empty namespace."""
+async def namespace_version(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    label: LabelScope | None,
+    ch: _CHClient | None = None,
+) -> int:
+    """The namespace's newest memory version among its rows the request reads: those
+    `label`, the request's label scope of the namespace, admits, inside its read scope
+    `scope`; of every row with `label=None` and `WHOLE_NAMESPACE`, for a key of what every
+    row holds. `label` has no default, so a caller that leaves it out fails instead of
+    reading over the rows its removals hide. The change watermark for pollers: every write
+    path inserts a row with a higher `version`, so `max(version)` moves on any set, update,
+    delete, pin or restore of a row the request may read, and a write to a row its removals
+    hide (`label_scope.removals_and`) or its read scope leaves out (`scope_where`, another
+    user's or session's) moves it for no reader the row is hidden from. No FINAL: the
+    maximum over every version row IS the newest, and each version is judged by its own
+    columns, so a version the request may not read never raises the answer. A label scope
+    that leaves out no row of the namespace adds no label column. 0 when the request reads
+    no row."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    where = ["org = {org:String}", "namespace = {ns:String}", *scope_where(scope, params)]
+    hidden = label_scope.removals_and(label, namespace, params) if label is not None else ""
     rows = await ch.query_all(
-        """
-        SELECT max(version) AS v
-        FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
-        """,
-        params={"org": org, "ns": namespace},
+        f"SELECT max(version) AS v FROM loom.memory WHERE {' AND '.join(where)}{hidden}",
+        params=params,
     )
     return int((rows[0] if rows else {}).get("v") or 0)
 
 
 async def readable_shadow_version(
-    org: str, label: LabelScope, *, kept_sets: Sequence[int] = (), ch: _CHClient | None = None
+    org: str,
+    label: LabelScope,
+    *,
+    scope: ReadFilters,
+    kept_sets: Sequence[int] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """The newest memory version among the rows of a namespace's derived shadow that a
-    request under `label`, that namespace's label scope, may read; of the label sets
-    `kept_sets` alone when given, a person's kept rows. It is the part of a list's change
-    watermark that a write stored in the shadow alone moves, for the readers of that write
-    and for no one else. No FINAL, as `namespace_version`: the statement serves no row, and
-    each version is judged by its own label columns, so a version the request may not read
-    never raises the answer. One statement on the sort key's prefix, the shadow's rows, so
-    it reads the versions of every set there and holds the request's store figures back
-    (`request_work.withhold_store_parts_under`). 0 when the request reads no row of the
-    shadow."""
+    request under `label`, that namespace's label scope, may read inside its read scope
+    `scope`; of the label sets `kept_sets` alone when given, a person's kept rows. It is the
+    part of a list's change watermark that a write stored in the shadow alone moves, for the
+    readers of that write and for no one else. No FINAL, as `namespace_version`: the
+    statement serves no row, and each version is judged by its own columns, so a version
+    the request may not read never raises the answer. One statement on the sort key's
+    prefix, the shadow's rows, so it reads the versions of every set there and holds the
+    request's store figures back (`request_work.withhold_store_parts_under`). 0 when the
+    request reads no row of the shadow."""
     ch = ch or _default_client()
     await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org}
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory", shadows_only=True),
+        *scope_where(scope, params),
     ]
     if kept_sets:
         params["kept_sets"] = list(kept_sets)

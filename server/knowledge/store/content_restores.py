@@ -333,8 +333,9 @@ _ERASURES = (
 
 async def erasures_since(cell: ch.CHClient, org: str, since: datetime) -> list[str]:
     """The user of each user erasure of `org` that may have run after `since`
-    (`_ERASURES`)."""
-    rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
+    (`_ERASURES`). A decision statement: a restore leaves each user's content out."""
+    with ch.decision_reads():
+        rows = await cell.query_all(_ERASURES, {"org": org, "since": since})
     return [str(r["scope_value"]) for r in rows]
 
 

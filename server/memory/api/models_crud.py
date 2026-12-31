@@ -1643,11 +1643,11 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # The `namespace_version` a previous answer
     # carried. When this answer's would still be that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" reads the namespace's newest version and
-    # loads the request's label scope, and reads once more for a request that reads
-    # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
-    # kept sets in place of the namespace's newest version and is refused where a
-    # `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
+    # — a poll that learns "nothing moved" loads the request's label scope and reads
+    # the newest version among the namespace's rows it may read, and reads once more
+    # for a request that reads rows of the namespace's derived shadow. A `kept_only`
+    # poll loads the person's kept sets in place of the namespace's version and is
+    # refused where a `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
     # `deleted_only`, `origin`, `owner`, `decision_maker` or `instruction_state`
     # never answers `unchanged`: the rows it matches change with no write to the
     # namespace. A full answer reads the version twice, before its rows and after
@@ -1863,10 +1863,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
     today: int = 0
-    # The later of the namespace's newest memory version (any agent, any status) and the
-    # newest among the rows of its derived shadow the request may read: a write stored in
-    # the derived shadow for other readers alone does not move it. A `kept_only` list's is
-    # the newest among the rows it lists. Send it back as `known_version` to learn cheaply
+    # The newest memory version (any agent, any status) among the rows of the namespace
+    # and of its derived shadow the request may read: a write to a row hidden from the
+    # request does not move it. A `kept_only` list's is the newest among the rows it
+    # lists. Send it back as `known_version` to learn cheaply
     # whether it moved. "" when there is no such version, the read did not compute it, or
     # a write landed while the rows were read.
     namespace_version: str = ""
