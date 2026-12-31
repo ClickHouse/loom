@@ -741,14 +741,14 @@ goes on.
 
 `knowledge.restore` of a document restores, after the document, every decision the
 cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`),
-counted for the decisions whose row the caller is served: `decisions_restored` counts
-them, and `decisions_not_restored` says why the others stay (`expired`: retired more
-than 14 days ago; `replaced`: a newer row or another writer's holds the key, or a person
-deleted, blacklisted or redacted its text since). A restore that fails counts in
-neither, notes the degradation `decisions_deferred`, and the worker revives the row
-within the window (R3). An earlier incarnation's edge restores nothing, and a
-privacy-marked edge is never restored. A decision restored on its own (`memory.restore`)
-while its document is gone is kept with `kept_by = restored`.
+counted for the decisions the caller is served (below): `decisions_restored` counts them, and
+`decisions_not_restored` says why the others stay (`expired`: retired more than 14 days
+ago; `replaced`: a newer row or another writer's holds the key, or a person deleted,
+blacklisted or redacted its text since). A restore that fails counts in neither, notes
+the degradation `decisions_deferred`, and the worker revives the row within the window
+(R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
+never restored. A decision restored on its own (`memory.restore`) while its document is
+gone is kept with `kept_by = restored`.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a
