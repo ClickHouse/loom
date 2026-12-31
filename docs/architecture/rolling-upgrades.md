@@ -31189,7 +31189,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_label_blind_scan_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1185. **The reads that follow the memories search hits name to their links hold the
+1186. **The reads that follow the memories search hits name to their links hold the
       request's store figures back under a scope whose condition reads a label column, and
       under the plain filter where the org may hold a labelled row** (no migration, no
       setting, no stored form, no wire field; `evidence_support._evidence_support_count`,
