@@ -31827,7 +31827,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows. A rollback needs no step. `tests/unit/test_for_file_store_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1195. **A copy rule's run with nobody present reads its source as the rule's owner reads
+1212. **A copy rule's run with nobody present reads its source as the rule's owner reads
       it now** (no migration, no setting; no wire field added or removed; no stored row
       changes shape). On N, a run with nobody present reads its candidates, and its write
       reads each source again, in the owner's label scope
