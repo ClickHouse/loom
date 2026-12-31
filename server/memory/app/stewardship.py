@@ -699,13 +699,13 @@ async def _read_target(
     heads: dict[_Target, rules.Head] | None = None,
 ) -> StewardshipGetOutput:
     """One target's item and newest reviews, from the target's own rows and the
-    namespace row, read by their key prefixes. `assumed` stands as the target's newest
-    assignment: the row an assign appends after this read, and its dry run does not.
+    namespace row, read by their key prefixes (`_target_events`). `assumed` stands as the
+    target's newest assignment: the row an assign appends after this read, and its dry
+    run does not.
     `heads` is the target's head as the call already read it (`_heads`). A target whose
     head the caller's label scope hides answers as one with no item, before anything
     more is read of it."""
-    with own_write_reads():
-        rows = await store.target_events(org, namespace, *target, rules.REVIEWS_SHOWN)
+    rows = await _target_events(org, namespace, target, rules.REVIEWS_SHOWN)
     own = [r for r in rows if r["target_kind"] == target[0]]
     assigned = assumed or next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
     if assigned is None:
@@ -745,6 +745,23 @@ async def _read_target(
     )
 
 
+async def _target_events(
+    org: str, namespace: str, target: _Target, per_event: int
+) -> list[dict[str, Any]]:
+    """`store.target_events` for the target a call addresses, with the request's store
+    figures decided first by the scope the namespace's targets are judged by
+    (`request_work.withhold_store_parts_under`), whatever the read finds. A target whose
+    head that scope hides answers as one nobody assigned, but only an assigned target's
+    head is read, and that read holds the figures back; and the read takes the target's
+    granule whole, with the rows of any target sorted beside it, a hidden one's too. So an
+    answer that kept its figures after a read of these rows alone would tell an assigned
+    hidden target from a key nobody assigned, and the rows of a hidden target beside it
+    from none."""
+    await request_work.withhold_store_parts_under(org, await revision_scope(org, namespace))
+    with own_write_reads():
+        return await store.target_events(org, namespace, *target, per_event)
+
+
 def _target(
     input: StewardshipGetInput | StewardshipAssignInput | StewardshipReviewInput,
 ) -> _Target:
@@ -779,8 +796,7 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     _refuse_malformed(input)
     await require_fleet()
     org, ns = input.org, input.namespace
-    with own_write_reads():
-        rows = await store.target_events(org, ns, *target, 1)
+    rows = await _target_events(org, ns, target, 1)
     stored = next(
         (
             _event_assignment(r)
@@ -963,8 +979,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     actor = _reviewer_actor()
     await require_fleet()
     org, ns, key = input.org, input.namespace, target[1]
-    with own_write_reads():
-        rows = await store.target_events(org, ns, *target, 1)
+    rows = await _target_events(org, ns, target, 1)
     own = [r for r in rows if r["target_kind"] == target[0]]
     assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
     unassigned = (
