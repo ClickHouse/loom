@@ -33485,6 +33485,93 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_compliance_window.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1273. **A labelled hit that a search annotates, a session start lists or `memory.ask` grounds
+      takes its code state from its own row's links in the derived shadow** (no migration,
+      no setting, no stored form, no wire field; `code_link_reads._identity` names the hit's
+      row by the namespace it is stored under, and a labelled memory takes its target's
+      `code_change_policy`). N reads a labelled hit's links and head at the identity of its
+      row in `<namespace>~derived`, where the link worker writes them: the hit carries its
+      `code_state`, `code_changed_since`, `code_rev` and `code_moved`, a search or a session
+      start leaves it out when its code is all gone (unless the target's policy is `flag` or
+      a person holds it) and ranks it lower when its code changed, and `memory.ask` names
+      it in its staleness note. N-1 reads them under the target's name: a labelled hit shows
+      no code state, or that of the target's row at the same identity (the shared version
+      beside a person's kept one), whose links can leave it out or rank it lower. While both
+      builds serve, one search can answer either way by the replica it reaches, and a later
+      page carries the code state of the build that read its first page. A rollback needs no
+      step. `tests/unit/test_memory_code_links.py`, `tests/unit/test_memory_code_staleness.py`
+      and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1274. **A document rule resolves its address under the caller's label scope** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `source_set_rules._resolve_documents`, `sources.document_addresses_in`). Of a
+      source whose copies live in its namespace, `knowledge.source.set_rules` on N
+      resolves each `document` rule's address under the caller's label scope, its store
+      figures held back: a copy whose newest row carries a removal entry the caller does
+      not hold is refused as `unknown_document`, as an address that holds nothing, and is
+      neither counted, sampled nor deleted. N-1 resolves every copy: it previews, writes
+      such a rule and deletes the copy at once. So while both serve, the same call can be
+      refused on N and answered on N-1, and a rule N-1 wrote is listed and enforced by
+      both builds. A rule N-1 left unswept is swept by the governance pass on either
+      build, not by sending it again to N. A copy that carries no removal entry is
+      resolved the same on both. A rollback needs no step.
+      `tests/unit/test_source_set_rules.py` and `tests/unit/test_document_address.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1275. **`memory.record.conflicts` serves no conflict row that quotes a record of a user an
+      unfinished erasure names** (no migration, setting, stored form or wire field;
+      `records._unfenced_conflicts`). N reads the erasure ledger after the conflict
+      statement, as `memory.record.query` at a past time does, and while it names a user
+      whose records the statement did not leave out, sends the statement again with that
+      user's records left out of the records a row may quote, before its `LIMIT`; a
+      ledger that names a new user at each of three readings answers 503
+      `BACKEND_UNAVAILABLE`, and an unfinished erasure of the namespace answers no row.
+      N reads the ledger once a request, and while a user erasure is unfinished sends the
+      statement and reads the ledger a second time. N-1 reads no ledger and serves those
+      rows until the erasure deletes them. Wherever SQL compares a stored user id with the
+      fence's names, which the ledger read lowercases in Python, N folds both with
+      `lowerUTF8` (`sql.unfenced_user_sql`): in this read (`record_query._unfenced`),
+      where the record history starts, and in the past-time memory reads' history start
+      and `memory.changes` (`past_time.fenced_and`). N-1 folds ASCII letters alone where a
+      history starts and in `memory.changes`, so it serves there the rows of a fenced user
+      whose id holds a capital letter past ASCII that Python lowers, such as `É`. While
+      both serve, the page and its `truncated` can differ by the replica that serves it
+      while a user erasure in the org is unfinished. Both builds read and write the same
+      rows, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_record_conflicts_label_scope.py` and
+      `tests/unit/test_memory_changes.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1276. **The erasure fence leaves out the decision extractor's keys and typed records from
+      every read of stored history, and `memory.record.history` applies it** (no
+      migration, setting, stored form or wire field; `past_time.Fence.drops_writer`).
+      While an erasure of a person's words whose decision reach covers the namespace is
+      unfinished, or has finished since the read started, N's past-time memory reads that
+      judge keys after their statement (by key, by named version, a list and a ranked
+      read) answer each key of the extractor's identity (its agent with user and session
+      `-`) as one that never existed, as `memory.history` and `memory.changes` did on
+      N-1; N's `memory.record.query` with `known_as_of` or `as_of` drops each record of
+      that identity; and N's `memory.record.conflicts` leaves those records out of the
+      records a conflict row may quote, before its `LIMIT`: it sends the statement again
+      when the ledger read after it holds such an erasure, so such a request sends two
+      statements and reads the ledger twice. N's `memory.record.history` reads the ledger
+      after its statement on every request, one statement more than N-1 sends, and
+      serves and counts no version of a record whose writer the fence holds: a user
+      erasure's user's, the extractor's under such an erasure, and any under an erasure
+      that may cover the namespace. The past-time record statement, the record history
+      statement and its audience count select the record's writer (`identity_agent`,
+      `user_id`, `session_id`), which their rows already hold. N-1 serves those keys,
+      records, versions and conflict rows until the saga's steps delete them. While both
+      serve, those reads, the conflict page and its `truncated`, and a record history's
+      audience count can differ by the replica that serves them while such an erasure is
+      unfinished. Both builds read and write the same rows, so a rollback needs no step,
+      and the upgrade needs no operator step. `tests/unit/test_past_time_speaker_fence.py`,
+      `tests/unit/test_record_conflicts_label_scope.py`,
+      `tests/unit/test_record_query_per_writer.py` and
+      `tests/unit/test_record_reads_for_audience.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 1273. **A draft records what its author's write decided about its address, and its publish
       decides over the address from that record** (`548_document_draft_address.sql`;
       `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
