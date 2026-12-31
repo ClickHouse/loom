@@ -1605,6 +1605,18 @@ def corrected_fields(
     return changed
 
 
+def given_fields(fields: CorrectFields | None) -> frozenset[str]:
+    """The fields a correction gives a value for, whether or not it changes the record: an
+    outcome or reasoning that is not blank (a blank one changes nothing), and the
+    alternatives, owner, due date and decision maker given. They are the reviewer's, for
+    the decision write to judge; every other value of the version is the record's."""
+    given = fields or CorrectFields()
+    blank = {n for n in ("outcome", "reasoning") if not (getattr(given, n) or "").strip()}
+    return frozenset(
+        n for n in CORRECTABLE_FIELDS if n not in blank and getattr(given, n) is not None
+    )
+
+
 def reviewed_people(
     people: People, changed: Mapping[str, Any], refs: Mapping[str, PersonRef]
 ) -> People:
@@ -1670,8 +1682,8 @@ async def _correct(
         payload |= to_record(reviewed_people(held, changed, refs))
     payload["alternatives"] = svc.clean_alternatives(decision_statement.alternatives(payload))
     payload["made_at"] = writer.created_at.isoformat()
-    # The reviewer set the changed fields; the record's other values are restated.
-    payload = svc.restated(payload, current, sent=changed)
+    # A field the reviewer gave is theirs, changed or not; the others are restated.
+    payload = svc.restated(payload, sent=given_fields(input.fields))
     fields = tuple(f for f in CORRECTABLE_FIELDS if f in changed)
     return await _write_reviewed(
         input,
@@ -2038,7 +2050,7 @@ async def _accept(
     )
     # The reviewer sends none of it: a value the proposal stores that its field refuses is
     # left out, as a version restates one of the record it is written over.
-    payload = svc.restated(payload, proposed)
+    payload = svc.restated(payload, sent=())
     with own_write_reads():
         edges = await decision_sources.edges_of_decisions(head.org, [_key_of(head)])
     await decision_sources.pin_edges(head.org, edges.get(_key_of(head), []), p.base_record_id)

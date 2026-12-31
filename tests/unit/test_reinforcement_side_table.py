@@ -17,6 +17,7 @@ import pytest
 from server.memory.app import reinforcement as R
 from server.memory.app.retrieval import vector_search
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.schema_ddl import column_names
 from tests.unit.test_memory_search_service import StubCH, _q
 
@@ -42,17 +43,17 @@ def test_builder_mirrors_every_column_of_the_table() -> None:
         R.build_reinforcement_row(memory_key="k", reinforcment_count=1)  # typo'd column
 
 
-def test_lookup_statement_is_a_keyed_group_by_over_one_namespace() -> None:
+def test_lookup_statement_is_a_keyed_group_by_over_the_namespaces_rows_are_stored_in() -> None:
     sql = R.reinforcement_lookup_sql()
     assert f"FROM {R.TABLE}" in sql
     for fragment in (
         "org = {org:String}",
-        "namespace = {ns:String}",
+        "namespace IN {nss:Array(String)}",
         "memory_key IN {keys:Array(String)}",
         "argMax(reinforcement_count, version)",
         "argMax(last_reinforced_at, version)",
         "argMax(memory_id, version)",
-        "GROUP BY agent, user_id, memory_key",
+        "GROUP BY namespace, agent, user_id, memory_key",
     ):
         assert fragment in sql
     assert "FINAL" not in sql  # argMax by version is the collapse
@@ -65,6 +66,7 @@ async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
     ch.query_all_returns.append(
         [
             {
+                "namespace": "n~derived",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "k",
@@ -73,6 +75,7 @@ async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
                 "mid": MID,
             },
             {
+                "namespace": "n",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "z",
@@ -81,11 +84,16 @@ async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
             },
         ]
     )
-    out = await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=["k", "k", "", "z"])
-    assert out == {("bot", "-", "k"): R.Folded(9, t, MID)}
+    out = await R.fetch_reinforcement(
+        ch, org="o", namespaces=["n~derived", "n", "n"], memory_keys=["k", "k", "", "z"]
+    )
+    assert out == {("n~derived", "bot", "-", "k"): R.Folded(9, t, MID)}
     _, params = ch.query_all_calls[0]
-    assert params == {"org": "o", "ns": "n", "keys": ["k", "z"]}
-    assert await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=[]) == {}
+    assert params == {"org": "o", "nss": ["n", "n~derived"], "keys": ["k", "z"]}
+    # no key or no name reads nothing
+    assert await R.fetch_reinforcement(ch, org="o", namespaces=["n"], memory_keys=[]) == {}
+    assert await R.fetch_reinforcement(ch, org="o", namespaces=[], memory_keys=["k"]) == {}
+    assert len(ch.query_all_calls) == 1
 
 
 def _row(
@@ -107,10 +115,10 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
     now = datetime(2026, 9, 14)
     rows = [_row("a", base=1), _row("b", base=1), _row("c", base=50, sql_boost=0.2)]
     folded = {
-        ("bot", "-", "a"): R.Folded(6, datetime(2026, 9, 10), MID),
+        ("", "bot", "-", "a"): R.Folded(6, datetime(2026, 9, 10), MID),
         # below the write-time base: base wins
-        ("bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
-        ("other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
+        ("", "bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
+        ("", "other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
     }
     n = R.apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90.0, now=now)
     # c (count 50) leads, a (count 6) next, b (count 1, never reinforced) is the pool's zero
@@ -125,6 +133,7 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
 
 def _fact_hit(key: str, rank: float) -> dict[str, Any]:
     return {
+        "namespace": "ns",
         "memory_key": key,
         "memory_type": "preference",
         "content_excerpt": key,
@@ -153,6 +162,7 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
     ch.query_all_returns.append(
         [  # the keyed read: b was folded to 6
             {
+                "namespace": "ns",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "b",
@@ -180,6 +190,7 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
         assert col in fact_sql
     side_sql, side_params = ch.query_all_calls[1]
     assert f"FROM {R.TABLE}" in side_sql and side_params["keys"] == ["a", "b"]
+    assert side_params["nss"] == ["ns"]  # the namespace the rows are stored in
     by_key = {h.memory_key: h for h in out}
     # pool_centred (the default): the folded row gains, the unfolded
     # row loses the same amount — the pool's net lift is zero.
@@ -193,6 +204,47 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
         )
         < 1e-9
     )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_row_takes_the_fold_of_the_namespace_it_is_stored_in() -> None:
+    """A labelled row is stored in its target's derived shadow, and the fold writes its
+    count under that name: a shadow row takes the shadow's count and a target row the
+    target's, though both rows share an agent, a user and a key."""
+    from server.memory.app.retrieval.search import _fold_reinforcement_into_rows
+
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+    def fold(namespace: str, n: int) -> str:
+        return f"('o', '{namespace}', 'bot', '-', 'k', {n}, '{now:%Y-%m-%d %H:%M:%S}', 1)"
+
+    class _Typed(LocalCH):
+        """clickhouse-local, its times read back as the server's client reads them."""
+
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            rows = await super().query_all(sql, params, **kw)
+            for r in rows:
+                if isinstance(r.get("last_reinforced_at"), str):
+                    r["last_reinforced_at"] = datetime.fromisoformat(r["last_reinforced_at"])
+            return rows
+
+    ch = _Typed(
+        ddl("memory"),
+        ddl("memory_reinforcement"),
+        "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
+        f"reinforcement_count, last_reinforced_at, version) VALUES {fold('n', 2)}, "
+        f"{fold('n~derived', 50)}",
+    )
+    rows = [
+        {**_fact_hit("k", 0.5), "namespace": "n", "session_id": "s1"},
+        {**_fact_hit("k", 0.5), "namespace": "n~derived", "session_id": "s2"},
+        {**_fact_hit("other", 0.5), "namespace": "n", "session_id": "s1"},
+    ]
+    q = _q(org="o", namespace="n", reinforcement_weight=0.15)
+    await _fold_reinforcement_into_rows(ch, q, rows)  # type: ignore[arg-type]
+    target, shadow, other = (r["reinforcement_sql"] for r in rows)
+    assert shadow > target > other
 
 
 @pytest.mark.asyncio

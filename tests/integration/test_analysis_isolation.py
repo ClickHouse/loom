@@ -167,6 +167,7 @@ def test_positive_control_reads_own_canary(control_plane_url: str, seed: _Seed) 
 
 def test_compiled_report_scopes_the_service_read(seed: _Seed, ch_client) -> None:
     """The service connection has no analyst policy. Only the plan scopes this count."""
+    from server.core.label_scope import LabelScope
     from server.insights.domain.report import parse
     from server.insights.store.report import statement
 
@@ -174,9 +175,89 @@ def test_compiled_report_scopes_the_service_read(seed: _Seed, ch_client) -> None
         "SELECT agent AS org, count() AS n FROM memory "
         "WHERE agent = 'canary' GROUP BY org ORDER BY n DESC LIMIT 2"
     )
-    sql, params = statement(plan, "loom", seed.org_a, seed.ns_a)
+    sql, params = statement(plan, "loom", seed.org_a, seed.ns_a, LabelScope(targets=(seed.ns_a,)))
     result = ch_client.query(sql, parameters=params)
     assert result.result_rows == [("canary", 1)]
+
+
+def test_the_label_term_runs_as_the_analyst(
+    seed: _Seed, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The statement `insights.query` builds runs as `loom_analyst`, under its grants on
+    `reach_removed`, its signed row policy and the statement's `FINAL`. In a namespace of
+    its own, a `memory` or `documents` row that carries a removal the caller does not hold
+    counts and names nothing, and a key whose newest version carries it is absent; a caller
+    who holds the removal reads both. The caller's scope comes from a stub label loader."""
+    import dataclasses
+
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.insights.api.models_analysis import InsightsQueryInput
+    from server.insights.domain.report import parse
+    from tests.integration import _in_process
+
+    ns = f"ns-l-{seed.nonce}"
+    removed = f"other-{seed.nonce}#1:everyone"
+    written = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    # Each name's versions: both versions of a name share one partition, so FINAL
+    # collapses them.
+    versions = [
+        ("seen", 1, []),
+        ("hidden", 1, [removed]),
+        ("newest", 1, []),
+        ("newest", 2, [removed]),
+    ]
+    ids = {name: uuid.uuid4() for name, _, _ in versions}
+    ch_client.insert(
+        "loom.memory",
+        [
+            [seed.org_a, ns, "canary", "-", "-", f"{name}/{seed.nonce}", ids[name], '"v"',
+             "semantic", version, "active", "human:canary", written, entries]
+            for name, version, entries in versions
+        ],
+        column_names=[
+            "org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_id",
+            "value", "memory_type", "version", "status", "actor", "created_at",
+            "reach_removed",
+        ],
+    )  # fmt: skip
+    ch_client.insert(
+        "loom.documents",
+        [
+            [seed.org_a, ns, f"notes/{name}-{seed.nonce}", "text", version, written, entries]
+            for name, version, entries in versions
+        ],
+        column_names=[
+            "org", "namespace", "source_uri", "content", "version", "ingested_at",
+            "reach_removed",
+        ],
+    )  # fmt: skip
+    monkeypatch.setattr(analysis, "_loaded", None)
+    monkeypatch.setattr(analysis, "_setting_names", None)
+
+    def report(scope: LabelScope, sql: str) -> list[list[object]]:
+        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return dataclasses.replace(scope, targets=targets)
+
+        monkeypatch.setattr(label_scope, "_loader", load)
+
+        async def call() -> list[list[object]]:
+            await analysis.load_secrets(may_draw=False)
+            asked = InsightsQueryInput(org=seed.org_a, namespace=ns, sql=sql)
+            return (await analysis._run(asked, parse(sql))).rows
+
+        return _in_process.run(call)
+
+    holds = LabelScope(targets=(ns,))
+    lacks = LabelScope(targets=(ns,), unheld={ns: (removed,)})
+    for table, column, of in [
+        ("memory", "memory_key", lambda name: f"{name}/{seed.nonce}"),
+        ("documents", "source_uri", lambda name: f"notes/{name}-{seed.nonce}"),
+    ]:
+        keys = f"SELECT {column}, version FROM {table} ORDER BY {column}"
+        assert report(holds, keys) == [[of("hidden"), 1], [of("newest"), 2], [of("seen"), 1]]
+        assert report(lacks, keys) == [[of("seen"), 1]]
+        assert report(lacks, f"SELECT count() AS n FROM {table}") == [[1]]
 
 
 _ESCAPES = [

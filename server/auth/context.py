@@ -58,14 +58,6 @@ def caller_in(org: str) -> str:
     return subject_in(auth, org) if auth is not None and auth.subject else ""
 
 
-def current_caller() -> tuple[str, str | None]:
-    """(subject, org) of the current principal; auth-off gives ("", None)."""
-    auth = current_auth()
-    if auth is None:
-        return "", None
-    return auth.subject or "", auth.org
-
-
 def caller_org(auth: Any) -> str | None:
     """The org a caller acts in by default: its token's (for a `*` token the org
     of the request's host, else the self-signup org), or the single-user org with
