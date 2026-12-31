@@ -6749,8 +6749,9 @@ tombstoned one included.
     one with the served version's id, which goes inside the served version's removal
     (**Delete**); the request counts none of it. A document a write or delete removes that
     its caller is not served goes in a removal apart from the call's own, whose record
-    names its address; a `knowledge.bulk_add` batch puts all the hidden documents it
-    removes in one such removal, whose record names their addresses.
+    names its address; a `knowledge.bulk_add` batch puts the hidden documents it removes
+    in one such removal, whose records name their addresses, and removes each alone after
+    a refusal one of them causes.
   - **`knowledge.upsert` over a hidden document.** A write over a document at the address,
     under either name, that its caller is not served is refused where that document's
     removal cannot finish, and a write at an address that holds no such document lands:
