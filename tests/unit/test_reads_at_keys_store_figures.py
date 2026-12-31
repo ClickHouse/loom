@@ -6,8 +6,10 @@ past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `ke
 `_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
 `pg_head_versions`, `changed_upstreams`), decision rows, records and run records
 (`records._in_scope`, `active_decision_records`, `_run_records`), working memory
-(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
-(`source_claims.document_pair`). The rows and bytes such a read takes grow with a row at the
+(`working_memory._block_rows`, `_render_rows`, `_pg_write`), a knowledge write's pair
+(`source_claims.document_pair`) and the curator's usage credits (`curator.harmed`,
+`usage_labelled`, `used_since`), which count a credit by the rows of its id the caller is
+served. The rows and bytes such a read takes grow with a row at the
 key its caller is not served, so a request whose label scope reads a label column holds its
 store figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
 request holds them back in an org that may hold a labelled row
@@ -57,6 +59,7 @@ from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
 from server.memory.store import copy_rules as copy_rule_store
+from server.memory.store import curator as curator_store
 from server.memory.store import (
     history,
     operator_edges,
@@ -197,6 +200,9 @@ SERVED: dict[str, Read] = {
     ),
     "past key_of_id": lambda ch: past_time.key_of_id(ORG, NS, MID, scope=WHOLE_NAMESPACE, ch=ch),
     "working memory render": lambda ch: working_memory._render_rows(BLOCK),
+    "curator harmed": lambda ch: curator_store.harmed(ORG, NS, limit=5, ch=ch),
+    "curator usage_labelled": lambda ch: curator_store.usage_labelled(ORG, NS, ch=ch),
+    "curator used_since": lambda ch: curator_store.used_since(ORG, NS, [MID], days=30, ch=ch),
 }
 
 # Each read under the request's label scope that only the Postgres authority sends.

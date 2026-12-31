@@ -2393,20 +2393,21 @@ class _Statements:
 async def test_the_usage_probe_reads_the_totals_table() -> None:
     """`loom.memory_usage_events` holds every event of the namespace and has no TTL: the
     probe reads the totals, one row a memory, and the read of the events is bounded to
-    the pins and the window."""
+    the pins and the window. Both judge a label by the rows of its id in `loom.memory`,
+    and with no caller read the namespace's name alone, which names no shadow."""
     ch = _Statements()
     assert await store.usage_labelled(ORG, NS, ch=ch) is False  # type: ignore[arg-type]
     assert await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch) == {}  # type: ignore[arg-type]
     (probe, probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    assert probe_params == {"org": ORG, "nss": [NS, f"{NS}~derived"]}
+    assert "FROM loom.memory FINAL" in probe and "FROM loom.memory FINAL" in window
+    assert probe_params["lk_n"] == window_params["lk_n"] == [NS]
     assert "FROM loom.memory_usage_events" in window
     assert "ts >= now() - toIntervalDay({days:UInt32})" in window
     assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert window_params == {
+    assert {k: window_params[k] for k in ("org", "ids", "days", "lim")} == {
         "org": ORG,
-        "nss": [NS, f"{NS}~derived"],
         "ids": [_id(1)],
         "days": 30,
         "lim": 1,
@@ -4182,6 +4183,8 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
         "pinned": str(int(bool(kw.get("pinned")))),
+        "label_set_id": str(kw.get("label", 0)),
+        "reach_removed": "[" + ", ".join(f"'{r}'" for r in kw.get("removed", ())) + "]",
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
 
@@ -4298,10 +4301,16 @@ async def test_the_queue_counts_pending_filed_and_decided_from_the_rows() -> Non
     )
 
 
+# A row of each id the usage reads below name, and of id 5 in another namespace.
+_CREDITED = (*(_fact(n, f"credited-{n}") for n in range(1, 5)), _fact(5, "elsewhere", ns="other"))
+
+
 @needs_clickhouse
 async def test_harm_reports_are_read_most_first_and_a_retracted_one_is_not_read() -> None:
     ch = LocalCH(
+        *MEMORY,
         ddl("memory_usage_totals"),
+        *_CREDITED,
         _usage(1, 1),
         _usage(1, 2),
         _usage(2, 5),
@@ -4310,6 +4319,8 @@ async def test_harm_reports_are_read_most_first_and_a_retracted_one_is_not_read(
         _usage(3, -1),
         _usage(4, 0, used=6),
         _usage(5, 9, ns="other"),
+        # Reported on an id the namespace holds no row of: the report counts for no row.
+        _usage(6, 9),
     )
     assert await store.harmed(ORG, NS, limit=10, ch=ch) == [
         {"id": _id(2), "harm": 5},
@@ -4551,7 +4562,9 @@ USAGE = (ddl("memory_usage_events"), ddl("memory_usage_totals"), view("memory_us
 @needs_clickhouse
 async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() -> None:
     ch = LocalCH(
+        *MEMORY,
         *USAGE,
+        *_CREDITED,
         _event(1, "used", 2, 1),
         _event(1, "used", 1, 29),
         # Labelled before the window only.
@@ -4568,7 +4581,15 @@ async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() 
     assert await store.used_since(ORG, NS, ids[1:], days=30, ch=ch) == {}
     # Row 2's old label still says that somebody labels usage here.
     assert await store.usage_labelled(ORG, NS, ch=ch) is True
-    quiet = LocalCH(*USAGE, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other"))
+    quiet = LocalCH(
+        *MEMORY,
+        *USAGE,
+        *_CREDITED,
+        _event(3, "recall", 9, 1),
+        _event(5, "used", 3, 1, ns="other"),
+        # A label on an id the namespace holds no row of.
+        _event(6, "used", 3, 1),
+    )
     assert await store.usage_labelled(ORG, NS, ch=quiet) is False
 
 
@@ -6387,6 +6408,152 @@ async def test_the_decision_rows_of_people_carry_every_reopen() -> None:
         ("memory.proposal_reject", _id(1)),
         ("memory.proposal_reopen", _id(1)),
     ]
+
+
+def _over_the_tables(monkeypatch: pytest.MonkeyPatch, ch: LocalCH) -> None:
+    """The handler's reads over `ch`: the curator's statements, the status read of the
+    harmed ids and the revision read, with no knowledge report and no stale link."""
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(run, "get_client", lambda: ch)
+    _gates(monkeypatch)
+
+    async def statuses_by_ids(
+        org: str, ns: str, ids: list[str], *, scope: Any
+    ) -> list[dict[str, Any]]:
+        return await reads.statuses_by_ids(org, ns, ids, scope=scope, ch=ch)
+
+    async def revisions_for(
+        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, **kw: Any
+    ) -> dict[Any, dict[str, Any]]:
+        return await finding_evidence.revisions_for(org, ns, samples, scope=scope, ch=ch, **kw)
+
+    async def no_counts(org: str, ns: str) -> OpenReportCounts:
+        return OpenReportCounts(missing=0, incorrect=0, outdated=0, remove=0, oldest_at=None)
+
+    async def no_targets(org: str, ns: str, cap: int) -> ReportedTargets:
+        return ReportedTargets(targets=(), filled=False)
+
+    monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    monkeypatch.setattr(curator_status, "open_report_counts", no_counts)
+    monkeypatch.setattr(curator_status, "reported_targets", no_targets)
+
+
+def _kept_copies(hidden: int) -> LocalCH:
+    """Three shared facts, each with a person's kept version in the shadow under the label
+    set `_READ_SET`, which holds the shared row's identity and id, and a pin of the
+    namespace's own with a `used` label. The shared row of fact 1 has 2 harm reports; the
+    kept versions of facts 1 and 2 have `hidden` harm reports and the kept version of the
+    pinned fact 3 `hidden` `used` labels."""
+    return LocalCH(
+        *MEMORY,
+        *USAGE,
+        ddl("agent_runs"),
+        ddl("namespaces"),
+        _fact(1, "harmed"),
+        _fact(1, "harmed", ns=_SHADOW, label=_READ_SET, version=2),
+        _fact(2, "kept-harmed"),
+        _fact(2, "kept-harmed", ns=_SHADOW, label=_READ_SET, version=2),
+        _fact(3, "idle-pin", pinned=True),
+        _fact(3, "idle-pin", ns=_SHADOW, label=_READ_SET, version=2),
+        _fact(4, "used-pin", pinned=True),
+        _usage(1, 2),
+        _usage(1, hidden, ns=_SHADOW),
+        _usage(2, hidden, ns=_SHADOW),
+        _event(4, "used", 1, 3),
+        _event(3, "used", hidden, 3, ns=_SHADOW),
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("hidden", [0, 5], ids=["no credit", "credited"])
+@pytest.mark.parametrize("scope", [_NO_SHADOW, None], ids=["no shadow set", "no caller"])
+async def test_a_copy_the_caller_is_not_served_adds_no_credit(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, hidden: int
+) -> None:
+    """Over the statements, the handler and the pass: fails when a harm report or a `used`
+    label on a person's kept version, which holds the shared row's id under the shadow,
+    counts for a caller whose label scope does not admit it. The `flagged` list, a harm
+    count and the unused pin then change with the kept version's credits, and so do the
+    counts of a pass, which reads with no caller."""
+    _scoped(monkeypatch, scope)
+    _over_the_tables(monkeypatch, _kept_copies(hidden))
+    out = await _status(sections=["flagged", "unpin"])
+    assert out.flagged is not None and out.unpin is not None
+    assert [(i.code, i.memory_id, i.count) for i in out.flagged.items] == [
+        ("harm_reported", _id(1), 2)
+    ]
+    assert [(i.code, i.memory_id) for i in out.unpin.items] == [("unused_pin", _id(3))]
+    assert await curator_status.count_sections(ORG, NS, ["flagged", "unpin"], 20) == {
+        "flagged": (1, ""),
+        "unpin": (1, ""),
+    }
+
+
+@needs_clickhouse
+async def test_a_copy_the_caller_is_served_adds_its_credit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over the statements and the handler: fails when the credits of a kept version the
+    caller reads are left out. It is the shared row's fact, so its harm reports add to the
+    shared row's and its `used` labels keep the pin off the unused list."""
+    _scoped(monkeypatch, _READS_SET)
+    _over_the_tables(monkeypatch, _kept_copies(5))
+    out = await _status(sections=["flagged", "unpin"])
+    assert out.flagged is not None and out.unpin is not None
+    assert [(i.code, i.memory_id, i.count) for i in out.flagged.items] == [
+        ("harm_reported", _id(1), 7),
+        ("harm_reported", _id(2), 5),
+    ]
+    assert out.unpin.items == []
+
+
+# The rows behind a `used` label, and the label: on a person's kept version of pin 1, on
+# a row of the namespace that carries a removal, and under the target's name for a row
+# only the shadow holds, which counts for no row of the shadow.
+_LABELLED = {
+    "kept": (
+        _fact(1, "pin", pinned=True),
+        _fact(1, "pin", ns=_SHADOW, label=_READ_SET, version=2),
+        _event(1, "used", 2, 3, ns=_SHADOW),
+    ),
+    "removed": (_fact(1, "pin", pinned=True, removed=[_REMOVAL]), _event(1, "used", 2, 3)),
+    "misnamed": (_fact(1, "pin", ns=_SHADOW, label=_READ_SET), _event(1, "used", 2, 3)),
+}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("rows", "scope", "labelled"),
+    [
+        ("kept", _READS_SET, True),
+        ("kept", _NO_SHADOW, False),
+        ("kept", None, False),
+        ("removed", _READS_SET, True),
+        ("removed", _HIDES_REMOVAL, False),
+        ("misnamed", _READS_SET, False),
+    ],
+    ids=[
+        "kept version, admits the label",
+        "kept version, no shadow set",
+        "kept version, no caller",
+        "removal, held",
+        "removal, unheld",
+        "under the target's name",
+    ],
+)
+async def test_a_used_label_counts_only_on_a_row_the_caller_is_served(
+    monkeypatch: pytest.MonkeyPatch, rows: str, scope: LabelScope | None, labelled: bool
+) -> None:
+    """Over the statements: fails when a `used` label on a row the caller is not served
+    tells the `unpin` section that usage is labelled in the namespace, or counts for the
+    pin of its id. The label counts for the row of its id under the name it was recorded
+    under, and for no other."""
+    _scoped(monkeypatch, scope)
+    ch = LocalCH(*MEMORY, *USAGE, *_LABELLED[rows])
+    assert await store.usage_labelled(ORG, NS, ch=ch) is labelled
+    used = await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch)
+    assert used == ({_id(1): 2} if labelled else {})
 
 
 # ---------------------------------------------------------------- the drafts decided

@@ -1113,10 +1113,15 @@ reject leaves it and answers that nothing was quarantined. A credit recorded und
 target's name for a row of its shadow counts for no row of the shadow. The check that a
 report sent again labels nothing twice reads a row's labels under its name, and a kept
 version's under its target's name too, where a build that recorded every label under the
-namespace's name put them. The curator's harm and use reads count a memory id's credits
-under both names, so a kept version's credit counts there for the id it shares with the
-shared row. A retraction reads the namespace's labels under both names and cancels each
-under the name it was recorded under. A `bodies="source"`
+namespace's name put them. The curator's harm and use reads (`curator.harmed`,
+`usage_labelled`, `used_since`) take the same rule within one statement each: a credit
+counts where the request's label scope admits, after `FINAL`, a row of its id stored under
+the name it was recorded under. A kept version's credit adds to the shared row's fact for a
+caller that reads the kept version and counts for nothing for any other, and a scheduled
+pass, which reads under the target's plain filter, counts no credit of the shadow. Those
+reads hold the request's store figures back by their scope, as the reads at ids below do. A
+retraction reads the namespace's labels under both names and cancels each under the name
+it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against

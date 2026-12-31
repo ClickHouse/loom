@@ -30558,6 +30558,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_live_revisions.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1166. **The curator counts a usage credit only on a row of its id the caller is served**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `curator.harmed`, `curator.usage_labelled`, `curator.used_since`). N's `flagged`
+      and `unpin` sections count a harm report or a `used` label where the request's
+      label scope admits, after `FINAL`, a row of the credit's id stored under the name
+      it was recorded under. N-1 summed every credit under the namespace's name and its
+      derived shadow by id. So, for a caller that does not read a person's kept version,
+      N-1 adds the kept version's harm reports to the shared row's count, lists a shared
+      row whose reports are all on the kept version as `harm_reported`, and keeps a pin
+      whose kept version has a `used` label off the `unused_pin` list; N does none of
+      these. Where every `used` label of the namespace is on rows the caller is not
+      served, N answers `unavailable: "no_usage_labels"` and N-1 lists the pins. N also
+      counts no credit recorded under the namespace's name for a row only the shadow
+      holds, and none of an id the namespace holds no row of. A pass reads with no caller
+      under the namespace's plain filter, so a pass on N counts no credit of the shadow
+      and a pass on N-1 counts them all. N holds the request's store figures back for each
+      of the three reads by its scope, so a call that asks for `unpin` alone carries no
+      `ch` part in `Server-Timing` in an org that may hold a labelled row; N-1 carried it.
+      While both serve, two calls can differ by those findings and counts, and two passes
+      by those counts. A rollback needs no step. `tests/unit/test_curator_status.py` and
+      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
