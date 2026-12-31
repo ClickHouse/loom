@@ -16,9 +16,11 @@ holders it finds run apart from the request: uncounted, on copies of its memos, 
 nothing on it.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
-shadow or that leaves rows of the namespace out by their removals, or, in an org that may
-hold a labelled row, under the plain filter or a scope that names a shadow, whose request
-keeps its store figures, under either memory authority; a write's head read or own-writer
+shadow, that leaves rows of the namespace out by their removals or that lets in a version an
+open publication request names, or, in an org that may hold a labelled row, under the plain
+filter or a scope that names a shadow, whose request keeps its store figures, under either
+memory authority; a read that holds them back only after a statement has run (`_SEEN`); a
+write's head read or own-writer
 read that keeps them in an org that may hold a labelled row; a read under the plain filter
 or a shadow's name, a write's head read or an own-writer read that holds them back in an
 org that holds none; a choice
@@ -54,7 +56,7 @@ from server.auth import reach as auth_reach
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope, per_item_scope, pg, request_work
 from server.core.diagnostics import private_work
-from server.core.label_scope import ItemRef, ItemsChecked, LabelScope
+from server.core.label_scope import ItemRef, ItemsChecked, LabelScope, RequestedRow
 from server.core.naming import shadow_of
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.ttl_cache import clear_all
@@ -91,7 +93,7 @@ from server.observability import audit, degradations
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 from tests.unit import principals
-from tests.unit.ch_fake import RecordingCH
+from tests.unit.ch_fake import HoldSeeingCH, RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
 from tests.unit.memory_rows import projection_row
 from tests.unit.test_memory_get_if_version import _row
@@ -108,6 +110,11 @@ ANY_AGENT = memory_repo.Identity(org=ORG, namespace=NS, agent="*")
 READS_A_SET = LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, org=ORG)
 LEAVES_REMOVED_OUT = LabelScope(targets=(NS,), unheld={NS: ("other",)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
+# A scope whose one part past the plain filter is an open publication request naming the
+# reader, which lets in a version of the shadow on the live heads alone.
+CARRIES_A_REQUEST = LabelScope(
+    targets=(NS,), requested={SHADOW: (RequestedRow(MID, 1, "sha", "dest"),)}, org=ORG
+)
 
 Read = Callable[[RecordingCH], Awaitable[Any]]
 
@@ -189,12 +196,32 @@ def _request() -> Iterator[request_work.RequestWork]:
         yield request_work.begin()
 
 
-async def _withheld(read: Read, ch: RecordingCH | None = None) -> bool:
-    """Whether the request bag holds its store figures back once `read` ran in it."""
+# Whether the request held its store figures back at each statement of the read
+# `_withheld` runs, ClickHouse's and the Postgres stand-ins' alike.
+_SEEN: list[bool] = []
+
+
+async def _withheld(read: Read, ch: HoldSeeingCH | None = None) -> bool:
+    """Whether the request bag holds its store figures back once `read` ran in it; one that
+    does held them back before its first statement too."""
+    _SEEN.clear()
     work = request_work.RequestWork()
     with request_work.bind(work):
-        await read(ch or RecordingCH(strict=False))
-    return work.store_parts_withheld
+        await read(ch or HoldSeeingCH(strict=False, seen=_SEEN))
+    held = work.store_parts_withheld
+    assert not held or all(_SEEN), "a statement ran before the read held the figures back"
+    return held
+
+
+def _statement(answer: Callable[[], Any]) -> Callable[..., Awaitable[Any]]:
+    """A stand-in for a Postgres read that answers `answer()` and notes in `_SEEN` whether
+    the request held its store figures back when it ran."""
+
+    async def run(*_: Any, **__: Any) -> Any:
+        _SEEN.append(request_work.store_parts_withheld())
+        return answer()
+
+    return run
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -225,6 +252,22 @@ async def test_a_read_at_keys_under_the_plain_filter_holds_them_where_labels_may
     asked = org_labels(possible)
     assert await _withheld(READS[name]) is possible
     assert set(asked) == {ORG}
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize("name", sorted(READS))
+async def test_a_read_at_keys_decides_its_hold_on_the_scope_the_request_holds(
+    name: str,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """A read by id that renders its condition with no requested version
+    (`label_scope.without_requested`) decides its hold on the scope before it drops them,
+    which an open publication request makes one that reads a label column: it holds the
+    figures back even where the org check answers that the org holds no labelled row."""
+    scope_of(CARRIES_A_REQUEST)
+    org_labels(False)
+    assert await _withheld(READS[name])
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -310,7 +353,7 @@ async def test_the_scope_decides_never_the_row_found(
     found: bool, scope_of: Callable[[LabelScope], None]
 ) -> None:
     scope_of(READS_A_SET)
-    ch = RecordingCH(strict=False)
+    ch = HoldSeeingCH(strict=False, seen=_SEEN)
     if found:
         ch.on("FROM loom.memory FINAL", [projection_row(org=ORG, namespace=NS, agent="a")])
     assert await _withheld(READS["get_by_key"], ch)
@@ -333,12 +376,7 @@ async def test_the_postgres_authority_holds_them_back_as_clickhouse_does(
     org_labels: Callable[[bool], list[str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def none(*_: Any, **__: Any) -> Any:
-        return None
-
-    async def nothing(*_: Any, **__: Any) -> dict[str, Any]:
-        return {}
-
+    none, nothing = _statement(lambda: None), _statement(dict)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "head_by_key", none)
     monkeypatch.setattr(pg_memory, "head_by_id", none)

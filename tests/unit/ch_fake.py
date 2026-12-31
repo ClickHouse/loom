@@ -246,6 +246,29 @@ class RecordingCH:
         return self
 
 
+@dataclass
+class HoldSeeingCH(RecordingCH):
+    """A `RecordingCH` that notes at each read, in `seen`, whether the request bound then
+    holds its store figures back (`request_work.store_parts_withheld`). Clients of one read
+    can share the list: a read that decides its hold only after a statement leaves a False
+    before the hold."""
+
+    seen: list[bool] = field(default_factory=list)
+
+    def _read(
+        self,
+        kind: str,
+        sql: str,
+        params: dict[str, Any] | None,
+        external_data: ExternalData | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> Rows:
+        from server.core import request_work
+
+        self.seen.append(request_work.store_parts_withheld())
+        return super()._read(kind, sql, params, external_data, settings)
+
+
 class ConversationsCH:
     """loom.conversations for conversation.compact: answers every read with
     `rows` (none from the embeddings reconcile), each turn one the request's label scope
