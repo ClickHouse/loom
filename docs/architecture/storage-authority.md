@@ -2164,7 +2164,7 @@ ClickHouse retrieves and ranks; Postgres says what is current
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
   Its ClickHouse writes, the counters in `loom.memory` and the boost in
-  `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
+  `loom.memory_folds`, need the row in `loom.memory`, so a fold pass that runs
   before the delivery skips them. Each pass starts from the earliest total whose recall,
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
   credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`

@@ -279,7 +279,9 @@ class ConversationsCH:
         self.sql: list[str] = []
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
         self.sql.append(sql)
         # ClickHouse answers FINAL on a plain MergeTree with code 181.
         assert "loom.conversations FINAL" not in sql, "FINAL on plain MergeTree"
@@ -288,7 +290,7 @@ class ConversationsCH:
             return []
         return [{"admitted": True, **r} for r in self.rows] if "AS admitted" in sql else self.rows
 
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None):
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
         return None  # the shared embedding cache reads it as a miss
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
