@@ -3582,9 +3582,10 @@ it where the same two reads around a read of the document find the head, and the
 a moved head where a write committed while the delete read. A single delete reads such a
 head under the namespace the call names that carries a removal its caller does not hold,
 a head it would not be served ([labels](labels.md#one-current-version-per-key)), as none
-and runs over what ClickHouse holds below it as with no head above; a single delete of
-an older live row is refused at the commit of its tombstone and answers the same 409
-with the reason, or that of a moved head, by the same reads. The one case: a
+and runs over what ClickHouse holds below it as with no head above, but retires none of
+the chunks there, which may be that head's own; a single delete of an older live row is
+refused at the commit of its tombstone and answers the same 409 with the reason, or that
+of a moved head, by the same reads. The one case: a
 `knowledge.delete` at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
 served, and answers that 409 when the commit refuses the tombstone of the other, which

@@ -155,6 +155,65 @@ async def _delete_noting_labels() -> Any:
     return out, dict(request_work.row_labels() or {}), request_work.touched_labelled()
 
 
+def _versioned_chunks(
+    monkeypatch: pytest.MonkeyPatch, running: _Running, held: dict[str, dict[int, int]]
+) -> None:
+    """The address's active chunks, `held` by namespace and version (version: count), read
+    and retired by version as the chunk store does, each statement noted on the running
+    world: the delete's count (`count_active_for_doc`), the leftover and orphan counts
+    (`count_active_by_uri`) and their retirements."""
+    from server.knowledge.store import chunks as knowledge_repo
+
+    def older(namespace: str, before: int | None = None) -> int:
+        at = held.get(namespace, {})
+        return sum(n for v, n in at.items() if before is None or v < before)
+
+    def retire(namespace: str, before: int) -> None:
+        at = held.get(namespace, {})
+        for v in [v for v in at if v < before]:
+            del at[v]
+
+    async def count(org: str, namespace: str, uri: str) -> int:
+        running.note(f"count {namespace}")
+        return older(namespace)
+
+    async def by_uri(org: str, namespace: str, uris: list[str], *, before_version: int) -> Any:
+        running.note(f"leftovers {namespace}")
+        n = older(namespace, before_version)
+        return {uris[0]: n} if n else {}
+
+    async def superseded(org: str, namespace: str, uri: str, **kw: Any) -> None:
+        running.note(f"retire {namespace}")
+        retire(namespace, kw["before_version"])
+
+    async def superseded_many(org: str, namespace: str, cuts: dict[str, int], **_: Any) -> None:
+        running.note(f"retire {namespace}")
+        for cut in cuts.values():
+            retire(namespace, cut)
+
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", count)
+    monkeypatch.setattr(knowledge_repo, "count_active_by_uri", by_uri)
+    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", superseded)
+    monkeypatch.setattr(knowledge_repo, "mark_docs_superseded", superseded_many)
+
+
+def _real_delete_found(monkeypatch: pytest.MonkeyPatch, running: _Running) -> None:
+    """The delete's own steps over what it found (`writes._delete_found`, not the world's
+    stand-in), noted as the world's are, with the pending governance record noted too."""
+    from server.core import governance_journal
+    from tests.unit import test_label_one_document as docs
+
+    async def found(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
+        running.note(f"tombstone {namespace}")
+        return await docs._DELETE_FOUND(input, namespace, *a, **kw)
+
+    async def record_pending() -> None:
+        running.note("record")
+
+    monkeypatch.setattr(docs.writes, "_delete_found", found)
+    monkeypatch.setattr(governance_journal, "record_pending", record_pending)
+
+
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "org with no labels"])
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 @pytest.mark.parametrize("head", ["live", "deleted"])
@@ -203,22 +262,35 @@ async def test_a_document_delete_over_a_hidden_target_head_counts_as_one_over_no
     assert (hidden.withheld, none.withheld) == (labelled, labelled)
 
 
+# A head above the row the delete reads, at version 3, that the caller is not served: whether
+# it is deleted, and the chunks ClickHouse holds at the address, by version.
+_HIDDEN_HEADS = {
+    "live": (False, {3: 3}),
+    "metadata-edited": (False, {2: 3}),  # a metadata edit keeps version 2's chunks
+    "deleted": (True, {2: 3}),  # left below its tombstone
+}
+
+
 @pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
 @pytest.mark.parametrize("row", ["hidden row", "no row"])
-async def test_under_postgres_a_delete_below_a_hidden_head_clickhouse_does_not_hold_counts_as_with_no_head(
+@pytest.mark.parametrize("head", list(_HIDDEN_HEADS))
+async def test_under_postgres_a_delete_below_a_hidden_head_clickhouse_does_not_hold_counts_as_one_over_none(
     world: Any,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    head: str,
     row: str,
     guarded: bool,
 ) -> None:
     """Fails when knowledge.delete served no document, under the Postgres authority, at
     an address whose head under the namespace the call names is above the row its read
-    found there (one ClickHouse does not hold, as after a restore to an earlier point)
-    and carries a removal the caller does not hold, refuses 409, reads what a refusal
-    reads, or answers or counts other than the same delete over what ClickHouse holds
-    there with no head above it: an older row of that hidden document, whose chunks are
-    its own, or no row, whose chunks are orphans."""
+    found there (one ClickHouse does not hold, as after a restore that kept chunks and
+    lost rows) and carries a removal the caller does not hold, refuses 409, reads what a
+    refusal reads, counts or retires a chunk there, or answers or counts other than the
+    same delete at an address that holds nothing. The chunks may be that head's own at any
+    version: at its version, at an older one a metadata edit kept, or below its tombstone
+    when it is deleted; they stay for whoever is served it. ClickHouse holds an older row
+    of that hidden document there, or no row."""
     from server.knowledge.store import documents as documents_repo
     from tests.unit import test_label_one_document as docs
 
@@ -227,36 +299,33 @@ async def test_under_postgres_a_delete_below_a_hidden_head_clickhouse_does_not_h
     _org_labelled(monkeypatch, True)
     running = _Running()
     above = _noted_documents(world, monkeypatch, running, authority="postgres")
+    held: dict[str, dict[int, int]] = {}
+    _versioned_chunks(monkeypatch, running, held)
+    if row == "no row":
+        # The delete's own steps; a hidden row's removal is the world's.
+        _real_delete_found(monkeypatch, running)
     fields = {"expected_revision": 3} if guarded else {}
 
     async def delete() -> Any:
         return (await docs._delete(**fields)).model_dump()
 
-    def stage(*, head: bool) -> None:
-        world.live.clear()
-        if row == "hidden row":
-            world.put(docs._doc(docs.NS, 2, removed="r9"))
-        world.chunks[docs.NS] = 3
-        above.clear()
-        if head:
-            above[docs.NS] = documents_repo.DocumentHead(3, "", "-", 3, False, ("r9",))
-
-    stage(head=True)
+    deleted, chunks = _HIDDEN_HEADS[head]
+    if row == "hidden row":
+        world.put(docs._doc(docs.NS, 2, removed="r9"))
+    held[docs.NS] = dict(chunks)
+    above[docs.NS] = documents_repo.DocumentHead(3, "", "-", 3, deleted, ("r9",))
     hidden = await _call(running, delete, caplog)
-    # No refusal's reads. The older row ClickHouse holds goes to its removal as private
-    # work, whose commit Postgres refuses over the head above it; the orphans go in the
-    # request's own removal, as with no head.
-    assert [what for what, counted in hidden.sent if what.startswith("refusal")] == []
-    assert [what for what, counted in hidden.sent if what.startswith("removal") and counted] == (
-        [] if row == "hidden row" else [f"removal {docs.NS}"]
-    )
-    stage(head=False)
-    alone = await _call(running, delete, caplog)
-    assert hidden.answer == alone.answer
-    assert (hidden.answer["outcome"], hidden.answer["chunks_tombstoned"]) == (
-        ("unchanged", 0) if row == "hidden row" else ("deleted", 3)
-    )
-    _same_request(hidden, alone)
+    assert held == {docs.NS: chunks}
+    # No refusal's reads and no retirement; the older row ClickHouse holds goes to its
+    # removal as private work, whose commit Postgres refuses over the head above it.
+    assert [what for what, _ in hidden.sent if what.split()[0] in ("refusal", "retire")] == []
+    assert [what for what, counted in hidden.sent if what.startswith("removal") and counted] == []
+    world.live.clear()
+    held.clear()
+    above.clear()
+    none = await _call(running, delete, caplog)
+    assert hidden.answer == none.answer and hidden.answer["outcome"] == "unchanged"
+    _same_request(hidden, none)
 
 
 @pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
@@ -291,20 +360,20 @@ async def test_under_postgres_a_delete_below_a_served_head_clickhouse_does_not_h
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")
-async def test_under_postgres_a_served_tombstone_below_a_hidden_head_counts_as_the_tombstone_alone(
-    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("leftovers", [2, 0], ids=["leftover chunks", "no leftover chunks"])
+async def test_under_postgres_a_served_tombstone_below_a_hidden_head_counts_as_the_tombstone_with_no_chunks(
+    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, leftovers: int
 ) -> None:
     """Fails when knowledge.delete served no document, under the Postgres authority, over
-    a deleted document it is served whose head ClickHouse holds below a head it does not
-    hold, one carrying a removal the caller does not hold, answers or counts otherwise
-    than the same delete over that deleted document alone. Both run its delete again: the
-    governance removal, the retirement of the leftover chunks at or below its version,
-    answered as `deleted` with their count, and the catalog read of the datasets up to its
-    version. The hidden head's own catalog row, which ClickHouse holds, adds no read of
-    the snapshots to keep and no delete (`datasets._ids` reads up to the version
+    a deleted document it is served whose row ClickHouse holds below a head it does not
+    hold, one carrying a removal the caller does not hold whose chunks and catalog row
+    ClickHouse holds, counts or retires a chunk there, or answers or counts otherwise than
+    the same delete over that deleted document alone with no chunks. Both run its delete
+    again: the governance removal and the catalog read of the datasets up to its version,
+    answered as not deleted with no chunks. The chunks there, the head's own and any left
+    below the tombstone, stay for whoever is served the head; its catalog row adds no read
+    of the snapshots to keep and no delete (`datasets._ids` reads up to the version
     retired)."""
-    from server.core import governance_journal
-    from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import datasets as datasets_repo
     from server.knowledge.store import documents as documents_repo
     from server.knowledge.store import pg_datasets
@@ -315,6 +384,9 @@ async def test_under_postgres_a_served_tombstone_below_a_hidden_head_counts_as_t
     _org_labelled(monkeypatch, True)
     running = _Running()
     above = _noted_documents(world, monkeypatch, running, authority="postgres")
+    held: dict[str, dict[int, int]] = {}
+    _versioned_chunks(monkeypatch, running, held)
+    _real_delete_found(monkeypatch, running)
     catalog: list[str] = []  # the rows ClickHouse's dataset catalog holds, as inserts
 
     class Catalog(LocalCH):
@@ -328,20 +400,6 @@ async def test_under_postgres_a_served_tombstone_below_a_hidden_head_counts_as_t
             running.note(sql.split(" WHERE ")[0])
             return 0
 
-    async def found(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
-        running.note(f"tombstone {namespace}")
-        return await docs._DELETE_FOUND(input, namespace, *a, **kw)
-
-    async def record_pending() -> None:
-        running.note("record")
-
-    async def by_uri(org: str, namespace: str, uris: list[str], *, before_version: int) -> Any:
-        running.note(f"leftovers {namespace} below {before_version}")
-        return {docs.URI: world.chunks[namespace]} if world.chunks.get(namespace) else {}
-
-    async def superseded(org: str, namespace: str, uri: str, **kw: Any) -> None:
-        running.note(f"retire {namespace} below {kw['before_version']}")
-
     forget = datasets_repo.forget_published
 
     async def forget_published(org: str, namespace: str, through: dict[str, int]) -> None:
@@ -352,10 +410,6 @@ async def test_under_postgres_a_served_tombstone_below_a_hidden_head_counts_as_t
         running.note("pg catalog")
         return set(), set()
 
-    monkeypatch.setattr(docs.writes, "_delete_found", found)
-    monkeypatch.setattr(governance_journal, "record_pending", record_pending)
-    monkeypatch.setattr(knowledge_repo, "count_active_by_uri", by_uri)
-    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", superseded)
     monkeypatch.setattr(datasets_repo, "forget_published", forget_published)
     monkeypatch.setattr(
         datasets_repo, "_default_client", lambda: Catalog(ddl("datasets"), *catalog)
@@ -363,14 +417,16 @@ async def test_under_postgres_a_served_tombstone_below_a_hidden_head_counts_as_t
     monkeypatch.setattr(pg_datasets, "forget_published", pg_forget)
 
     def address(*, hidden_head: bool) -> None:
-        """The served deleted document at v1 with two leftover chunks; with the hidden head,
-        Postgres's head at v2 and its catalog row in ClickHouse."""
+        """The served deleted document at version 1; with the hidden head, its leftover
+        chunks and Postgres's head at version 2, whose chunks and catalog row ClickHouse
+        holds."""
         world.live.clear()
         world.put(docs._doc(docs.NS, 1).model_copy(update={"superseded_at": docs.SET_AT}))
-        world.chunks[docs.NS] = 2
+        held[docs.NS] = {}
         above.clear()
         catalog.clear()
         if hidden_head:
+            held[docs.NS] = {1: leftovers, 2: 3} if leftovers else {2: 3}
             above[docs.NS] = documents_repo.DocumentHead(2, "", "-", 2, False, ("r9",))
             catalog.append(
                 "INSERT INTO loom.datasets (org, namespace, source_uri, dataset_id,"
@@ -379,16 +435,18 @@ async def test_under_postgres_a_served_tombstone_below_a_hidden_head_counts_as_t
             )
 
     address(hidden_head=True)
+    stored = dict(held[docs.NS])
     hidden = await _call(running, _delete_noting_labels, caplog)
+    assert held == {docs.NS: stored}
     address(hidden_head=False)
     alone = await _call(running, _delete_noting_labels, caplog)
     assert hidden.answer == alone.answer
-    assert (alone.answer[0]["deleted"], alone.answer[0]["chunks_tombstoned"]) == (True, 2)
+    assert (alone.answer[0]["deleted"], alone.answer[0]["chunks_tombstoned"]) == (False, 0)
     _same_request(hidden, alone)
-    assert ("removal c", True) in alone.sent and ("record", True) in alone.sent
+    assert (f"removal {docs.NS}", True) in alone.sent and ("record", True) in alone.sent
     assert ("forget c through {'docs://plan.md': 1}", True) in alone.sent
-    assert ("retire c below 2", True) in alone.sent
-    assert [what for what, _ in hidden.sent if what.startswith("refusal")] == []
+    unsent = ("leftovers", "retire", "refusal")
+    assert [what for what, _ in hidden.sent if what.split()[0] in unsent] == []
 
 
 # ------------------------------------------------------------- working memory, ClickHouse

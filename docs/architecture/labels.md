@@ -5304,14 +5304,16 @@ tombstoned one included.
   ClickHouse does not hold, refuses the delete 409, or answers `conflict` when guarded,
   when the caller may be served it. One that carries a removal the caller does not hold
   reads as none, and the delete runs over what ClickHouse holds below it as with no head
-  above: a deleted row there the caller is served is deleted again, its leftover chunks
-  retired and its dataset snapshots up to its version deleted, the chunks of no row there
-  go as orphans, and a row the caller is not served reads as none. Once those steps
-  answered, still under the address's claim and before the answer goes out, it removes the
-  hidden documents with their chunks as private work, as a delete served a document
-  removes the hidden one beside it. A deleted head the caller is not served is left: what
-  its delete left behind, chunks or a dataset snapshot, goes with a delete by a caller
-  served it. The target's legal holds cover the address under both names: the delete
+  above, but for the address's chunks, which it counts and retires none of: they may be
+  that head's own at any version, as a metadata edit keeps an older version's and a
+  deleted head can leave some below its tombstone, and stay for whoever is served it. A
+  deleted row there the caller is served is deleted again with its dataset snapshots up to
+  its version, as with no chunks there, and a row the caller is not served reads as none.
+  Once those steps answered, still under the address's claim and before the answer goes
+  out, it removes the hidden documents with their chunks as private work, as a delete
+  served a document removes the hidden one beside it. A deleted head the caller is not
+  served is left: what its delete left behind, chunks or a dataset snapshot, goes with a
+  delete by a caller served it. The target's legal holds cover the address under both names: the delete
   checks them before its claim on the address and the target's head, read through the
   request's label scope, so a head the caller is not served reads as none and a hold
   reaches a hidden document only by its address, as it reaches a missing one; under the

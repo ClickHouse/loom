@@ -30177,17 +30177,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       Under the Postgres authority a head above the row the delete read under the
       namespace the call names, one ClickHouse does not hold at its version, reads as
       none too when it carries a removal the caller does not hold, and the delete runs
-      over what ClickHouse holds below it as with no head above. N then removes the hidden
-      documents as private work under the address's claim; a `conflict` removes none. N-1
-      differs in five ways:
+      over what ClickHouse holds below it as with no head above, but counts and retires
+      none of the chunks there, which may be that head's own at any version. N then
+      removes the hidden documents as private work under the address's claim; a
+      `conflict` removes none. N-1 differs in five ways:
       - Over a deleted head the caller is not served, N-1 runs a re-delete: it files a
         governance removal under the caller's actor and forgets the version's dataset
         snapshot, and with leftover chunks it retires them and answers `deleted: true`
         with their count. N answers `deleted: false` with no chunks and files nothing.
       - Under the Postgres authority, over a head above the row the delete read under the
         namespace the call names that carries a removal the caller does not hold, N runs
-        over what ClickHouse holds below it as with no head above and sends none of a
-        refusal's reads. N-1 refuses 409 (`head_unpublished`, or the 409 of a moved head),
+        over what ClickHouse holds below it as with no head above, counting and retiring
+        no chunk there, and sends none of a refusal's reads. N-1 refuses 409 (`head_unpublished`, or the 409 of a moved head),
         or answers `conflict` when guarded, where ClickHouse holds no live row there; over
         a live hidden row there it answers `unchanged` and logs its removal's refusal for
         the operator. Over a head above the read that the caller may be served, N refuses
