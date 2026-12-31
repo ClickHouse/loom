@@ -1758,6 +1758,11 @@ These decide by the scope the caller judges by (`request_work.withhold_store_par
 - The stewardship items a list derives (`stewardship.attention`, for `stewardship.list`,
   `curator.status`, `namespace.worklist` and a `mine` list of `knowledge.list`), read by
   their targets' scope before the items are.
+- The one target `stewardship.get`, `stewardship.assign` and `stewardship.review` address
+  (`stewardship._target_events`), by the request's scope of the namespace before its rows
+  are read, whose condition reads a label column wherever a memory's or a document's head
+  read does: only an assigned target's head is read, and that read holds the figures back
+  for a hidden one, so a key nobody assigned would otherwise keep them.
 - A report's citations and a stewardship item's heads (`reads.live_revisions`).
 - The writers of a session that `conversation.delete` and each `deletable` flag of
   `conversation.get` and `conversation.search` read (`session_lexical.session_writers`),

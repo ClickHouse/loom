@@ -3060,7 +3060,8 @@ ClickHouse just before one: for that time the fences that leave abandoned sagas 
 completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only once
 ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold on it until
 then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
-and sequential consistency.
+and sequential consistency, a decision statement with the query condition cache off
+([decision statements](clickhouse.md#decision-statements)).
 
 A head is served by its `value` text, and the checks of a commit that hash the value it
 holds (the review rule, a required suite) take that text alone
