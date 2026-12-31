@@ -210,7 +210,7 @@ async def save_files(
             "not every replica stores skills yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    report, operations = await checked(files, namespace)
+    report, operations = await checked(files, namespace, org=org)
     answer = functools.partial(
         SkillSaveOutput,
         namespace=namespace,

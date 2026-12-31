@@ -102,6 +102,14 @@ async def _route_and_writes(
     person = {"namespaces": ["team"], "roles": ["writer"], "is_service_account": False}
     writer = mint_test_token(org=org, subject="bob@example.com", **person)
     outsider = mint_test_token(org=other, subject="carol@example.com", **person)
+    # Before any save, the org admin reads the model its endpoint must answer as.
+    first = await _post(client, "/v1/org.embedding_endpoint", {"org": org}, owner)
+    assert first.status_code == 200, first.text
+    assert (first.json()["state"], first.json()["model"], first.json()["dims"]) == (
+        "none",
+        fake_model_name(settings.embedding_dim),
+        settings.embedding_dim,
+    )
     admitted = await _post(
         client,
         "/v1/admin/embedding_endpoint.set",

@@ -376,7 +376,7 @@ async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Sta
 class Withheld:
     """What one request leaves out of the documents and chunks it reads. A caller asks
     `namespaces`, `hides_address` (through `kept` when it holds addresses alone), `sql`,
-    `head_terms`, `refuses` or `past_bound_only`, never the fields, so a field a later
+    `head_terms`, `refuses` or `ahead_of_legs`, never the fields, so a field a later
     change adds is honoured by every caller."""
 
     # (namespace, source id) of each source past the bound.
@@ -506,12 +506,22 @@ class Withheld:
             native and (namespace in self.unread_native or namespace in self.unread_clocks)
         )
 
-    def past_bound_only(self) -> Withheld:
-        """The copies of sources past the bound or withheld for an acknowledgement alone:
-        what a read of candidates ahead of the search legs leaves out. Unread stamps, a
-        native withhold and the audience cut stay candidates, since each leg applies the
-        whole withhold and may read what this read could not."""
-        return Withheld(pairs=self.pairs, held_copies=self.held_copies)
+    def ahead_of_legs(self) -> Withheld:
+        """What a read of candidates ahead of the search legs leaves out: the copies of
+        sources past the bound or withheld for an acknowledgement, and the documents a
+        native withhold leaves out, those of `tagged` and, where the withhold cards were
+        not read, every one with a `source:` tag. A copy where the stamps were not read
+        stays a candidate, as a leg that reads the stamps later may serve it, and a counted
+        read names such a copy as unverified; the audience's cut is the legs' alone
+        (`withheld` sets none). A withhold that lifts between this read and a leg's lets
+        that leg serve a document no candidate read saw, one the reader may read by then."""
+        return Withheld(
+            pairs=self.pairs,
+            org=self.org,
+            tagged=self.tagged,
+            unread_native=self.unread_native,
+            held_copies=self.held_copies,
+        )
 
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its

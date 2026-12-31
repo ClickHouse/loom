@@ -82891,7 +82891,7 @@
     "content": {
      "prog": "loom content",
      "usage": null,
-     "description": null,
+     "description": "Operate the content shards of a deployment under the Postgres authority.",
      "epilog": null,
      "formatter_class": "argparse:HelpFormatter",
      "add_help": true,
@@ -82947,7 +82947,7 @@
         "restore": {
          "prog": "loom content restore",
          "usage": null,
-         "description": null,
+         "description": "Restore content shard --shard from its backup and the batch logs written since: whole into a new shard, or with --org that org's namespaces in place while the shard's other orgs keep serving. Each namespace is left out of reads and named in coverage until it is back. A run started again goes on from its last finished step. On a shard a whole shard's restore replaced, a run removes only what its database still holds. Dry run by default: prints the namespaces and the backup, or what the replaced shard's database still holds.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83162,7 +83162,7 @@
         "move": {
          "prog": "loom content move",
          "usage": null,
-         "description": null,
+         "description": "Move content namespace --namespace, or the range --buckets of its writer buckets, to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the buckets, the source and target shards and the step a run goes on after.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83184,6 +83184,7 @@
            "dests": [
             "help",
             "namespace",
+            "buckets",
             "to",
             "backup",
             "dry_run",
@@ -83234,6 +83235,21 @@
           },
           {
            "option_strings": [
+            "--buckets"
+           ],
+           "dest": "buckets",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the writer buckets to move, at the start or the end of one shard's range: a split, which spreads the namespace over one more shard (default: every bucket of a namespace on one shard)",
+           "metavar": "FIRST-LAST"
+          },
+          {
+           "option_strings": [
             "--to"
            ],
            "dest": "to",
@@ -83244,7 +83260,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "the target shard (default: the one a new namespace of the org goes to, of the others)",
+           "help": "the target shard (default: the one a new namespace of the org goes to, of those that hold none of the namespace)",
            "metavar": null
           },
           {
@@ -83294,10 +83310,129 @@
           }
          ]
         },
+        "buckets": {
+         "prog": "loom content buckets",
+         "usage": null,
+         "description": "Change content namespace --namespace's writer-bucket count to --count: every writer lease of the namespace handed over on request, then the new count written, each shard keeping the same document keys. One shard takes 1 to 16 buckets; a namespace spread over shards a multiple of their count, at most 64 on any one. Dry run by default: prints the shard entries the new count gives.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.content:_cmd_buckets"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "count",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the namespace to change",
+           "metavar": "ORG/NAMESPACE"
+          },
+          {
+           "option_strings": [
+            "--count"
+           ],
+           "dest": "count",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": true,
+           "help": "the new writer-bucket count",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "hand over every writer lease of the namespace and write its new bucket count (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        },
         "shard": {
          "prog": "loom content shard",
          "usage": null,
-         "description": null,
+         "description": "Register content shards.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83353,7 +83488,7 @@
             "add": {
              "prog": "loom content shard add",
              "usage": null,
-             "description": null,
+             "description": "Register content shard --database of warehouse --warehouse: pooled, or with --dedicated the shard of one org, which takes that org's new namespaces and no other org's. A warehouse not registered is registered first with --writer and --search. The shard's tables are made on the warehouse's writer service before it is registered. A run started again goes on where it stopped. Dry run by default: prints what it would register.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -83582,7 +83717,7 @@
         "status": {
          "prog": "loom content status",
          "usage": null,
-         "description": null,
+         "description": "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces past a shard's chunks, the full sets, the shards placement leaves out as stale and the shards that did not answer. A load is as placement reads it: stored bytes against the shard's target, bytes written and search CPU of its newest metered hour. An org is listed while it holds chunks on pooled shards: it takes dedicated shards. A namespace is listed when it holds more chunks on one shard than a shard holds: it spreads over shards by a split (loom content move --buckets). A set is the pooled shards or an org's dedicated ones, and is full when no shard placement draws from is under its target. Placement leaves a shard out as stale for totals more than an hour behind the newest in its set. The chunks of a shard that did not answer are not counted.",
          "epilog": null,
          "formatter_class": "argparse:HelpFormatter",
          "add_help": true,
@@ -83628,6 +83763,7 @@
        "aliases_of": {
         "restore": "loom content restore",
         "move": "loom content move",
+        "buckets": "loom content buckets",
         "shard": "loom content shard",
         "status": "loom content status"
        },
@@ -83639,8 +83775,13 @@
         },
         {
          "dest": "move",
-         "help": "Move content namespace --namespace to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the source and target shards and the step a run goes on after.",
+         "help": "Move content namespace --namespace, or the range --buckets of its writer buckets, to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the buckets, the source and target shards and the step a run goes on after.",
          "metavar": "move"
+        },
+        {
+         "dest": "buckets",
+         "help": "Change content namespace --namespace's writer-bucket count to --count: every writer lease of the namespace handed over on request, then the new count written, each shard keeping the same document keys. One shard takes 1 to 16 buckets; a namespace spread over shards a multiple of their count, at most 64 on any one. Dry run by default: prints the shard entries the new count gives.",
+         "metavar": "buckets"
         },
         {
          "dest": "shard",
@@ -83649,7 +83790,7 @@
         },
         {
          "dest": "status",
-         "help": "Print each content shard's load as placement reads it (stored bytes against its target, bytes written and search CPU of its newest metered hour), each org whose chunks pass a tenth of a shard's while it holds chunks on pooled shards, which takes dedicated shards, the pooled shards or an org's dedicated ones when no shard of the set that placement draws from is under its target, and the shards that placement leaves out for totals more than an hour behind.",
+         "help": "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces past a shard's chunks, the full sets, the shards placement leaves out as stale and the shards that did not answer. A load is as placement reads it: stored bytes against the shard's target, bytes written and search CPU of its newest metered hour. An org is listed while it holds chunks on pooled shards: it takes dedicated shards. A namespace is listed when it holds more chunks on one shard than a shard holds: it spreads over shards by a split (loom content move --buckets). A set is the pooled shards or an org's dedicated ones, and is full when no shard placement draws from is under its target. Placement leaves a shard out as stale for totals more than an hour behind the newest in its set. The chunks of a shard that did not answer are not counted.",
          "metavar": "status"
         }
        ]
@@ -90893,7 +91034,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one.",
+       "help": "JWT to embed in the client config. Defaults to LOOM_API_KEY, then ~/.loom/token. Use `loom mint-token` to generate one. Not needed for a server on this machine that runs without sign-in.",
        "metavar": null
       },
       {
@@ -93238,7 +93379,7 @@
     },
     {
      "dest": "integrity-repair",
-     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift and valid_to are listed, not repaired.",
+     "help": "Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search can return them again. Drift, valid_to and the links that end at a deleted or expired memory are listed, not repaired.",
      "metavar": "integrity-repair"
     },
     {

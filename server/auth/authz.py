@@ -1806,6 +1806,21 @@ async def _org_admin_way_in(
     return ORG_ADMIN_OTHER_TOKENS_REACH
 
 
+async def held_grants(auth: AuthorizationClaims, org: str) -> GrantMap | None:
+    """The cached grant map of `auth`'s subject as it acts in `org` (`subject_in`). A
+    fan-out of `restricted_verdict` over many namespaces passes it as `grants`, as
+    `CachedGate` does, so the map is read once and no namespace's grant rows are read.
+    None, noting nothing, where the backend cannot answer now: each verdict then reads
+    and notes as it does without a map."""
+    from server.core.errors import BACKEND_NOT_NOW
+    from server.core.grant_cache import grant_map
+
+    try:
+        return await grant_map(org, subject_in(auth, org))
+    except BACKEND_NOT_NOW:
+        return None
+
+
 async def _cached_grants(org: str, subject: str) -> GrantMap | None:
     """The subject's cached grant map; None, noted, where it cannot be read."""
     from server.core.errors import BackendUnavailableError
@@ -1953,7 +1968,16 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     `spellings`, or None; raises where the read fails, for a caller that writes on the
     answer. A spelling matches whatever its case, as the cached grant maps match it
     (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
-    elevate."""
+    elevate. The read takes in the namespace's grant rows of every principal, and under
+    ClickHouse-only the rest of the granules they lie in, so inside a request it is private
+    work (`ch.uncounted_in_request`), as a grant map's read is; a failure still raises."""
+    from server.core.ch import uncounted_in_request
+
+    with uncounted_in_request():
+        return await _read_grant_role(org, namespace, spellings)
+
+
+async def _read_grant_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
     from server.auth.aliases import lowered
     from server.core import pg, pg_grants
     from server.core.ch import get_client

@@ -650,7 +650,9 @@ async def extract_from_messages(
     )
     # JSON mode keeps the reply valid JSON; one failed parse is retried on top of it.
     json_format = {"type": "json_object"}
-    prompt_key = scoped_key(system_prompt, user_prompt, max_tokens, json_format, org=org)
+    prompt_key = scoped_key(
+        system_prompt, user_prompt, max_tokens, json_format, org=org, provider=client.provider
+    )
     parse_discards: list[str] = []
 
     def _parse(text: str) -> list[ExtractedFact]:

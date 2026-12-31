@@ -13,7 +13,6 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, timedelta
 
-from server.core import naming
 from server.core.background import bounded_gather, gather_or_cancel
 from server.knowledge.api.models_inspect import (
     AnchorStateCount,
@@ -153,14 +152,9 @@ async def document_living(
         for ns, found in zip(uris_in, anchors, strict=True)
         for uri, out in found.items()
     }
-    # Under each target and each stored name, so a lookup by either finds the target's.
-    by_name = {
-        **by_target,
-        **{ns: by_target[t] for ns in uris_in if (t := naming.target_of(ns)) in by_target},
-    }
     served = marks_read.served(page)
     living = list_living.Living(org, page, served)
-    by_key = {list_living.stored_at(r): living.fields(r, by_name) for r in rows}
+    by_key = {list_living.stored_at(r): living.fields(r, by_target) for r in rows}
     for doc in docs:
         key = (doc._stored_in, doc.source_uri)
         if key in by_key:

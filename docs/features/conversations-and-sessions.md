@@ -10,7 +10,7 @@ Loom keeps three kinds of session state, each in its own plane:
 
 | Plane              | Holds                                                                      | Embedded, searched                                                          | Written by                                                                  |
 | ------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Conversation plane | The verbatim turns of a thread (`loom.conversations`)                      | User and assistant turns and compaction summaries, by `conversation.search` | `conversation.append`, the plugins' capture hooks, `loom ingest-transcript` |
+| Conversation plane | The recorded turns of a thread (`loom.conversations`)                      | User and assistant turns and compaction summaries, by `conversation.search` | `conversation.append`, the plugins' capture hooks, `loom ingest-transcript` |
 | Session briefs     | The condensed, resumable state of one line of work (`loom.session_briefs`) | No                                                                          | `session.brief_save`, the coding plugins at compaction and session end      |
 | Memory             | Durable facts extracted from what was said                                 | Yes, by `memory.search`                                                     | `memory.set`, `memory.set_from_messages`                                    |
 
@@ -56,10 +56,17 @@ holds NaN, an infinity, a lone surrogate (half of a UTF-16 pair) or a value deep
 cannot read such JSON. The titler leaves a thread whose stored metadata ClickHouse cannot
 read untitled, so its `title_refused` mark never replaces the caller's keys.
 
+- **Inline media.** In `content`, `conversation.append` and `conversation.import`
+  replace inline base64 data URI payloads with `[elided]` before storage and embedding.
+  For example, `data:image/png;base64,YQ==` becomes `data:image/png;base64,[elided]`.
+  The surrounding text and standalone base64 strings stay intact. If this would change
+  whether the text reads as high sensitivity, the server refuses the turn.
+  An [instance import](../operations/consolidation.md#bring-conversation-turns-and-pending-tasks)
+  keeps the text of stored turns unchanged.
 - **Idempotent on `msg_id`.** A turn whose `(thread_id, msg_id)` already landed is not
   written again (`reason: "duplicate"`), and one deleted since is not written back
   (`stored: false, reason: "deleted"`). Without a `msg_id` the server derives one from
-  a hash of the thread, role and content, so a client that re-logs a turn does not
+  a hash of the thread, role and original content, so a client that re-logs a turn does not
   double the transcript.
 - **User and assistant turns are embedded**, up to their first 2,048 characters,
   which the embedding row keeps: a re-embed starts from the text the vector was built
