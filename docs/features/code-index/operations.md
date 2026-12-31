@@ -2031,7 +2031,13 @@ most 12,000 effective over MCP.
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
 The budget covers the estimated tokens in the code excerpts and their source labels,
-repository history and related memory. A prompt that fits stays unchanged.
+repository history and related memory. A prompt that fits and already contains
+source or history stays unchanged.
+
+If all the model would see is a list of pointers, the first result can supply
+its function body instead. The body must fit alongside its source label. A body
+larger than the pointer list must also contain the requested function name
+and another identifier from the question.
 
 When extra functions or records would take the prompt over budget, the answer
 model sees only the evidence that fits. If most search results are pointers,

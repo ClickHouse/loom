@@ -190,6 +190,42 @@ def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
     return targets
 
 
+def source_for_pointers(
+    question: str, seeds: list[CodeUnit], top: CodeUnit, limit: int, pointer_cost: int
+) -> CodeUnit | None:
+    """Only a page without source can trade its pointers for one implementation."""
+    if not seeds or any(u.body or not u.elided or u.namespace for u in seeds):
+        return None
+    unit = whole_for_card(seeds[0], top)
+    if unit is None or len(unit.body) > _EXCERPT_CHARS:
+        return None
+    if text_cost(excerpt(unit), unit.path) > limit:
+        return None
+    from server.code.app.search.priors import asks_for_implementation, is_orientation_query
+
+    if not asks_for_implementation(question) or is_orientation_query(question):
+        return None
+    if re.search(
+        r"\b(?:list|enumerate|compare|callers?|files|locations)\b", question, re.IGNORECASE
+    ):
+        return None
+    parts, pasted = spelled_names(question, _MAX_CONTEXT_UNITS + 1)
+    if pasted or len(parts) > _MAX_CONTEXT_UNITS:
+        return None
+    leaf = _leaf(unit)
+    if any(p[-1] == leaf and _suffix_length(p, unit.symbol) < len(p) for p in parts):
+        return None
+    names = {p[-1] for p in parts}
+    words = set(re.findall(r"\w+", unit.body))
+    if not names <= words:
+        return None
+    # Pay more than the pointer list for source only when the definition
+    # contains both its requested name and another identifier from the question.
+    if text_cost(unit.body, unit.path) > pointer_cost and (leaf not in names or len(names) < 2):
+        return None
+    return unit
+
+
 def named_bodies(
     question: str, seeds: list[CodeUnit], pool: list[CodeUnit], limit: int
 ) -> list[CodeUnit]:
