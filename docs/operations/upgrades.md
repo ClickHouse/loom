@@ -3159,7 +3159,7 @@ Upgrading to the first release after 1.4 does not roll: it is
     Python lowered them, and Python keeps a few capitals `lowerUTF8` lowers, U+A7DC among
     them: for a user or person whose id or spelling holds one, its saga can complete with
     their rows in place ([rolling upgrades](../architecture/rolling-upgrades.md),
-    rule 1163). Only an id or a spelling (a verified email or alias) that holds a
+    rule 1298). Only an id or a spelling (a verified email or alias) that holds a
     character beyond ASCII can be affected. With an org admin's token, once per org, list
     them with `erasure.list` and `status: "completed"`: only that org-wide view lists the
     `user_id` sagas. Each row carries its `scope_type` (`user_id`, `speaker`), its
@@ -4442,7 +4442,7 @@ step 19 (rule 72).
 
 A user or speaker erasure the previous build completes can leave the rows of a user or
 person whose id or spelling holds a capital Python keeps and `lowerUTF8` lowers; request
-it again once the newer build serves, as in step 28 (rule 1163).
+it again once the newer build serves, as in step 28 (rule 1298).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves
