@@ -29904,7 +29904,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1145. **A held request's ledger row says it held its store parts back, and
+1146. **A held request's ledger row says it held its store parts back, and
       `cost.summary` counts the compute of held and marked calls for an org admin
       alone** (no migration, no wire field; one `args` entry more on a row): N writes
       `store_parts_withheld = "true"` in the `args` of the row of a request that holds
