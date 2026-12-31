@@ -46,7 +46,7 @@ from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge, Quote, extractor_key
 from server.memory.domain.redaction_lineage import RecordStamp, Version, statement_hashes
 from server.memory.store import pg_memory
-from server.memory.store.decision_moves import KeyHistory
+from server.memory.store.decision_moves import CitedVersion, KeyHistory
 from server.memory.store.records import KindRecord
 from server.observability import degradations
 from server.settings import settings
@@ -2358,6 +2358,10 @@ class _Mirror:
     # Memory ids the mirror's history holds at a key beside its head's, a key with no head
     # included.
     history: dict[str, set[str]] = field(default_factory=dict)
+    # The memory versions of each key, oldest first, with what each row cites
+    # (`store.key_citations`), and the keys read so.
+    versions: dict[str, list[CitedVersion]] = field(default_factory=dict)
+    cited_reads: list[str] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -2403,6 +2407,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
             content_sha256=_states(record),
             source_resource_id=kw["source_resource_id"],
         )
+        _versioned(out, key, _states(record), "m-copy", kw["source_resource_id"])
         return SimpleNamespace(record_id=rid, row={"memory_id": "m-copy", "value": f"served:{rid}"})
 
     async def nothing(*_a: Any, **_k: Any) -> None:
@@ -2431,6 +2436,11 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
             if k in heads or out.history.get(k)
         }
 
+    async def key_citations(_org: str, namespace: str, key: str) -> list[CitedVersion]:
+        assert namespace == MIRROR
+        out.cited_reads.append(key)
+        return list(out.versions.get(key, []))
+
     async def record_ids(_org: str, namespace: str, keys: list[str]) -> dict[str, set[str]]:
         if namespace == COLLECTION:
             return {k: set(out.held) for k in keys}
@@ -2438,6 +2448,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
         return {k: rids for k, rids in at.items() if rids}
 
     monkeypatch.setattr(dn.decision_gates, "narrowing_keys_ready", keys_ready)
+    monkeypatch.setattr(dn.store, "key_citations", key_citations)
     monkeypatch.setattr(dn.purge_store, "incarnations", incarnations)
     monkeypatch.setattr(dn.purge_store, "record_ids", record_ids)
     monkeypatch.setattr(dn, "recorded_key", recorded_key)
@@ -2457,6 +2468,12 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
     monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
     monkeypatch.setattr(dn.decision_sources, "write_edges", write_edges)
     return out
+
+
+def _versioned(mirror: _Mirror, key: str, sha: str, memory_id: str, cites: str) -> None:
+    """A memory version of `key` in the mirror's history, after the ones there."""
+    held = mirror.versions.setdefault(key, [])
+    held.append(CitedVersion(len(held) + 1, sha, memory_id, cites))
 
 
 HEAD = SimpleNamespace(memory_id="m-1", version=3, tags=(), source_resource_id="")
@@ -2652,6 +2669,7 @@ def _empty(mirror: _Mirror) -> None:
     mirror.records.clear()
     mirror.heads.clear()
     mirror.edges.clear()
+    mirror.versions.clear()
 
 
 async def _switch_answers(
@@ -2839,6 +2857,18 @@ def _copy_cut_written_over(mirror: _Mirror, _removal: _Removal, *, holding: bool
     )
 
 
+def _copy_cut_revised_by_mining(mirror: _Mirror, _removal: _Removal, *, holding: bool) -> None:
+    """The keeping part's copy an earlier run began at the key under its list origin, cut
+    off after its first version, before its edges (`_copy_cut_at_first`). With `holding`,
+    a mining of the item's copy revised it since, its row citing the mirror's document,
+    its record and its edge there (`_revised_by_mining`), which the copy waits on
+    (`unrecorded`)."""
+    under = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    _copy_cut_at_first(mirror, under)
+    if holding:
+        _revised_by_mining(mirror, under, "edge", "m-copy")
+
+
 _STAYING = Part("drive/a", ("r2",), (_edge("drive/a", "r2"),))
 
 
@@ -2851,11 +2881,13 @@ _STAYS = SplitPlan((_split("r1", "stay"), _split("r2", "move", "drive/a")), (_ST
         (_STAYS, _move_left_written_over),
         (_STAYS, _move_left_unconfirmed),
         (_forked("r1", "r2")[0].plan, _copy_cut_written_over),
+        (_forked("r1", "r2")[0].plan, _copy_cut_revised_by_mining),
     ],
     ids=[
         "a write over what a move left",
         "what a move left not removed in time",
         "a row over the keeping part's copy",
+        "a mining's revision of the keeping part's copy",
     ],
 )
 async def test_a_mirror_row_leaves_a_decision_whose_split_would_lose_an_edit_named_edited(
@@ -2874,8 +2906,10 @@ async def test_a_mirror_row_leaves_a_decision_whose_split_would_lose_an_edit_nam
     at the part's key, and, in one run, what holds the split there, which the switch's
     admin may not be admitted to: a row another writer wrote since over what a move of the
     decision left, whose removal it keeps (`refused`), or over the keeping part's copy,
-    which then waits on a record (`unrecorded`), or what a move left whose removal is not
-    confirmed in time (`busy`). Fails when the switch's answer differs between the two
+    which then waits on a record (`unrecorded`), or a mining's revision of that copy,
+    whose row, record and edge name the mirror's document and which the copy waits on
+    too, or what a move left whose removal is not confirmed in time (`busy`). Fails when
+    the switch's answer differs between the two
     runs: the mirror would leave unnamed a decision named `edited` in the run without it.
     Both runs leave the decision `edited`, named, with nothing copied, moved or purged in
     the collection."""
@@ -3819,6 +3853,7 @@ def _mined_at(mirror: _Mirror, at: str, *, edge: bool) -> None:
     mirror.heads[at] = SimpleNamespace(
         memory_id="m-mined", value="served:x1", source_resource_id=_MINED
     )
+    _versioned(mirror, at, _states(mirror.records["x1"]), "m-mined", _MINED)
     if edge:
         mirror.edges.append(
             dataclasses.replace(
@@ -3945,6 +3980,209 @@ async def test_a_decision_citing_the_mirror_is_never_copied_onto_a_mined_one_wit
     assert await _fork_part(read, part) == ("", want)
     assert mirror.heads[at].memory_id == "m-mined"
     assert [r.memory_key for r in mirror.records.values()] == [at, want, want]
+
+
+_REVISION = "We retry four times."
+
+
+def _copy_cut_at_first(mirror: _Mirror, at: str) -> None:
+    """The keeping part's copy an earlier run began at `at`, cut off after its first
+    version and before its edges: that version's record, and its row, which cites what
+    the collection's decision cites."""
+    copy = HELD["r1"]._replace(memory_key=at, record_id="c1")
+    mirror.records["c1"] = copy
+    mirror.heads[at] = SimpleNamespace(
+        memory_id="m-copy",
+        value="served:c1",
+        content_sha256=_states(copy),
+        source_resource_id=HEAD.source_resource_id,
+    )
+    _versioned(mirror, at, _states(copy), "m-copy", HEAD.source_resource_id)
+
+
+def _revised_by_mining(mirror: _Mirror, at: str, landed: str, memory_id: str) -> None:
+    """A mining of the item's copy, which derives `at`, revising the decision there: its
+    row, citing the mirror's document and stating a text of its own, then, as far as
+    `landed` names, its record and its edge at the mirror's document, which names that
+    record alone."""
+    revision = _record("x2", at, 3, _REVISION)
+    mirror.heads[at] = SimpleNamespace(
+        memory_id=memory_id,
+        value="served:x2",
+        content_sha256=_states(revision),
+        source_resource_id=_MINED,
+    )
+    _versioned(mirror, at, _states(revision), memory_id, _MINED)
+    if landed in ("record", "edge"):
+        mirror.records["x2"] = revision
+    if landed == "edge":
+        item = f"drive/a#{SOURCE_ID}"
+        mirror.edges = [e for e in mirror.edges if e.address != (MIRROR, item)]
+        mirror.edges.append(
+            dataclasses.replace(
+                _edge(item, "x2"),
+                key=extractor_key(MIRROR, at),
+                doc_namespace=MIRROR,
+                memory_id=memory_id,
+            )
+        )
+
+
+_LANDED = ["row", "record", "edge"]
+_LANDED_IDS = ["its row", "its record too", "its edge too"]
+
+
+@pytest.mark.parametrize("edit", [True, False], ids=["an edit", "no edit"])
+@pytest.mark.parametrize("landed", ["", *_LANDED], ids=["no mining", *_LANDED_IDS])
+async def test_a_keepers_copy_a_mining_revised_since_is_still_the_runs_own(
+    calls: _Calls, mirror: _Mirror, landed: str, edit: bool
+) -> None:
+    """A decision no widening moved; nothing stays, so the part holding every version
+    would keep the decision's id. An earlier run's copy of that part was cut off after
+    its first version, before its edges, and a mining of the item's copy, which derives
+    the same key, revised it since: its row, citing the mirror's document, then its record
+    and its edge there. Fails when the mining's rows make the copy read as a mined
+    decision: the decision then moves whole beside it with its edit, unread, and the copy
+    stays behind, while a run without those rows names the decision `edited`. The copy is
+    the run's own by its records: with an edit the decision is left `edited` either way,
+    and without one it waits on the mining's revision (`unrecorded`), nothing copied or
+    moved."""
+    read, _part = _forked("r1", "r2")
+    under = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    mirror.held = dict(HELD)
+    calls.head_edit = edit
+    _copy_cut_at_first(mirror, under)
+    if landed:
+        _revised_by_mining(mirror, under, landed, "m-copy")
+    records = dict(mirror.records)
+    outcome = await dn._narrow_one(CHANGE, read)
+    if edit or landed:
+        want = ("none", "edited") if edit else ("none", dn.UNRECORDED)
+        assert (outcome, calls.steps) == (want, [])
+    else:
+        assert (outcome, calls.steps) == (("moved", ""), ["fork drive/a", "purge (3, 1)"])
+    assert mirror.records == records
+    # The key's versions are read only once a mining marked it.
+    assert mirror.cited_reads == ([under] if landed else [])
+
+
+@pytest.mark.parametrize("landed", _LANDED, ids=_LANDED_IDS)
+async def test_a_parts_copy_a_mining_revised_since_waits_never_copied_again_beside(
+    mirror: _Mirror, landed: str
+) -> None:
+    """A decision no widening moved: a run's copy of a part was cut off after its first
+    version, before its edges, and a mining of the item's copy revised it since. Fails
+    when the copy reads as a mined decision and the part is copied a second time beside
+    it. The copy waits on the mining's revision (`unrecorded`): nothing is written over
+    it or beside it."""
+    read, part = _forked("r1", "r2")
+    under = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    _copy_cut_at_first(mirror, under)
+    _revised_by_mining(mirror, under, landed, "m-copy")
+    records, edges = dict(mirror.records), list(mirror.edges)
+    assert await _fork_part(read, part) == (dn.UNRECORDED, "")
+    assert (mirror.records, mirror.edges, list(mirror.heads)) == (records, edges, [under])
+
+
+@pytest.mark.parametrize("landed", ["", *_LANDED], ids=["no mining", *_LANDED_IDS])
+async def test_a_widened_decisions_edit_is_named_by_no_minings_record_at_its_keepers_key(
+    calls: _Calls, mirror: _Mirror, landed: str
+) -> None:
+    """A decision a widening moved into the collection, whose head cites the mirror, so no
+    citation tells a mined decision from a copy of its part; nothing stays, and its head
+    holds a writer's own edit. At the keeping part's key a mining of the item's copy
+    writes its row, stating the part's first version, then its record, said when that
+    version was, then its edge at the mirror's document. Fails when the decision is named
+    `edited` while the mining's record stands there before its edge: a run without that
+    record moves the decision whole, its edit with it, and names nothing, so the name
+    would turn on a row of the mirror. A copy that texts and times alone tell from a
+    mining's leaves a lost edit `unrecorded`, unnamed; once the mining's edge marks the
+    key mined, the decision moves whole."""
+    read, _part = _forked("r1", "r2")
+    widened = SimpleNamespace(**{**vars(HEAD), "source_resource_id": _MINED})
+    read = dataclasses.replace(read, head=widened)
+    under = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    mirror.held = dict(HELD)
+    calls.head_edit = True
+    if landed:
+        _mined_at(mirror, under, edge=landed == "edge")
+        mirror.heads[under].content_sha256 = _states(mirror.records["x1"])
+        if landed == "row":
+            del mirror.records["x1"]
+    outcome = await dn._narrow_one(CHANGE, read)
+    assert outcome[1] not in dn.NAMED_REASONS
+    moves = landed in ("", "edge")
+    assert outcome == (("moved", "") if moves else ("none", dn.UNRECORDED))
+    assert calls.steps == (["move drive/a"] if moves else [])
+
+
+def _mined_and_revised(mirror: _Mirror) -> tuple[str, str]:
+    """A decision the mirror mined from the item's copy at the part's key, its first record
+    stating the part's first version said when it was, which a later mining revised, so
+    its row and its edge name the revision alone. The key, and the key beside it."""
+    item = f"drive/a#{SOURCE_ID}"
+    under = under_origin(KEY, item)
+    _mined_at(mirror, under, edge=True)
+    _revised_by_mining(mirror, under, "edge", "m-mined")
+    return under, disambiguated(under, item_scope(COLLECTION, MIRROR, item, item))
+
+
+async def test_a_mined_decision_revised_since_is_no_copy_of_the_part_whatever_its_first_record(
+    mirror: _Mirror,
+) -> None:
+    """A decision no widening moved, and at its part's key a mined decision whose first
+    record states the part's first version, revised since (`_mined_and_revised`). Fails
+    when that first record makes it read as a copy of the part: the part waits on it for
+    good, or is written over it. Its first version's row cites the mirror's document, so
+    it is a mined decision, and the part is copied beside it."""
+    read, part = _forked("r1", "r2")
+    under, beside = _mined_and_revised(mirror)
+    edges = list(mirror.edges)
+    assert await _fork_part(read, part) == ("", beside)
+    assert mirror.heads[under].memory_id == "m-mined"
+    assert [r.memory_key for r in mirror.records.values()] == [under, under, beside, beside]
+    assert mirror.edges[: len(edges)] == edges
+
+
+async def test_a_mined_decision_revised_since_leaves_the_keeper_to_move_whole(
+    calls: _Calls, mirror: _Mirror
+) -> None:
+    """The same mined decision at the keeping part's key, nothing staying: fails when it
+    is taken for a copy an earlier run left, which leaves the decision waiting on it for
+    good, or named `edited` by it. The keeper moves whole, its edit unread."""
+    read, _part = _forked("r1", "r2")
+    mirror.held = dict(HELD)
+    calls.head_edit = True
+    _mined_and_revised(mirror)
+    records = dict(mirror.records)
+    assert await dn._narrow_one(CHANGE, read) == ("moved", "")
+    assert (calls.steps, calls.edit_reads, mirror.records) == (["move drive/a"], 0, records)
+
+
+async def test_a_copys_key_whose_versions_clickhouse_lacks_leaves_the_decision_busy(
+    calls: _Calls, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres, the keeping part's copy a mining revised since, and the authority's
+    journal holds a version of that key ClickHouse lacks, which may be the row that
+    wrote the copy's first record. Fails when the copy is judged without it, either way:
+    the decision is left `busy`, nothing copied or moved, and its edit unread."""
+    read, _part = _forked("r1", "r2")
+    under = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    mirror.held = dict(HELD)
+    calls.head_edit = True
+    _copy_cut_at_first(mirror, under)
+    _revised_by_mining(mirror, under, "edge", "m-copy")
+    asked: list[Any] = []
+
+    async def key_versions(key: Any, ids: list[str]) -> list[Any]:
+        asked.append((key, ids))
+        return [SimpleNamespace(version=v) for v in (1, 2, 3)]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "key_versions", key_versions)
+    assert await dn._narrow_one(CHANGE, read) == ("none", "busy")
+    assert (calls.steps, calls.edit_reads) == ([], 0)
+    assert asked == [(("acme", *extractor_key(MIRROR, under)), ["m-copy"])]
 
 
 async def _seen(*_a: Any) -> tuple[int, int]:
