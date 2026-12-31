@@ -24,7 +24,8 @@ SUMMARY_FORMAT = "meeting_summary"
 SUMMARY_SEGMENT, TRANSCRIPT_SEGMENT = "meeting_summary", "recordings"
 # Who writes a summary's `derived_from` edges with no one's choice in it: the sync, and the
 # anchor worker, which only observes an edge's source again. Any other actor of an edge's
-# newest version is someone who chose the summary's sources, or an erasure.
+# newest version is taken for a choice of the summary's sources. It can also be an erasure, or
+# whoever wrote the transcript, whose write observes the edge: both leave the edges as they are.
 LINK_PASSES = (SYNC_WORKER_ACTOR, WORKER_ACTOR)
 SUMMARY_CHARS = 200_000  # not a setting: a summary longer than this is cut at a paragraph
 

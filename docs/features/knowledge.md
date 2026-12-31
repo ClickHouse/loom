@@ -7310,10 +7310,12 @@ every scope:
   transcript revision it is given up and logged, until the summary is built from another
   revision. The look leaves the sources someone else chose for a summary: a link they
   confirmed at a later transcript revision, a list they sent in `derived_from`, and a list
-  they ended with `[]`. The sync replaces such a list only when it writes the summary
-  again, because the meeting store changed the summary or the transcript has another
-  revision. If the link of that write fails, the look does not repair it while the list
-  someone chose, or the record of the link they ended, is stored. A new summary takes room
+  they ended with `[]`. A link they sent to an earlier transcript revision can be
+  moved to the revision the summary was built from. The sync replaces such a list when
+  it writes the summary again, because the meeting store changed the summary or the
+  transcript has another revision. If the link of that write fails, the look does not
+  repair it while the list someone chose, or the record of the link they ended, is
+  stored. A new summary takes room
   under the source's document bound and the org's documents limit as a new transcript
   does, and waits unread past either. Judging a meeting's summary costs one document of
   the sync pass's bound: a stored transcript's summary waits for a later turn once the
