@@ -518,7 +518,9 @@ class ActiveRecord(NamedTuple):
     """The key's newest active record, as the record write's fold reads it; read under a
     target and its derived shadow (`active_records_of_key`), with the name it is stored
     under, its version, the label columns a request's label scope tests it by, the
-    class it stores ('' for none, which the fold reads as copied) and when it ends."""
+    class it stores ('' for none, which the fold reads as copied), when it ends and the
+    user it is filed under ('' where it was not read, which the fold reads as another
+    user's)."""
 
     record_id: str
     memory_id: str | None
@@ -531,6 +533,7 @@ class ActiveRecord(NamedTuple):
     reach_removed: tuple[str, ...] = ()
     source_class: str = ""
     valid_to: datetime | None = None
+    user_id: str = ""
 
 
 class DecisionRecord(NamedTuple):
@@ -819,11 +822,12 @@ async def scoped_record_rows(
 
 # The key's newest active record under each of a target and its derived shadow, whatever
 # a request's label scope admits: the pair a record write compares against and
-# supersedes across both names.
+# supersedes across both names, with the user it is filed under, whose records alone the
+# write's fold keeps values of.
 _ACTIVE_RECORDS_OF_KEY = f"""
 SELECT namespace, toString(record_id) AS rid, toString(memory_id) AS mid, record_json,
        created_at, version, input_namespaces, label_set_id, reach_removed, source_class,
-       valid_to
+       valid_to, user_id
 FROM loom.memory_records FINAL
 WHERE org = {{org:String}}
   AND namespace IN {{names:Array(String)}}
@@ -874,6 +878,7 @@ def _active(row: Mapping[str, Any]) -> ActiveRecord:
         reach_removed=tuple(str(e) for e in row.get("reach_removed") or ()),
         source_class=str(row.get("source_class") or ""),
         valid_to=row.get("valid_to"),
+        user_id=str(row.get("user_id") or ""),
     )
 
 

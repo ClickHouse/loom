@@ -19,7 +19,8 @@ from tests.unit.legal_holds_fake import world as world  # the fixture
 def _would_run(w: HoldsWorld, no: int = 7, *removed: tuple[str, str]) -> Any:
     hold = hold_from_row(w.head(no))
     gone = [t for t in hold.targets if not removed or (t.kind, t.value) in removed]
-    return asyncio.run(legal_holds.would_run(ORG, NS, hold, gone))
+    counted = asyncio.run(legal_holds._counted(ORG, [NS]))  # no loader: every row read
+    return asyncio.run(legal_holds.would_run(ORG, NS, hold, gone, counted))
 
 
 @pytest.fixture

@@ -28,7 +28,11 @@ pytestmark = [
 
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 EXPERIMENTAL = SimpleNamespace(
-    name="knowledge.upsert", maturity="experimental", stores_content=False, per_item_only=False
+    name="knowledge.upsert",
+    maturity="experimental",
+    stores_content=False,
+    per_item_only=False,
+    ingest=False,
 )
 
 
