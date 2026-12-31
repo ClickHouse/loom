@@ -776,15 +776,17 @@ def _masked_lines(
 ) -> HookLines:
     """The row's lines masked under its item, each read once: composed around `location`,
     the row's as the request reads it (`_named`), then read as one text by whole words,
-    with the marker words of its `data` blocks left as composed
-    (`ItemMasking.composed`). The call of a pointer is not read so: it is composed from
-    its namespace and its address, each read by whole words, and from the headings of
-    its section path, each read as a text that spells cleaned headings, so its
-    operation, its argument names and its JSON stand as composed."""
+    with the marker words of its `data` blocks left as composed (`ItemMasking.composed`).
+    The call of a pointer is not read so: it is composed from its namespace and its
+    address, each read by whole words, and from the headings of its section path, each
+    read as a text that spells cleaned headings, so its operation, its argument names and
+    its JSON stand as composed; the call of an item whose values could not all be read is
+    read as the other lines are, MASKED whole."""
     key, o = _item(v), v.out
     called = None
-    # A repository document's pointer names its location, and is a line like the others.
-    if v.noted.owner.kind != "repository":
+    # A repository document's pointer names its location, and is a line like the others;
+    # so is the pointer of an item whose values could not all be read.
+    if v.noted.owner.kind != "repository" and not masking.reads_whole(key):
         path = tuple(masking.text(key, p, cleaned=True) for p in o.section_path)
         called = _Called(masking.text(key, o.namespace), masking.text(key, o.source_uri), path)
     h = _hook_lines(v, location, called)

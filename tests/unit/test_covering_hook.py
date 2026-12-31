@@ -35,6 +35,7 @@ from server.knowledge.store.pg_documents import Head
 from server.memory.domain import prompt_fence
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
 from tests.unit._field_class_world import classed_world
 from tests.unit._hook_world import (
@@ -1057,6 +1058,27 @@ async def test_a_block_prints_the_call_of_a_pointer_as_its_row_serves_it(
     (row,) = got.rows
     assert got.rendered.splitlines() == [got.header, row.line, row.pointer]
     assert row.pointer == _CALL.format(**_CALLED | {"namespace": MASKED})
+
+
+@pytest.mark.asyncio
+async def test_the_call_of_a_pointer_of_an_item_whose_values_were_not_all_read_reads_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call of a pointer of an item whose values could not all be read is read as
+    the row's other lines are. Fails when such a pointer, or the line a block prints for
+    it, does not read `masked` whole, or names the row's namespace, its address or a
+    heading of its section path."""
+    _billing_page_alone(monkeypatch)
+    _classed(monkeypatch, billing=["Round"])
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+
+    got = await _hook(budget=40)
+
+    (row,) = got.rows
+    assert row.pointer == MASKED
+    assert got.rendered.splitlines() == [got.header, row.line, row.pointer]
+    printed = got.rendered.splitlines()[-1]
+    assert not [name for name in (SESSION, BILLING, "Rounding") if name in printed]
 
 
 @pytest.mark.asyncio

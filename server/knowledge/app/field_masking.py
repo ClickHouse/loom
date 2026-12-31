@@ -1216,6 +1216,12 @@ class PageMasking:
             return text
         return item.composed(text) if composed else item.text(text, cleaned=cleaned)
 
+    def reads_whole(self, key: Item) -> bool:
+        """Whether every text of the item stored at `key` reads MASKED whole: its values
+        could not all be read (`Terms.whole`)."""
+        item = self._walk.at(key)
+        return item is not None and bool(item.terms.whole)
+
     def counts(self) -> Counter[str]:
         """What the masking replaced so far, by class (a copy): for an answer that counts
         only the parts it keeps (`record`'s `left_out`)."""
