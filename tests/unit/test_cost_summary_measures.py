@@ -350,14 +350,13 @@ _STATEMENT = {"read_rows": "1000", "read_bytes": "64000", "elapsed_ns": "2000000
 def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
     monkeypatch: pytest.MonkeyPatch, org_admin: bool
 ) -> None:
-    """The compute statement reads every org's statements in the query log, and for a
-    caller who is not an org admin the org's ledger in every namespace too: what it read
-    would tell how much other orgs ran, or how many statements a held call ran. So a
-    summary that reads compute, an org admin's too, answers no `ch` part in
-    `Server-Timing`, and its ledger row keeps no statement figure and says it held its
-    store parts back. The same summary without compute answers the part and keeps the
-    figures. A summary that reports its compute statement's reads, for any caller, fails
-    the second request."""
+    """A summary that reads compute, an org admin's too, holds its store parts back as a
+    second guard behind the private work its compute read runs as: it answers no `ch`
+    part in `Server-Timing`, its ledger row keeps no statement figure, those of its counted
+    ledger read included, and the row says it held its store parts back, so a later compute
+    read leaves the summary out. The same summary without compute answers the part and
+    keeps the figures. A summary that reads compute and reports its ledger read's figures,
+    for any caller, fails the second request."""
     rows: list[Any] = []
     op = OPERATIONS_BY_NAME["cost.summary"]
     wired = wire(monkeypatch, [op], rows)

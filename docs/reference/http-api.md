@@ -601,7 +601,9 @@ narrowed or marked request. The row of a held request, one that Loom omits them 
 list above, leaves out the statement figures too and holds `store_parts_withheld = "true"`,
 and `cost.summary` counts its compute only for an org admin
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
-statements in `system.query_log` by request id.
+statements in `system.query_log` by request id. A compute summary's measure reads are
+private work: their statements carry `cost.summary` in `log_comment` and no request id, and
+an operator finds them by that comment within the request's time window.
 
 A browser client on another origin sees only the response headers the CORS
 policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,

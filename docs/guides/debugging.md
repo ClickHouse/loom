@@ -50,13 +50,15 @@ version of a key of a searchable type (`memory.delete_version`, and the deletes
 put-back of the chunks that version shares reads rows the caller may not be served, for
 a blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also
 removes matches its caller cannot read, and for `cost.summary` with `compute` among its
-`measures`, whose compute statement reads the query log of every org and, for a caller
-who is not an org admin, the org's ledger in every namespace. They are omitted too for a
-read by key, id or working-memory block, at a past time too, under a label scope that can
-leave a version at the key out, and, in an org that may hold a labelled row, for every
-such read, a write's read of a key's head or versions and a change request's settling
-included, or a knowledge write by address: a namespace's rows share storage granules with
-the rows of the names sorted beside it, a labelled shadow's among them
+`measures`, as a second guard behind the private work its compute read runs as, should a
+statement of that read count on the request: what it leaves out is the figures of the
+summary's ledger reads in the caller's scope, and its row makes a later compute read leave
+the summary out. They are omitted too for a read by key, id or working-memory block, at a
+past time too, under a label scope that can leave a version at the key out, and, in an org
+that may hold a labelled row, for every such read, a write's read of a key's head or
+versions and a change request's settling included, or a knowledge write by address: a
+namespace's rows share storage granules with the rows of the names sorted beside it, a
+labelled shadow's among them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run
 in a named namespace can still show counts.
 
@@ -100,8 +102,10 @@ when the request ran no statement, and `cost.summary` counts the request's compu
 for an org admin
 ([compute](../features/observability/cost-and-usage.md#storage-index-memory-and-compute)).
 An operator finds a held request's statements in `system.query_log` by its request id
-([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded,
-never as 0.
+([below](#2-join-the-request-across-systems)). A compute summary's measure reads are
+private work, so their statements carry `cost.summary` in `log_comment` and no request id:
+an operator finds them by that comment within the request's time window. An absent entry
+reads as not recorded, never as 0.
 
 ## 2. Join the request across systems
 

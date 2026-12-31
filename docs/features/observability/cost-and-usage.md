@@ -276,16 +276,18 @@ the org, and the grouped read joins every membership of the org. Their statement
 no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the
 call's ledger row. They carry `cost.summary` alone in `log_comment`, with no request id, so
 no summary's compute counts them. The call's `app` and `handler` times still include them.
-The ledger read stays counted; by `idp_group` that is the read of the totals, which reads
-the same ledger rows without the memberships. The ledger tables are sorted by
-`(org, namespace, ...)`, so ClickHouse skips the granules that hold no namespace a member's
-scope lists, and those that hold only namespaces an org admin's scope names among those it
-leaves out. An org admin's scope also leaves out mirrors, code stores, derived shadows and
-the org layer by the form of their names, a term the sort key cannot narrow to, so each
-ledger table carries a skip index on it (`reserved_namespace_minmax`), and ClickHouse skips
-the granules that hold only those namespaces' rows. A part written before migration 537
-has no such index until a merge rewrites it, and a past month's parts may never be merged
-again, so a window over those months counts their rows of those namespaces.
+The ledger read stays counted, except in a summary that reads compute, a held request
+whose `Server-Timing` and ledger row leave its figures out (below); by `idp_group` that is
+the read of the totals, which reads the same ledger rows without the memberships. The
+ledger tables are sorted by `(org, namespace, ...)`, so ClickHouse skips the granules that
+hold no namespace a member's scope lists, and those that hold only namespaces an org
+admin's scope names among those it leaves out. An org admin's scope also leaves out
+mirrors, code stores, derived shadows and the org layer by the form of their names, a term
+the sort key cannot narrow to, so each ledger table carries a skip index on it
+(`reserved_namespace_minmax`), and ClickHouse skips the granules that hold only those
+namespaces' rows. A part written before migration 537 has no such index until a merge
+rewrites it, and a past month's parts may never be merged again, so a window over those
+months counts their rows of those namespaces.
 `ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on `agent_events`,
 `agent_events_private`, `agent_cost_rollup_daily` and `agent_turn_usage` builds the index
 into every part; it is a mutation, so run it at a quiet time. The granule at each end of a
@@ -324,10 +326,11 @@ What the measures leave out:
   `Server-Timing` and ledger row leave out its statement figures, counts nothing except
   for an org admin of the org on a token it uses itself, in the namespace-day totals too:
   what its statements read depends on rows its caller may not be admitted to. A summary
-  that reads compute is itself a held request too, for every caller: its compute
-  statement reads the query log of every org and, for a caller who is not an org admin,
-  the org's ledger in every namespace. So a viewer's compute leaves out the dashboard's
-  own **Measure** reads, the summary's own ledger read included. A
+  that reads compute is itself a held request too, for every caller, as a second guard
+  behind its compute read's private work, should a statement of that read count on the
+  request: what the hold leaves out of `Server-Timing` and the ledger row is the figures of
+  the summary's ledger reads in the caller's scope. So a viewer's compute leaves out the
+  dashboard's own **Measure** reads. A
   [marked](../../architecture/live-broker.md#marked-requests) request counts only for
   an org admin too, though the namespace-day totals fold its spend in for other callers:
   its statements' work goes to no other reader. Either leaves out every call of
