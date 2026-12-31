@@ -1471,13 +1471,15 @@ every write moves the newest record version, which the key's state fingerprint h
 a document's decision mark is decided by the claims and outcome digests
 (`decision_marks.classify`), not by the revision. A value the write keeps from a stored
 record that its field refuses, such as a `confidence` that is no finite number, is left
-out where the version's record is composed, before the row's tags are built from it
+out where the version's record is composed, before a tag is built from it
 (`decisions.restated`): a value of the record an outcome or a correction replaces, of the
 proposal an accept writes, of the record a narrowing copies (`copy_version`) and of the
 current record a version a source states takes its scope from, as the current version, a
 history one or a proposal. The version stores that field `absent` and the record it
 supersedes keeps the value, so the write answers no refusal for a field its caller did not
-send, and the row carries no tag of a value its record leaves out. A value the write sets
+send, and a row whose write builds its tags (`decision.record`, `decision.outcome`, a
+version a source states) carries no tag of a value its record leaves out; a correction, an
+accept and a narrowing's copy keep the tags of the row they read. A value the write sets
 itself is judged as a record write's, before the row is written
 (`decisions.check_values`), so one a field refuses stores neither row nor record. A
 history version's record is checked before the version said before it is closed, so a

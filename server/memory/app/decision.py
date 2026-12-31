@@ -546,10 +546,10 @@ async def _write_decision(
     write keeps from `prior`, the fields of the active record it replaces (None for a new
     decision), stays as stored. `payload` comes restated: its caller leaves out a value it
     keeps from a stored record that its field refuses (`svc.restated`) where it composes
-    the record, before it builds the tags, so the write answers no refusal for a field
-    its caller did not send. Every value is judged as the record write judges it before
-    the row is written (`svc.check_values`): one a field refuses is its caller's, and
-    stores neither row nor record."""
+    the record, before it builds a tag from it, so the write answers no refusal for a
+    field its caller did not send. Every value is judged as the record write judges it
+    before the row is written (`svc.check_values`): one a field refuses is its caller's,
+    and stores neither row nor record."""
     from server.memory.app.records import write_record
 
     if label is not None and label.stored_apart:
