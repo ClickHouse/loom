@@ -2428,19 +2428,38 @@ def _merged(target: Any, shadow: Any) -> Any:
     return shadow if target is None else target
 
 
-# The request binding: the platform installs the loader at boot.
+# The request binding: the platform installs the loader at boot, with the check of
+# whether an org may hold a row not every reader of its namespace reads.
 Loader = Callable[[str, tuple[str, ...] | None], Awaitable[LabelScope]]
+LabelsPossible = Callable[[str], Awaitable[bool]]
 _loader: Loader | None = None
+_labels_possible: LabelsPossible | None = None
 
 
-def install(loader: Loader) -> None:
-    """Set the loader every `scope` call of this process asks."""
-    global _loader
-    _loader = loader
+async def _every_org(org: str) -> bool:
+    """The check that comes with a loader installed without one: every org may hold a
+    labelled row, so every read that would ask holds its figures back."""
+    return True
+
+
+def install(loader: Loader, labels_possible: LabelsPossible = _every_org) -> None:
+    """Set the loader every `scope` call of this process asks, and the check
+    `may_hold_labelled_rows` asks, which the platform passes
+    (`namespace_labels.install`)."""
+    global _loader, _labels_possible
+    _loader, _labels_possible = loader, labels_possible
 
 
 def installed() -> bool:
     return _loader is not None
+
+
+async def may_hold_labelled_rows(org: str) -> bool:
+    """Whether a row of `org` may be one that not every reader of its namespace reads, as
+    the installed check answers it (True when it cannot read the org's label state).
+    False in a process with none installed, which has no loader either: every read there
+    takes the plain filter, so no row is hidden from any reader."""
+    return False if _labels_possible is None else await _labels_possible(org)
 
 
 def readiness_check() -> readiness.CheckResult:

@@ -2847,7 +2847,9 @@ async def key_pairs(
     key's live head under the target and under its derived shadow, with its version, label
     columns and writer alone, in one sequentially consistent read, split by the request's
     label scope of the target as `key_pair` splits it. A key with no live head under either
-    name is absent."""
+    name is absent. The read takes the heads whatever the caller reads, and holds the
+    request's store figures back in an org that may hold one the caller is not served
+    (`memory_repo.label_heads_by_identity_keys`), as `key_pair`'s read does."""
     import server.memory.store as memory_repo
 
     target = naming.target_of(identity.namespace)

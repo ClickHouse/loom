@@ -821,10 +821,11 @@ _bot_of: Callable[[AuthInfo], str] = _no_bot
 
 def install(bot_of: Callable[[AuthInfo], str]) -> None:
     """Make `request_scope` the loader of `label_scope.scope` in this process, reading a
-    request's bot family with `bot_of`."""
+    request's bot family with `bot_of`, and `may_hold_labelled_rows` the check of
+    `label_scope.may_hold_labelled_rows`."""
     global _bot_of
     _bot_of = bot_of
-    label_scope.install(request_scope)
+    label_scope.install(request_scope, may_hold_labelled_rows)
 
 
 async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -1812,6 +1813,15 @@ async def scope_with_items(
         return LabelScope(targets=names)
 
 
+def scopes_read_requested() -> bool:
+    """Whether a label scope `request_scope` builds here may read the rows open publication
+    requests naming the caller let it read, as `_with_shadows` decides: one that checks
+    items to serve rows, its reads rendering under the `admitted` mode. The request's
+    per-item scope alone decides it, whatever namespaces or label sets the scope covers."""
+    mode = label_scope.request_mode()
+    return mode is Rows.ADMITTED and _checks_items(mode)
+
+
 def _checks_items(mode: Rows) -> bool:
     """Whether a scope built here, its reads rendering under `mode`
     (`label_scope.request_mode`), checks the items of its label sets to serve their rows:
@@ -2454,9 +2464,10 @@ def _apart_from_request() -> Iterator[None]:
     (`request_work.handler_checks_unnoted`) and no namespace its audience cut
     (`reach.noted_apart`), and it reads and fills memos of its own: the request's memos
     (`request_work.memos_apart`), those binding its principal binds
-    (`context.request_memos_apart`) and the login handles its reach reads
-    (`reach.login_handle`), so no later read of the request takes an answer the block
-    read."""
+    (`context.request_memos_apart`), the login handles its reach reads
+    (`reach.login_handle`) and the collection limits its item checks read
+    (`per_item_scope.limits_apart`), so no later read of the request takes an answer the
+    block read."""
     from server.auth import context
 
     with (
@@ -2466,6 +2477,7 @@ def _apart_from_request() -> Iterator[None]:
         request_work.memos_apart(),
         context.request_memos_apart(),
         reach.noted_apart(reads_apart=True),
+        per_item_scope.limits_apart(),
     ):
         yield
 
@@ -3690,7 +3702,10 @@ async def requested(org: str) -> Requested:
     above 0, so a caller named in none issues no statement. The checks run side by side,
     `REQUEST_CHECKS_AT_ONCE` at a time, each as no per-item read (`label_scope.
     per_item_ceiling`), so a scope it builds holds no request. A read or a check that fails
-    admits none, and marks the reply the server's."""
+    admits none, and marks the reply the server's. It is not kept, so the request's next
+    caller reads again and marks the reply itself: a read that failed in private work,
+    whose mark the request does not hear (an id's holder lookup), leaves the reads after
+    it as they are without it."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -3709,7 +3724,7 @@ async def requested(org: str) -> Requested:
         log.warning("publication requests of %s unread: %s", log_value(org), error_summary(e))
         # A row hidden because its request could not be read is the server's answer.
         fail_closed.note_answered_unverified()
-        found, kept = [], ()
+        return NONE_REQUESTED
     rows: dict[str, list[label_scope.RequestedRow]] = {}
     for r in kept:
         rows.setdefault(r.namespace, []).append(r.row)

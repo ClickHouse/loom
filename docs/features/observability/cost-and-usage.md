@@ -292,8 +292,9 @@ What the measures leave out:
   statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
   or the first word of the query tag for work under `ch.op_named` (the op for an audit
   page's reads, a summary's measure, source-name and grouped `idp_group` reads, a derived
-  shadow's document heads read by address inside a request and a write's reads of the
-  memories it cites, `labels.sets_by_id` for a label set read by id)) and statements
+  shadow's document heads read by address inside a request, a write's reads of the
+  memories it cites, and an op by id's lookup of the namespaces that hold the id with
+  their reach checks, `labels.sets_by_id` for a label set read by id)) and statements
   already rotated out of `system.query_log` count nothing. A request id a caller chose
   (`X-Request-Id`) and reused for calls of the same operation in the org counts the
   statements of all of them in each of their rows.
