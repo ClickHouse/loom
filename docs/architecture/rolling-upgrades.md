@@ -34083,7 +34083,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1258. **`/v1/me/sharing-summary` refuses a token that reads below the whole namespace**
+1295. **`/v1/me/sharing-summary` refuses a token that reads below the whole namespace**
       (no migration, no setting, no wire field; no stored row changes). N answers a token
       pinned to a user (`read_user_id`), or whose `read_scope` is `own_user` or
       `own_session`, 403 `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any
