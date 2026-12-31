@@ -121,7 +121,8 @@ _DOCUMENTS = {
 @pytest.fixture(scope="module", params=["shadow first", "namespace first"])
 def db(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
     """The rows of each name in an insert of their own, in either order, so the two rows of
-    an id or of a source sit in two parts; the history holds the same versions."""
+    an id or of a source sit in two parts, except `MOVED`'s, both the namespace's, which
+    share one; the history holds the same versions."""
     kept = KeptCH(
         tmp_path_factory.mktemp("version-tie"),
         ddl("memory"),

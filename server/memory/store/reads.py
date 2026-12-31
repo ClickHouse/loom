@@ -474,6 +474,24 @@ async def live_heads_of_key(
 # newer, then the namespace's own, whose name sorts first.
 _PICKED_FIRST = "deleted, max(version) DESC, namespace"
 
+# What the two reads of each id's newest version share after their columns: the ids' rows
+# under the namespace names, one group a key, the groups the label condition keeps in
+# that order, cut to the first an id.
+_NEWEST_BY_IDS_TAIL = (
+    """
+        FROM loom.memory
+        PREWHERE org = {org:String} AND /*key*/
+        WHERE memory_id IN {ids:Array(UUID)}/*scope*/
+        GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id
+        HAVING /*label*/
+        ORDER BY """
+    + _PICKED_FIRST
+    + """
+        LIMIT 1 BY memory_id
+        SETTINGS select_sequential_consistency = 1
+        """
+)
+
 # Each id's newest version under each key that holds it, without FINAL: memory_id is
 # found by its bloom-filter skip index, which FINAL re-expands to every granule of the
 # key range. Judged per key, as `_live_heads_sql` judges: a namespace restored into
@@ -490,18 +508,8 @@ _STATUSES_SQL = (
                -- argMax skips NULLs: take it over the flag, or a restored row reads deleted.
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                argMax(ifNull(expires_at <= now(), 0), version)
-                   AS expired/*newest_label*//*newest_writer*/
-        FROM loom.memory
-        PREWHERE org = {org:String} AND /*key*/
-        WHERE memory_id IN {ids:Array(UUID)}/*scope*/
-        GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id
-        HAVING /*label*/
-        ORDER BY """
-    + _PICKED_FIRST
-    + """
-        LIMIT 1 BY memory_id
-        SETTINGS select_sequential_consistency = 1
-        """
+                   AS expired/*newest_label*//*newest_writer*/"""
+    + _NEWEST_BY_IDS_TAIL
 )
 
 
@@ -555,18 +563,8 @@ _LIVE_VERSIONS_SQL = (
                max(version) AS newest,
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
                argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version)
-                   AS lapsed/*newest_label*//*newest_writer*/
-        FROM loom.memory
-        PREWHERE org = {org:String} AND /*key*/
-        WHERE memory_id IN {ids:Array(UUID)}/*scope*/
-        GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id
-        HAVING /*label*/
-        ORDER BY """
-    + _PICKED_FIRST
-    + """
-        LIMIT 1 BY memory_id
-        SETTINGS select_sequential_consistency = 1
-        """
+                   AS lapsed/*newest_label*//*newest_writer*/"""
+    + _NEWEST_BY_IDS_TAIL
 )
 
 
