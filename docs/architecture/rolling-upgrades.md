@@ -29638,8 +29638,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       both builds store them; it confirms, marks and declines it, and writes its review
       records and status where the row is stored. A correction or an accepted revision
       rewrites the decision beside its record, which is kept in the namespace itself, so
-      for a decision stored in the shadow N answers 404 as for a decision with no live
-      record, with nothing written. N's queue and N's trust fields offer neither a
+      for a decision stored in the shadow N refuses either 422 `label_too_wide` (rule
+      1230), with nothing written. N's queue and N's trust fields offer neither a
       correction nor an accept of it, open or refused, and name no `owner_inactive` kind
       for it, since N's `decision.review` corrects no decision stored there; N's trust
       fields read the caller's grants on the namespace, and the decision's edges, active
@@ -32334,6 +32334,101 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the draw's positions are the same on both. A rollback needs no step.
       `tests/unit/test_link_audits_app.py` and `tests/unit/test_link_audits_store_sql.py`
       check N's side; the mixed-version gate does not check this rule.
+
+1230. **`decision.review` refuses a correction or an accept of a decision stored in the
+      derived shadow 422 `label_too_wide`** (no migration, no stored form; wire change).
+      N refuses a correction, its dry run included, or an accept of a decision whose row
+      is stored in the namespace's derived shadow with 422 `VALIDATION_FAILED`,
+      `detail.reason` `label_too_wide`, `detail.cause` `record`, `detail.limit` 0 and no
+      namespace named, as `memory.update_by_id` and `memory.restore` refuse a revision of
+      such a row (rule 1130). It refuses on the row read before the review lease, before
+      the `if_version` and `if_match_sha256` preconditions, the review's rights, the lease
+      and any write. An N-1 that serves such a decision to the review (rule 1137) answers
+      it as before: with the refusal of any check it makes first, such as 403
+      `writer_required`, 409 for a stale precondition or revision or a re-derivation, or
+      422 `marked_wrong` or `derived_from_mirror`; an accept of a revision already
+      accepted answered as a repeat that changes nothing; and otherwise 404 with
+      `the decision has no live record to correct; read it again`. An older one refuses it
+      as rule 1137 says. So during the upgrade an N-1 replica refuses the same review with
+      one of its earlier checks or that 404 or answers it unchanged; an N replica refuses
+      it 422 `label_too_wide`; and neither writes: a client that reads any of these
+      refusals confirms, marks or declines the decision instead, or writes its text again
+      from a call that reads none of the label. A caller whose label scope leaves the row
+      out is answered by both builds with the 404 of an id nobody holds
+      (`no decision with that id`). Neither build's review queue or trust fields offer
+      either action on such a decision. A rollback needs no step: N stores nothing.
+      `tests/unit/test_decision_review_revisions.py` checks N's side, and the
+      mixed-version gate does not check this rule.
+
+1231. **A decision's active record is served only to a reader its writer's memory row at
+      the key is served to** (no migration, no setting, no stored form, no wire field;
+      `records.active_decision_records`, `records.decision_record_versions`,
+      `records.judged_record_labels`, `records.writer_hidden`,
+      `side_legs._search_memory_records`, `decision_targets.reader_view`). A record
+      carries the removals its writer's row had when the record was written, and a
+      `memory.set` under the writer's identity can add one to the row without writing the
+      record. On N, under the ClickHouse authority, when the caller's label scope leaves
+      out rows of the namespace (a lapsed removal entry it does not hold, or removals it
+      could not read), the active records of a key, an active version read by key and id
+      and the records leg of `memory.search` leave out a record whose writer's row, its
+      newest version at the key, of any type and deleted or not, the scope leaves out,
+      whatever label the record carries: decision trust, the worklist's people fields, the
+      conflict list's decision people, a decision's versions, an answer's decision
+      versions and a search no longer serve it. Under the Postgres authority the head
+      reads already judged a record so; N's version read by key and id no longer reads a
+      version whose head that row hides from the record history, and N's records leg
+      judges a record by its writer's row as the projection holds it, where N-1 served
+      both by the record's own label. Under either authority, N's view of a decision in a
+      knowledge read no longer serves the text of the key's newest record from its history
+      when that record is active and the read of the active records left it out, where N-1
+      served it. N holds back the store figures of a version read by key and id under the
+      same conditions as an active-records read. On N, under the ClickHouse authority, the
+      record a decision key is judged by in a decision strata report carries its own label
+      and its writer's row's, so a report N stores leaves out such a decision, where one
+      N-1 stores counts it. N-1 judges such a record by its own label, so while both
+      serve, a reader whom the row's removal leaves out can be served the record by an N-1
+      replica and not by an N one, and the stored report figures depend on the build that
+      reported last. Both builds write the same memory rows and records, so no operator
+      step is needed and a rollback needs none; a report a rolled-back build stores counts
+      such a decision again. `tests/unit/test_decision_records_writer_row_sql.py` and
+      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1232. **A decision count names no decision whose row its caller is not served, a restore
+      restores none, and both hold the request's store figures back** (no migration, no
+      setting, no stored form, no wire field; `decision_lineage._admitted_heads` and
+      `_hold_figures`). N counts, in `knowledge.restore`'s `decisions_restored` and
+      `decisions_not_restored`, in the `decisions_retired`, `decisions_restorable`,
+      `decisions_restorable_until` and `decisions_restorable_ids` of `knowledge.list` with
+      `deleted_only`, and in the removal previews (`knowledge.inspect` with `decisions_of`;
+      `knowledge.source.set_retention`'s and `knowledge.source.set_rules`' `would_delete`;
+      `knowledge.legal_hold.update`'s and `knowledge.legal_hold.release`'s `would_run`, in
+      a dry run, a write's answer and their `CONFIRM_REQUIRED` and `preview_stale`
+      refusals), only the decisions in a namespace the caller may read whose row its label
+      scope admits. A restore on N restores only those, the first 200 of them in key order,
+      and leaves the others retired for the cascade (R3), with no `decision.cascade` row
+      for them; with a caller, N holds back the `ch` and `pg` parts of `Server-Timing` and
+      the ledger row's store figures before it reads the edges at the document's address.
+      N answers no decision for a document deleted in the derived shadow on that list, and
+      there reads its own removal event and retention warning for each of a target's row
+      and a shadow's row at one address, naming no one for the older, both on one page,
+      where the event found for it came at or after the newer's deletion and more than a
+      minute after its own; N-1 gives both rows the one event read for the address, and
+      either row the other's warning. N-1 counts a decision whose row its caller's label
+      scope leaves out, and an edge whose row is gone, `replaced` in a restore (N counts
+      them in no outcome), counts the target's decisions at a shadow document's address,
+      restores the decisions of a namespace the caller may not read, takes its 200 before
+      it leaves any out, and keeps the figures in an org that holds no labelled row. While
+      both serve, a request's counts and figures follow the build that served it, and a
+      decision of a namespace its caller may not read comes back with the document on N-1.
+      On N the cascade's next pass revives it only if an own edge was retired within the
+      last 14 days when the pass runs, so a restore in the window's last pass interval, or
+      one made while `decision_cascade_enabled` is off, can leave it retired; it is not
+      deleted, and a writer of its namespace whose label scope admits its row can restore
+      it with `memory.restore` within 14 days of its retirement. A rollback needs no step.
+      `tests/unit/test_decision_counts_served_rows.py` and
+      `tests/unit/test_knowledge_list_deleted.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 1230. **An erasure's rewrite keeps a record at the version it was first written at, and a
       redaction takes a record an erasure scrubbed only by naming its version** (no

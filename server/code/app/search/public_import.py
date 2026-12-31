@@ -8,6 +8,7 @@ import re
 import time
 from contextlib import aclosing
 from dataclasses import dataclass
+from symtable import symtable
 
 from starlette.exceptions import HTTPException
 
@@ -18,12 +19,12 @@ from server.code.app.index.mirrors import present_dir
 from server.code.app.read import _verified_blob
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.app.stable_head import at_stable_head
+from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.lang_python import (
     first_present_candidate,
     join_spec,
     module_scope,
 )
-from server.code.domain.extract.py_member_reads import call_bindings
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
@@ -38,7 +39,7 @@ _MAX_SECONDS = 0.15  # not a setting: limit the share an optional check takes of
 
 
 def _explicit_module(path: str, source: str, name: str) -> str | None:
-    spec, member = call_bindings(path, source).imports.get(name, ("", ""))
+    spec, member = py_member_reads.call_bindings(path, source).imports.get(name, ("", ""))
     if member != name or spec.startswith(".."):
         return None
     # The binding table includes conditional imports. Require a direct one.
@@ -53,15 +54,29 @@ def _explicit_module(path: str, source: str, name: str) -> str | None:
 
 
 def _definition(row: CodeUnit, text: str, name: str) -> bool:
-    # A later assignment, import or delete can hide a matching definition.
-    if name not in call_bindings(row.path, text).definitions:
+    # The defining module can be much larger than the package initializer. Check
+    # the extent and bindings on one tree without resolving its outgoing calls.
+    try:
+        tree = ast.parse(text)
+        module = symtable(text, row.path, "exec")
+        statements = py_member_reads._binding_nodes(tree)
+    except (SyntaxError, RecursionError):
+        return False
+    # Both parsers accept a return outside a function. A wildcard can hide
+    # the declaration even when the symbol table lists no competing import.
+    if any(isinstance(n, ast.Return) for n in statements) or "*" in py_member_reads._from_imports(
+        statements
+    ):
+        return False
+    children = py_member_reads._child_scopes(module)
+    if name not in py_member_reads._definitions(statements, module, children):
         return False
     return any(
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and not node.decorator_list
         and node.name == name
         and (node.lineno, node.end_lineno) == (row.start_line, row.end_line)
-        for node in ast.parse(text).body
+        for node in tree.body
     )
 
 

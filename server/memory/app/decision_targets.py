@@ -306,11 +306,12 @@ async def reader_view(
     the namespace (`row_in_scope`, an unverifiable grant counting as none and noted) and a
     decision row at the key, live or not, lies in its read scope (`scope`, else the
     request's; a scope that does not resolve reads nothing). The text served is the key's
-    active record, else its last record, and only when the identity that wrote it is in
-    the read scope too: a key's one active record may be another identity's than the row
-    the reader holds, and no older text is served in its place. One read round per
-    namespace, the namespaces concurrently; the records are read whoever wrote them, so
-    a narrowed reader's request holds its store figures back (`_hold_narrowed`)."""
+    active record the reader is served, else, when the key holds no active record, its
+    last record, and only when the identity that wrote it is in the read scope too: a
+    key's one active record may be another identity's than the row the reader holds, and
+    no older text is served in its place. One read round per namespace, the namespaces
+    concurrently; the records are read whoever wrote them, so a narrowed reader's request
+    holds its store figures back (`_hold_narrowed`)."""
     wanted = list(dict.fromkeys(refs))
     reader = _caller_scope(scope)
     if reader is None:
@@ -380,17 +381,20 @@ def _view(
     history: RecordHistory | None,
     scope: ReadFilters,
 ) -> ReaderView:
-    """A key with a row in the reader's scope, as that reader sees it."""
+    """A key with a row in the reader's scope, as that reader sees it. The key's last
+    record stands in for an active one only when the key holds none: an active record the
+    reader's read of the active records left out (its own label, or its writer's row,
+    `records.writer_hidden`) is the history's newest too, and its text is not served."""
     writer = max(rows, key=lambda r: r.version).actor
     if current is not None:
         raw, (_agent, user_id, session_id) = current.record_json, current.identity
-    elif history is not None:
+    elif history is not None and not history.newest_active:
         raw, user_id, session_id = (
             history.newest_json,
             history.newest_user_id,
             history.newest_session_id,
         )
-    else:  # a decision row no record was written for: nothing more to read
+    else:  # no record was written, or the reader is served none of the active ones
         return ReaderView(True, writer=writer)
     if not row_in_read_scope(scope, user_id, session_id):
         return _UNREADABLE
