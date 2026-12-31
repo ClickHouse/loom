@@ -21,7 +21,7 @@ from server.core import label_scope, pg
 from server.core.label_scope import LabelScope
 from server.memory.api.models_records import MemoryRecordQueryInput
 from server.memory.app import records as h
-from server.memory.store import pg_records, record_query
+from server.memory.store import pg_memory, pg_records, record_query
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -101,7 +101,8 @@ async def test_records_written_in_one_second_are_served_in_the_bounds_order(
 
 def _postgres(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
     """The Postgres authority, whose heads read answers the heads of the ids asked among
-    `order`, in that order, with the columns the real read returns."""
+    `order`, in that order, with the columns the real read returns. No record's writer
+    has a memory row at its key, so the read judges no record hidden."""
 
     async def heads(
         org: str, namespace: str, record_ids: list[str]
@@ -123,8 +124,16 @@ def _postgres(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
         ]
         return rows, {}
 
+    async def no_row(keys: Any, *, include_tombstoned: bool = False) -> dict[Any, Any]:
+        return {}
+
+    async def none_hidden(org: str, namespace: str, record_ids: Any) -> set[str]:
+        return set()
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "heads_by_ids", heads)
+    monkeypatch.setattr(pg_records, "hidden_heads", none_hidden)
+    monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", no_row)
 
 
 @pytest.mark.parametrize("ties", ["as_bound", "reversed"])
