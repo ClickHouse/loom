@@ -1400,6 +1400,26 @@ def store_parts_withheld() -> bool:
     )
 
 
+async def decided_scope(org: str, targets: Iterable[str] | None) -> label_scope.LabelScope:
+    """The current request's label scope over `targets` (`label_scope.scope`), for a read
+    that takes the rows under its names and applies its condition to them after, its store
+    figures decided by that scope first, whatever the read finds
+    (`withhold_store_parts_under`)."""
+    scope = await label_scope.scope(org, targets)
+    await withhold_store_parts_under(org, scope)
+    return scope
+
+
+async def decided_terms(
+    params: dict[str, Any], *, org: str, targets: Iterable[str] | None
+) -> tuple[str, str]:
+    """The whole condition and the names alone of the current request's label scope over
+    `targets`, as `label_scope.terms` renders them, the request's store figures decided by
+    that scope first (`decided_scope`)."""
+    scope = await decided_scope(org, targets)
+    return label_scope.namespaces_sql(scope, params), label_scope.key_sql(scope, params)
+
+
 def mirror_marked() -> bool:
     bag = _current.get()
     return bag is not None and bag.mirror_marked

@@ -352,6 +352,11 @@ class SkillHistoryEntry(BaseModel):
     at: datetime
     # The note its writer left.
     note: Annotated[str, CONTENT] = ""
+    # True when this `publish` act restored a previously published revision.
+    restored: bool = False
+    # For a restore, the revision number that was served right before it; 0 when the
+    # skill was archived or for non-restore acts.
+    replaced_revision: int = 0
 
 
 class SkillBinding(BaseModel):
@@ -388,6 +393,10 @@ class SkillEvidenceEntry(BaseModel):
     # consolidation into a summary that exists is available; a deleted, rejected or
     # redacted one is not.
     available: bool
+    # Per-entry state: `available`, `superseded`, `expired`, `set_aside`,
+    # `contradicted`, `upstream_changed`, `out_of_date`, or `gone`. Empty on a server
+    # one release behind.
+    state: str = ""
 
 
 class SkillApproval(BaseModel):
@@ -699,22 +708,28 @@ class SkillDeleteOutput(BaseModel):
 
 
 class SkillReviewInput(BaseModel):
-    """Approve another person's draft or publish your draft after an administrator approved it.
+    """Approve another person's draft or earlier published revision, or publish it after
+    an administrator approved it.
 
     A writer's approval records their review. An administrator's approval also lets
-    the author publish that exact revision. Both actions require a personal call.
+    the author publish that exact revision. Restoring an earlier published revision
+    requires a `note` explaining why. Both actions require a personal call.
     """
 
     org: str
     namespace: str
-    # The skill name in the namespace that owns the draft.
+    # The skill name in the namespace that owns the skill.
     name: str = Field(min_length=1, max_length=512)
-    # The open draft's revision number from `skill.get`.
+    # The open draft's or restorable revision's number from `skill.get`.
     revision: int = Field(gt=0, le=2**32 - 1)
     # The `content_sha256` returned by `skill.get` for the files you reviewed.
     approved_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    # Use `approve` to record a review or `publish` to serve your approved draft.
+    # Use `approve` to record a review or `publish` to serve the approved revision.
     action: Literal["approve", "publish"]
+    # Why an earlier published revision is restored; required when `action="publish"`
+    # restores a superseded or withdrawn earlier revision, not taken otherwise; at most
+    # 500 characters.
+    note: str = ""
 
 
 class SkillReviewOutput(BaseModel):
@@ -724,21 +739,24 @@ class SkillReviewOutput(BaseModel):
     admin_approved: bool
     # Whether readers can now use this revision.
     published: bool
+    # True when `action="publish"` restored a previously published revision.
+    restored: bool = False
 
 
 class SkillDecideInput(PerItemInput, AudienceInput):
     """Publish or reject a revision of a namespace's skill, or archive the skill.
 
-    `publish` serves the latest revision to every reader of the namespace. It takes
-    `revision` and `approved_sha256`, the `content_sha256` of the text the caller read,
-    and needs an administrator signed in as a person who saved no part of the revision;
-    where the namespace's review rule is `off`, one who saved part of it also publishes
-    it from the dashboard, the CLI or an SDK, recorded as self-published. `reject`
-    records that the open draft is not to be published, with a `note`. `archive` stops
-    the skill being served. A decision the skill is already in writes nothing and
-    answers the current state. A skill or a revision that does not exist answers 404, a
-    decision the state of the skill refuses 409, and a caller who may not publish 403.
-    `dry_run` answers the same, or the same refusal, and writes nothing."""
+    `publish` serves the latest revision, or restores a previously published revision
+    with a required `note`, to every reader of the namespace. It takes `revision` and
+    `approved_sha256`, the `content_sha256` of the text the caller read, and needs an
+    administrator signed in as a person who saved no part of the revision; where the
+    namespace's review rule is `off`, one who saved part of it also publishes it from
+    the dashboard, the CLI or an SDK, recorded as self-published. `reject` records that
+    the open draft is not to be published, with a `note`. `archive` stops the skill
+    being served. A decision the skill is already in writes nothing and answers the
+    current state. A skill or a revision that does not exist answers 404, a decision
+    the state of the skill refuses 409, and a caller who may not publish 403. `dry_run`
+    answers the same, or the same refusal, and writes nothing."""
 
     org: str
     namespace: str
@@ -751,7 +769,8 @@ class SkillDecideInput(PerItemInput, AudienceInput):
     # To publish: the `content_sha256` of the revision as the caller read it. A revision
     # that holds other files is not published.
     approved_sha256: str = Field(default="", max_length=64)
-    # Why: required to reject, optional to archive, not taken to publish; at most 500
+    # Why: required to reject or to restore a previously published revision, optional to
+    # archive, not taken on a normal publish of the latest revision; at most 500
     # characters.
     note: str = ""
     # True to judge the decision and write nothing: the answer is what it would leave,
@@ -785,6 +804,8 @@ class SkillDecideOutput(AudienceEcho):
     # rule `off` allows on their own call; the audit row records it as self-published.
     # False for a repeat of a publish that landed: it writes nothing and judges no one.
     self_published: bool = False
+    # True when this publish restored a previously published revision.
+    restored: bool = False
     # True when the call was a dry run: nothing was written, and the fields above are
     # what the decision would leave.
     dry_run: bool = False
@@ -862,14 +883,24 @@ class SkillUsage(BaseModel):
     # open draft has waited more than 14 days; answered to a caller who may write to
     # the namespace), `draft_evidence_gone` (the open draft names evidence that no
     # longer exists, so it cannot be published; answered to a caller who may write to
-    # the namespace) and `unknown_operation` (the published revision names an operation
-    # this build does not serve). For a fork: `fork_original_changed` (the skill it was
-    # forked from serves a text that is neither the one forked nor this skill's) and
-    # `fork_original_gone` (that skill serves nothing), answered only to a caller who
-    # may read the original's namespace; the report's `statement` counts the forks it
-    # did not compare. A later build may answer a code not named here. A skill nobody
-    # fetched has no code for that.
+    # the namespace), `published_evidence_changed` (the published revision names
+    # evidence that is gone, superseded, expired, set aside, contradicted, upstream
+    # changed or out of date) and `unknown_operation` (the published revision names an
+    # operation this build does not serve). For a fork: `fork_original_changed` (the
+    # skill it was forked from serves a text that is neither the one forked nor this
+    # skill's) and `fork_original_gone` (that skill serves nothing), answered only to a
+    # caller who may read the original's namespace; the report's `statement` counts the
+    # forks it did not compare. A later build may answer a code not named here. A skill
+    # nobody fetched has no code for that.
     stale: list[str] = Field(default_factory=list)
+    # For `published_evidence_changed`: how many evidence entries cited by the served
+    # revision have changed or are gone; 0 when none or not checked.
+    published_evidence_changed_count: int = 0
+    # For `published_evidence_changed`: the 1-based positions of changed entries in
+    # namespaces the caller holds `viewer` on, in stored order (positions only: never
+    # a namespace or an id). Entries in namespaces the caller cannot read are counted
+    # in `published_evidence_changed_count` and omitted here.
+    published_evidence_changed_positions: list[int] = Field(default_factory=list)
     # The counts in words: a sentence for each fetched revision, or that the skill was
     # not fetched in the window (when the ledger read was cut, for a skill with a
     # revision that is or was published, that no fetch is among the rows read), then a

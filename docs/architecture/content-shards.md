@@ -685,12 +685,13 @@ erasure step that retries, an erasure that writes heads with no count correction
 namespace with a `pass_marks` row of pass `recount`
 (`server/knowledge/store/content_postings.py`, `mark_recount`).
 
-The `content_recount` worker runs under the Postgres authority, at start and then every
-`knowledge_content_recount_interval_seconds`, a pass running up to
-`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`), on
-each shard's writer service ([warehouse services](content-directory.md#warehouse-services)),
-since it writes the corrections its reads decide. It reads the marks of `active` namespaces
-whose org takes work and recounts each in steps, but leaves the mark of a namespace a
+The `content_recount` worker runs under the Postgres authority, every
+`knowledge_content_recount_interval_seconds` and at start when a serving shard holds a mark
+of an org that takes work, a pass running up to `knowledge_content_recount_pass_seconds`
+(`server/knowledge/app/content_recount.py`), on each shard's writer service
+([warehouse services](content-directory.md#warehouse-services)), since it writes the
+corrections its reads decide. It reads the marks of `active` namespaces whose org takes work
+and recounts each in steps, but leaves the mark of a namespace a
 [split](#a-namespace-larger-than-a-shard) moved buckets off the shard until its drop, since
 the split took those buckets out of the counts at its flip and their rows wait there for the
 drop. What `term_df` should hold of a term is counted from the postings of the namespace's
@@ -1050,9 +1051,10 @@ subquery or a `WITH` item does not reach its expressions: a statement that compo
 sends it for the whole.
 
 A slice's probes come from `content_probe_table` (`vector_lists.plan`): the probes a lone
-slice read whole takes at its list count, interpolated in log space and grown at the table's
-slope past its ends, times a factor for the caller's readable share of the slice times the
-request filter's estimated share, and a factor for the slices in scope, at most every list.
+slice read whole takes at its list count, interpolated in log space, held at the table's
+first count's probes below it, where none were measured, and grown at the table's slope past
+its last, times a factor for the caller's readable share of the slice times the request
+filter's estimated share, and a factor for the slices in scope, at most every list.
 The recall check's probes mark of the slice's serving model raises them. One keyed statement
 a shard reads what the plan needs (`vector_codes.slice_stats`): the lists of each slice's
 newest complete generation, that mark, and the bitmaps' counts of its code rows and of the
@@ -1681,8 +1683,8 @@ on the writer service, the sample (`recall_samples:<model>`), those rows
 probes it read (`recall_probes:<model>`), under the slice's model, and nothing else. A
 sample that should have held none is not counted.
 
-The `content_recall` worker runs once a day under the Postgres authority, and at start. On
-each shard's writer service it reads each active slice's counts under each model of the last
+The `content_recall` worker runs once a day under the Postgres authority. On each shard's
+writer service it reads each active slice's counts under each model of the last
 `content_recall_window_days`, those since that model's newest complete row and probes mark
 were last written (`vector_codes.recall_windows`), and judges only the window of the model
 the content directory names as the namespace's serving one. A slice with at least
@@ -2257,6 +2259,11 @@ the shard's lease (`content-backup:<shard>`):
    due backup, so none that waits or starts later goes unreported. A shard whose backups
    keep failing or waiting so fails every look, and the worker reads as degraded.
 
+Each cell that holds a shard and backs it up itself keeps its own chain of it, under its own
+number: a shard two cells hold costs two chains, and an org's move between cells deletes the
+old cell's chains of the org's dedicated shards at removal
+([moving an org](cells.md#content-shards)).
+
 A shard a whole shard's [restore](#restore) replaced takes no backup and is not reported
 overdue. Each look deletes its backups once the shard it was restored into has a complete
 backup of its own, or is not one the worker backs up: replaced or being restored itself,
@@ -2379,8 +2386,10 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    chunk as done in the new space rather than queue it again ([a change of
    model](#a-change-of-model));
 4. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
-   chunk's vectors under both models of a switch land in one insert; the writer drops a
-   vector whose version is no longer `live` or whose model a switch retired ([content
+   chunk's vectors under both models of a switch land in one insert, except where an org's
+   embedding route carries one of the two calls, whose vectors land on their own ([route
+   lanes](embedding-routes.md#route-lanes)); the writer drops a vector whose version is no
+   longer `live` or whose model a switch retired ([content
    writers](content-writers.md#embedding)). It then deletes that namespace's settled queue
    rows, landed or dropped, and takes back the count of each dropped vector, before the next
    namespace's call. The delete goes first, so a count is never taken back for a row a
@@ -3107,6 +3116,13 @@ holds the copy, the namespace comes back without the rows the move had not copie
 backup started and that were written over an hour before it: the source's backup holds them,
 but the source's restore deleted them as of a namespace placed elsewhere, and no restore
 brings them back.
+
+**An org moving between cells.** A namespace move is how an org's content reaches a shard
+another cell holds: its runner writes the target's `placement` row naming the namespace's
+current cell, so its writers, holds and passes stay with the cell that serves the org until
+`loom cell move` switches it. The org's dedicated shards are registered at the new cell
+under their ids before the move, and the switch moves each namespace one generation on and
+names the new cell in its `placement` rows ([moving an org](cells.md#content-shards)).
 
 ## A namespace larger than a shard
 

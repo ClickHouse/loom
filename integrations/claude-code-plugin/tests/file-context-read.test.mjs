@@ -361,10 +361,9 @@ require("node:module").syncBuiltinESMExports();
 const addRemote = (box) =>
   execFileSync("git", ["remote", "add", "origin", "https://git.example/o/x.git"], { cwd: box.dir });
 
-/** The environment of a hook whose clock only `costs` moves: a git call whose arguments
- *  hold a key, or the answer of the op a key names, takes that many ms. Its real timers
- *  wait sixty times as long, so the machine's speed decides nothing. */
-function onClock(box, costs = {}) {
+/** Charge the hook's clock for the named git calls and HTTP answers. With a hanging
+ *  server, keep real timers and record each expired request's budget in `bounds`. */
+function onClock(box, costs = {}, bounds = null) {
   const preload = path.join(box.tmp, "clock.cjs");
   fs.writeFileSync(
     preload,
@@ -374,28 +373,41 @@ const costs = Object.entries(${JSON.stringify(costs)});
 let now = Date.now();
 const spend = (on) => costs.forEach(([key, ms]) => (now += on.includes(key) ? ms : 0));
 Date.now = () => now;
-AbortSignal.timeout = () => new AbortController().signal;
-const { setTimeout: timer } = globalThis;
-globalThis.setTimeout = (fn, ms, ...args) => timer(fn, 60 * ms, ...args);
+const bounds = ${JSON.stringify(bounds)};
+if (bounds) {
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => {
+    const signal = timeout.call(AbortSignal, ms);
+    signal.addEventListener("abort", () => {
+      now += ms;
+      require("node:fs").appendFileSync(bounds, ms + "\\n");
+    });
+    return signal;
+  };
+} else {
+  AbortSignal.timeout = () => new AbortController().signal;
+  const { setTimeout: timer } = globalThis;
+  globalThis.setTimeout = (fn, ms, ...args) => timer(fn, 60 * ms, ...args);
+}
 const { execFileSync } = cp;
 cp.execFileSync = (file, args, options) => {
   spend(args.join(" "));
-  return execFileSync(file, args, { ...options, timeout: 0 });
+  return execFileSync(file, args, bounds ? options : { ...options, timeout: 0 });
 };
 require("node:module").syncBuiltinESMExports();
 const { request } = http;
 http.request = (url, ...rest) => request(url, ...rest).prependListener("response", () => spend(String(url)));
 `,
   );
-  return { NODE_OPTIONS: `--require ${preload}` };
+  return { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` };
 }
 
 test("a miss is noted in time when git is slow to name the request's branch", async () => {
   const box = sandbox();
   const srv = await loom("hang");
   addRemote(box);
-  // The two calls that name the branch for the request's headers.
-  const env = slowGit(box, { "symbolic-ref": 550, "symref:short": 1100 });
+  const bounds = path.join(box.tmp, "bounds");
+  const env = onClock(box, { "symbolic-ref": 550, "symref:short": 550 }, bounds);
   const slowRead = (f) => hook(box, srv.url, "PostToolUse", read(box, f), HOOK, env);
   const asked = { serverUrl: srv.url, token: TOKEN };
   try {
@@ -407,6 +419,8 @@ test("a miss is noted in time when git is slow to name the request's branch", as
     await slowRead("src/b.py");
     assert.equal(srv.urls[1], "/v1/code.repos");
     assert.deepEqual([counts(box).calls, counts(box).pauses.length], [2, 1]);
+    // Each read has 1750 ms less the two 550 ms branch lookups.
+    assert.equal(fs.readFileSync(bounds, "utf8"), "650\n650\n");
   } finally {
     srv.close();
     box.done();

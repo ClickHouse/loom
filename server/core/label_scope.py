@@ -2766,6 +2766,13 @@ _ADMIN_TEXT = (
     "text a namespace's writers or admins write about it (guides, schema checks, suites, "
     "corrections, reviews, learnings); no write stores a read of another namespace there"
 )
+_REVIEW_QUEUE = (
+    "candidates a namespace's admins review: what its writers' sessions propose, the "
+    "definitions a model drafts from a gap's questions or from an upstream query log, the "
+    "live operations proposed from proven query shapes, and the answers the curator drafts "
+    "from shared documents that carry no label set and no removal, each answer served "
+    "where the request reads the document it cites"
+)
 _TASKS = (
     "work items agents hand one another in a namespace, listed to its members as tasks; no "
     "search or fetch serves them as content"
@@ -3101,12 +3108,12 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_suite_drafts",
                 "loom.knowledge_suite_results",
                 "loom.knowledge_suites",
-                "loom.learnings_queue",
                 "loom.learnings_supporters",
                 "loom.namespace_guides",
             ),
             _ADMIN_TEXT,
         ),
+        "loom.learnings_queue": _REVIEW_QUEUE,
         "loom.skill_reviews": (
             "a reviewer's approval of one skill revision: its name, revision and file hash, "
             "the reviewer and the time, no text; read only for a revision the skill's own "
