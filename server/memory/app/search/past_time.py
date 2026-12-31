@@ -143,11 +143,12 @@ def asked(op: str, input: Any) -> Instants | None:
 @dataclass(frozen=True, slots=True)
 class _Fused:
     key: KeyId
-    # The content hash of the version the legs matched.
+    # The answer and recall phrases the legs matched.
     sha: str
     score: float
     # The vector leg's distance; None for a key only the words leg returned.
     distance: float | None
+    applies_when: tuple[str, ...] = ()
 
 
 def fuse(
@@ -156,16 +157,20 @@ def fuse(
     """The two legs' orders fused by reciprocal rank: `1 / (60 + vector rank)` plus
     `w_lex / (60 + words rank)`, a missing leg adding 0, ties by key."""
     scores: dict[KeyId, float] = {}
-    shas: dict[KeyId, str] = {}
+    matched: dict[KeyId, Candidate] = {}
     distances: dict[KeyId, float] = {}
     for rank, c in enumerate(by_vector, 1):
         scores[c.key] = 1.0 / (_RRF_K + rank)
-        shas[c.key], distances[c.key] = c.sha, c.measure
+        matched[c.key], distances[c.key] = c, c.measure
     for rank, c in enumerate(by_words, 1):
-        scores[c.key] = scores.get(c.key, 0.0) + w_lex / (_RRF_K + rank)
-        shas.setdefault(c.key, c.sha)
+        first = matched.setdefault(c.key, c)
+        if first.sha == c.sha and first.applies_when == c.applies_when:
+            scores[c.key] = scores.get(c.key, 0.0) + w_lex / (_RRF_K + rank)
     order = sorted(scores, key=lambda key: (-scores[key], key))
-    return [_Fused(key, shas[key], scores[key], distances.get(key)) for key in order]
+    return [
+        _Fused(key, matched[key].sha, scores[key], distances.get(key), matched[key].applies_when)
+        for key in order
+    ]
 
 
 async def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
@@ -714,7 +719,7 @@ async def _private_hits(
         input.org,
         input.namespace,
         instants,
-        [(c.key, c.sha) for c in ranked.judged if not _is_shared(c.key)],
+        [(c.key, c.sha, c.applies_when) for c in ranked.judged if not _is_shared(c.key)],
         limit=int(input.top_k),
         stated_dates_only=input.stated_dates_only,
         rule=rule,

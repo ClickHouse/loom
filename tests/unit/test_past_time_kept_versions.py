@@ -408,7 +408,7 @@ async def _as_of(ch: _Local, label: LabelScope) -> list[tuple[Any, ...]]:
             r["session_id"],
             r["memory_key"],
             r["head_version"],
-            r["head_sha"],
+            *r["head_text"],
         )
         for r in rows
     ]
@@ -429,7 +429,7 @@ async def test_a_search_ranks_and_serves_the_shared_version(
     head in the set, or a delete or a `high` label of it leaves the key out."""
     with_kept = served_by(_with_kept(kept), READER)
     ranked = await _as_of(with_kept, READER)
-    assert ranked == [(*KEY_ID, V1, "a" * 64)]
+    assert ranked == [(*KEY_ID, V1, "a" * 64, [])]
     assert ranked == await _as_of(_without_kept(), READER)
 
     async def served(ch: _Local) -> tuple[past_time.RankedRead, list[Any]]:
@@ -439,7 +439,7 @@ async def test_a_search_ranks_and_serves_the_shared_version(
             ORG,
             NS,
             _at(V4),
-            [(KEY_ID, "a" * 64)],
+            [(KEY_ID, "a" * 64, ())],
             limit=5,
             stated_dates_only=False,
             rule=ReadRule(SERVED, None, expiry_applies=True),
@@ -454,7 +454,7 @@ async def test_a_search_ranks_and_serves_the_shared_version(
     assert read == absent and sent == sent_absent
     if kept is KEPT_LIVE:
         holder = served_by(_with_kept(kept), HOLDER)
-        assert await _as_of(holder, HOLDER) == [(*KEY_ID, V2, "b" * 64)]
+        assert await _as_of(holder, HOLDER) == [(*KEY_ID, V2, "b" * 64, [])]
 
 
 def _listed(version: int, *, deleted: bool = False) -> HistoryVersion:
@@ -828,11 +828,11 @@ async def test_a_kept_set_past_a_capped_shadows_read_is_no_change_and_no_ranked_
 
     page, counts, ranked, sent = await read((SHARED, CAPPED_KEPT_ROW), CAPPED_READER)
     assert [(k.key, k.kind) for k in page.keys] == [(KEY_ID, "added")]
-    assert (counts, ranked) == ({"added": 1}, [(*KEY_ID, V1, "a" * 64)])
+    assert (counts, ranked) == ({"added": 1}, [(*KEY_ID, V1, "a" * 64, [])])
     assert (page, counts, ranked, sent) == await read((SHARED,), CAPPED_READER)
     held, _, ranked, _ = await read((SHARED, CAPPED_KEPT_ROW), CAPPED_HOLDER)
     assert [(k.key, k.version_after) for k in held.keys] == [(KEY_ID, V2)]
-    assert ranked == [(*KEY_ID, V2, "b" * 64)]
+    assert ranked == [(*KEY_ID, V2, "b" * 64, [])]
 
 
 async def test_a_wildcard_read_takes_the_holder_past_a_capped_shadows_kept_set(

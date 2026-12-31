@@ -59,6 +59,12 @@ def test_fuse_orders_by_reciprocal_rank() -> None:
     assert past_time.fuse([], [], 1.0) == []
 
 
+def test_fuse_does_not_add_a_word_match_for_another_versions_cues() -> None:
+    vector = Candidate(A, "sha-a", 0.2, ("alpha",))
+    words = Candidate(A, "sha-a", 9.0, ("quasar",))
+    assert past_time.fuse([vector], [words], 1.0) == past_time.fuse([vector], [], 1.0)
+
+
 class _Embedder:
     model_name = "m"
 
@@ -124,6 +130,52 @@ async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) 
     assert sent == ["value_distance", "score"]
     assert [h.matched_on for h in out.results] == ["vector"] and out.degraded == []
     assert out.coverage is not None and out.coverage.complete is True
+
+
+@pytest.mark.parametrize("leg", ["value_distance", "score"])
+async def test_world_search_only_serves_the_cues_that_matched(monkeypatch, leg: str) -> None:
+    read_candidates = store.candidates
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    latest = INSTANTS.record_ns - 1
+    rows = [
+        _row(latest, valid_at=NOW - timedelta(days=1), applies_when=["quasar"]),
+        _row(latest - 1, valid_at=NOW - timedelta(days=3), applies_when=["alpha"]),
+    ]
+
+    async def versions(*args, **kwargs):
+        return {KEY: rows}
+
+    async def texts(*args, **kwargs):
+        return {(KEY, row.version): row for row in rows}
+
+    class Store:
+        async def query_all(self, sql, params):
+            return [
+                dict(
+                    agent="a",
+                    user_id="-",
+                    session_id="-",
+                    memory_key="k",
+                    sha="abc",
+                    applies_when=["quasar"],
+                    score=1.0,
+                    value_distance=0.2,
+                )
+            ]
+
+    async def candidates(sql, params, measure, **kwargs):
+        if measure != leg:
+            return []
+        return await read_candidates(sql, params, measure, ch=Store())
+
+    monkeypatch.setattr(reads.store, "versions_at", versions)
+    monkeypatch.setattr(reads.store, "version_rows", texts)
+    monkeypatch.setattr(store, "candidates", candidates)
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="quasar")
+    at = replace(INSTANTS, clock="both", world=NOW - timedelta(days=2))
+    assert not (await past_time.search_at(asked, at)).results
+    current = await past_time.search_at(asked, INSTANTS)
+    assert [hit.version for hit in current.results] == [latest]
 
 
 def _past_the_vector_legs_limit(
@@ -1058,7 +1110,7 @@ async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_k
         "o",
         "ns",
         INSTANTS,
-        [(key, "abc") for key, _ in kept],
+        [(key, "abc", ()) for key, _ in kept],
         limit=2,
         stated_dates_only=False,
         rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),
@@ -1155,7 +1207,7 @@ async def _two_of(kept: Sequence[tuple[KeyId, MemoryRow]]) -> reads.RankedRead:
         "o",
         "ns",
         INSTANTS,
-        [(key, "abc") for key, _ in kept],
+        [(key, "abc", ()) for key, _ in kept],
         limit=2,
         stated_dates_only=False,
         rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),

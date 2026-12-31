@@ -349,7 +349,7 @@ def vector_leg(
     params["leg_limit"] = int(limit)
     sql = f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
-               e.memory_key AS memory_key, e.content_sha256 AS sha,
+               e.memory_key AS memory_key, e.content_sha256 AS sha, e.applies_when AS applies_when,
                cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
         FROM loom.memory_embeddings AS e FINAL
         PREWHERE {prewhere}
@@ -538,11 +538,11 @@ def words_leg(
     params = dict(as_of.params)
     params["leg_limit"] = int(limit)
     sql = f"""
-        SELECT agent, user_id, session_id, memory_key, sha, score
+        SELECT agent, user_id, session_id, memory_key, sha, applies_when, score
         FROM (
-            SELECT agent, user_id, session_id, memory_key, sha, ({score}) AS score
+            SELECT agent, user_id, session_id, memory_key, sha, applies_when, ({score}) AS score
             FROM (
-                SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha,
+                SELECT {_KEY_COLS}, toStringCutToZero(content_sha256) AS sha, applies_when,
                        arrayStringConcat(arrayPushBack(applies_when, value_preview), ' ')
                            AS content_excerpt
                 FROM loom.memory_versions
@@ -567,6 +567,7 @@ class Candidate:
     sha: str
     # The vector leg's cosine distance, or the words leg's lexical score.
     measure: float
+    applies_when: tuple[str, ...] = ()
 
 
 async def candidates(
@@ -575,7 +576,7 @@ async def candidates(
     """The rows of one leg, in its order."""
     ch = ch or _default_client()
     return [
-        Candidate(_key_id(r), str(r["sha"]), float(r[measure]))
+        Candidate(_key_id(r), str(r["sha"]), float(r[measure]), tuple(r.get("applies_when", ())))
         for r in await ch.query_all(sql, params)
     ]
 

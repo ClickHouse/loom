@@ -300,7 +300,7 @@ async def test_a_search_beside_a_hidden_older_version_answers_as_without_it(
                 ORG,
                 NS,
                 _instants(),
-                [(_KEY, "matched")],
+                [(_KEY, "matched", ())],
                 limit=5,
                 stated_dates_only=False,
                 rule=rule,

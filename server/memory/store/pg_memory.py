@@ -6439,12 +6439,14 @@ async def redact(
         scrubbed = await conn.fetch(_SCRUBBED_KEYS, *redacted_args)
         if any(r["content_key"] is None for r in scrubbed):
             raise RuntimeError("a memory row to redact has no content key")
+        # A worker publishing an owed row may predate a field at its default.
+        cleared = sparse_row(SCRUBBED)
         args = (
             *redacted_args,
             at,
             reason_blob,
             [r["memory_id"] for r in scrubbed],
-            [seal_row(SCRUBBED, r["content_key"]) for r in scrubbed],
+            [seal_row(cleared, r["content_key"]) for r in scrubbed],
         )
         await conn.execute(
             f"UPDATE loom.memory_current SET row = {_SCRUBBED} WHERE {_REDACTED_HEADS}", *args

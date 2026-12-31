@@ -549,7 +549,35 @@ def test_both_write_paths_bound_cues(cues) -> None:
         MemoryBulkSetInput(**identity, entries=[entry])
 
 
-async def test_bulk_rejected_cues_never_reach_next_write(monkeypatch) -> None:
+_APART = NS(stored_apart=True, reach_removed=("m#1:public",))
+_REMOVES_M = NS(stored_apart=False, reach_removed=("m#1:public",))
+
+
+@pytest.mark.parametrize(
+    ("label", "names"),
+    [(None, ("n",)), (_REMOVES_M, ("n", "m")), (_APART, (naming.shadow_of("n"),))],
+)
+async def test_bulk_rejected_cues_never_reach_next_write(monkeypatch, label, names) -> None:
+    from server.llm import embedding_route
+    from server.memory.app import bulk_rows
+
+    by_store = bulk_rows._embed_by_store
+
+    async def labelled(inp, state, *args):
+        for entry, *_ in state.entry_metas:
+            entry._label = label
+        return await by_store(inp, state, *args)
+
+    monkeypatch.setattr(bulk_rows, "_embed_by_store", labelled)
+
+    routes = []
+    embed = _Embedder.embed_many
+
+    async def record(self, texts):
+        routes.append(embedding_route._stored.get())
+        return await embed(self, texts)
+
+    monkeypatch.setattr(_Embedder, "embed_many", record)
     state, plan = await _settled(
         monkeypatch,
         _stored(applies_when=["quasar"]),
@@ -558,13 +586,10 @@ async def test_bulk_rejected_cues_never_reach_next_write(monkeypatch) -> None:
         {"memory_key": "k", "value": "Read the log"},
     )
     (row,), (doc,) = plan.memory_rows, plan.embedding_rows
+    assert routes == [("o", names)] * 2
     assert "falcon" in state.pending[1][1]
     assert row["applies_when"] == doc["applies_when"] == ["quasar"]
     assert "quasar" in doc["content_excerpt_lemma"] and "falcon" not in doc["content_excerpt_lemma"]
-
-
-_APART = NS(stored_apart=True, reach_removed=("m#1:public",))
-_REMOVES_M = NS(stored_apart=False, reach_removed=("m#1:public",))
 
 
 @pytest.mark.parametrize(

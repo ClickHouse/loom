@@ -545,6 +545,9 @@ async def test_the_search_row_purge_judges_by_real_hash_version_bound_and_fence(
         f"h, t, v, d, [], [], [] FROM values('h String, t String, v UInt64, d UInt16', {values})",
         "INSERT INTO loom.memory_embeddings VALUES "
         "('acme', 'shop', 'a', '-', '-', 'customer', '', '', 2, 0, [], [], ['checkout'])",
+        "INSERT INTO loom.memory_embeddings SELECT 'acme', 'shop', 'a', '-', '-', 'customer', "
+        f"'{live_sha}', 'same answer', v, 1, [], [], cues FROM "
+        "values('v UInt64, cues Array(String)', (3, ['retired']), (4, []), (20, ['new']))",
     ]
     where = emb_sql.split("\nWHERE ", 1)[1].split("\nSETTINGS", 1)[0]
     purged = run(
@@ -561,6 +564,7 @@ async def test_the_search_row_purge_judges_by_real_hash_version_bound_and_fence(
         ("an older value", 1),
         ("an older value", 20),
         ("an uppercase digest", 20),
+        ("same answer", 3),
         ("the redacted value", 20),
     ]
 

@@ -1071,9 +1071,16 @@ async def _correct_cues(state: _BulkWriteState, step: _Step) -> None:
         is_answer=bool((step.entry.question_topic or "").strip()),
     )
     text = doc["content_excerpt"].removesuffix(excerpt) + text
-    (vector,) = await state.embedder.embed_many(
-        await fit_inputs(state.embedder, [text], path="memory")
-    )
+    label = step.entry._label
+    namespace = step.row["namespace"]
+    if label is not None and label.stored_apart:
+        namespace = naming.shadow_of(namespace)
+    with embedding_route.storing(
+        step.row["org"], namespace, label.reach_removed if label is not None else ()
+    ):
+        (vector,) = await state.embedder.embed_many(
+            await fit_inputs(state.embedder, [text], path="memory")
+        )
     doc.update(applies_when=cues, embedding=list(vector), content_excerpt_lemma="")
     step.embedding = build_embedding_row(**doc)
 

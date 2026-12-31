@@ -131,7 +131,7 @@ from uuid import UUID
 
 from server.core import label_scope, pg
 from server.core.ch import mutate_org, sequential_reads
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
@@ -855,6 +855,7 @@ async def key_derivative_scrubs(
     through: int | None,
     redacted_sha: str = "",
     live_sha: str = "",
+    live_cues: Sequence[str] = (),
     set_chunks_kept: Sequence[str] | None,
     ch: _CHClient | None = None,
 ) -> list[Scrub]:
@@ -866,6 +867,7 @@ async def key_derivative_scrubs(
     through: the redaction's version stamp; a hashed row stamped after it is a newer
         write's (None: no bound).
     redacted_sha / live_sha: the redacted version's and the live head's content hashes.
+    live_cues: the recall phrases held by the live head, in order.
     set_chunks_kept: the chunk hashes the Postgres authority's live heads write; None on
         the ClickHouse authority."""
     ch = ch or _default_client()
@@ -883,6 +885,11 @@ async def key_derivative_scrubs(
     if head_live and is_content_hash(live_sha):
         other_text = f"if({hashed}, content_sha256 != {{ls:String}}, {other_text})"
         bound["ls"] = live_sha
+    # Versions of the same answer can carry different recall phrases.
+    if head_live:
+        cue_hashes = "arrayMap(c -> lower(hex(SHA256(c))), applies_when)"
+        other_text = f"({other_text} OR {cue_hashes} != {{live_cues:Array(String)}})"
+        bound["live_cues"] = [sha256_text(cue) for cue in live_cues]
     # Not a newer write's: a row without a real hash cannot be matched to a write, so it
     # is judged whenever it landed.
     not_newer = "1"
