@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.core.naming import shadow_of
+from server.core.naming import shadow_of, target_sql
 from server.erasure.app import saga as h
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
@@ -90,7 +90,8 @@ def test_user_scope_reaches_link_tables_through_parent_keys() -> None:
     # A chunk link names its key under the target of its namespace, and a restore can bind
     # one to the user whatever its key.
     assert "import_user_id = {uid:String} OR (import_user_id = '' AND " in chunk_sql
-    assert ", memory_key) IN {target_keys:Array(Tuple(String, String))}" in chunk_sql
+    under_target = f"({target_sql()}, memory_key) IN {{target_keys:Array(Tuple(String, String))}}"
+    assert under_target in chunk_sql
     assert chunk["target_keys"] == [("ns", "k"), ("ns", "k2")] and chunk["uid"] == "alice"
     assert "SELECT" not in belief_sql and "SELECT" not in chunk_sql
 
