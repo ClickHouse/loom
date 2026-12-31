@@ -389,7 +389,8 @@ class KeyBounds:
     # The content hash and status of the key's newest version.
     newest_sha256: str
     newest_status: str
-    # When the expiry anonymized `anonymized_through`; None when there is none.
+    # The `redacted_at` of `anonymized_through`: when the expiry anonymized it, or when a
+    # redaction scrubbed it since; None when there is none.
     anonymized_at: datetime | None = None
     # When the first version above the record bound the request may read that is not a
     # delete counts from, and the first such of a served status: where a read by key takes

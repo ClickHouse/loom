@@ -53,6 +53,7 @@ from server.memory.store import WriterRecord, decision_sources
 from server.memory.store.records import RecordHistory
 from server.observability import degradations
 from server.observability.audit import audit_row
+from tests.unit._audit_served import served_with_and_without
 
 DOC = (
     "# Spilling\n\n"
@@ -622,7 +623,16 @@ class _World:
             return 0.85, 0.15
 
         async def decision_record(
-            inp, *, provenance, entities, people, label=None, key=None, scope=None, origin_item=""
+            inp,
+            *,
+            provenance,
+            entities,
+            people,
+            label=None,
+            key=None,
+            scope=None,
+            origin_item="",
+            on_row=None,
         ):
             # The extractor's decision answers no question, whatever transport runs it, and
             # takes the key its scope derives, or the disambiguated form it holds.
@@ -639,6 +649,15 @@ class _World:
             world.labels_sent.append(label)
             world.entities[key] = entities
             world.people.append(people)
+            if on_row is not None:
+                # As the write stores it: the label sent joined with what the extractor's
+                # row it writes over carries.
+                over = [
+                    r for r in world.rows if (r.namespace, r.memory_key) == (inp.namespace, key)
+                ]
+                sent = label.reach_removed if label is not None else ()
+                removed = sorted({*sent, *(e for r in over for e in r.reach_removed)})
+                on_row({"namespace": inp.namespace, "label_set_id": 0, "reach_removed": removed})
             # A new decision whose key the collection's other store holds takes another.
             key = world.moved.get(key, key)
             if world.keep_written:
@@ -3961,6 +3980,64 @@ async def test_each_write_leaves_the_audit_row_the_transport_would(monkeypatch) 
     # log is not erased and a hash of a short text confirms a guess of it.
     assert set(record_subject["scenario"]) == {"chars"}
     assert len(world.updates) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_runs_audit_rows_are_served_only_to_a_reader_of_the_decision(monkeypatch) -> None:
+    """A decision recorded with its document's removal entry, and a decision whose row
+    carries one deleted once its document stopped stating it, in a run outside any request
+    or worker pass, which notes nothing. Fails when the `decision.record` or the
+    `memory.delete_version` row carries no label of its decision: every reader of the
+    namespace would be served the decision's key and what the run did to it, a reader the
+    removal hides included. A reader that holds the entry is served each."""
+    removal = "k#3:default_label"
+    world = _World(monkeypatch, [_candidate()])
+    world.label = LabelSet((), (removal,), "bot", "workload")
+    world.record("decision:gone", {"reasoning": "gone"}, reach_removed=[removal])
+    await _run()
+    rows = [(e, s) for e, _, s in world.audits if e in ("decision.record", "memory.delete_version")]
+    assert sorted(e for e, _ in rows) == ["decision.record", "memory.delete_version"]
+    for event, subject in rows:
+        served = await served_with_and_without(monkeypatch, event, "o", "ns", subject, removal)
+        assert served == [True, False], event
+
+
+@pytest.mark.asyncio
+async def test_a_decision_recorded_again_keeps_its_rows_label_on_its_audit_row(monkeypatch) -> None:
+    """A decision whose row carries a removal its document no longer passes on, recorded
+    again with the removal its document passes on now. Fails when the `decision.record`
+    row carries only the label derived from the document: the revision keeps the removal
+    its row carries, so a reader that removal hides would be served the row."""
+    kept = "n#0:everyone"
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    world.record(_key(c), _same_fields(c), files=[HEADER], reach_removed=[kept])
+    report = await _run()
+    assert report.records[0].action == "revised"
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    served = await served_with_and_without(monkeypatch, "decision.record", "o", "ns", subject, kept)
+    assert served == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_first_record_over_a_row_with_no_record_carries_that_rows_label(
+    monkeypatch,
+) -> None:
+    """A decision recorded for the first time over the extractor's row at its key that
+    holds no record (a write stopped between the row and its record), which carries a
+    removal its document no longer passes on. Fails when the `decision.record` row carries
+    only the label derived from the document: the write keeps the removal the row carries,
+    so a reader that removal hides would be served the row."""
+    kept = "n#0:everyone"
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    world.add(_key(c), reach_removed=[kept])
+    await _run()
+    (subject,) = [s for e, _, s in world.audits if e == "decision.record"]
+    served = await served_with_and_without(monkeypatch, "decision.record", "o", "ns", subject, kept)
+    assert served == [True, False]
 
 
 @pytest.mark.asyncio
@@ -9116,7 +9193,7 @@ def _versions(
         )
     retired: list[list[str]] = []
 
-    async def retire(org, ns, k, rids, *, move_row=True):
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
         retired.append(sorted(rids))
         return "v1"
 
@@ -9707,7 +9784,7 @@ async def test_a_failed_version_retire_keeps_the_edge_for_the_next_run(monkeypat
     _versions(monkeypatch, "decision:old", [("v1", "superseded", 1), ("v2", "active", 2)])
     _statements(monkeypatch, "decision:old", {"v2": "spill at half the limit"})
 
-    async def refused(org, ns, key, rids, *, move_row=True):
+    async def refused(org, ns, key, rids, *, move_row=True, row=None):
         raise PreconditionFailedError("the decision changed while its versions were settled")
 
     monkeypatch.setattr(decision_current, "retire_versions", refused)
@@ -9735,14 +9812,46 @@ async def test_a_row_left_on_a_retired_version_states_the_current_one_on_the_nex
 
     settle = decision_current.retire_versions
 
-    async def retire(org, ns, k, rids, *, move_row=True):
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
         moved.append(move_row)
-        return await settle(org, ns, k, rids, move_row=move_row)
+        return await settle(org, ns, k, rids, move_row=move_row, row=row)
 
     monkeypatch.setattr(decision_current, "retire_versions", retire)
     report = await _run()
     assert retired == [[]] and moved == [True] and report.retired_sources == ["decision:old"]
     assert [e.source_uri for e in world.edge_drops] == ["doc.md"] and world.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_the_settle_of_a_decision_its_document_stopped_stating_takes_its_row(
+    monkeypatch,
+) -> None:
+    """Fails when the retire step settles a decision's versions without the decision's row
+    it read: the settle's `decision.version` audit row then carries no label
+    (`decision_current.audit_version`), and under `loom decisions extract`, which notes
+    nothing, every reader of the namespace would be served a row about a decision its
+    removal entry hides from some of them."""
+    from server.core import audit_label
+    from server.memory.app import decision_current
+
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"}, reach_removed=["docs#2:default_label"])
+    row = world.rows[-1]
+    world.edges = [_edge(row, record_ids=("v1",)), _edge(row, "other.md", record_ids=("v1",))]
+    world.gone_keys = {"decision:old"}
+    _versions(monkeypatch, "decision:old", [("v1", "active", 1)])
+    _statements(monkeypatch, "decision:old", {"v1": "spill at half the limit"})
+    given: list[Any] = []
+
+    async def retire(org, ns, k, rids, *, move_row=True, row=None):
+        given.append(row)
+        return "v1"
+
+    monkeypatch.setattr(decision_current, "retire_versions", retire)
+    report = await _run()
+    assert report.retired_sources == ["decision:old"]
+    label = audit_label.label_of(row)
+    assert label is not None and [audit_label.label_of(g) for g in given] == [label]
 
 
 @pytest.mark.asyncio
@@ -9891,7 +10000,7 @@ async def test_a_decision_placed_onto_and_left_with_no_version_drops_every_live_
     ]
     _placed_change(monkeypatch, world, "proposal", "p2")
 
-    async def none_left(org, ns, k, rids, *, move_row=True):
+    async def none_left(org, ns, k, rids, *, move_row=True, row=None):
         return None
 
     monkeypatch.setattr(decision_current, "retire_versions", none_left)

@@ -28,7 +28,7 @@ import pydantic
 import pytest
 
 from server.auth import authz, service_accounts
-from server.core import grant_cache, instances, leases, ratelimit, shielded
+from server.core import audit_label, grant_cache, instances, leases, ratelimit, shielded
 from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
@@ -99,6 +99,7 @@ from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check
+from tests.unit._audit_served import served_with_and_without
 from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.hold_deferral_fakes import Records
 from tests.unit.hold_deferral_fakes import records as records  # the fixture
@@ -4391,6 +4392,43 @@ def test_a_copy_whose_label_names_a_namespace_is_refused(
     )
     assert detail["namespaces"] == ["r1"]
     assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def test_the_audit_row_of_a_copy_that_carries_a_removal_holds_the_copys_label(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audit row of a stored copy that carries a removal entry holds no
+    label. The row names the copy by its address's hash alone, which no note of the write
+    reaches, so every reader of the namespace would be served it, a reader the removal
+    hides included: it would learn that the copy exists and hold a hash to check a guessed
+    address against. A reader that holds the entry is served it. A copy that carries no
+    label leaves a row every reader is served."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-1")).status == "stored"
+    removal = "ops#1:default_label"
+
+    async def removed(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return LabelSet((), (removal,), "bot", "service_account")
+
+    async def no_label_state(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        return None
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", removed)
+    monkeypatch.setattr(turns.write_labels, "record_write", no_label_state)
+    assert _put(claim, _upload("page-2")).status == "stored"
+    plain, labelled = [row["subject"] for row in library.audits]
+    assert audit_label.FIELD not in audit_label.stored_subject(ORG, HOME, plain)
+    uri = assigned_uri(src.source_id, "page-2")
+    assert labelled["address_sha256"] == address_sha256(uri)
+    copy = library.docs[uri]
+    assert (copy["label_set_id"], list(copy["reach_removed"])) == (0, [removal])
+    entry = {"namespace": HOME, "input_namespaces": [], "label_set_id": 0}
+    stored = audit_label.stored_subject(ORG, HOME, labelled)
+    assert stored[audit_label.FIELD] == [{**entry, "reach_removed": [removal]}]
+    for subject, served in ((labelled, [True, False]), (plain, [True, True])):
+        readers = served_with_and_without(monkeypatch, PUT, ORG, HOME, subject, removal)
+        assert asyncio.run(readers) == served
 
 
 def worker_reads(monkeypatch: pytest.MonkeyPatch, *, lost: str = "") -> None:

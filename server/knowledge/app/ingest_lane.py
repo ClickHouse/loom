@@ -82,7 +82,7 @@ from time import monotonic
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import document_formats
+from server.core import audit_label, document_formats
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -1077,7 +1077,10 @@ async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
     """Each stored copy's declaration counted, and one audit row for the call: the
     source, how many copies it stored, and the label fields of the first
     `labels.AUDITED_ENTRIES` copies whose label is not computed from the writer's reads
-    alone, by the hash of their address: the audit log outlives the documents."""
+    alone, by the hash of their address: the audit log outlives the documents. The row
+    carries the label of each copy it counts (`audit_label.subject_field`), so a batch that
+    stored a copy that carries a removal entry is listed only to a reader that copy is
+    served to: no note reaches a copy the row names by its address's hash or counts."""
     if not stored:
         return
     src = lane.turn.src
@@ -1094,6 +1097,9 @@ async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
             **write_labels.bulk_audit_fields(
                 [(address_sha256(w.p.uri), w.label) for w in stored],
                 most=write_labels.AUDITED_ENTRIES,
+            ),
+            **audit_label.subject_field(
+                *(write_labels.label_columns(w.label) for w in stored), namespace=lane.home
             ),
         },
     )
