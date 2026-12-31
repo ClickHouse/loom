@@ -3982,7 +3982,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("ops.capabilities", &[("cursor", "")]),
     (
         "org.set_embedding_endpoint",
-        &[("expected_generation", "generation")],
+        &[
+            ("expected_generation", "generation"),
+            ("audience", "audience"),
+        ],
     ),
     ("procedure.match", &[("page", ""), ("audience", "audience")]),
     (
@@ -4799,7 +4802,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("org.plan_ontology", &[("audience", "audience")]),
     ("org.public_grants", &[("audience", "audience")]),
     ("org.register_ontology", &[("audience", "audience")]),
-    ("org.set_embedding_endpoint", &[("audience", "audience")]),
     ("org.set_inherited_ontology", &[("audience", "audience")]),
     ("org.set_model_calls", &[("audience", "audience")]),
     ("org.set_public_grants", &[("audience", "audience")]),
