@@ -34355,7 +34355,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_gate_label_marks_kept.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1300. **The label loader keeps a capped shadow's flag with no set of it loaded and keeps a
+1305. **The label loader keeps a capped shadow's flag with no set of it loaded and keeps a
       cut shadow only when its own sets filled the read, and a rollback past a bound names
       the bound** (no migration, no setting, no wire field; no stored row changes shape).
       N builds the whole scope for a capped shadow when no shadow of the scope has a set
