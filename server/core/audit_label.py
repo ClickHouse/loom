@@ -211,9 +211,10 @@ def unnoted() -> Iterator[None]:
 def note(row: object, namespace: str = "") -> None:
     """Note `row`'s label for the audit rows of the current request or worker pass that
     name it (`stored_subject`), when the row is labelled (`label_of`): under its org, its
-    target and each identifier it carries. Nothing outside a request or pass, or inside
-    `unnoted`. A row noted marks the request as one that touched a labelled row
-    (`request_work.note_labelled_row`)."""
+    target and each identifier it carries; inside `request_work.rows_apart`, for each
+    request that takes that block's notes. Nothing outside a request, a pass and such a
+    block, or inside `unnoted`. A row noted marks the request as one that touched a
+    labelled row (`request_work.note_labelled_row`)."""
     label = label_of(row, namespace)
     noted = request_work.row_labels()
     if label is None or noted is None or _unnoted.get():

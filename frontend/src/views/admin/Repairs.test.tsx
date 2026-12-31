@@ -5,6 +5,8 @@ import * as api from "../../api/maintenance";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
 import { saveJson } from "../../lib/download";
+import { humanizeError } from "../../lib/errorWords";
+import { ApiError, MAY_HAVE_SAVED } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { RepairsPanel } from "./Repairs";
 
@@ -373,6 +375,45 @@ describe("RepairsPanel", () => {
       }),
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "could not be read",
+      "The label state of the namespace could not be read whole; nothing was planned or written.",
+      true,
+    ],
+    [
+      "is past a bound",
+      "The label state of the namespace holds more than one read takes; nothing was planned or written. It is refused again until the organization holds less; past its removal-entry bound, an operator can raise LOOM_LABEL_REMOVALS_MAX.",
+      false,
+    ],
+  ])("a rollback preview refused while its label state %s says so once and asks nothing", async (_, message, wait) => {
+    // Refused before the rollback ran: `retryable`, though the op is not idempotent.
+    const detail = {
+      message,
+      reason: "label_state_unavailable",
+      retry_after_s: 5,
+      retryable: true,
+      category: "dependency",
+    };
+    const refusal = new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message, detail, retryAfter: 5 });
+    vi.mocked(api.rollbackNamespace).mockRejectedValueOnce(refusal);
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Repair failed", refusal));
+    expect(toastError).toHaveBeenCalledTimes(1);
+    // The preview alone: no confirmation, no apply, no other toast.
+    expect(api.rollbackNamespace).toHaveBeenCalledTimes(1);
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    // The toast's words: the server's, never that the rollback may have been saved, and the
+    // wait only where a resend can pass.
+    const words = humanizeError(refusal, { bare: true });
+    expect(words).toContain(message);
+    expect(words).not.toContain(MAY_HAVE_SAVED);
+    expect(words.includes("Try again in 5 s.")).toBe(wait);
   });
 
   it("a restore a required suite refuses says so and reports nothing restored", async () => {
