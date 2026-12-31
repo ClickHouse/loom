@@ -337,12 +337,14 @@ def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
 
 # Each read that finds memories by their links or refs and then reads their heads, built
 # over a link or ref read that finds the hidden memory's row or none; the answer it gives
-# in both worlds; and the statements its request counts where nothing holds them back: the
-# link or ref read and the heads read, but for `memory.for_file`'s links read, which counts
-# in no figure of the request (`ch.uncounted_in_request`).
+# in both worlds; and the statements its request counts where nothing holds them back. The
+# links reads of a symbol's lessons, of a path hint and of `memory.for_file` take the links
+# of every memory namespace linked to the file, so they count in no figure of the request
+# (`ch.uncounted_in_request`) and those entries count the heads read alone; the ref read
+# of out-of-date marks counts beside its heads read.
 CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any, int]] = {
-    "symbol lessons": (_symbol_lessons, [], 2),
-    "path hints": (_path_hints, set(), 2),
+    "symbol lessons": (_symbol_lessons, [], 1),
+    "path hints": (_path_hints, set(), 1),
     "memory.for_file links": (_for_file_links, {}, 1),
     "out-of-date marks": (_marked, ([], False), 2),
 }
@@ -384,10 +386,11 @@ async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """No row there is hidden from any reader, so a link or ref read that finds a row and
-    the heads read after it, which finds none, both count. `memory.for_file`'s links read
-    takes the links of every memory namespace linked to the file, so it counts in no figure
-    of the request in any org (`ch.uncounted_in_request`): only its heads read counts."""
+    """No row there is hidden from any reader, so the heads read after a link or ref read
+    that finds a row counts, though it finds none, and so does the ref read. The links read
+    of a symbol's lessons, of a path hint and of `memory.for_file` takes the links of every
+    memory namespace linked to the file, so it counts in no figure of the request in any
+    org (`ch.uncounted_in_request`): those callers count their heads read alone."""
     scope_of(PLAIN)
     asked = org_labels(False)
     make, answer, counted = CALLERS[name]

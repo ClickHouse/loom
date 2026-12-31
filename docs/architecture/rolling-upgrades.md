@@ -33434,6 +33434,57 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_decision_trust.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1270. **A `memory.for_file` holds the request's store figures back where a row it reads may
+      be one its caller is not served** (no migration, no setting, no stored form, no wire
+      field; `request_work.withhold_store_parts_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a `memory.for_file`, and of a code answer that lists its files' rows
+      through it (`for_file.listing_rows`), under a scope whose condition reads a label
+      column, and of every one in an org that may hold a labelled row, under either memory
+      authority: its reads of the request's namespace and extra ones, the caller's other
+      namespaces, the taken-up namespaces and the caller's private notes hold them by their
+      scope (`for_file._held_terms`). Its `Server-Timing` carries no `ch` or `pg` part and
+      its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1 reports
+      for such a request still grow with a row the caller is not served. Both builds answer
+      the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_for_file_store_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1271. **The links reads of a symbol's lessons and of a code answer's path hint count in no
+      figure of their request** (no migration, no setting, no stored form, no wire field;
+      `ch.uncounted_in_request`). N reads a file's links to code for a symbol's lessons
+      (`code_plane_reads._lesson_links`: the three statements of `code_links.for_paths`,
+      for `code.symbol` and `code.edit_context`) and for the path hint of a `code.read` or a
+      `code.grep` of matches (`path_lessons.paths_with_matched_links`: the statement of
+      `code_links.path_hint_links`) as private work, in any org and under either memory
+      authority: those statements count in no `ch` part of `Server-Timing`, no `out_ch_*`
+      column of the ledger row and no compute the cost summary joins by request id. Each
+      takes the links of every memory namespace linked to the file, so N-1, which counts
+      them, reports rows and bytes that grow with the links of namespaces the caller cannot
+      read, where N's store figures are the same with and without them while the bound
+      does not cut the links read; the reads' time shows in `app` on both. While both
+      builds serve, the statement count of the same request differs by those reads by the
+      build that serves it; the reads of the found links' memories count on both. Both
+      builds answer the same body, send the same statements and write the same rows. A
+      rollback needs no step. `tests/unit/test_code_lesson_links_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1272. **The evidence pack's audit estimate adds no stored length of a subject a reader
+      can be served cut** (no migration, no setting, no stored form, no wire field;
+      `compliance.audit_estimate`, `failure_reason.CUT_EVENTS`). N counts each unlabelled
+      audit row of the window in the caller's scope at 235 bytes plus the mean length of
+      the subjects among them that are served as stored, so a row of an event whose
+      subject a reader can be served cut (an erasure's counts, a copy's source, the
+      namespaces an access row names) counts as a row and adds none of its stored length.
+      The `audit` estimate of `compliance.export`'s plan, and of a `pack_too_large`
+      refusal from the plan or the stream route, then depends on no count or name the
+      caller's rows withhold. While both builds serve, N-1 still adds the mean stored
+      length of every unlabelled subject, so near `compliance_export_max_bytes` a plan one
+      build answers can be refused `pack_too_large` by the stream route on the other. A
+      rollback needs no step. `tests/unit/test_compliance_window.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1270. **A draft records what its author's write decided about its address, and its publish
       decides over the address from that record** (`548_document_draft_address.sql`;
       `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
