@@ -30479,7 +30479,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       this order. Review checks the order and the other such reads; the mixed-version gate
       does not check this rule.
 
-1160. **Under the Postgres authority a blacklist sweep matches the authority's live heads**
+1163. **Under the Postgres authority a blacklist sweep matches the authority's live heads**
       (no migration, no setting, no stored form, no wire field;
       `blacklist_sweep.sweep_pattern`, `blacklist_sweep._authority_matches`,
       `pg_memory.swept_heads`). N's `blacklist.sweep`, and `blacklist.add` with `sweep`,
