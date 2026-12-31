@@ -1825,7 +1825,7 @@ async def test_an_update_previews_or_applies_the_profile_alone(
     beside the profile."""
     read: list[Any] = []
     item = {"type": "project", "id": "p1"}
-    held = replace(SOURCE, items=[item], repo="org-a/plans")
+    held = replace(SOURCE, items=[{"type": "project", "id": "p0"}], repo="org-a/notes")
 
     async def preview(src: Any, sent: SourceProfile) -> ProfilePreview:
         return ProfilePreview(sampled=0, items=[], totals={})

@@ -5066,8 +5066,8 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     # What the probe of the added items found, or with none added, of the kept file items
     # a changed `include` probes; empty on a request narrowed to an audience for a mirrored
     # recording source or tracker source with member access. Nothing checked when neither
-    # ran. A github attestation given in the call probes every repository the source then
-    # holds, which it covers.
+    # probe ran. A github attestation given in the call probes every repository the source
+    # then holds, which it covers.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
     copies: str = Field(default="", description=_COPIES)
     copies_withheld_at: str = Field(
