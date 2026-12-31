@@ -109,13 +109,6 @@ describe("a move and a source's retirement", () => {
     expect(cascadeLine({ retired: 0, deleted: 0, kept: 0 })).toBe("");
     expect(cascadeLine(null)).toBe("");
   });
-
-  it("says the purged decisions were not counted rather than none", () => {
-    expect(cascadeLine({ retired: 3, deleted: null, kept: 2 })).toBe(
-      "Decisions after removals: 3 retired · deleted for good not counted · 2 kept by a person",
-    );
-    expect(cascadeLine({ retired: 0, deleted: null, kept: 0 })).toBe("");
-  });
 });
 
 describe("a Recently deleted row", () => {

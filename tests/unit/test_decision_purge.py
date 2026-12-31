@@ -19,7 +19,8 @@ from server.core import ch_params, content_keys, governance_journal, lease_write
 from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.labels import SUPERSEDED_TRACE
+from server.memory.domain.lineage import EXTRACTOR_AGENT, UNKNOWN_LABEL
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
@@ -46,6 +47,8 @@ class _World:
         self.running: dict[str, int] = {}
         self.edges: dict[tuple, list[Any]] = {}
         self.edge_writes: list[tuple[list[Any], dict[str, Any]]] = []
+        # Each call's labels recorded on the edges: key -> (head's memory id, label).
+        self.labels: list[dict[tuple, tuple[str, Any]]] = []
         self.fences: list[dict[str, Any]] = []
         self.fence_fails: set[str] = set()
         self.pg_pairs: list[list[tuple[str, str]]] = []
@@ -251,6 +254,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.edge_writes.append((list(edges), kw))
         return len(edges)
 
+    async def record_purged_labels(org: str, heads: dict) -> None:
+        note("labels")
+        w.labels.append(dict(heads))
+
     async def downgrade(org: str, ns: str, key: str) -> tuple[int, int]:
         note("downgrade")
         return 0, 0
@@ -356,6 +363,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(app.decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(app.decision_sources, "set_edge_state", set_edge_state)
+    monkeypatch.setattr(app.decision_sources, "record_purged_labels", record_purged_labels)
     monkeypatch.setattr(app, "downgrade_consolidated_dependents", downgrade)
     monkeypatch.setattr(app.webhooks, "announce", announce)
     monkeypatch.setattr(app, "memory_change", lambda r, v: {"memory_id": r.memory_id, "v": v})
@@ -392,17 +400,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
-def _head(memory_id: str) -> Any:
+def _head(memory_id: str, **over: Any) -> Any:
     return SimpleNamespace(
-        memory_id=memory_id,
-        tombstoned_at=None,
-        version=7,
-        org=ORG,
-        namespace="team",
-        agent=EXTRACTOR_AGENT,
-        user_id="-",
-        session_id="-",
-        memory_key="decision:a",
+        **{
+            "memory_id": memory_id,
+            "tombstoned_at": None,
+            "version": 7,
+            "org": ORG,
+            "namespace": "team",
+            "agent": EXTRACTOR_AGENT,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "decision:a",
+            "source_trace": "",
+            "reach_removed": [],
+            **over,
+        }
     )
 
 
@@ -689,6 +702,7 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "pg_record_ids",
         "shared_keys",
         "wait_projections",
+        "labels",
         "names",
         "names@fence",
         "pg@fence",
@@ -726,8 +740,41 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         ("memory_versions", [(*store.EXTRACTOR, k) for k in ("decision:a", "decision:b")])
     ]
     (written, kw) = world.edge_writes[0]
-    assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1"}
+    assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1", "recorded_label": True}
     assert len(written) == 3
+    # The one head read records its label on its key's edges, before any delete.
+    assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}]
+
+
+async def test_each_head_read_records_its_label_and_a_move_s_tombstone_none(
+    world: _World,
+) -> None:
+    """Fails when a purge does not record on a key's edges, before any delete, the label of
+    the head it read under the namespace's name (that name and the head's removal entries),
+    which the key's `deleted` edges keep, when it records a label for the plain tombstone a
+    move left there (the decision lives on under the other name, whose label it does not
+    read), or when a call that finds no head records anything over what an earlier call
+    recorded."""
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    world.heads = {
+        (ORG, *_key("team", "decision:a")): _head("m-a", reach_removed=["r#0:default_label"]),
+        (ORG, *_key("team", "decision:b")): _head("m-b", memory_key="decision:b", **moved),
+    }
+    world.versions_left = {"decision:a", "decision:b"}
+    keys = [_key("team", "decision:a"), _key("team", "decision:b")]
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
+    assert world.labels == [
+        {
+            _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
+            _key("team", "decision:b"): ("m-b", UNKNOWN_LABEL),
+        }
+    ]
+    assert world.log.index("labels") < world.log.index("rows@fence")
+    # The rows went; the next call reads no head, records nothing, and confirms.
+    world.heads, world.versions_left, world.instant = {}, set(), True
+    assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
+    assert world.labels[1:] == [{}]
+    assert world.edge_writes[-1][1]["recorded_label"] is True
 
 
 async def test_the_names_only_the_group_holds_are_pruned_before_its_rows_go_and_after(
@@ -1313,7 +1360,7 @@ async def test_a_derived_purge_binds_each_identity_and_writes_no_edge(world: _Wo
     ]
     assert world.log.index("key_derived") < world.log.index("incarnations")
     assert "embeddings:window@fence" in world.log and "embeddings:now@fence" not in world.log
-    assert not {"edges", "set_edge_state", "focus_resting"} & set(world.log)
+    assert not {"edges", "set_edge_state", "labels", "focus_resting"} & set(world.log)
     assert world.edge_writes == [] and world.focused == []
 
 

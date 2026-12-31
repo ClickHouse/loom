@@ -159,13 +159,22 @@ async def test_the_deleted_form_writes_the_address_less_row_then_deletes_the_rea
     assert n == 1
     insert, delete, back = ch.statements()
     outer = _outer_list(insert.sql)
-    # quotes, check flags; section, address, uploader and speaker; speaker keys
-    assert outer.count("'[]'") == 2 and outer.count("''") == 4 and ", [], " in outer
+    # quotes, check flags; section, address, uploader and speaker; speaker keys; and the
+    # purge's label, not known on a deleted edge a purge did not write
+    assert outer.count("'[]'") == 2 and outer.count("''") == 5 and ", [], " in outer
+    assert outer.rstrip().endswith("stance, ('', [])")
     assert delete.sql.lstrip().startswith("DELETE FROM loom.decision_sources")
     assert "version <= arrayElement({vers:Array(UInt64)}" in delete.sql
     assert back.params["keys"] == [store.edge_key(edge)]
     assert back.params["blank"] == [(*store.edge_key(edge)[:6], "")]
     assert all(re.search(rf"\b{c}\b", back.sql) for c in ("state", "cause", "pass_id"))
+    # A purge's deleted edge keeps the label the purge recorded on the edge.
+    ch = RecordingCH().on("SELECT namespace, agent", blank)
+    await store.set_edge_state(
+        [edge], state="deleted", cause="retention", pass_id="p", recorded_label=True, ch=ch
+    )
+    outer = _outer_list(ch.statements()[0].sql)
+    assert outer.rstrip().endswith("stance, purged_label") and outer.count("''") == 4
 
 
 async def test_the_erasure_form_deletes_the_keys_then_reads_what_is_left() -> None:

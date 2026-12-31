@@ -290,10 +290,10 @@ async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: Kept
     await _put(ch, replace(other, key=("elsewhere", *other.key[1:]), doc_namespace="elsewhere"))
     names = ["calls", "decks", "notes"]
     found = await store.cascade_by_sources("o", "docs", names, ch=ch)  # type: ignore[arg-type]
-    assert found == ({"calls": {"retired": 2, "deleted": 1}, "decks": {"kept": 1}}, True)
+    assert found == {"calls": {"retired": 2, "deleted": 1}, "decks": {"kept": 1}}
     for name in names:
         alone = await store.cascade_counts("o", "docs", source_name=name, ch=ch)  # type: ignore[arg-type]
-        assert (found[0].get(name, {}), True) == alone
+        assert found.get(name, {}) == alone
 
 
 async def test_a_sources_edges_come_in_keyset_pages_of_its_own_namespace(ch: KeptCH) -> None:

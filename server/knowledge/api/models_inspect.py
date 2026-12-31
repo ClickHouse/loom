@@ -154,9 +154,10 @@ class CascadeCounts(BaseModel):
     # Decisions retired: their memory was deleted, and a restore of the document within
     # 14 days brings them back.
     retired: int = 0
-    # Decisions deleted for good after a privacy removal; null where a memory of the org
-    # may carry a label, since a purged decision leaves no memory to check.
-    deleted: int | None = 0
+    # Decisions deleted for good after a privacy removal. Where a memory of the org may
+    # carry a label, one counts by the label its purge recorded, and one purged before
+    # that label was recorded counts for no one.
+    deleted: int = 0
     # Decisions a person stood behind, kept with their source gone.
     kept: int = 0
 
@@ -913,8 +914,8 @@ class KnowledgeInspectOutput(AudienceEcho):
     # With `decisions_of`: one per address, in request order; empty otherwise.
     removal_effects: list[RemovalEffect] = Field(default_factory=list)
     # The namespace report: decisions retired, deleted for good and kept after their
-    # document was removed, of those you are served (`deleted` null where a memory may
-    # carry a label); null with `source_uri` or `decisions_of`, or when unread.
+    # document was removed, of those you are served; null with `source_uri` or
+    # `decisions_of`, or when unread.
     cascade: CascadeCounts | None = None
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or

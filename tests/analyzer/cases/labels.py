@@ -20,8 +20,8 @@ shadow's rows under the scope (`label.list_watermark`). The reads of memory at a
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
 (`label.kept.memory_repo.past_time`). In an org that may hold a labelled row, the decision
-cascade's counts take an edge only where the condition admits its decision's head
-(`label.cascade_counts`), under the plain filter too.
+cascade's counts take an edge only where the condition admits its decision's head, or a
+purged one's recorded label (`label.cascade_counts`), under the plain filter too.
 """
 
 from __future__ import annotations
@@ -399,9 +399,9 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _cascade_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The decision cascade's counts of a namespace's edges, of one source's and of
-    several sources' at once, each edge taken where the head of its decision is admitted
-    (`decision_sources._counted`): the loader's install says every org may hold a
-    labelled row."""
+    several sources' at once, each edge taken where the head of its decision, or a purged
+    one's recorded label, is admitted (`decision_sources._counted`): the loader's install
+    says every org may hold a labelled row."""
     from server.memory.store import decision_sources
 
     await decision_sources.cascade_counts(ORG, NS, ch=ch)

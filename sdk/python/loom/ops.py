@@ -27989,7 +27989,7 @@ class CascadeCounts(TypedDict, total=False):
     "Decisions the cascade handled after their documents were removed, one per edge."
 
     retired: NotRequired[int]
-    deleted: NotRequired[Optional[int]]
+    deleted: NotRequired[int]
     kept: NotRequired[int]
 
 

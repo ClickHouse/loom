@@ -1560,9 +1560,9 @@ type CarriedEdge struct {
 
 // CascadeCounts is a model used by Loom operations.
 type CascadeCounts struct {
-	Retired *int64          `json:"retired,omitempty"`
-	Deleted Optional[int64] `json:"deleted,omitempty"`
-	Kept    *int64          `json:"kept,omitempty"`
+	Retired *int64 `json:"retired,omitempty"`
+	Deleted *int64 `json:"deleted,omitempty"`
+	Kept    *int64 `json:"kept,omitempty"`
 }
 
 // CatalogCard is a model used by Loom operations.

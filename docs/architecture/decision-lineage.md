@@ -40,7 +40,9 @@ versions, `said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `st
 decision, and keeps the stored ones before then. It keeps the stored `record_ids` and
 `stance`, which only a placement sets, on its own edge and on each edge of its target that
 names no version, pinned first, except over an earlier incarnation's edge, whose versions
-and stance are of a row that is gone.
+and stance are of a row that is gone. `purged_label` holds what the decision purge recorded
+of the decision's label, which its `deleted` edge keeps
+([the decision purge](#the-decision-purge)).
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -765,9 +767,15 @@ leaves (`labels.SUPERSEDED_TRACE`). That tombstone carries no label whatever lab
 moved row carries; the key lives on under the name the move stored, whose head is judged
 there. A decision a move stored in a shadow set the caller does not read, or whose head
 carries a removal it does not hold, counts nowhere. An earlier incarnation's edge has no
-head to judge, and counts there for no reader. Nor has a purged decision, so `deleted` is
-null there: not counted, rather than counted as none. Only the heads of keys with an
-edge in a counted state are judged. Up to 1,000 such keys prune the heads read by the sort
+head to judge, and counts there for no reader. Nor has a purged decision: its `deleted`
+edge counts by the label its purge recorded (`purged_label`), the name that held the head
+and the removal entries the head carried, under the caller's condition on the namespace's
+own rows. A label that names no namespace is not known, and counts for no reader there:
+that of an edge purged before the purge recorded labels or by a build that records none,
+of an earlier incarnation's edge, and of a decision a move stored under the other name. A
+label a move of decisions copied from another namespace names that namespace, whose
+removals are its own, and counts for no reader either. Only the heads of keys with a
+`retired` or `kept` edge are judged. Up to 1,000 such keys prune the heads read by the sort
 key's `memory_key`; past that the keys filter every head of the namespace and its readable
 shadows unpruned, since under `FINAL` each key's heads are a range of their own: over
 1,000,000 decisions, 2,000 keys handed to the index took 2.6 times the CPU of the unpruned
@@ -1060,8 +1068,14 @@ namespace, in groups of at most 500 keys:
    and on every call, and every record id from the record history; under Postgres also
    the record ids of the extractor's decision heads in `records` and of its rows in the
    namespace's pending `record.publish` jobs, since a record whose send is pending is in
-   no ClickHouse table yet. Then the names only the group's rows hold leave the entity
-   alias map (below).
+   no ClickHouse table yet. Each head read records its label on the key's edges that are
+   not `deleted` (`decision_sources.record_purged_labels`): the namespace's name and the
+   head's removal entries on an edge of the head's id, and no label on an earlier
+   incarnation's edge or where the head is the plain tombstone a move left, whose decision
+   lives on under the other name. An edge is written at its version read plus one, and
+   only where it records another label, so a later call that finds the rows gone keeps
+   what an earlier one recorded. Then the names only the group's rows hold leave the
+   entity alias map (below).
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
    counters and content keys of every id, in one transaction with the commit's lock order
@@ -1124,11 +1138,13 @@ table still holds, the history by identity and key, one statement a table bindin
 form field holds, the rest left to a later call. The history names every id until its
 mutation finishes, so a row's is sent only once no entity table holds a row of its ids, and
 no table takes one while one of its own runs. An edge is written `deleted` only for a key
-whose rows all read clean; a key with rows left is answered unconfirmed and its caller calls
-again. No edge waits for the org's content key retirement, after which no copy of the keys'
-content keys can be unwrapped. The purge records no content refusal: a purged decision is
-not refused. `decision_purge.mutations_behind` tells a caller to defer while a table holds
-two unfinished mutations.
+whose rows all read clean, keeping the label it recorded (`set_edge_state`'s
+`recorded_label`; another writer's `deleted` edge records none); a key with rows left is
+answered unconfirmed and its caller calls again. No edge waits for the org's content key
+retirement, after which no copy of the keys' content keys can be unwrapped. The purge
+records no content refusal: a purged decision is not refused.
+`decision_purge.mutations_behind` tells a caller to defer while a table holds two
+unfinished mutations.
 
 `decision_purge.purge_derived` removes the rows derived from a decision a provider's
 terms delete ([terms causes](#terms-causes)) by the same steps, one identity's keys a
@@ -3466,4 +3482,6 @@ judgment version by version wait for every live server to keep one record per mi
 decision (rule 923). The class a proposal stores is N's: a proposal N-1 stores holds
 none, and N accepts it with the decision's class alone, reading a pull request's
 statement as `external` (rule 1017). Per-item decisions, their keys and their reads are
-N's (rule 1059).
+N's (rule 1059). A purged decision's recorded label is N's: an edge N-1 writes or rewrites
+records none, and N counts it for no reader where a memory of the org may carry a label
+(rule 1159).

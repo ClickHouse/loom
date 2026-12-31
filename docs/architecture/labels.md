@@ -2742,7 +2742,8 @@ carry its head's label:
   is admitted under the reader's scope. Where a row of the org may be hidden from a reader,
   the decision cascade's counts take an edge only when the reader's scope admits the head
   of its decision, never by the plain tombstone a move leaves under the namespace, and a
-  purged decision, which has no head, leaves their `deleted` null
+  purged decision, which has no head, only when it admits the label the purge recorded on
+  the edge, which no scope admits while it is not known
   ([decision lineage](decision-lineage.md#the-cascade)). A worker that derives from summaries (the
   reflection distiller, the period digest) takes only a summary whose every source is a
   plain row with no removals. The entity graph of a namespace comes from rows of the

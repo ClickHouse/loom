@@ -22,6 +22,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.delete_marks import is_cascade, is_cascade_privacy
+from server.memory.domain.labels import column, left_by_a_move
 from server.memory.domain.provenance import cli_actor
 
 # One identity for every row the extractor writes: `loom.memory` keys rows by identity, so
@@ -118,6 +119,11 @@ QUOTE_CHARS: Final = 600  # not a setting: a quote is cut here before it is stor
 FLAGS_MAX: Final = 10  # not a setting: the most check flags one decision carries
 # Statuses the cascade judges ("served" here): temporal_sql.SERVED_STATUSES plus `proposed`.
 DECIDABLE_STATUSES: Final = ("active", "conflicted", "proposed")
+# What an edge records of its decision's label for a purge (`purged_label`): the name that
+# held the head and the removal entries it carried. UNKNOWN_LABEL, the column's default,
+# names no namespace, so no label condition admits it.
+PurgedLabel = tuple[str, tuple[str, ...]]
+UNKNOWN_LABEL: Final[PurgedLabel] = ("", ())
 
 _CITATION_PREFIX: Final = "knowledge:"
 _SOURCE_TAG: Final = "source:"
@@ -132,6 +138,20 @@ def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
     """Whether a decision row is served: not tombstoned, and in a status the cascade
     judges (DECIDABLE_STATUSES), so neither deleted nor marked wrong."""
     return tombstoned_at is None and status in DECIDABLE_STATUSES
+
+
+def purged_label(head: Any) -> PurgedLabel:
+    """What a purged decision's edges record of its label (`PurgedLabel`) from `head`, its
+    newest row under its namespace's name as the purge reads it: that name and the head's
+    removal entries, which decide the namespace's own rows for a reader. The tombstone a
+    move leaves there (`labels.left_by_a_move`) carries no label whatever label the moved
+    row carries, so it records the label as not known."""
+    if left_by_a_move(head):
+        return UNKNOWN_LABEL
+    return (
+        str(column(head, "namespace")),
+        tuple(str(e) for e in column(head, "reach_removed") or ()),
+    )
 
 
 @dataclass(frozen=True, slots=True)

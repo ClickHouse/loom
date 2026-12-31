@@ -820,11 +820,10 @@ export interface PostingsState {
 }
 
 /** Decisions the cascade handled after their documents were removed, of those the caller
- *  is served. `deleted` is null where a memory may carry a label: a purged decision leaves
- *  no memory to check, so it is not counted. */
+ *  is served. */
 export interface CascadeCounts {
   retired: number;
-  deleted: number | null;
+  deleted: number;
   kept: number;
 }
 
