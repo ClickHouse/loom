@@ -672,7 +672,15 @@ def test_the_journal_files() -> None:
         "536_org_embedding_endpoints.sql",
         "537_ledger_reserved_namespace_index.sql",
         "538_namespace_embedding_route_host.sql",
-        "539_code_repo_excluded_producers.sql",
+        "539_document_mark_labels.sql",
+        "540_held_item_labels.sql",
+        "541_org_reads_reserved_namespace_index.sql",
+        "542_memory_key_bloom.sql",
+        "543_derived_facts_content_sha256.sql",
+        "544_ledger_call_tag.sql",
+        "545_sso_links_by_org.sql",
+        "546_content_batch_logs_org.sql",
+        "547_code_repo_excluded_producers.sql",
     ]
 
 

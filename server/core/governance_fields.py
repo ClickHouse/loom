@@ -496,13 +496,13 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ),
     # A worker source's declaration of its upstream's rights (`sources.UPSTREAM_RIGHTS`):
     # `per_item` holds its copies until a person acknowledges them, `none` does not.
+    # Clearing a declaration removes the option. A missing value restricts.
     ("loom.knowledge_sources", "upstream_rights"): FieldRule(
         "per_value",
         "namespace",
         "knowledge.source.worker_assign",
         json_path=("options_json", "upstream_rights", "value"),
         values={"per_item": "restrictive", "none": "widening"},
-        default="",
         since=_SOURCE_ACK_SINCE,
     ),
     # The deadline from which a source due an acknowledgement or a declaration it lacks

@@ -2088,6 +2088,25 @@ def test_a_failure_that_stops_the_content_part_is_noted_and_does_not_mark_the_pa
     assert next_interval_seconds(spec, ctx, partial=True) == spec.interval_seconds == 900
 
 
+def test_a_waits_step_that_fails_after_a_full_page_of_holds_leaves_the_pass_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failure of the waits step clears the work the holds step left, or keeps
+    the pass at a partial pass's wait: a full page of holds marks the pass behind, the
+    failure is noted, and the next pass comes at the behind interval."""
+
+    async def full_page(result: Any, stop_at: float) -> None:
+        result.holds, result.left = 100, True
+
+    async def unread(result: Any, stop_at: float) -> None:
+        raise ConnectionError("the directory is gone")
+
+    ctx = _content_part_pass(monkeypatch, holds=full_page, waits=unread)
+    assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
+    assert [what for what, *_ in ctx.failures] == ["content legal holds"]
+    assert next_interval_seconds(worker_spec(source_governance.WORKER), ctx, partial=True) == 30
+
+
 def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult()

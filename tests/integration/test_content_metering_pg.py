@@ -263,7 +263,11 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
     assert {
         (int(r["org_id"]), int(r["ns_id"])): int(r["n"]) for r in rows if r["metric"] == cm.CHUNKS
     } == {(a.org_id, a.ns_id): 6, (a.org_id, a2.ns_id): 2, (b.org_id, b.ns_id): 3}
-    assert await store.org_chunks(c) == {a.org: 8, b.org: 3}
+    assert await store.namespace_chunks(c) == {
+        (a.org, a.namespace): 6,
+        (a.org, a2.namespace): 2,
+        (b.org, b.namespace): 3,
+    }
     # The shard's totals on its row: every table's bytes, the namespaces' among them, each
     # rounded; the text written in the hour before; the hour's search CPU.
     load = (await content_directory.loads())[shard]
@@ -277,12 +281,17 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
     assert (
         found.dedicated_chunks,
         found.due,
+        found.spread,
         found.pooled_full,
         found.full,
         found.stale,
         found.unread,
-    ) == (5, [content_capacity.OrgChunks(a.org, 8, 8)], False, [], [], [])
+    ) == (5, [content_capacity.OrgChunks(a.org, 8, 8)], [], False, [], [], [])
     assert {s.shard: s.load for s in found.shards}[shard] == load
+    # A namespace with more chunks on one shard than a shard holds spreads over shards.
+    monkeypatch.setattr(settings, "content_shard_chunks", 5)
+    found = await content_capacity.status()
+    assert found.spread == [content_capacity.NamespaceChunks(a.org, a.namespace, shard, 6)]
     # A second pass in the same hour meters nothing again.
     again = await content_metering.meter([shard])
     assert (again.stored_hours, again.search_hours) == (0, 0)

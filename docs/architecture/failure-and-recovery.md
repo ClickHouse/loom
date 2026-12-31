@@ -1173,15 +1173,22 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
 | Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
 | `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
+| Embedding reply buffers     | `calls_at_once()` from `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB`     | S x reserve |
 | Auth check slots            | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8)                              | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
 document bucket and the auth check slots the org of its tenant slot. For those, a request
-that holds none, and work outside a request, count against `-`. Two kinds of work are the
-exception and count against their org: the evidence pack route, and these reads and tasks
-of one org's data that no request holds, each named by its query tag:
+that holds none, and work outside a request, count against `-`, except for three kinds of
+work that count against an org:
+
+- two routes that hold no tenant slot and take their org's key: the evidence pack, under
+  the pack's org, and `DELETE /mcp`, under the org of the token that ends its session;
+- a write a request moves off its path, under the request's key (listed below);
+- a read or task of one org's data that no request holds, under that org.
+
+These are such reads and tasks, each named by its query tag:
 
 - the read of one org's namespace classifications (`namespace_classification.refresh`);
 - a `memory.clean_up` group (`memory.clean_up`);
@@ -1211,9 +1218,36 @@ refresh, the card probe, the cards run and the graph settle name their org as a 
 (`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
 them send it under either authority.
 
+A write a request moves off its path runs in a task with none of the request's context
+but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it
+counts in the pools where the request's own statements do. These are such writes:
+
+- the namespace write key a write lands before its answer under ClickHouse alone
+  (`namespace_write_marks.key`);
+- an MCP session's run begin, check and close (`mcp.session_run`);
+- a graph projection's end (`graph_write_marks.end`);
+- a profile section's re-embed stub, queued by a profile write or by a search that finds
+  the section's vector stale;
+- the shared embedding cache's write (`embedding_cache.put`) and the LLM response cache's
+  (`llm_response_cache.put`);
+- an embedding route's last error, stored or cleared (`embedding_route.last_error`).
+
+The two cache writes send no quota key, so every caller's writes to a cache share one
+async-insert buffer; the others send the request's on their ClickHouse statements. Under
+the Postgres authority, where the cost rollup charges a statement to the org of its quota
+key ([cost per org](../operations/billing.md#cost-per-org)), the namespace write key is
+not written, and a graph projection's end and a route's last error write Postgres: of
+these writes, the rollup charges the MCP session's run and the profile stubs to the
+request's org. Work that serves many requests at once, or the process, counts against `-`
+whichever request started it: the flushes that send the rows of many requests in one
+statement (the namespace and graph write marks, the events stream, the usage meter, the
+read batch sender), the process's loops, and a security canary round, of which one runs in
+the deployment at a time.
+
 A code index status counts against the org of its namespace, whichever call started it; a
 `curator.status` call against the org of its tenant slot; and the auth check of a token
-exchange against the org of its trust, once its bot or workload is proved.
+exchange against the org of its trust, once its bot or workload is proved. A reply buffer
+counts against the org of the embedding route, including during verification.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1489,22 +1523,27 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   `memory.bulk_set` that stores a row in it, or an op that writes through them, carries
   `memory.search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports
   the finding `namespace_over_scan_ceiling` with the rows past the ceiling (at 0 the audit
-  neither runs the check nor lists it as skipped). The measurements count memories; the flag
-  counts the most the fact leg's scan of the namespace reads: every row of
-  `memory_embeddings`, both scopes, tombstones, unmerged versions and another model's rows
-  included. Chunk vectors, which the chunk leg scans beside it, are not counted. A delete
-  keeps its tombstone row, so it does not shrink the count; an `erasure.request` of the
-  namespace removes every row of it, for one being retired. It is a flag, not a
-  bound: the write is stored, and one that stores nothing (a merge) is not flagged. The
-  write never waits for the count: each process counts in the background and judges a write
-  by its last count, so a write before the namespace's first count in the process, or after
-  a failed count, carries no flag. The count's lifetime and bounds are the
+  neither runs the check nor lists it as skipped; for a caller whose label scope leaves rows
+  of the namespace out it does not run the check and lists it in `skipped` as
+  `label_scoped`, since its count would take rows that caller is not served). The
+  measurements count memories; the flag counts the most the fact leg's scan of the namespace
+  reads: every row of `memory_embeddings`, both scopes, tombstones, unmerged versions and
+  another model's rows included. Chunk vectors, which the chunk leg scans beside it, are not
+  counted. A delete keeps its tombstone row, so it does not shrink the count; an
+  `erasure.request` of the namespace removes every row of it, for one being retired. It is a
+  flag, not a bound: the write is stored, and one that stores nothing (a merge) is not
+  flagged. The write never waits for the count: each process counts in the background and
+  judges a write by its last count, so a write before the namespace's first count in the
+  process, or after a failed count, carries no flag. The count's lifetime and bounds are the
   `LOOM_NAMESPACE_SCAN_SIZE_*` settings in the [configuration
   reference](../reference/configuration.md).
 - **Scope ceiling.** Past `LOOM_SEARCH_SCOPE_CEILING_ROWS` vector rows (default 1,000,000;
   0 = off), a `memory.search` or `memory.search_trace` that reads the whole namespace
-  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope`, before its slot or any model
-  call. A search reads the whole namespace when it has scope `private`, no agent (or `*`,
+  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`, before its slot
+  or any model call. The count takes every vector row of the namespace, those a removal
+  hides from the caller included, so the refusal stays a cost bound, and its `vector_rows`
+  goes only to a caller whose labels hide no row of the namespace
+  ([labels](labels.md#reading-labelled-rows)). A search reads the whole namespace when it has scope `private`, no agent (or `*`,
   `-`), and no `user_id`, `session_id` or `session_ids`; a read scope narrower than the
   namespace sets them. The bound judges the request's shape, not the rows it reads: a
   narrowed search serves whatever it matches, so naming an agent that is the namespace's

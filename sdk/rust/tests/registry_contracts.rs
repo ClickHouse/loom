@@ -16876,6 +16876,16 @@ fn org_set_embedding_endpoint() {
         "org.set_embedding_endpoint:concurrency"
     );
     assert_eq!(
+        encoded["model"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.set_embedding_endpoint:model"
+    );
+    assert_eq!(
+        encoded["dims"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.set_embedding_endpoint:dims"
+    );
+    assert_eq!(
         encoded["spaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "org.set_embedding_endpoint:spaces"
@@ -16955,6 +16965,16 @@ fn org_embedding_endpoint() {
         encoded["concurrency"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "org.embedding_endpoint:concurrency"
+    );
+    assert_eq!(
+        encoded["model"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.embedding_endpoint:model"
+    );
+    assert_eq!(
+        encoded["dims"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "org.embedding_endpoint:dims"
     );
     assert_eq!(
         encoded["spaces"],
@@ -27916,6 +27936,11 @@ fn skill_decide() {
         "skill.decide:self_published"
     );
     assert_eq!(
+        encoded["restored"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.decide:restored"
+    );
+    assert_eq!(
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "skill.decide:dry_run"
@@ -27931,6 +27956,11 @@ fn skill_review() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["restored"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.review:restored"
+    );
 }
 #[test]
 fn skill_usage() {

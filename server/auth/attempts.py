@@ -45,7 +45,7 @@ from typing import Any
 
 from server.auth import pg_attempts
 from server.core import mode_steps, pg
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
@@ -76,11 +76,16 @@ class Busy(Exception):
 
 @dataclass(frozen=True)
 class Attempts:
-    """At most `limit` attempts of `kind` per key within `window_s` seconds."""
+    """At most `limit` attempts of `kind` per key within `window_s` seconds. With
+    `counts_apart`, a request counts none of the reads that count a key's attempts, nor
+    under Postgres its takes of new-key admissions: they run as private work
+    (`ch.uncounted_in_request`), since the key is one other requests share and what they
+    read is the attempts those requests made. The attempt a check records stays counted."""
 
     kind: str
     limit: int
     window_s: int
+    counts_apart: bool = False
 
     async def allow(self, key: str) -> bool:
         """Admit an attempt that counts whatever its outcome (a sign-up). An
@@ -227,9 +232,11 @@ async def _admit(gates: list[tuple[Attempts, str]], *, released: bool) -> Admiss
         return None
     if pg.enabled():
         for g, key in gates:
-            new = tallies.get((g.kind, _digest(key)), 0) == 0
-            if new and not await admit_new(g.kind, g.window_s, _new_keys_limit()):
-                return None
+            if tallies.get((g.kind, _digest(key)), 0):
+                continue
+            with uncounted_in_request(g.counts_apart):
+                if not await admit_new(g.kind, g.window_s, _new_keys_limit()):
+                    return None
         at = await pg_attempts.insert([(g.kind, _digest(key)) for g, key in gates])
         admission = Admission(gates, at)
     else:
@@ -288,12 +295,14 @@ async def _tallies(
         raise ValueError("limits counted together share one window")
     kinds = [(g.kind, f"{g.kind}.ok") if released else (g.kind,) for g, _ in gates]
     pairs = [(k, _digest(key)) for ks, (_, key) in zip(kinds, gates, strict=True) for k in ks]
+    apart = any(g.counts_apart for g, _ in gates)
     if pg.enabled():
-        return await pg_attempts.counts(pairs, windows.pop()), None
+        with uncounted_in_request(apart):
+            return await pg_attempts.counts(pairs, windows.pop()), None
     # Sequential: on another replica a plain read may miss an acknowledged attempt.
     # One row, with no pair counted too: the server's time and the counted pairs. The
     # setting keeps that row where a profile would answer an empty aggregation with none.
-    with sequential_reads():
+    with sequential_reads(), uncounted_in_request(apart):
         rows = await _default_client().query_all(
             "SELECT now64(3) AS now, groupArray((kind, key_sha256, n)) AS tallies FROM ("
             f"SELECT kind, key_sha256, count() AS n FROM {TABLE} "

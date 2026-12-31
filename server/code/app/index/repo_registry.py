@@ -167,7 +167,7 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     """The fields of a row that decide how its namespace is indexed beyond its prefixes,
-    `exclude` and the compiler tier (migrations 235, 236 and 539): what it embeds, its further
+    `exclude` and the compiler tier (migrations 235, 236 and 547): what it embeds, its further
     tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
     absent from a row an earlier build wrote, leaves the field at the default a row has
     always had."""
@@ -597,8 +597,8 @@ async def registered(org: str, namespace: str, *, self_service_off_too: bool = F
     process's snapshot reads it. False with self-service off, where the snapshot reads no
     registry either, unless `self_service_off_too`: an org admin's reach leaves out a
     namespace the registry holds whether or not self-service is on (`authz.org_reach`).
-    A decision statement: the answer admits or refuses platform or org admin authority
-    on the namespace, and decides whether a retired repository's rows are deleted."""
+    A decision statement: the answer admits or refuses an org admin's reach on the
+    namespace, and decides whether a retired repository's rows are deleted."""
     if not (settings.code_self_service_enabled or self_service_off_too):
         return False
     from server.code.store.index import CodeRepo
