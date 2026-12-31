@@ -327,17 +327,17 @@ async def test_a_high_decision_names_no_owner_who_left(
     ("kind", "left", "withheld"),
     [
         ("owner_inactive", True, True),
-        ("owner_inactive", False, False),
+        ("owner_inactive", False, True),
         ("people_lead", True, False),
     ],
 )
 async def test_a_list_by_the_owners_who_left_withholds_its_store_parts(
     queue: _Queue, monkeypatch: pytest.MonkeyPatch, kind: str, left: bool, withheld: bool
 ) -> None:
-    """The `owner_inactive` arm refuses a `high` decision the tags of the owners who left
-    found, so a list that reads by them leaves the statements counted and the bytes read
-    out of `Server-Timing`, whatever it listed. Fails when such a list answers them, or
-    when one that binds no such tag (another kind, nobody who left) withholds them."""
+    """A list of the `owner_inactive` kind reports no store figures, whether or not the
+    directory holds a person who left. Fails when such a list answers the statements
+    counted or the bytes read in `Server-Timing`, or when a list of another kind
+    withholds them."""
 
     async def inactive_keys(org: str) -> Any:
         tags = {"decision:owner:k1": 1} if left else {}

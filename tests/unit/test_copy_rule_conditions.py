@@ -211,10 +211,10 @@ async def test_a_user_filed_row_is_left_out_a_session_filed_one_is_read_in_key_o
 
 
 async def test_conditions_that_name_a_people_tag_select_no_high_row() -> None:
-    """A people tag names a decision's owner or decision maker, whom a read serves with
-    the decision's value alone, and a rule copies no `high` value. Fails when conditions
-    that name one, among `tags_any` or `tags_all`, select the `high` row, or when
-    conditions that name no person leave it out."""
+    """A people tag names a decision's owner or decision maker, and a rule copies no
+    `high` value, so it selects none by its people. Fails when conditions that name one,
+    among `tags_any` or `tags_all`, select the `high` row, or when conditions that name
+    no person leave it out."""
     assert await _selected({"tags_any": ["decision:owner:ka", "absent"]}) == ["owned/plain"]
     assert await _selected({"tags_all": ["decision", "decision:owner:ka"]}) == ["owned/plain"]
     both = ["owned/plain", "owned/secret"]

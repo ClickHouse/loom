@@ -98,8 +98,8 @@ from server.memory.domain.copy_rules import (
     CopyRuleConditions,
     canonical,
     counted_run,
+    holds_people_tag,
     matches,
-    names_person,
     next_due,
     rules_claim,
     schedule_live,
@@ -937,12 +937,11 @@ async def _evaluate(
     destination is read. A rule that holds `served_to` is refused before any statement
     while read receipts are off, and otherwise keeps the candidates whose current
     content enough readers besides the writer were served (`_served`). Conditions that
-    name a people tag select no `high` memory (`names_person`), and the answer of such
-    an evaluation leaves out what its statements read."""
+    name a people tag select no `high` memory (`holds_people_tag`), and the answer of
+    such an evaluation reports no store figures."""
     _refuse_without_receipts(conditions)
-    if names_person(conditions):
-        # The tag index finds a `high` row the statement then refuses, so the bytes read
-        # would tell it from no row.
+    if holds_people_tag(conditions):
+        # A read that names a person reports no store figures.
         request_work.withhold_store_parts()
 
     def still(_: Any, head: Any) -> bool:

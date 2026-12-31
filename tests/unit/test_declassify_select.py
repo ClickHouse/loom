@@ -526,10 +526,10 @@ async def test_a_filter_whose_tags_name_a_person_withholds_its_store_parts(
     withheld: bool,
     dry_run: bool,
 ) -> None:
-    """The selection refuses a `high` memory its tag filter found, so a call whose filter
-    names a people tag leaves the statements counted and the bytes read out of
-    `Server-Timing`, on the dry run and on the confirm alike, whatever it selected. Fails
-    when such a call answers them, or when a call that names no person withholds them."""
+    """A call whose filter names a people tag reports no store figures, on the dry run
+    and on the confirm alike. Fails when such a call answers the statements counted or
+    the bytes read in `Server-Timing`, or when a call that names no person withholds
+    them."""
 
     async def view(org: str, rows: list[store.Selected]) -> tuple[list[Any], bool, list[Any]]:
         return [], False, []

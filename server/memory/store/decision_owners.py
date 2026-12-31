@@ -13,10 +13,11 @@ there. The owner tags are bound in as many parameters as one form field takes
 (`ch_params`), so a directory of many people who left fails no read.
 
 Each read says whether it takes `high` decisions (`with_high`, which has no default). A
-read that tells a caller a decision's owner left takes none: the people of a `high`
-decision are served only with its value. Those are the worklist kind's count and the review
-queue's `owner_inactive` kind. The gauge's count, which names nobody, reads them all, and
-so does the `owner_unadmitted` review kind, which judges an owner by its item's list."""
+read that tells a caller a decision's owner left takes none, since it serves no people of
+a `high` decision: the worklist kind's count and the review queue's `owner_inactive` kind.
+The gauge's count, which names nobody, reads them all, and so does the `owner_unadmitted`
+review kind, which judges an owner by its item's list and reads which rows are `high`
+(`OwnedRow.high`): it judges the owner of a `high` decision whether or not they left."""
 
 from __future__ import annotations
 
@@ -100,12 +101,15 @@ def open_owned_sql(
 # windows and pages a decision by (`store.review_queue`), and what the owned rows below are
 # paged by, so a read of them that stops at a row bounds the queue's page there.
 SAID_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
-# The open owned rows of one mirror, newest said first, each with its owner tags, after the
-# position the cursor binds when the read continues one. The label condition alone names
-# the mirror: a reserved name, so no shadow of it is read.
+# The open owned rows of one mirror, newest said first, each with its owner tags and
+# whether it is `high`, after the position the cursor binds when the read continues one.
+# `is_high` negates `not_high_sql()`, the term a read that takes no `high` row adds
+# (`open_owned_sql`), so the column and that term hold one spelling of a `high` row.
+# The label condition alone names the mirror: a reserved name, so no shadow of it is read.
 _OWNED_ROWS: Final = f"""
 SELECT memory_key, toString(memory_id) AS mid, agent, user_id, session_id, source_class,
-       {SAID_AT} AS said, arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags) AS owners
+       {SAID_AT} AS said, arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags) AS owners,
+       NOT ({not_high_sql()}) AS is_high
 FROM loom.memory FINAL
 WHERE org = {{org:String}} AND /*label*/ AND /*open*/ /*after*/
 ORDER BY said DESC, memory_key, mid
@@ -124,6 +128,7 @@ class OwnedRow(NamedTuple):
     said: datetime  # its said time, else its write time
     owner_tags: tuple[str, ...]
     source_class: str  # the class its row stores
+    high: bool  # its sensitivity is `high`
 
 
 async def open_owned_rows(
@@ -139,9 +144,9 @@ async def open_owned_rows(
     """The open decision rows of `mirror` whose tags hold one of `owner_tags`, or with None
     any owner tag, newest said first (then by key and id, the review queue's order), after
     the `(said, memory_key, memory_id)` position `after`, at most `limit`, under the
-    request's label condition; the `high` ones among them only `with_high`. A mirror has a
-    reserved name, so no shadow of it is read and every row is the mirror's own. One
-    statement; none for an empty `owner_tags`."""
+    request's label condition; the `high` ones among them only `with_high`, each named so
+    (`OwnedRow.high`). A mirror has a reserved name, so no shadow of it is read and every
+    row is the mirror's own. One statement; none for an empty `owner_tags`."""
     if owner_tags is not None and not owner_tags:
         return []
     params: dict[str, Any] = {"org": org, "limit": limit}
@@ -161,6 +166,7 @@ async def open_owned_rows(
             r["said"],
             tuple(str(t) for t in r["owners"]),
             str(r["source_class"]),
+            bool(r["is_high"]),
         )
         for r in rows
     ]

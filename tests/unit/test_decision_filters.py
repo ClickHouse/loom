@@ -90,7 +90,7 @@ def test_each_person_is_one_tag_group_of_its_keys() -> None:
 
 
 def test_a_person_filter_keeps_no_high_row() -> None:
-    """A read that serves a `high` decision without its value serves none of its people,
+    """A list serves a `high` decision without its value and so without its people tags,
     so each tag group's predicate keeps no `high` row. Fails when a group matches the tags
     alone over a table of memory rows, or when the origin or the window, which name no
     person, leave `high` rows out."""
@@ -696,11 +696,10 @@ async def test_a_list_that_names_a_person_withholds_its_store_parts(
     withheld: bool,
     sort_by: str,
 ) -> None:
-    """The statements of a list under a person filter, or under a tag filter that names a
-    people tag, refuse a `high` row the tag index found, so its answer leaves the
-    statements counted and the bytes read out of `Server-Timing`, whatever they found, by
-    recency and by score. Fails when such a list answers them, or when a list that names
-    no person withholds them."""
+    """A list under a person filter, or under a tag filter that names a people tag,
+    reports no store figures, by recency and by score. Fails when such a list answers the
+    statements counted or the bytes read in `Server-Timing`, or when a list that names no
+    person withholds them."""
     from server.core.request_work import RequestWork, bind
     from server.memory.app import query as mq
     from server.memory.app.search import pg_validation
@@ -926,6 +925,31 @@ async def test_a_person_filter_keeps_no_high_precedent(precedents: SimpleNamespa
 async def test_an_owner_no_one_identifies_keeps_no_precedent(precedents: SimpleNamespace) -> None:
     out = await _precedents(precedents, owner="entity:person/nobody")
     assert out.precedents == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "withheld"),
+    [
+        ({"owner": "entity:person/ana"}, True),
+        # A person no one identifies: the answer is the same empty list, figures included.
+        ({"decision_maker": "entity:person/nobody"}, True),
+        ({"origin": "chat", "since": SINCE}, False),
+        ({}, False),
+    ],
+)
+async def test_precedents_that_name_a_person_withhold_their_store_parts(
+    precedents: SimpleNamespace, asked: dict[str, Any], withheld: bool
+) -> None:
+    """Precedents under a person filter report no store figures. Fails when such a call
+    answers the statements counted or the bytes read in `Server-Timing`, or when one that
+    names no person withholds them."""
+    from server.core.request_work import RequestWork, bind
+
+    bag = RequestWork()
+    with bind(bag):
+        await _precedents(precedents, **asked)
+    assert bag.store_parts_withheld is withheld
 
 
 @pytest.mark.asyncio

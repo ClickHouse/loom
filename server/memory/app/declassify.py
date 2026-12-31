@@ -10,8 +10,8 @@ caller's own label scope admits, and counts the rest by how many of their label 
 the caller does not read. Its `preview_sha256` covers the selected rows' versions, so a
 confirm whose selection changed since is refused `preview_changed`. A filter whose tags
 name a people tag of a decision selects no `high` memory, on the dry run and the confirm
-alike (`store.selector_sql`), and its answer leaves out the statements counted and the
-bytes read; `items` name such a memory.
+alike (`store.selector_sql`), and its answer reports no store figures; `items` name such
+a memory.
 
 A confirm rewrites each row through its table's writer, under the name its new label
 selects: the target's derived shadow while the label names a namespace, the target once
@@ -480,8 +480,7 @@ async def handle_governance_declassify(
     if input.reviewed:
         return await _reviewed(input)
     if input.filter is not None and names_people(input.filter.tags):
-        # The tag index finds a `high` memory the selection then refuses, so the bytes
-        # read would tell it from no row.
+        # A read that names a person reports no store figures.
         request_work.withhold_store_parts()
     drop, lapsed = await _drop_set(input)
     if not drop:

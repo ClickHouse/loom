@@ -548,9 +548,9 @@ async def test_a_high_row_is_located_and_never_fetched(listing: Any) -> None:
 
 
 async def test_a_high_proposal_lists_no_people_tag(listing: Any) -> None:
-    """A people tag names a decision's owner or decision maker, whom a read serves with
-    the decision's text alone. Fails when a `high` proposal, listed without its text,
-    serves a people tag or loses another tag, or a proposal that is not `high` loses one."""
+    """A people tag names a decision's owner or decision maker, and a `high` proposal is
+    listed without its text. Fails when such a proposal serves a people tag or loses
+    another tag, or a proposal that is not `high` loses one."""
     tags = ["decision", "decision:owner:ka", "Decision:Maker:kb", "deploy"]
     ch = _pending(
         {**_located(_DEPLOY, "plain", 7), "tags": tags},
@@ -569,9 +569,9 @@ async def test_a_tag_filter_naming_a_people_tag_keeps_no_high_proposal(
 ) -> None:
     """Fails when a statement that applies the `tags` filter keeps a `high` proposal by a
     people tag, or leaves `high` proposals out under a tag that names no person. A listing
-    whose statements refuse a row the tag index found leaves the statements counted and
-    the bytes read out of its answer: fails when it answers them, or when a listing under
-    another tag withholds them."""
+    whose `tags` name a person reports no store figures: fails when it answers the
+    statements counted or the bytes read, or when a listing under another tag withholds
+    them."""
     ch = _pending()
     bag = RequestWork()
     with bind(bag):

@@ -2087,8 +2087,7 @@ def _joined(memory: str, documents: str, *, one_note: bool) -> str:
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     if names_people(input.tags or ()):
-        # The tag index finds a `high` row the statement then refuses
-        # (`FILE_LISTING_VISIBLE`), so the bytes read would tell it from no row.
+        # A read that names a person reports no store figures.
         withhold_store_parts()
     # The contradicted-memory map loads beside the row reads (`user_contradicted`).
     contradicted = user_contradicted.launch_contradicted(input)

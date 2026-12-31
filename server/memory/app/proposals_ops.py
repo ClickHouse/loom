@@ -283,8 +283,7 @@ async def _read_proposals(
     from server.memory.app import proposals as _p
 
     if names_people(input.tags):
-        # The tag index finds a `high` proposal the statements then refuse, so the bytes
-        # read would tell it from no row.
+        # A read that names a person reports no store figures.
         request_work.withhold_store_parts()
     ch = get_client()
     # A capture waits for its own writer's review: it is hidden from anyone else, unless

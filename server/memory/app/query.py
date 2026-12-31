@@ -202,8 +202,7 @@ async def handle_memory_list(
     if decision_filters.names_person(input) or not keeps_high(
         list_tag_filter(input.tags, every=input.tags_every)
     ):
-        # The tag index finds a `high` row the statements then refuse, today and at another
-        # time, so the bytes read would tell it from no row.
+        # A read that names a person reports no store figures.
         request_work.withhold_store_parts()
     at = past_time_list.asked(input)
     if at is not None:
@@ -688,8 +687,8 @@ async def _handle_memory_list(
                 recall_count=r.recall_count,
                 last_recalled_at=r.last_recalled_at,
                 sensitivity=r.sensitivity,
-                # A people tag names a decision's owner or decision maker, whom a read
-                # serves with the value alone.
+                # A people tag names a decision's owner or decision maker, and a list
+                # serves a `high` row without its value.
                 tags=without_people_tags(r.tags) if r.sensitivity == "high" else list(r.tags or []),
                 kind_state=kind_state(r.memory_type, r.tags),
                 # A row labelled high after the extractor ran keeps entities mined from

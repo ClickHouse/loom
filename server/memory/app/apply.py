@@ -171,10 +171,10 @@ def _mark_clauses(f: ApplyFilter) -> list[str]:
     return clauses
 
 
-def _names_person(f: ApplyFilter) -> bool:
-    """Whether the filter names a people tag (`decision_filters.names_people`). Such a
-    filter selects no `high` row: a people tag names a decision's owner or decision
-    maker, whom a read serves with the value alone, and the call's answer serves none."""
+def _holds_people_tag(f: ApplyFilter) -> bool:
+    """Whether the filter's tags hold a people tag (`decision_filters.names_people`). Such
+    a filter selects no `high` row: a people tag names a decision's owner or decision
+    maker, and the call's answer serves no value, so it selects none by its people."""
     return names_people((*f.tags_any, *f.tags_all))
 
 
@@ -188,7 +188,7 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
         and (not f.memory_type or row.memory_type == f.memory_type)
         and (not f.tags_any or bool(tags & set(f.tags_any)))
         and set(f.tags_all) <= tags
-        and not (row.sensitivity == "high" and _names_person(f))
+        and not (row.sensitivity == "high" and _holds_people_tag(f))
         and (not f.key_prefix or row.memory_key.startswith(f.key_prefix))
         and _in_window(f, row.created_at)
         and (
@@ -264,10 +264,9 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
         if f.tags_all:
             where.append("hasAll(tags, {tags_all:Array(String)})")
             params["tags_all"] = list(f.tags_all)
-        if _names_person(f):
+        if _holds_people_tag(f):
             where.append(not_high_sql())
-            # The tag index finds a `high` row the statement then refuses, so the bytes
-            # read would tell it from no row.
+            # A read that names a person reports no store figures.
             request_work.withhold_store_parts()
         if f.key_prefix:
             where.append("startsWith(memory_key, {kp:String})")

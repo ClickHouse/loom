@@ -520,11 +520,12 @@ async def unadmitted_owners(
     caller reviews (`page_rights`) and whose owner the list of their item does not admit
     now, among the `limit` open owned rows of the mirror after `after` in the review
     queue's order (newest said first, then by key and id); and where the read stopped
-    when more rows follow, from which the next read goes on, else None. An owner who left
-    is not listed here: `decision_owner_inactive` lists them, except on a `high` decision,
-    which neither lists. Nor is an owner the list cannot be judged for, whom no
-    reassignment would name; an owner a write stored as a name alone holds no owner tag, so
-    no row of theirs is read. The worklist's count reads the first
+    when more rows follow, from which the next read goes on, else None. A decision whose
+    owner left is not listed here, since `owner_inactive` lists it, unless it is `high`:
+    `owner_inactive` names no `high` decision, so the owner of one is judged by the list
+    whether or not they left. Nor is an owner listed whom the list cannot be judged for,
+    whom no reassignment would name; an owner a write stored as a name alone holds no owner
+    tag, so no row of theirs is read. The worklist's count reads the first
     `decision_mirror.MIRROR_FETCH_MAX` rows, a floor when more follow, and the queue's
     `kind=owner_unadmitted` reads as many a page from its cursor, so its first page reaches
     what the count counts and its pages reach every one: both are this list. Nothing is
@@ -541,7 +542,7 @@ async def unadmitted_owners(
     if len(rows) > limit:
         rows = rows[:limit]
         stop = (rows[-1].said, rows[-1].memory_key, rows[-1].memory_id)
-    rows = [r for r in rows if left.isdisjoint(r.owner_tags)]
+    rows = [r for r in rows if r.high or left.isdisjoint(r.owner_tags)]
     got = await page_rights(
         org,
         collection,

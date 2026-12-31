@@ -475,10 +475,10 @@ def test_a_people_tag_subscription_takes_only_a_change_stated_not_high(
     require_tag: str, stated: dict[str, Any], accepted: bool
 ) -> None:
     """A subscription whose `require_tag` is a people tag takes a write or a revision
-    only when the change states the version's sensitivity and it is not `high`: a `high`
-    decision is served without its people tags, so no event selects it by one. Fails
-    when such a subscription takes a `high` change or one that states no sensitivity, or
-    refuses one that states another level."""
+    only when the change states the version's sensitivity and it is not `high`: a list
+    serves a `high` decision without its people tags, so no event selects it by one.
+    Fails when such a subscription takes a `high` change or one that states no
+    sensitivity, or refuses one that states another level."""
     hook = app.Subscription("wh1", frozenset({"memory.written", "memory.revised"}), require_tag)
     for event in ("memory.written", "memory.revised"):
         assert hook.accepts(event, _change(tags=_PEOPLE_TAGS, **stated)) is accepted

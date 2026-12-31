@@ -2074,10 +2074,10 @@ async def test_memory_list_serves_no_people_of_a_high_decision_in_either_order(
 async def test_memory_list_serves_no_people_tag_of_a_high_decision_in_either_order(
     reads, records, monkeypatch, sensitivity, order
 ):
-    """A people tag names the decision's owner or decision maker, whom a read serves with
-    the decision's value alone. Fails when either order of `memory.list` serves a people
-    tag of a `high` decision, drops one of its other tags, or drops a tag of a decision
-    that is not `high`."""
+    """A people tag names the decision's owner or decision maker, and a list serves a
+    `high` decision without its value. Fails when either order of `memory.list` serves a
+    people tag of a `high` decision, drops one of its other tags, or drops a tag of a
+    decision that is not `high`."""
     from server.memory import store as memory_repo
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app import query

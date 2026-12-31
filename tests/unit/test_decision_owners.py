@@ -205,20 +205,30 @@ async def test_the_owned_rows_of_a_mirror_leave_out_high_decisions_when_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The count of a departed owner's per-item decisions reads a mirror's owned rows
-    with no `high` one; the `owner_unadmitted` review kind reads them all. Fails when the
-    read asked to leave `high` decisions out returns one, or the plain read loses it."""
+    with no `high` one; the `owner_unadmitted` review kind reads them all, each saying
+    whether it is `high`. Fails when the read asked to leave `high` decisions out returns
+    one, when the plain read loses it, or when a row is named `high` that is not, or the
+    `high` one is not."""
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=targets)
 
     monkeypatch.setattr(label_scope, "scope", scope)
     ann = [_owner(ANN[0])]
-    rows = [_row("plain", ann), _row("secret", ann, sensitivity="high")]
+    rows = [
+        _row("plain", ann),
+        _row("secret", ann, sensitivity="high"),
+        _row("medium", ann, sensitivity="medium"),
+    ]
     ch: Any = LocalCH(ddl("memory"), _insert(rows))
     every = await store.open_owned_rows("o", "n", ann, limit=10, with_high=True, ch=ch)
     kept = await store.open_owned_rows("o", "n", ann, limit=10, with_high=False, ch=ch)
-    assert sorted(r.memory_key for r in every) == ["plain", "secret"]
-    assert [r.memory_key for r in kept] == ["plain"]
+    assert {r.memory_key: r.high for r in every} == {
+        "plain": False,
+        "secret": True,
+        "medium": False,
+    }
+    assert {r.memory_key: r.high for r in kept} == {"plain": False, "medium": False}
 
 
 @needs_clickhouse
@@ -751,11 +761,10 @@ async def test_a_writers_count_by_the_owners_who_left_withholds_its_store_parts(
     left: bool,
     withheld: bool,
 ) -> None:
-    """The count refuses a `high` decision the tags of the owners who left found, so a
-    call that counts by them leaves the statements counted and the bytes read out of
-    `Server-Timing`, whatever it counted. Fails when such a call answers them, or when one
-    that counts no decision by those tags (nobody who left, a reader below writer)
-    withholds them."""
+    """A call that counts by the tags of the owners who left reports no store figures.
+    Fails when such a call answers the statements counted or the bytes read in
+    `Server-Timing`, or when one that counts no decision by those tags (nobody who left,
+    a reader below writer) withholds them."""
     if left:
         directory.users = [("ann@example.com", NOW)]
         directory.keys = {"ann@example.com": ANN}

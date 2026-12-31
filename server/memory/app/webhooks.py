@@ -102,8 +102,8 @@ class Subscription:
         """Whether the subscription takes `change` as `event`. A `require_tag` takes a
         change that carries the tag. One that names a person
         (`decision_filters.names_people`) takes it only when the change states its version's
-        sensitivity and that is not `high`: a `high` decision is served without its people
-        tags, so no event selects it by one."""
+        sensitivity and that is not `high`: a list serves a `high` decision without its
+        people tags, so no event selects it by one."""
         if event not in self.events:
             return False
         if not self.require_tag:

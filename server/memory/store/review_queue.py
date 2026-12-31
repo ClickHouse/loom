@@ -459,8 +459,8 @@ def queue_keys_sql(
     `after`, and for the `owner_inactive` kind the
     open decisions whose tags hold one of `owner_tags`, the departed owners' (none matches
     no decision), bound in `params`, none of them `high`: the kind tells its reader that
-    a decision's owner left, and the people of a `high` decision are served only with its
-    value. The `owner_unadmitted` kind lists the decisions whose ids `params` binds as
+    a decision's owner left, and a review queue row serves no people of a `high`
+    decision. The `owner_unadmitted` kind lists the decisions whose ids `params` binds as
     `unadmitted`. The decisions the caller confirmed are theirs when `params` names a
     caller."""
     params = {} if params is None else params

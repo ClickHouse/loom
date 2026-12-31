@@ -129,8 +129,8 @@ def is_people_tag(tag: str) -> bool:
 def without_people_tags(tags: Iterable[str] | None) -> list[str]:
     """`tags` less the people tags, in their order: what a read serves of a `high`
     decision's tags when it serves the row without its value. A people tag names the
-    decision's owner or decision maker, whom a read serves with the value alone, in a read
-    that is audited."""
+    decision's owner or decision maker; the read by key that serves the value, an audited
+    read, serves the tags whole."""
     return [t for t in tags or () if not is_people_tag(t)]
 
 

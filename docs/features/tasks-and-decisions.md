@@ -534,7 +534,7 @@ listed = await agent.memory.list(since=datetime(2026, 3, 1, tzinfo=UTC))
   anything is read with `reason` `person_filter_format`, naming both forms: a decision row serves `owner_address` and
   `decision_maker_address`, and `knowledge.get` of a discussion serves each participant's `person`. A person Loom
   cannot identify keeps no decision, so the answer is the same empty page as for one who owns or made none. A decision
-  whose sensitivity is `high` is not kept either: its people are served only with its value
+  whose sensitivity is `high` is not kept either: a list, a count and a search serve it without its people
   ([who decided, who owns it](#who-decided-who-owns-it)).
 - **`recorded`** keeps the decisions `decision.record` wrote and mined decisions whose sources are all gone; a mined
   origin keeps a decision while one of its sources of that origin is still read or kept.
@@ -755,10 +755,12 @@ count and the bytes read out of its `Server-Timing`. So does a `memory.for_file`
 under hard tags that name one a `memory.ask` or `memory.brief` that follows an entity by key and a `memory.search` that
 reads an `anchor_first` or `recent_first` tier. The reads that serve the value serve the `tags` whole. The review queue
 lists a `high` decision under every kind it waits for but `owner_inactive`: that kind lists and counts no `high`
-decision, and no read names it in such a decision's `kinds` or `review_kinds`. Where a person's account left, a list of
-that kind and a writer's `namespace.worklist` leave the statement count and the bytes read out of their `Server-Timing`
-too. The queue's `participant_mine` and `participant_items` take a `high` decision whose people tags name the caller:
-they match the person keys of the caller's own identity, which no field of the call sets.
+decision, and no read names it in such a decision's `kinds` or `review_kinds`. The `owner_unadmitted` kind judges the
+owner of a `high` decision by its item's list at each read, whether or not the owner left. A list of the
+`owner_inactive` kind leaves the statement count and the bytes read out of its `Server-Timing` too, and so does a
+writer's `namespace.worklist` where a person's account left. The queue's `participant_mine` and `participant_items` take
+a `high` decision whose people tags name the caller: they match the person keys of the caller's own identity, which no
+field of the call sets.
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
@@ -1338,11 +1340,12 @@ from, and a pending revision stated in another item shows only its origin, its q
   Such decisions wait under `kind: owner_unadmitted` for a reviewer to set a new owner with `correct`, page after page
   until every one is listed, and their reviewers see one `decision_owner_unadmitted` entry in `namespace.worklist`
   that counts them in `open_count` and names no person or decision. The entry counts among the newest 1,000 open
-  per-item decisions; past that its `state` is `capped` and its count a floor. An owner who left is listed under
-  `owner_inactive` instead, except on a `high` decision, which neither kind lists. An owner whose item cannot be judged
-  is served as a name alone and is not listed, and so is an owner a write stored as a name alone, which names no person
-  a read can check: a reviewer sets an owner for such a decision with `correct`, as for any owner who names no person.
-  Nothing is written when a list changes: the list as it stands at each read decides.
+  per-item decisions; past that its `state` is `capped` and its count a floor. A decision whose owner left is listed
+  under `owner_inactive` instead, unless it is `high`: `owner_inactive` names no `high` decision, and this kind judges
+  the owner of one by the item's list whether or not the owner left. An owner whose item cannot be judged is served as a
+  name alone and is not listed, and so is an owner a write stored as a name alone, which names no person a read can
+  check: a reviewer sets an owner for such a decision with `correct`, as for any owner who names no person. Nothing is
+  written when a list changes: the list as it stands at each read decides.
 - **Text drawn from documents.** A correction, note or reason for a per-item decision is checked against the
   reviewer's reads of restricted documents. Reads of the decision's own item alone pass, and the decision changes in
   place, for the people its item's list admits. Text drawn from any other restricted document is refused 422

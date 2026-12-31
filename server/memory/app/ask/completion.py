@@ -75,8 +75,7 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     # the semantic follow
     where = [*where, *hard_tag_where(search_input, params, alias="")]
     if not keeps_high(hard_tag_filter(search_input)):
-        # The tag index finds a `high` row the statement then refuses, so the bytes read
-        # would tell it from no row.
+        # A read that names a person reports no store figures.
         request_work.withhold_store_parts()
     try:
         from server.core.ch import get_client

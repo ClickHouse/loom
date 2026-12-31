@@ -106,7 +106,6 @@ from server.memory.app.decision import read_class
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
-    NO_OWNER_LEFT,
     ActiveRecord,
     CallerIds,
     CitedDocs,
@@ -464,8 +463,9 @@ async def departed_owner_tags(
     per-item decisions (`per_item`) is listed those alone, and any other caller below it,
     or one whose grant could not be read, is refused `writer_required` and is not shown
     who left. A directory read that fails fails the list: no answer then claims that an
-    owner left, or that none did. A list that reads decisions by those tags leaves the
-    statements counted and the bytes read out of its answer."""
+    owner left, or that none did. A list of the kind leaves the statements counted and
+    the bytes read out of its answer, whether or not the directory holds a person who
+    left."""
     if "owner_inactive" not in kinds:
         return (), True
     reach = await row_reach(org, namespace, Role.WRITER)
@@ -474,11 +474,9 @@ async def departed_owner_tags(
             note_answered_unverified()
         if not per_item:
             raise AuthInsufficientError(_OWNERS_LEFT, reason=WRITER_REQUIRED)
+    # A list of this kind reports no store figures, whether or not anyone left.
+    request_work.withhold_store_parts()
     tags = tuple((await decision_owners.inactive_keys(org)).owner_tags)
-    if tags:
-        # The tag index finds a `high` decision the kind then refuses, so the bytes read
-        # would tell it from no row.
-        request_work.withhold_store_parts()
     return tags, bool(reach)
 
 
@@ -852,7 +850,7 @@ async def _waiting_rows(
     settling = [h for h in heads.values() if write or _reviews(per_item, h)]
     versions, left = await asyncio.gather(
         edge_versions(org, edges, _active(ns, parts)),
-        owners_left(org, settling) if settling else skipped(NO_OWNER_LEFT),
+        owners_left(org, settling) if settling else skipped(frozenset[str]()),
     )
     kept: list[_Kept] = []
     for k in keys:
@@ -889,13 +887,13 @@ async def _waiting_rows(
         proposal = _proposal_of(head, pending)
         held = parts.get(_writer(head))
         before = _held_before(restated.get(mined, {}), held)
-        not_admitted = _writer(head) in unadmitted and k.memory_id not in left.every
+        not_admitted = _writer(head) in unadmitted and k.memory_id not in left
         row.kinds = _row_kinds(
             row,
             origin,
             held,
             proposal,
-            owner_left=k.memory_id in left.named,
+            owner_left=k.memory_id in left,
             owner_unadmitted=not_admitted and _reviews(per_item, head),
             returned=before is not None,
         )

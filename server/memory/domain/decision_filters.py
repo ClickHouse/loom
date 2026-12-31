@@ -11,7 +11,7 @@ lineage edges, which store it: no origin tag is written, since a tags-only write
 memory version of every decision it tags. An edge that names a proposal as its version is
 no source of the decision: it supports a change waiting for a reviewer.
 
-A read that serves a `high` decision without its value serves none of its people
+A read that serves a `high` decision without its value serves none of its people tags
 (`decision_schema.without_people_tags`), so a filter built here that names a person keeps
 no `high` row: neither a person filter, nor a tag filter that names a people tag
 (`people_tag_where`; `names_people` for a statement that builds its own tag predicate).

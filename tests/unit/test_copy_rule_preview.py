@@ -342,12 +342,12 @@ async def test_a_high_row_shows_no_hash(preview: Any) -> None:
 async def test_a_rule_that_names_a_people_tag_lists_no_high_row(
     preview: Any, conditions: str, listed: dict[str, str]
 ) -> None:
-    """A people tag names a decision's owner or decision maker, whom a read serves with
-    the decision's value alone. Fails when a preview of a rule whose conditions name one
-    lists a `high` row, as refused too, or when a rule that names no person leaves it out.
-    An evaluation whose statement refuses a row the tag index found leaves the statements
-    counted and the bytes read out of its answer: fails when it answers them, or when
-    another rule's evaluation withholds them."""
+    """A people tag names a decision's owner or decision maker, and a rule copies no
+    `high` value. Fails when a preview of a rule whose conditions name one lists a `high`
+    row, as refused too, or when a rule that names no person leaves it out. An evaluation
+    whose conditions name a person reports no store figures: fails when it answers the
+    statements counted or the bytes read, or when another rule's evaluation withholds
+    them."""
     owned = ["owned", "decision:owner:ka"]
     preview.ch = LocalCH(
         *_setup(_source("o/plain", tags=owned), _source("p/high", tags=owned, sensitivity="high"))

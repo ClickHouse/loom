@@ -26,7 +26,7 @@ from server.memory.domain.copy_rules import (
     MAX_SERVED_READERS,
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
-    names_person,
+    holds_people_tag,
     served_since,
     updated_since,
 )
@@ -245,7 +245,7 @@ def conditions_where(
     if c.tags_any:
         where.append("hasAny(tags, {c_tags_any:Array(String)})")
         params["c_tags_any"] = list(c.tags_any)
-    if names_person(c):
+    if holds_people_tag(c):
         where.append(not_high_sql())
     if c.pinned:
         where.append("pinned = 1")

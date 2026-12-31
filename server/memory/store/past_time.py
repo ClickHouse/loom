@@ -927,6 +927,25 @@ def _key_filters(query: ScopeQuery, scope: ReadFilters, params: dict[str, Any]) 
     return where + scope_and(scope, params)
 
 
+def _admitted(label: LabelScope, world: datetime | None, params: dict[str, Any]) -> str:
+    """The aggregate that says whether `label` admits a version of a key under one name
+    that may decide at the bound: about the record alone the name's head
+    (`_ADMITTED_HEAD`); about the world time `world` the head too, unless a row of it
+    starts after the world time, and then any live version not below the name's last
+    delete (`_HEAD_DECIDES`, `_ADMITTED_LIVE`), the world time's second set in `params`.
+    Empty for a scope that reads no labels, which admits every row."""
+    if not label.reads_labels:
+        return ""
+    if world is None:
+        return _ADMITTED_HEAD
+    world_s = math.floor(as_aware_utc(world).timestamp())
+    if fits_datetime_column(world):
+        params["w_s"] = world_s
+        return f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
+    # Before 1970 the live test, past the end of a DateTime column the head test.
+    return _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+
+
 def scope_reduction(
     query: ScopeQuery,
     record_ns: int,
@@ -1032,18 +1051,7 @@ def scope_reduction(
         if head.tag_filter is not None:
             tested["head_tags"] = "tags"
             having.append(tag_where(head.tag_filter, params, "head_tags"))
-    if not label.reads_labels:
-        admitted = ""
-    elif world is None:
-        admitted = _ADMITTED_HEAD
-    else:
-        world_s = math.floor(as_aware_utc(world).timestamp())
-        if fits_datetime_column(world):
-            params["w_s"] = world_s
-            admitted = f"if({_HEAD_DECIDES}, {_ADMITTED_HEAD}, {_ADMITTED_LIVE})"
-        else:
-            # Before 1970 the live test, past the end of a DateTime column the head test.
-            admitted = _ADMITTED_LIVE if world_s < 0 else _ADMITTED_HEAD
+    admitted = _admitted(label, world, params)
     selected = f",\n               {admitted} AS admitted" if admitted else ""
     kept = " AND admitted" if admitted else ""
     # Under a label-reading scope each name's versions are read by the names alone, so the

@@ -98,8 +98,7 @@ async def _prepend_tier(
 
         tag_filter = hard_tag_filter(input)
         if not keeps_high(tag_filter):
-            # The tag index finds a `high` row the statement then refuses, so the bytes
-            # read would tell it from no row.
+            # A read that names a person reports no store figures.
             request_work.withhold_store_parts()
         session_id, session_ids = _tier_sessions(input)
         ident = Identity(

@@ -838,7 +838,9 @@ async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
 ) -> None:
     """A read of any version of a `high` key whose head is past its expiry answers as a
     key that never existed, under no retention window too. `memory.history` lists no
-    version of it and probes none of its texts."""
+    version of it and probes none of its texts. The guard names a key `high` when its
+    bounds do, so a listed version of it served without its text carries no people tag:
+    fails when the guard names no key `high`, or names one whose bounds are not."""
     version = INSTANTS.record_ns - 1
     expired = NOW - timedelta(hours=1)
     listed = [_listed(version, expires_at=expired.replace(tzinfo=None), sensitivity="high")]
@@ -849,12 +851,14 @@ async def test_the_history_of_a_high_key_past_its_expiry_lists_nothing(
     assert read == _judge(None, None, instants=_exact(version)) and read.row is None
     guard, probed = await _guard(monkeypatch, listed, _bounds(version, high=True), head)
     assert guard.hides(listed[0]) and probed == []
+    assert guard.high_key(listed[0])
     # A key with another label is listed, and so is a `high` key whose expiry is ahead.
     plain, probed = await _guard(monkeypatch, listed, _bounds(version), head)
     assert not plain.hides(listed[0]) and probed == [f"text of {version}"]
+    assert not plain.high_key(listed[0])
     ahead = _head(version, expires_at=NOW + timedelta(hours=1))
     kept, _ = await _guard(monkeypatch, listed, _bounds(version, high=True), ahead)
-    assert not kept.hides(listed[0])
+    assert not kept.hides(listed[0]) and kept.high_key(listed[0])
 
 
 async def test_the_history_of_a_key_behind_its_head_lists_nothing(
@@ -2950,11 +2954,10 @@ def test_the_reduction_under_any_other_filter_reads_no_sensitivity() -> None:
 async def test_a_list_at_another_time_that_names_a_people_tag_withholds_its_store_parts(
     monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], withheld: bool, field: str
 ) -> None:
-    """The statement of a list at another time under a tag filter that names a people
-    tag refuses a key that is `high` in some version, so its answer leaves the statements
-    counted and the bytes read out of `Server-Timing` as today's list does, about the
-    record and about a world time. Fails when such a list answers them, or when a list
-    at another time that names no person withholds them."""
+    """A list at another time under a tag filter that names a people tag reports no store
+    figures, as today's list does, about the record and about a world time. Fails when
+    such a list answers the statements counted or the bytes read in `Server-Timing`, or
+    when a list at another time that names no person withholds them."""
     from server.core.request_work import RequestWork, bind
     from server.memory.app import query as mq
 

@@ -99,9 +99,8 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
 async def test_a_read_whose_tags_name_a_person_withholds_its_store_parts(
     monkeypatch: pytest.MonkeyPatch, tags: list[str], withheld: bool
 ) -> None:
-    """The read's statement refuses a `high` row its tag filter found, so a read whose
-    `tags` name a people tag leaves the statements counted and the bytes read out of
-    `Server-Timing`, whatever it found. Fails when such a read answers them, or when a
+    """A read whose `tags` name a people tag reports no store figures. Fails when such a
+    read answers the statements counted or the bytes read in `Server-Timing`, or when a
     read whose tags name no person withholds them."""
     from server.core.request_work import RequestWork, bind
 

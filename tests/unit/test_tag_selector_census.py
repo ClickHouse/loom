@@ -2,14 +2,18 @@
 a decision there (`decision:owner:<key>`, `decision:maker:<key>`) does with a `high`
 memory.
 
-The people of a `high` decision are served only by a read that serves its value, so no
-other call selects, counts, lists or marks a `high` row by a people tag. A new input
-field that takes a tag fails here until it is placed: gate the statement that applies it
-(`decision_filters.names_people` or `keeps_high`, the statement's term and the withheld
-store figures), or say why no `high` memory can match it. The twin of this census for
-output fields is `test_served_tags_census.py`, which also places the `tags` column an
-`insights.query` report or a SQL user filters on. The assistant's tools are these ops,
-called over the MCP transport with the same input models."""
+A call placed here that serves no value of a `high` decision selects, counts, lists or
+marks no `high` row by a people tag. A new input field that takes a tag fails here until
+it is placed: gate the statement that applies it (`decision_filters.names_people` or
+`keeps_high`, the statement's term and the withheld store figures), or say why no `high`
+memory can match it. The twin of this census for output fields is
+`test_served_tags_census.py`, which also places the `tags` column an `insights.query`
+report or a SQL user filters on. The assistant's tools are these ops, called over the MCP
+transport with the same input models.
+
+An op that takes the person filters (`owner`, `decision_maker`), which select by the
+people tags of the person's keys, is placed too, with the function that withholds the
+store figures of a call that sends one."""
 
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from typing import NamedTuple
 
 from pydantic import BaseModel
 
+from server.memory.api.models_decision_filters import DecisionFilterFields
 from server.memory.domain import decision_filters
 from server.memory.domain.memory_types import is_embedded
 from server.operations.registry import ALL_OPERATIONS
@@ -28,9 +33,9 @@ from server.operations.registry import ALL_OPERATIONS
 class Gate(NamedTuple):
     """How a call that names a people tag keeps `high` memories out: `gate` is the
     `module:name` that tests the call's tags with that name of `decision_filters`, `term`
-    what keeps a `high` row out of the rows the tags select, and `withheld` the module
-    that leaves the statements counted and the bytes read out of the answer, '' for a
-    call that runs no statement for its caller."""
+    what keeps a `high` row out of the rows the tags select, and `withheld` the
+    `module:function` whose own body withholds the answer's store figures, '' for a call
+    that runs no statement for its caller."""
 
     gate: str
     term: str
@@ -38,17 +43,17 @@ class Gate(NamedTuple):
 
 
 _NOT_HIGH = "the statement adds `not_high_sql()`"
-_APPLY = Gate("server.memory.app.apply:names_people", _NOT_HIGH, "server.memory.app.apply")
+_APPLY = Gate("server.memory.app.apply:names_people", _NOT_HIGH, "server.memory.app.apply:resolve")
 _COPY_RULE = Gate(
     "server.memory.domain.copy_rules:names_people",
     f"{_NOT_HIGH}, and a row read again is judged the same way (`copy_rules.matches`)",
-    "server.memory.app.copy_rules",
+    "server.memory.app.copy_rules:_evaluate",
 )
 _SEARCH = Gate(
     "server.memory.app.search.tiers:keeps_high",
     "a tier is read with `exclude_high_sensitivity`, and every leg reads the search copy, "
     "which holds no `high` row",
-    "server.memory.app.search.tiers",
+    "server.memory.app.search.tiers:_prepend_tier",
 )
 # Model.field -> the gate a call that names a people tag there passes.
 GATED: dict[str, Gate] = {
@@ -60,29 +65,29 @@ GATED: dict[str, Gate] = {
         "server.memory.app.declassify:names_people",
         "the selection of `loom.memory` adds `not_high_sql()`, and that of the memory "
         "heads Postgres holds its twin; no other table it reads holds a decision",
-        "server.memory.app.declassify",
+        "server.memory.app.declassify:handle_governance_declassify",
     ),
     "MemoryAskInput.tags": Gate(
         "server.memory.app.ask.completion:keeps_high",
         "the read by key keeps no `high` row, and every leg reads the search copy, which "
         "holds none",
-        "server.memory.app.ask.completion",
+        "server.memory.app.ask.completion:bridge_rows_by_key",
     ),
     "MemoryForFileInput.tags": Gate(
         "server.memory.app.for_file:names_people",
         "the statement keeps no `high` row under any tags (`FILE_LISTING_VISIBLE`)",
-        "server.memory.app.for_file",
+        "server.memory.app.for_file:handle_memory_for_file",
     ),
     "MemoryListInput.tags": Gate(
         "server.memory.app.query:keeps_high",
         "the statements add `people_tag_where`, and a list at another time names no key "
         "that is `high` in any version",
-        "server.memory.app.query",
+        "server.memory.app.query:handle_memory_list",
     ),
     "MemoryProposalsInput.tags": Gate(
         "server.memory.app.proposals_ops:names_people",
         _NOT_HIGH,
-        "server.memory.app.proposals_ops",
+        "server.memory.app.proposals_ops:_read_proposals",
     ),
     "MemorySearchInput.exclude_tags": _SEARCH,
     "MemorySearchInput.tags": _SEARCH,
@@ -164,6 +169,14 @@ NOT_MEMORY_ROWS: dict[str, str] = {
 }
 
 
+# Input model -> the `module:function` that tests a call for a person filter
+# (`server.memory.app.decision_filters.names_person`) and withholds its store figures.
+PERSON_FILTERED: dict[str, str] = {
+    "DecisionPrecedentsInput": "server.memory.app.decision:handle_decision_precedents",
+    "MemoryListInput": "server.memory.app.query:handle_memory_list",
+}
+
+
 def _takes_text(annotation: object) -> bool:
     """Whether a value of `annotation` holds text: `str`, or a list, a mapping, a union or
     an annotated form of it. A flag or a number about tags (`tags_every`, `tag_boost`)
@@ -205,14 +218,33 @@ def test_every_input_field_that_takes_a_tag_is_placed() -> None:
 
 def test_a_gated_field_is_judged_and_withheld_where_the_census_says() -> None:
     """Fails when the module a row names no longer tests the call's tags with the gate
-    of `decision_filters`, or no longer withholds the answer's store figures."""
+    of `decision_filters`, or when the function a row names no longer withholds the
+    answer's store figures in its own body: a call elsewhere in its module does not
+    count."""
     for field, placed in GATED.items():
         module, name = placed.gate.split(":")
         gate = getattr(importlib.import_module(module), name, None)
         assert gate is not None and gate is getattr(decision_filters, name), field
         if placed.withheld:
-            source = inspect.getsource(importlib.import_module(placed.withheld))
-            assert "withhold_store_parts()" in source, field
+            module, name = placed.withheld.split(":")
+            body = inspect.getsource(getattr(importlib.import_module(module), name))
+            assert "withhold_store_parts()" in body, field
+
+
+def test_an_op_that_takes_a_person_filter_withholds_its_store_figures() -> None:
+    """Fails when an op whose input takes the person filters has no row, or when the
+    function a row names no longer tests the call for one and withholds the answer's
+    store figures in its own body."""
+    taking = {
+        op.input_model.__name__
+        for op in ALL_OPERATIONS
+        if issubclass(op.input_model, DecisionFilterFields)
+    }
+    assert taking == set(PERSON_FILTERED)
+    for model, placed in PERSON_FILTERED.items():
+        module, name = placed.split(":")
+        body = inspect.getsource(getattr(importlib.import_module(module), name))
+        assert "names_person(input)" in body and "withhold_store_parts()" in body, model
 
 
 def test_tags_passed_on_reach_a_field_that_keeps_high_rows_out() -> None:

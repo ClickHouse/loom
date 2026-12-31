@@ -13,8 +13,8 @@ the label sets a confirm moves rows to and of what waits for review read with se
 consistency (`sets_naming`, `waiting_runs`, `declared_runs`).
 
 A filter whose tags name a people tag of a decision selects no `high` memory, under either
-authority (`Table.not_high`, `_PgTable.not_high`): the people of a `high` decision are
-served only with its value, and a selection answers a count and titles.
+authority (`Table.not_high`, `_PgTable.not_high`): a selection answers a count and titles,
+and serves no people of a `high` decision.
 
 A row's id never names its content: a memory's `memory_id`, a document's address hash (the
 SHA-256 of its `source_uri`) and a working-memory block's hash of its key, so a list can

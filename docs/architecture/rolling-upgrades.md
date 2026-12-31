@@ -31160,38 +31160,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `insights.query` report that reads the `tags` of `memory` count a `high` row under
       no people tag; the worklist kind `decision_owner_inactive` counts and names no
       `high` decision, and the review kind `owner_inactive` lists and counts none and is
-      named in no `high` decision's `kinds` or `review_kinds`; and a memory webhook whose
-      `require_tag` is a people tag takes a write or a revision only when the change
-      states a sensitivity other than `high`. N-1 applies none of these rules, so until
-      every replica runs N an answer can differ by the replica that serves it. Both builds
-      read the same stored rows. Nothing is stored but the `namespace.taxonomy` answer the
-      processes share, which N keeps under a key of its own (`taxonomy.v4`, where N-1's is
-      `taxonomy.v3`), so neither build serves the other's. Rows a `memory.apply` preview
-      of either build listed are applied by key (`target.rows`) on both. A
-      `governance.declassify` confirm hashes the rows the build that serves it selects, so
-      a confirm of a dry run the other build answered can be refused with
-      `preview_changed`, and the caller repeats the dry run, as for a selection that
-      changed. On N an accepted copy of a `high` decision that a condition naming a people
-      tag once matched counts among the copies whose source stopped matching
-      (`stopped_matching`). The process that makes a change announces it to the webhooks,
-      so a delivery follows the rule of the build that made the change, and an event
-      already queued is delivered by either build. N leaves the statements counted and the
-      bytes read out of the `Server-Timing` of a `memory.list`, today or at another time,
-      a `memory.proposals`, a `memory.apply`, a copy rule's evaluation or a
-      `governance.declassify` that names a person in one of those filters, of a
-      `memory.for_file` whose `tags` name a people tag, and, under hard tags that name
-      one, of a `memory.ask` or a `memory.brief` that follows an entity by key and of a
-      `memory.search` that reads an `anchor_first` or `recent_first` tier, and, where a
-      person's account left, of a `decision.review_queue` of the `owner_inactive` kind and
-      of a writer's `namespace.worklist` that counts the `decision_owner_inactive` kind. A
-      pager that crosses builds follows, page by page, the rule of the build that serves
-      the page. A `cut.next` of a reply names the digest of its rows (`reply_set`), which
-      holds their tags, so a continuation of a page one build cut is served by the other
-      with `set_changed: true` where a `high` decision that carries a people tag is among
-      its rows, though no row changed. A reader that needs the tags reads the decision by
-      key (`memory.get`), an audited read that serves them on both builds. The gauge
-      `loom.decision.owners_inactive` counts `high` decisions on both builds, and on both
-      the review queue lists them under its kinds other than `owner_inactive`, and its
+      named in no `high` decision's `kinds` or `review_kinds`, and the review kind
+      `owner_unadmitted` judges the owner of a `high` decision by its item's list at each
+      read, whether or not the owner left; and a memory webhook whose `require_tag` is a
+      people tag takes a write or a revision only when the change states a sensitivity
+      other than `high`. N-1 applies none of these rules, so until every replica runs N an
+      answer can differ by the replica that serves it. Both builds read the same stored
+      rows. Nothing is stored but the `namespace.taxonomy` answer the processes share,
+      which N keeps under a key of its own (`taxonomy.v4`, where N-1's is `taxonomy.v3`),
+      so neither build serves the other's. Rows a `memory.apply` preview of either build
+      listed are applied by key (`target.rows`) on both. A `governance.declassify` confirm
+      hashes the rows the build that serves it selects, so a confirm of a dry run the
+      other build answered can be refused with `preview_changed`, and the caller repeats
+      the dry run, as for a selection that changed. On N an accepted copy of a `high`
+      decision that a condition naming a people tag once matched counts among the copies
+      whose source stopped matching (`stopped_matching`). The process that makes a change
+      announces it to the webhooks, so a delivery follows the rule of the build that made
+      the change, and an event already queued is delivered by either build. On N a call
+      that names a person in one of the filters above reports no store figures (its
+      `Server-Timing` holds no statement count and no bytes read), and
+      [tasks and decisions](../features/tasks-and-decisions.md#who-decided-who-owns-it)
+      lists the other reads that report none. A pager that crosses builds follows, page by
+      page, the rule of the build that serves the page. A `cut.next` of a reply names the
+      digest of its rows (`reply_set`), which holds their tags, so a continuation of a
+      page one build cut is served by the other with `set_changed: true` where a `high`
+      decision that carries a people tag is among its rows, though no row changed. A
+      reader that needs the tags reads the decision by key (`memory.get`), an audited read
+      that serves them on both builds. The gauge `loom.decision.owners_inactive` counts
+      `high` decisions on both builds, and on both the review queue lists them under its
+      kinds `proposed_revision`, `returned`, `unconfirmed` and `people_lead`, and its
       `participant_mine` and `participant_items` take a `high` decision whose people tags
       hold a person key of the caller's own identity, which no field of the call sets. A
       rollback needs no step: the replaced views stay in place. The upgrade needs no
@@ -31206,6 +31203,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_tiers_and_cited_entities.py`,
       `tests/unit/test_declassify_select.py`, `tests/unit/test_review_queue.py`,
       `tests/unit/test_review_queue_sql.py`, `tests/unit/test_review_queue_kinds.py`,
+      `tests/unit/test_review_queue_per_item.py`,
+      `tests/unit/test_decision_review_rights.py`,
       `tests/unit/test_decision_trust_reviews.py` and
       `tests/unit/test_tag_selector_census.py` check N's side; the mixed-version gate does
       not check this rule.

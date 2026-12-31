@@ -472,8 +472,11 @@ async def test_a_filter_by_the_owner_does_not_reach_an_owner_served_as_a_name_al
     assert await rr.owners_unserved(ORG, MIRROR, records) == {"d-b", "d-c"}
 
 
-def _row(n: int, owner_tags: tuple[str, ...] = ("decision:owner:k-ana",)) -> OwnedRow:
-    return OwnedRow(f"key-{n}", f"m-{n}", EXTRACTOR, T0 + timedelta(hours=n), owner_tags, "")
+def _row(
+    n: int, owner_tags: tuple[str, ...] = ("decision:owner:k-ana",), *, high: bool = False
+) -> OwnedRow:
+    said = T0 + timedelta(hours=n)
+    return OwnedRow(f"key-{n}", f"m-{n}", EXTRACTOR, said, owner_tags, "", high)
 
 
 async def test_the_unadmitted_owners_are_those_the_caller_reviews_and_the_list_refuses(
@@ -510,6 +513,30 @@ async def test_the_unadmitted_owners_are_those_the_caller_reviews_and_the_list_r
         ORG, COLLECTION, MIRROR, writes=True, spellings=(), keys=()
     )
     assert [w.memory_id for w in as_writer] == ["m-6", "m-5", "m-1"]
+
+
+async def test_a_high_decision_whose_owner_left_is_judged_by_its_items_list(
+    world: World,
+) -> None:
+    """`owner_inactive` names no `high` decision, so the owner of one is judged by its
+    item's list whether or not they left. Fails when a `high` open decision whose owner's
+    account left is not listed though its item's list refuses that owner, or is listed
+    though the list admits them, or when a decision of another class whose owner left,
+    which `owner_inactive` lists, is listed."""
+    gone, bo = ("decision:owner:k-gone",), ("decision:owner:k-bo",)
+    world.rows = [_row(1, gone, high=True), _row(2, gone), _row(3), _row(4, bo, high=True)]
+    world.records = {
+        "m-1": _record(ITEM_A, keys=("k-gone",)),
+        "m-2": _record(ITEM_A, keys=("k-gone",)),
+        "m-3": _record(ITEM_A),
+        "m-4": _record(ITEM_B, keys=("k-bo",)),
+    }
+    world.left = {gone[0]: 7, bo[0]: 8}
+    world.lists = {ITEM_A: set(), ITEM_B: {"bo@example.com"}}
+    waiting, stop = await rr.unadmitted_owners(
+        ORG, COLLECTION, MIRROR, writes=True, spellings=(), keys=()
+    )
+    assert [w.memory_id for w in waiting] == ["m-3", "m-1"] and stop is None
 
 
 async def test_one_request_reads_a_decisions_record_and_participants_once(
@@ -848,7 +875,11 @@ async def test_a_caller_admitted_to_no_per_item_decision_reads_the_same_whatever
     # The collection's own decisions, newest first, said ten days before every mirror row.
     days = [T0 - timedelta(days=10, hours=n) for n in range(15)]
     own = [
-        key(OwnedRow(f"own-{n}", f"m-own-{n}", EXTRACTOR, at, (), ""), COLLECTION, f"chat://{n}")
+        key(
+            OwnedRow(f"own-{n}", f"m-own-{n}", EXTRACTOR, at, (), "", False),
+            COLLECTION,
+            f"chat://{n}",
+        )
         for n, at in enumerate(days)
     ]
 

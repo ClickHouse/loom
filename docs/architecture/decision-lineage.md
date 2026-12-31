@@ -331,13 +331,12 @@ filters (`server/memory/domain/decision_filters.py`):
   conditions of a `memory.apply` filter, of a copy rule or of a `governance.declassify` filter that name one
   (`names_people`, which judges a tag once its combining marks are dropped, so a tag the store's case mapping may fold
   onto a people tag is judged as one). Under such a filter a list at another time names no key that is `high` in any
-  version (`scope_reduction`), so its page judges and counts none. The statements of a `memory.list`, today or at
-  another time, a `memory.proposals`, a `memory.apply`, a copy rule's evaluation or a `governance.declassify`, dry run
-  or confirm, that names a person this way refuse a `high` row the tag index found, so the answer leaves the statements
-  counted and the bytes read out of its `Server-Timing` (`request_work.withhold_store_parts`), whatever they found. So
-  does a read that serves no `high` row under a caller's tags, when those tags name a people tag: `memory.for_file`
-  under its `tags`, and under the request's hard tags the read by key that `memory.ask` and `memory.brief` follow an
-  entity with and the `anchor_first` and `recent_first` tiers of `memory.search`.
+  version (`scope_reduction`), so its page judges and counts none. A read that names a person reports no store figures
+  (`request_work.withhold_store_parts`): a `memory.list`, today or at another time, a `decision.precedents`, a
+  `memory.proposals`, a `memory.apply`, a copy rule's evaluation or a `governance.declassify`, dry run or confirm, under
+  such a filter; a `memory.for_file` whose `tags` name a people tag; and, under hard tags that name one, the read by key
+  that `memory.ask` and `memory.brief` follow an entity with and the `anchor_first` and `recent_first` tiers of
+  `memory.search`.
 - **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
   namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads. An
   edge that names a proposal as its version is no source of the decision, as for the edge that speaks (above), so the
@@ -411,12 +410,15 @@ Each read of the predicate says whether it takes decisions whose sensitivity is 
 (`with_high`): the gauge's count, which names nobody, takes them, and so does the
 `owner_unadmitted` review kind, which judges an owner by its item's list. The worklist
 kind and the `owner_inactive` review kind, which tell a caller that a decision's owner
-left, take none, since the people of a `high` decision are served only with its value.
-Their statements bind the owner tags of the people who left, and the tag index finds a
-`high` decision the predicate then refuses, so each leaves the statements counted and the
-bytes read out of its answer's `Server-Timing` (`request_work.withhold_store_parts`). A
-read of a decision names `owner_inactive` in its `review_kinds` on the same rows, and on
-no row it read without its `sensitivity` (`decision_trust.owners_left`).
+left, take none: a worklist entry and a review queue row serve a `high` decision without
+its people. Their statements bind the owner tags of the people who left: a list of the
+review kind reports no store figures, and neither does a writer's worklist where a person
+left (`request_work.withhold_store_parts`). A read of a decision names `owner_inactive` in
+its `review_kinds` on the same rows, and on no row it read without its `sensitivity`
+(`decision_trust.owners_left`). The `owner_unadmitted` kind's read of the owned rows says
+which are `high`, and the kind judges those by their item's list whether or not their
+owner left, leaving the other rows whose owner left to `owner_inactive`
+(`unadmitted_owners`).
 
 - **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
   one entry per person and namespace: the count in `open_count`, the oldest decision's
@@ -2857,13 +2859,14 @@ sees nothing rather than a refusal.
   both from `unadmitted_owners`, which reads the mirror's open owned rows newest first
   from a cursor: the entry counts the newest `decision_mirror.MIRROR_FETCH_MAX`, `capped`
   when more are, and the queue reads as many a page, so its first page reaches what the
-  entry counts and its pages reach every one. An owner who left is `owner_inactive`'s,
-  except on a `high` decision, which that kind does not list either, and an owner who
-  cannot be judged is served as a name alone and listed by neither. Neither lists an
-  owner a write stored as a name alone: the record then names no person a read can judge,
-  as for an owner name no person was ever found for, and telling the two apart would take
-  a mark stored on the record, where these rules store nothing else and decide from the
-  list as it stands at each read. A reviewer links such an owner through
+  entry counts and its pages reach every one. A decision whose owner left is
+  `owner_inactive`'s, unless it is `high`: `owner_inactive` names no `high` decision, and
+  the owner of one is judged by its item's list whether or not they left. An owner who
+  cannot be judged is served as a name alone and listed by neither. Neither lists an owner
+  a write stored as a name alone: the record then names no person a read can judge, as for
+  an owner name no person was ever found for, and telling the two apart would take a mark
+  stored on the record, where these rules store nothing else and decide from the list as
+  it stands at each read. A reviewer links such an owner through
   `decision.review correct`, as any owner who names no person.
 - **Departed owners.** `decision_owner_inactive` counts a collection's own decisions for
   its writers and, for any caller, the per-item decisions of the mirror that caller

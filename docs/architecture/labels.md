@@ -6354,8 +6354,8 @@ never selected: a narrowed label holds entries alone, so it would serve the row 
 readers its items refuse. A `filter` whose `tags` name a people tag of a decision
 (`decision:owner:<key>`, `decision:maker:<key>`) selects no memory whose sensitivity is
 `high`, on the dry run and on the confirm alike and under either memory authority, and its
-answer leaves the statements counted and the bytes read out of its `Server-Timing`: the
-people of a `high` decision are served only with its value
+answer leaves the statements counted and the bytes read out of its `Server-Timing`: a
+selection answers a count and titles, with none of a `high` decision's people
 ([filtering decisions](decision-lineage.md#filtering-decisions)). `items` select such a
 memory.
 

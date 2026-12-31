@@ -98,10 +98,9 @@ async def test_the_read_keeps_tagged_rows_and_caps_rows_per_key(monkeypatch) -> 
 async def test_a_read_whose_hard_tags_name_a_person_withholds_its_store_parts(
     monkeypatch, asked: dict[str, Any], withheld: bool
 ) -> None:
-    """The read refuses a `high` row its tag filter found, so under hard tags that name a
-    people tag the answer leaves the statements counted and the bytes read out of
-    `Server-Timing`. Fails when such a read answers them, when a read that names no
-    person withholds them, or when the `high` row is served."""
+    """Under hard tags that name a people tag the read reports no store figures. Fails
+    when such a read answers the statements counted or the bytes read in `Server-Timing`,
+    when a read that names no person withholds them, or when the `high` row is served."""
     from server.core.request_work import RequestWork, bind
 
     tags = "['project:x', 'decision:owner:ka']"

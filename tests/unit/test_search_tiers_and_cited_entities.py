@@ -127,11 +127,10 @@ async def test_anchor_first_places_the_oldest_run_memory_first(
 async def test_a_tier_read_whose_hard_tags_name_a_person_withholds_its_store_parts(
     monkeypatch: pytest.MonkeyPatch, tier: str, asked: dict[str, Any], withheld: bool
 ) -> None:
-    """A tier reads `loom.memory` under the request's hard tags and refuses a `high` row
-    they found, so under hard tags that name a people tag the search leaves the
-    statements counted and the bytes read out of `Server-Timing`. Fails when such a
-    search answers them, or when one that names no person, or reads no tier, withholds
-    them."""
+    """A tier reads `loom.memory` under the request's hard tags, and under hard tags that
+    name a people tag the search reports no store figures. Fails when such a search
+    answers the statements counted or the bytes read in `Server-Timing`, or when one that
+    names no person, or reads no tier, withholds them."""
     import server.memory.store as repo
     from server.core.request_work import RequestWork, bind
     from server.memory.app.search import tiers as h

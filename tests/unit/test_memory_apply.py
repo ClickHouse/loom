@@ -2002,13 +2002,11 @@ async def test_a_narrowing_predicate_adds_a_constant_clause(
 async def test_a_filter_that_names_a_people_tag_selects_no_high_row(
     monkeypatch: pytest.MonkeyPatch, named: dict[str, list[str]], kept_out: bool
 ) -> None:
-    """A people tag names a decision's owner or decision maker, whom a read serves with
-    the decision's value alone, and the call's answer serves no value. Fails when the
-    filter's statement, or its judgement of a newer head, keeps a `high` row under a
-    people tag or drops one under tags that name no person. A call whose statement
-    refuses a row the tag index found leaves the statements counted and the bytes read
-    out of its answer: fails when it answers them, or when another filter withholds
-    them."""
+    """A people tag names a decision's owner or decision maker, and the call's answer
+    serves no value. Fails when the filter's statement, or its judgement of a newer head,
+    keeps a `high` row under a people tag or drops one under tags that name no person. A
+    call whose filter names a person reports no store figures: fails when it answers the
+    statements counted or the bytes read, or when another filter withholds them."""
     from server.core.request_work import RequestWork, bind
     from server.memory.api.models_apply import ApplyFilter
     from server.memory.app import apply
