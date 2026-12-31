@@ -107,11 +107,15 @@ tell another person's report from no report. That read counts in no `ch` or `pg`
 `Server-Timing` and in no statement figure of the ledger row, so another person's report
 and a missing id give the same answer, the same statements and the same figures. This
 holds for `get` (and `run.revision_runs`, which reads a report by its rule), the related
-reports a `get` lists, `knowledge.reports.evidence`, a `report:` reference of a correction
+reports a `get` lists, the related reports a submit or an update names,
+`knowledge.reports.evidence`, a `report:` reference of a correction
 ([corrections](corrections.md)) and a report a suite case's origin names
 ([regression suites](regression-suites.md)). A maintainer reads every report, so their
-read stays counted. A reporter who is no maintainer loses the figures of the one read
-that finds their report; the rest of their request stays counted.
+reads stay counted. A reporter who is no maintainer loses the figures of the reads of
+reports alone: their own report's and those of the reports it relates. The role check
+and the label scope those reads take do not depend on any report and stay counted, as
+does the rest of the request, so a check of that scope that cannot be verified still
+marks the answer the server's.
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,
