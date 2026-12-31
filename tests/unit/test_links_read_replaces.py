@@ -65,6 +65,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[tuple[str, str]]]:
         ]
 
     monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     return state
 

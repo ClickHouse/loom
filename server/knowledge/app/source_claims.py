@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import audit_label, label_scope, leases, naming
+from server.core import audit_label, label_scope, leases, naming, request_work
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.app import copy_freshness
@@ -233,8 +233,13 @@ async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[Docum
     label it computes from the served document decides where the write is stored and the
     write is embedded before the claim: it reads the head it lands over, and the other
     name's document it removes, again under the claim. A person's kept version of the
-    document is on the pair's kept side (`labels.document_pair`)."""
+    document is on the pair's kept side (`labels.document_pair`). The target's read counts
+    in the request and takes a document there that carries a removal its caller does not
+    hold, so in an org that may hold one the request holds its store figures back
+    (`request_work.withhold_store_parts_in`); the shadow's runs uncounted
+    (`documents._newest`)."""
     # not served: a write's prior rows; the caller serves no text
+    await request_work.withhold_store_parts_in(org)
     found = await asyncio.gather(
         *(
             documents_repo.get_one(org, name, source_uri, own_write=True)

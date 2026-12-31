@@ -69,7 +69,13 @@ from server.core import (
 )
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
-from server.core.ch import get_client, heartbeat_slot, query_tag, set_query_tag
+from server.core.ch import (
+    get_client,
+    heartbeat_slot,
+    query_tag,
+    set_query_tag,
+    uncounted_in_request,
+)
 from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
 from server.core.ttl_cache import TtlCache
@@ -499,11 +505,14 @@ _fleet: TtlCache[str, int] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsi
 async def fleet_state_cached(migration: int) -> bool | None:
     """`fleet_state`'s answer from the fleet's lowest schema version, which this process
     keeps `FLEET_CACHE_S` and answers every migration from; None, a fleet that cannot be
-    read, is kept for no later call."""
+    read, is kept for no later call. The read is of every process sharing the store, made
+    by whichever request finds no version kept, so it is that request's private work
+    (`ch.uncounted_in_request`)."""
     lowest = _fleet.get("lowest")
     if lowest is None:
         started = time.monotonic()
-        lowest = await fleet_schema_version(get_client())
+        with uncounted_in_request():
+            lowest = await fleet_schema_version(get_client())
         if lowest is None:
             return None
         # from the read's start: no answer outlives the period, and an older read that
