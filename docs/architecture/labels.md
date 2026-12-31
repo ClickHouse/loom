@@ -3555,9 +3555,10 @@ under its key at the other identities, and keeps the links only beside a live he
 them no wider than (`labels.links_wider_than_heads`): a row written at another identity (a
 rebound agent, or a kept row filed under its person) reads the links of the heads at the
 others. A deleted head serves no reader, and one an older build stored may read the links
-wider than their turns' label ([rolling upgrades](rolling-upgrades.md), rule 1123), so a
-row over a deleted head, or beside deleted heads alone, retires them: a restore or a
-rollback that puts a deleted version back takes the turns it linked out of its evidence. A
+wider than their turns' label ([rolling upgrades](rolling-upgrades.md), the rule on a link of
+a fact stored apart), so a row over a deleted head, or beside deleted heads alone, retires
+them: a restore or a rollback that puts a deleted version back takes the turns it linked out
+of its evidence. A
 restore reads the heads of every id it writes there once, in one read per namespace
 (`snapshot_rows.ShadowHeads`), and keeps them as each batch lands, its rows replacing the
 heads at their identities. It judges each batch on the heads it holds, and reads them again
@@ -3571,14 +3572,16 @@ key another id left them too, so those links have no label to be judged by. In a
 that holds none of the ids, as one the restore creates, the retirements read no link and
 write nothing. Retirements, and the reads and judgements of heads behind them, depend on
 versions the request may not be served, so they run as private work under the op's name. A
-copy rule's copy holds its head on both authorities, and a rollback under Postgres too. A
-rollback on ClickHouse holds no key to the head it reads: a capture's labelled revision
-whose version is below the rollback's row's, and which lands between that head read and the
-write, is overwritten with the older label, judged against the head read before it, and its
-capture's recheck retires its link only when it reads the rollback's row. A restore draws
-its versions before it reads anything (`namespace_snapshot`), so only a capture's version
-below the restore's is overwritten so, as one drawn before the restore began, or later on a
-replica whose clock runs behind. No writer holds a key to the heads at other identities it
+copy rule's copy holds its head on both authorities, and so does a rollback: a rollback of a
+derived shadow always writes exactly (`namespace_rollback.leaves_out`), and a head written
+since its read refuses its batch. A restore holds no key to the head it reads at a row's
+identity: a capture's labelled revision whose version is below the restore's row's, and
+which lands between that head read and the write, is overwritten with the older label,
+judged against the head read before it, and its capture's recheck retires its link only when
+it reads the restore's row. A restore draws its versions before it reads anything
+(`namespace_snapshot`), so only a capture's version below the restore's is overwritten so,
+as one drawn before the restore began, or later on a replica whose clock runs behind. No
+writer holds a key to the heads at other identities it
 judges a row by: a restore's row with no head at its identity, and memory.set's and a
 copy's that carry an id onto no head there; a rollback always lands on its key's head, a
 deleted one included. A capture that revises one of those heads after the writer read it
