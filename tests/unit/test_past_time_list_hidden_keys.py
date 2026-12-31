@@ -1291,18 +1291,17 @@ async def test_the_statements_of_a_walk_share_its_rows(
         await _read_keys(clickhouse, versions, ["m1", "m2"])
 
 
-async def test_a_walk_of_more_keys_than_one_budget_covers_takes_one_for_each(
+async def test_a_read_by_key_has_a_budget_for_two_lists_a_key(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With a budget of two rows for each list a walk may return, of which a read by key
-    returns two a key, a read by key of two keys, each a readable version under a hidden
-    one, answers: four rows, where one budget holds two. Fails when a walk's budget does
-    not grow with its keys: a read of more keys than one budget covers, such as a
-    definitions list at a past time, is refused though no key returns more rows than a
-    budget allows it."""
+    """With a budget of two rows for each list a walk may return, a read by key of two
+    keys, each a readable version under two hidden ones, answers: six rows, under the
+    budget of four lists, two a key (the identity asked and one it widens to). Fails
+    when a walk's budget does not grow with its keys, such as for a definitions list at
+    a past time, or grows by one list a key: two lists hold four rows and refuse it."""
     monkeypatch.setattr(past_time.store, "WALK_KEYS_MAX", 1)
     monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 2)
-    versions = (*_key_of(1, 1, key="m1"), *_key_of(1, 1, key="m2"))
+    versions = (*_key_of(1, 2, key="m1"), *_key_of(1, 2, key="m2"))
     answers = await _read_keys(clickhouse, versions, ["m1", "m2"])
     assert answers == {"m1": ("value", _LONG_FROM), "m2": ("value", _LONG_FROM)}
 
@@ -1378,6 +1377,23 @@ async def test_hidden_versions_under_several_versions_asked_count_once(
     without = await _read_named(clickhouse, readable, asked)
     assert without == [("value", v) for _, v in asked]
     assert await _read_named(clickhouse, readable + hidden, asked) == without
+
+
+async def test_a_read_of_named_versions_has_a_budget_for_a_list_a_version_asked(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With one version walked a key and a budget of two rows for each list a walk may
+    return, a read of one key at four readable versions answers each: four rows, one
+    under each version asked, under the budget of four lists. Fails when the read's
+    budget is sized by its keys, or is one budget whatever it asks: one list holds two
+    rows and refuses it."""
+    monkeypatch.setattr(past_time.store, "VERSIONS_PER_KEY", 1)
+    monkeypatch.setattr(past_time.store, "WALK_KEYS_MAX", 1)
+    monkeypatch.setattr(past_time.store, "WALK_ROWS_MAX", 2)
+    stamps = [_LONG_FROM + i * _STEP for i in range(4)]
+    versions = tuple(_values(NS, "m", _SHARED, version=v) for v in stamps)
+    asked = [(_KEY_M, v) for v in reversed(stamps)]
+    assert await _read_named(clickhouse, versions, asked) == [("value", v) for _, v in asked]
 
 
 # Every column of a version that comes of its content, and a value for each.

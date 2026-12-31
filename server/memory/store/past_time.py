@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -191,7 +191,7 @@ class RowBudget:
     scope: a read by key, a list's walk, a search and a read of named versions each take
     one (`of`)."""
 
-    left: int = field(default_factory=lambda: WALK_ROWS_MAX)
+    left: int
 
     @classmethod
     def of(cls, lists: int) -> RowBudget:
