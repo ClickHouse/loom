@@ -34012,7 +34012,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hold_counts_served.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1291. **A revision that sends content stores the writer's label joined with its row's**
+1293. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
       stored, the audit receipt and the refusals of `memory.update`,
       `memory.update_by_id`, `memory.amend` and `memory.move` differ by build). On N a
@@ -34052,7 +34052,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1292. **`memory.import` compares an entry with its writer's own labelled row, and
+1294. **`memory.import` compares an entry with its writer's own labelled row, and
       `governance.labelled_list` titles and names the caller's own labelled memories** (no
       migration, no setting, no stored form, no wire field; `memory_import._key_heads`,
       `labels.served_by`, `labelled_list._memory_heads`, `declassify.Reader`,
