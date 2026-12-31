@@ -1768,9 +1768,9 @@ returned to the model. The examples above raise this limit to 12000.
 Code responses remain valid JSON. When needed, the client removes whole bodies from
 the end of the list, marking each pointer `elided`, then drops whole rows. When an
 oversized search hit leaves room, the client tries to restore named matches and
-the top text and vector matches in result order. It skips a body that calls
-another elided result by name. A wrapper alone can leave out the check that
-decides the result.
+the top text and vector matches in result order. It skips a body when its
+`callees` list names another elided result. A wrapper alone can leave out the
+check that decides the result. Missing call annotations can hide that link.
 
 The `client_truncation` block reports `omitted_bodies`, `omitted_rows` by section,
 `reason: "max_result_chars"` and `insufficient: true`. These client omissions make the
