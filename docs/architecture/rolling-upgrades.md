@@ -31568,7 +31568,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_query_tie_order.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1158. **The change read and the reads of where a namespace's history starts hold the
+1202. **The change read and the reads of where a namespace's history starts hold the
       request's store figures back under a scope whose condition reads a label column, and
       under the plain filter where the org may hold a labelled row** (no migration, no
       setting, no stored form, no wire field; `past_time.changed_keys`, `change_counts`,
