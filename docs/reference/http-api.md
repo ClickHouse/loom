@@ -584,6 +584,7 @@ Loom omits the database details from `Server-Timing` if the request:
 - deletes one version of a key of a searchable type (`memory.delete_version`, and the
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
+- sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
 - reads memory by key, id or working-memory block under a label scope that can leave out a
   version at the key;
 - or, in an org that may hold a labelled row, reads memory by key, id or block at all, a

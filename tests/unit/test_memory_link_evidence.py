@@ -247,7 +247,7 @@ def test_contradicts_against_a_superseded_memory_opens_nothing() -> None:
 
     with (
         patch.object(memory_repo, "get_by_key", get_by_key),
-        patch.object(memory_repo, "heads_by_ids", heads_by_ids),
+        patch.object(memory_repo, "own_heads_by_ids", heads_by_ids),
         patch.object(memory_repo, "write_versions_by_ids", write),
     ):
         out = _link(fake, relation="contradicts")
