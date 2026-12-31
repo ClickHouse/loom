@@ -143,9 +143,8 @@ async def _main_chunks(
     """The chunks main keeps of `text` at `version` of `uri`, one a line, under `model` (the
     served model for ''), written by importer/ana unless `who` names other columns: each
     chunk's vector in its `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
-    (`vector_copy.drops_vector`), or no vector at all if not `embedded`, nor in
-    `loom.chunk_ivf` for a chunk `unembedded` numbers; a chunk holding `hidden` is marked
-    hidden."""
+    (`vector_copy.drops_vector`), or no vector at all if not `embedded`, nor for a chunk
+    `unembedded` numbers; a chunk holding `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
     rows = []
@@ -175,11 +174,11 @@ async def _main_chunks(
             }
         )
     cell = ch.get_client()
-    if embedded:
-        vectored = [r for r in rows if r["chunk_idx"] not in unembedded]
+    vectored = [r for r in rows if embedded and r["chunk_idx"] not in unembedded]
+    if vectored:
         await cell.insert("chunk_ivf", copy_rows(vectored))
-    if not (embedded and is_mirror_name(ns)):
-        rows = [{**r, "embedding": []} for r in rows]
+    kept = {r["chunk_idx"] for r in vectored} if is_mirror_name(ns) else set()
+    rows = [r if r["chunk_idx"] in kept else {**r, "embedding": []} for r in rows]
     await cell.insert("chunks", rows)
 
 
@@ -555,18 +554,20 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     text = "main keeps\nthis text\n"
     await _main_version(org, "doc://b-kept", v, text, revision=1)
     await _main_head(org, "doc://b-kept", v, text, revision=1, chunks=v)
+    # doc://a-refused's head is its second revision, after an earlier draft.
+    await _main_version(org, "doc://a-refused", v - 10, "an earlier draft\n", revision=1)
     for uri in ("doc://a-refused", "doc://c-refused"):
-        await _document(org, NS, uri, v, text, revision=1)
+        revision = 2 if uri == "doc://a-refused" else 1
+        await _document(org, NS, uri, v, text, revision=revision)
         if chunked == "other model":
-            await _main_chunks(org, uri, v, text, revision=1, model="other-model")
+            await _main_chunks(org, uri, v, text, revision=revision, model="other-model")
         elif chunked == "other text":
             # doc://c-refused was never embedded, so the copy builds queue rows for it.
             embedded = uri == "doc://a-refused"
             await _main_chunks(
-                org, uri, v, "chunked once\nlong ago\n", revision=1, embedded=embedded
+                org, uri, v, "chunked once\nlong ago\n", revision=revision, embedded=embedded
             )
-        await _main_head(org, uri, v, text, revision=1, chunks=v)
-    await _main_version(org, "doc://a-refused", v - 10, "an earlier draft\n", revision=1)
+        await _main_head(org, uri, v, text, revision=revision, chunks=v)
     refusal = (
         "heads whose chunks under the served model do not hold their text, "
         r"2 in all: 'doc://a-refused', \.\.\.$"
