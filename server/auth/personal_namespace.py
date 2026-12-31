@@ -60,8 +60,12 @@ def is_own_namespace(namespace: str) -> bool:
 
 
 class PersonalNamespaceBusy(Exception):
-    """Another process is provisioning this name right now, or an absorb begun here brings
-    its org; the next request retries."""
+    """Another process is provisioning this name right now; the next request retries."""
+
+
+class AbsorbUnlanded(PersonalNamespaceBusy):
+    """An absorb begun here brings the org and has not landed it: no namespace until it
+    lands, which may take hours."""
 
 
 def derive_personal_slug(sub: str) -> str:
@@ -102,11 +106,16 @@ async def ensure_personal_namespace(
     Returns the resolved namespace name on success (whether created or
     pre-existing), ``None`` only in the pathological case where every
     candidate is owned by someone else. Raises PersonalNamespaceBusy while
-    another process holds a candidate's claim or its account's, or while an
-    absorb begun here brings `org` and has not landed it.
+    another process holds a candidate's claim or its account's, and AbsorbUnlanded
+    while an absorb begun here brings `org` and has not landed it.
     """
     from server.core import leases
 
+    # With no router under the ClickHouse authority, each pass of an absorb begun here
+    # deletes the org's rows as its own copies (`absorbs_here`). Read once, before the
+    # claims and the census: the pass takes neither claim.
+    if org_admins.local() and await absorbs_here.unlanded(ch, [org]):
+        raise AbsorbUnlanded(org)
     for cand in personal_candidates(sub):
         # One claimant per name across replicas; while another holds it (likely
         # this subject's own concurrent first request) nothing is decided here.
@@ -128,10 +137,6 @@ async def ensure_personal_namespace(
                 if owner is None and not await directory().in_use(org, cand, ch=ch):
                     from server.auth.self_signup import provision_account
 
-                    # With no router under the ClickHouse authority, each pass of an absorb
-                    # begun here deletes the org's rows as its own copies (`absorbs_here`).
-                    if org_admins.local() and await absorbs_here.unlanded(ch, [org]):
-                        raise PersonalNamespaceBusy(cand)
                     await provision_account(
                         org=org,
                         namespace=cand,
@@ -242,7 +247,7 @@ async def ensure_personal_namespace_cached(
             await ensure_personal_namespace(ch, org, subject)
         _seen.put(key, True)
     except PersonalNamespaceBusy:
-        return  # another request is provisioning it; not cached, so the next one checks
+        return  # being provisioned, or its org not landed: not cached, so the next one checks
     except Exception:
         log.warning(
             "ensure_personal_namespace_cached failed for org=%s subject=%s",

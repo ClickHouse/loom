@@ -351,8 +351,7 @@ async def _provision_jit(
     # With no router under the ClickHouse authority, each pass of an absorb begun here
     # deletes the org's rows as its own copies (`absorbs_here`): sign in once it lands.
     if org_admins.local() and await absorbs_here.unlanded(get_client(), [org]):
-        log.info("oidc jit: an absorb begun here brings %s; no account of %r yet", org, ident)
-        raise login.SignInUnavailable
+        raise login.SignInUnavailable(f"an absorb begun here brings org {org}, not landed yet")
     if owner:
         # The admin row first, as an owner claim's redeem writes it: an account without one
         # would never be made the org's admin again. A failed account write keeps it, since
