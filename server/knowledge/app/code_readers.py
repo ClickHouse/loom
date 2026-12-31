@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping
 
 from server.auth.authz import row_reach
 from server.auth.context import current_auth
+from server.auth.fail_closed import keeping_unverified
 from server.code.app.repo_scope import Repository, repositories_by_id, resolve_repository
 from server.code.domain.index.repos import RegistryUnread
 from server.observability import degradations
@@ -73,7 +74,8 @@ class CodeReaders:
             return False
         async with self._asking[code_namespace]:
             if code_namespace not in self._known:
-                verdict = await row_reach(self.org, code_namespace, Role.VIEWER)
+                with keeping_unverified():
+                    verdict = await row_reach(self.org, code_namespace, Role.VIEWER)
                 if verdict is None:
                     degradations.partial("knowledge", "code_reader_unverified", code_namespace)
                 self._known[code_namespace] = bool(verdict)
