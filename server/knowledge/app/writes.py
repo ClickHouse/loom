@@ -426,12 +426,22 @@ async def unpublished_head(org: str, namespace: str, read: dict[str, int]) -> st
     (`head_refusal`: `HeadUnpublished` or `HeadMoved`, 409) before any record or
     retirement. A single delete of a live row is refused at the commit of its tombstone
     and answers the same (`_delete_found`). One read of the heads for the list."""
+    return min(await _heads_above(org, namespace, read), default=None)
+
+
+async def _heads_above(
+    org: str, namespace: str, read: dict[str, int]
+) -> dict[str, documents_repo.DocumentHead]:
+    """`unpublished_head`'s read: under the Postgres authority, each source of `read`
+    whose head, live or deleted, is above the version the full read answered, with that
+    head, which carries its removal entries (`documents.document_heads`). Nothing is read
+    under the ClickHouse authority."""
     if not read or not pg.enabled():
-        return None
+        return {}
     heads = await documents_repo.document_heads(
         org, namespace, list(read), deleted=True, own_write=True
     )
-    return min((u for u, head in heads.items() if head.version > read[u]), default=None)
+    return {u: head for u, head in heads.items() if head.version > read[u]}
 
 
 async def _heads_left_out(
@@ -3631,7 +3641,10 @@ async def _delete(
     live one is the address's document the caller is not served, which the caller removes
     apart once this answered (`_remove_hidden`), or one a writer that takes no claim
     stored since the address was read under both names, which stays; a deleted one stays
-    as it is."""
+    as it is. Under Postgres a head above the row read (`_heads_above`), one ClickHouse
+    does not hold, refuses the delete when the request may be served it
+    (`_may_serve_head`), and otherwise reads as none in the same way: the chunks at the
+    address may be its own, so none is retired."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -3647,11 +3660,14 @@ async def _delete(
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
-    if not live.exists and await unpublished_head(org, namespace, read):
+    above = None if live.exists else (await _heads_above(org, namespace, read)).get(uri)
+    if above is not None and _may_serve_head(above, namespace, scope):
         # A head above the row this delete read: nothing of the source is deleted or recorded.
         if input.expected_revision is None:
             raise await head_refusal(org, namespace, uri)
         return _delete_conflict(live.current())
+    if above is not None:
+        active = 0
     if doc is None and active == 0:
         return _delete_answer(doc, deleted=False, chunks=0)
     if doc is not None and doc.superseded_at is None:
@@ -3668,6 +3684,17 @@ async def _delete(
     # conflict, a missing source or a refusal writes no record.
     async with _removal("knowledge.delete", org, namespace, [uri]):
         return await _delete_found(input, namespace, doc, active, now, scope=scope)
+
+
+def _may_serve_head(head: documents_repo.DocumentHead, namespace: str, scope: LabelScope) -> bool:
+    """Whether the request may be served `head`, the head above a delete's read of its
+    address under `namespace`, as the address's pair would serve it: under the target, by
+    its removal entries alone (`label_scope.removals_admit`, which is all the label scope
+    judges of a target's row); under a derived shadow always, since a head read so carries
+    no label set."""
+    if naming.is_shadow(namespace):
+        return True
+    return label_scope.removals_admit(scope, namespace, head.reach_removed)
 
 
 async def _delete_found(

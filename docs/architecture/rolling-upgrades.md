@@ -29273,29 +29273,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1130. **`knowledge.delete` served no document runs as for no document over a head its
       caller is not served** (no migration, no setting, no stored form, no wire field;
-      `writes._delete`, `writes.handle_knowledge_delete`). On N, a head at the address,
-      live or deleted, that the request is not served under its label scope of the
-      target reads as no document, and the chunks there as that head's, not orphans. The
-      delete sends a missing document's statements: the chunk count, the head read and,
-      under the Postgres authority, the head check against the version it read. It
-      answers as for a missing document, then removes the hidden documents as private
-      work under the address's claim; a `conflict` removes none. N-1 differs in four
-      ways:
+      `writes._delete`, `writes.handle_knowledge_delete`, `writes._may_serve_head`). On
+      N, a head at the address, live or deleted, that the request is not served under its
+      label scope of the target reads as no document, and the chunks there as that
+      head's, not orphans. Under the Postgres authority so does a head above the row the
+      delete read under the namespace the call names, one ClickHouse does not hold at its
+      version, when it carries a removal the caller does not hold. The delete sends a
+      missing document's statements: the chunk count, the head read and, under the
+      Postgres authority, the head check against the version it read. It answers as for a
+      missing document, then removes the hidden documents as private work under the
+      address's claim; a `conflict` removes none. N-1 differs in four ways:
       - Over a deleted head the caller is not served, N-1 runs a re-delete: it files a
         governance removal under the caller's actor and forgets the version's dataset
         snapshot, and with leftover chunks it retires them and answers `deleted: true`
         with their count. N answers `deleted: false` with no chunks and files nothing.
-      - Under the Postgres authority, over a live such head below the address's Postgres
-        head, one ClickHouse does not hold at its version, N refuses 409
-        (`head_unpublished` or `head_moved`), or answers `conflict` when guarded, as for a
-        missing document under such a head. N-1 answers `unchanged` and logs its
-        removal's refusal for the operator.
+      - Under the Postgres authority, over a head above the row the delete read under the
+        namespace the call names that carries a removal the caller does not hold, N
+        answers as for no document, retires nothing and sends none of a refusal's reads.
+        N-1 refuses 409 (`head_unpublished`, or the 409 of a moved head), or answers
+        `conflict` when guarded, where ClickHouse holds no live row there; over a live
+        hidden row there it answers `unchanged` and logs its removal's refusal for the
+        operator. Over a head above the read that the caller may be served, or one under a
+        derived shadow, both builds refuse alike.
       - Over a live such head under the namespace the call names, N-1 answers before the
         missing document's steps: it sends no chunk count, head read or head check, so
         the ledger row's compute differs between the builds.
       - N-1 removes the hidden documents before the missing document's steps and N after
-        them, so a step that refuses leaves them in place on N alone, for the next delete
-        or write of the address.
+        them, so a step that refuses, or a `conflict`, leaves them in place on N alone,
+        for the next delete or write of the address.
 
       So during the upgrade the same call answers and counts by the build that serves
       it. Both builds read and write the same rows. A rollback needs no step.

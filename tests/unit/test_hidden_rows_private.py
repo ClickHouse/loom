@@ -220,6 +220,78 @@ async def test_a_document_delete_over_a_hidden_document_counts_as_one_over_none(
     assert hidden.withheld
 
 
+def _noted_documents(
+    world: Any, monkeypatch: pytest.MonkeyPatch, running: _Running, *, authority: str
+) -> dict[str, Any]:
+    """The document world's reads, counts, head checks, refusals, governance removals and
+    tombstones, each noted on the running world. Returns, by namespace, the head Postgres
+    holds above ClickHouse's copy at the address (a `DocumentHead`, none at first): the
+    head check answers it, and ClickHouse's copy where there is none."""
+    from server.core import pg
+    from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.pg_documents import HeadUnpublished
+    from tests.unit import test_label_one_document as docs
+
+    above: dict[str, Any] = {}
+    delete_found = docs.writes._delete_found
+    removal = docs.writes.governance_journal.removal
+
+    async def noted_get_one(
+        org: str, namespace: str, uri: str, *, include_superseded: bool = False, **_: Any
+    ) -> Any:
+        running.note(f"read {namespace}")
+        doc = world.live.get(namespace)
+        return None if doc is None or (doc.superseded_at and not include_superseded) else doc
+
+    async def noted_count(org: str, namespace: str, uri: str) -> int:
+        """The address's active chunks under `namespace`, whichever document holds them."""
+        running.note(f"count {namespace}")
+        return world.chunks.get(namespace, 0)
+
+    async def noted_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        running.note(f"heads {namespace}")
+        if namespace in above:
+            return {docs.URI: above[namespace]}
+        doc = world.live.get(namespace)
+        if doc is None:
+            return {}
+        deleted = doc.superseded_at is not None
+        return {doc.source_uri: documents_repo.DocumentHead(doc.version, "", "-", 2, deleted)}
+
+    async def noted_refusal(org: str, namespace: str, uri: str) -> Exception:
+        running.note(f"refusal {namespace}")
+        return HeadUnpublished(uri)
+
+    async def noted_delete(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
+        running.note(f"tombstone {namespace}")
+        return await delete_found(input, namespace, *a, **kw)
+
+    @asynccontextmanager
+    async def noted_removal(path: str, *a: Any, **kw: Any) -> Any:
+        running.note(f"removal {kw['namespace']}")
+        async with removal(path, *a, **kw) as filed:
+            yield filed
+
+    monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
+    monkeypatch.setattr(documents_repo, "document_heads", noted_heads)
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", noted_count)
+    monkeypatch.setattr(docs.writes, "head_refusal", noted_refusal)
+    monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
+    monkeypatch.setattr(docs.writes.governance_journal, "removal", noted_removal)
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    return above
+
+
+async def _delete_noting_labels() -> Any:
+    """A served-none knowledge.delete's answer, with the labels the request noted for its
+    audit rows and whether it touched a labelled row."""
+    from tests.unit import test_label_one_document as docs
+
+    out = (await docs._delete()).model_dump()
+    return out, dict(request_work.row_labels() or {}), request_work.touched_labelled()
+
+
 @pytest.mark.parametrize("labelled", [True, False], ids=["labelled org", "org with no labels"])
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 @pytest.mark.parametrize("head", ["live", "deleted"])
@@ -240,65 +312,19 @@ async def test_a_document_delete_over_a_hidden_target_head_counts_as_one_over_no
     holds the store figures back by anything but the org, or notes a label for its audit
     rows. A live head is removed as private work once the delete's own steps answered; a
     deleted one is left as it is."""
-    from server.core import pg
-    from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
     from tests.unit import test_label_one_document as docs
 
     caplog.set_level(logging.WARNING)
     docs._scope(monkeypatch, served=False, unheld="r9")
     _org_labelled(monkeypatch, labelled)
     running = _Running()
-    delete_found = docs.writes._delete_found
-    removal = docs.writes.governance_journal.removal
-
-    async def noted_get_one(
-        org: str, namespace: str, uri: str, *, include_superseded: bool = False, **_: Any
-    ) -> Any:
-        running.note(f"read {namespace}")
-        doc = world.live.get(namespace)
-        return None if doc is None or (doc.superseded_at and not include_superseded) else doc
-
-    async def noted_count(org: str, namespace: str, uri: str) -> int:
-        """The address's active chunks under `namespace`, whichever document holds them."""
-        running.note(f"count {namespace}")
-        return world.chunks.get(namespace, 0)
-
-    async def noted_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
-        running.note(f"heads {namespace}")
-        doc = world.live.get(namespace)
-        if doc is None:
-            return {}
-        deleted = doc.superseded_at is not None
-        return {doc.source_uri: documents_repo.DocumentHead(doc.version, "", "-", 2, deleted)}
-
-    async def noted_delete(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
-        running.note(f"tombstone {namespace}")
-        return await delete_found(input, namespace, *a, **kw)
-
-    @asynccontextmanager
-    async def noted_removal(path: str, *a: Any, **kw: Any) -> Any:
-        running.note(f"removal {kw['namespace']}")
-        async with removal(path, *a, **kw) as filed:
-            yield filed
-
-    monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
-    monkeypatch.setattr(documents_repo, "document_heads", noted_heads)
-    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", noted_count)
-    monkeypatch.setattr(docs.writes, "_delete_found", noted_delete)
-    monkeypatch.setattr(docs.writes.governance_journal, "removal", noted_removal)
-    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
-
-    async def delete() -> Any:
-        out = (await docs._delete()).model_dump()
-        return out, dict(request_work.row_labels() or {}), request_work.touched_labelled()
-
+    _noted_documents(world, monkeypatch, running, authority=authority)
     hidden_head = docs._doc(docs.NS, 2, removed="r9")
     if head == "deleted":
         hidden_head = hidden_head.model_copy(update={"superseded_at": docs.SET_AT})
     world.put(hidden_head)
     world.chunks[docs.NS] = 3  # the hidden document's, never orphans
-    hidden = await _call(running, delete, caplog)
+    hidden = await _call(running, _delete_noting_labels, caplog)
     # The live head goes in a removal of its own, which the request counts none of.
     went = [(f"removal {docs.NS}", False), (f"tombstone {docs.NS}", False)]
     assert [s for s in hidden.sent if s[0].split()[0] in ("removal", "tombstone")] == (
@@ -307,11 +333,83 @@ async def test_a_document_delete_over_a_hidden_target_head_counts_as_one_over_no
     assert world.live == ({} if head == "live" else {docs.NS: hidden_head})
     world.live.clear()
     world.chunks.clear()
-    none = await _call(running, delete, caplog)
+    none = await _call(running, _delete_noting_labels, caplog)
     assert hidden.answer == none.answer
     assert (none.answer[0]["deleted"], none.answer[1:]) == (False, ({}, False))
     _same_request(hidden, none)
     assert (hidden.withheld, none.withheld) == (labelled, labelled)
+
+
+@pytest.mark.parametrize("guarded", [False, True], ids=["unguarded", "guarded"])
+@pytest.mark.parametrize("row", ["hidden row", "no row"])
+async def test_under_postgres_a_delete_below_a_hidden_head_clickhouse_does_not_hold_counts_as_one_over_none(
+    world: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    row: str,
+    guarded: bool,
+) -> None:
+    """Fails when knowledge.delete served no document, under the Postgres authority, at
+    an address whose head under the namespace the call names is above the row its read
+    found there (one ClickHouse does not hold, as after a restore to an earlier point)
+    and carries a removal the caller does not hold, refuses 409, answers `conflict`, reads
+    what a refusal reads, or counts other statements than the same delete at an address
+    with no document. ClickHouse holds an older row of that hidden document there, or no
+    row. The chunks at the address may be that head's, so none is retired."""
+    from server.knowledge.store import documents as documents_repo
+    from tests.unit import test_label_one_document as docs
+
+    caplog.set_level(logging.WARNING)
+    docs._scope(monkeypatch, served=False, unheld="r9")
+    _org_labelled(monkeypatch, True)
+    running = _Running()
+    above = _noted_documents(world, monkeypatch, running, authority="postgres")
+    fields = {"expected_revision": 3} if guarded else {}
+
+    async def delete() -> Any:
+        return (await docs._delete(**fields)).model_dump()
+
+    if row == "hidden row":
+        world.put(docs._doc(docs.NS, 2, removed="r9"))
+    world.chunks[docs.NS] = 3  # the hidden head's, never orphans
+    above[docs.NS] = documents_repo.DocumentHead(3, "", "-", 3, False, ("r9",))
+    hidden = await _call(running, delete, caplog)
+    # No refusal's reads; the older row ClickHouse holds goes to its removal as private
+    # work, whose commit Postgres refuses over the head above it.
+    assert [what for what, counted in hidden.sent if what.startswith("refusal")] == []
+    assert [what for what, counted in hidden.sent if what.startswith("removal") and counted] == []
+    world.live.clear()
+    world.chunks.clear()
+    above.clear()
+    none = await _call(running, delete, caplog)
+    assert hidden.answer == none.answer and hidden.answer["outcome"] == "unchanged"
+    _same_request(hidden, none)
+
+
+@pytest.mark.parametrize("row", ["hidden row", "no row"])
+async def test_under_postgres_a_delete_below_a_served_head_clickhouse_does_not_hold_refuses(
+    world: Any, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """Fails when knowledge.delete served no document, under the Postgres authority, at
+    an address whose head under the namespace the call names is above the row its read
+    found there and is one the caller is served, answers as for no document: reads would
+    serve that head once it is published, so the delete is refused 409 before it records
+    or retires anything."""
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.pg_documents import HeadUnpublished
+    from tests.unit import test_label_one_document as docs
+
+    docs._scope(monkeypatch, served=False, unheld="r9")
+    running = _Running()
+    above = _noted_documents(world, monkeypatch, running, authority="postgres")
+    if row == "hidden row":
+        world.put(docs._doc(docs.NS, 2, removed="r9"))
+    world.chunks[docs.NS] = 3
+    above[docs.NS] = documents_repo.DocumentHead(3, "", "-", 3, False, ())
+    with pytest.raises(HeadUnpublished):
+        await docs._delete()
+    assert ("refusal c", False) in running.world.sent
+    assert world.chunks == {docs.NS: 3} and docs.NS not in world.acted
 
 
 # ------------------------------------------------------------- working memory, ClickHouse
