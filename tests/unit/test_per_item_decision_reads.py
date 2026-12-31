@@ -235,9 +235,7 @@ async def test_an_ids_holders_are_read_once_a_request(monkeypatch: pytest.Monkey
     memory_id = "00000000-0000-0000-0000-00000000000a"
     reads: list[str] = []
 
-    async def namespaces_of_id(
-        org: str, mid: str, *, strong: bool, own_actor: str = ""
-    ) -> list[str]:
+    async def namespaces_of_id(org: str, mid: str, *, strong: bool, **_: Any) -> list[str]:
         reads.append(mid)
         return [MIRROR]
 
@@ -1378,7 +1376,8 @@ def _histories(
         return decision_history.NO_HISTORY
 
     async def guard(org: str, namespace: str, memory_key: str, *_: Any) -> HistoryGuard:
-        withheld = {("a", "-", "-", memory_key)} if hidden and namespace == COLLECTION else set()
+        key = (namespace, ("a", "-", "-", memory_key))
+        withheld = {key} if hidden and namespace == COLLECTION else set()
         return HistoryGuard(memory_key, frozenset(withheld), {}, frozenset())
 
     async def audit(

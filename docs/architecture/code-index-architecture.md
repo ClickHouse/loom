@@ -590,6 +590,19 @@ local digest. A writer that omits the column leaves it empty, so a reader
 requires matching revisions. A reader that ignores the column can withhold
 the optional declarations on a revision mismatch.
 
+`code.files` can link a nested Python caller whose body shares its enclosing
+function's chunk. The call site identifies the nested declaration by path,
+revision, qualified name, symbol ID and line. Both qualified names must be
+unique among the file's listed declarations. Definitions with the same
+signature can share a stored ID. A link records a call inside the listed
+span. It cannot tell which definition the module uses later. A call site
+outside that span with the same caller ID can disqualify the link.
+
+A single chunk tagged with the enclosing function must match its path,
+revision, scope and full span. The lookup checks both tags for conflicts
+within the same read budget. A call site gives no target path, so the target
+always needs its own tag.
+
 A call edge keeps its line key for adjacency. For ordinary calls the parser records
 one `site_ranges` entry per distinct call expression in that row, including nested
 calls. The same holds for a call the resolver declined. Each entry is a half-open
@@ -2812,7 +2825,16 @@ a symbol lookup.
 
 A question asks for tests when it holds a test word (`test`, `pytest`, `fixture`,
 `ci`), and for documentation when it holds a documentation word (`docs`, `changelog`,
-`tutorial`). Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
+`tutorial`). In a short report, CI can name the setting of the failure.
+An opening label such as `[CI crash]` or an observation such as
+"Uploads retry locally but stop in CI. Which delay does the client use?"
+leaves the source preference in place. A question that mentions CI again,
+names a job or step, or asks for tests still lifts the test-path penalty.
+The ranking can change without a separate read for package entries or for
+caller counts in a file preview. Both lookups still count the CI mention.
+The SDKs and the plugins apply the same distinction to the pointers they show.
+
+Test intent turns off the test-path penalty, the generated-file penalty, the fan-in
 prior, the kind prior and per-file saturation, and lets the definition leg return a definition on a
 test path; documentation intent turns off the prose penalty. A
 question with more lexemes than `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` is an issue body,
