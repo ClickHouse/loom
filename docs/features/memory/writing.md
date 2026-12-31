@@ -2276,6 +2276,21 @@ They answer predicate questions without parsing text.
   either storage authority: the answer to a smaller `limit` starts the answer to a larger
   one, and a reply cut to its budget goes on from the record after the last one it
   served.
+- `memory.record.conflicts` serves a conflict only when the caller reads both records it
+  quotes. While an erasure of a user is unfinished, or has finished since the read
+  started, no conflict that quotes a record of that user is served or counted. While an
+  erasure of a person's words whose decisions reach the namespace is unfinished, or has
+  finished since the read started, no conflict that quotes a record the decision
+  extractor wrote is served or counted. In both cases the page and its `truncated` are
+  those of a namespace that never held the record, as a query with `known_as_of` or
+  `as_of` leaves the record out. The read checks the erasure ledger after its statement
+  and runs it again when the ledger names a user or such an erasure it did not leave out;
+  a ledger that names something new at each of three readings answers 503
+  `BACKEND_UNAVAILABLE`, and an unfinished erasure of the namespace answers no conflict.
+- `memory.record.history` serves no version of a record those erasures hold, a record of
+  the erased user or one the decision extractor wrote, and none under an unfinished
+  erasure of the namespace: the record answers as one never written, with no version
+  counted for an audience. The read checks the erasure ledger after its statement.
 - Under an audience, `memory.record.query` and `memory.record.history` serve the records
   written for no one user (`user_id` `-`) that both the caller and the audience read, and
   count under `coverage.withheld.label` those a label kept from the audience. A query with

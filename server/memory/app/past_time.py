@@ -85,7 +85,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.past_time import (
     CHANGE_KINDS,
     Decision,
@@ -177,17 +177,25 @@ class Fence:
     # consolidation wrote.
     users: frozenset[str] = frozenset()
     # A speaker erasure whose decision reach covers the namespace: the extractor's
-    # versions are dropped (the decisions it purges), every other version is served.
+    # versions and typed records are dropped (the decisions it purges), every other
+    # version is served.
     extractor: bool = False
 
+    def drops_writer(self, agent: str, user_id: str, session_id: str) -> bool:
+        """Whether the fence drops everything this writer wrote, its memory keys and its
+        typed records alike: any writer's when the fence covers the namespace, a fenced
+        user's, and the decision extractor's (`EXTRACTOR_WRITER`) when a speaker erasure
+        is unfinished. `record_query._unfenced` is the same rule in SQL."""
+        return (
+            self.whole
+            or user_id.lower() in self.users
+            or (self.extractor and (agent, user_id, session_id) == EXTRACTOR_WRITER)
+        )
+
     def drops(self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId) -> bool:
-        if self.whole:
+        if self.drops_writer(key[0], key[1], key[2]):
             return True
-        if self.extractor and key[:3] == (EXTRACTOR_AGENT, "-", "-"):
-            return True
-        if not self.users:
-            return False
-        return key[1].lower() in self.users or any(
+        return bool(self.users) and any(
             r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows
         )
 
@@ -1509,7 +1517,7 @@ async def _guarded[K](
         if gone:
             answers = judged(Fence())
     fence, sized = await _fence_and_sizes(org, namespace, started_s, answers)
-    if fence.whole or fence.users:
+    if fence != Fence():
         answers = judged(fence)
     for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)

@@ -3228,6 +3228,8 @@ CREATE TABLE IF NOT EXISTS loom.document_drafts
     `version` UInt64,
     `author_kind` LowCardinality(String) DEFAULT '',
     `evidence_class` LowCardinality(String) DEFAULT '',
+    `unserved_version` UInt64 DEFAULT 0,
+    `beside_version` UInt64 DEFAULT 0,
     INDEX idx_doc_drafts_actor actor TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
