@@ -141,10 +141,7 @@ def _coerced(
     if not valid_unicode(s):
         _bad_value(field_name, f"expected text UTF-8 can encode, got {quoted_value(s)}")
     if enum_values and s not in set(enum_values):
-        # The enumeration is a schema's, of any length: listed together as an answer lists
-        # names, or counted.
-        listed = quoted_names(enum_values)
-        among = f"the field's {len(enum_values)} enum values" if listed is None else f"[{listed}]"
+        among = _enumeration(enum_values)
         raise HTTPException(
             status_code=400,
             detail={
@@ -155,6 +152,17 @@ def _coerced(
         )
     _check_constraints(field_name, field_type, constraints, s, 0.0)
     return (s, 0.0, False)
+
+
+def _enumeration(enum_values: list[str]) -> str:
+    """A field's enumeration as an `ENUM_VIOLATION` names it. It is a schema's, of any
+    length: listed together as an answer lists names (`quoted_names`), or counted, with
+    the op a caller reads it from."""
+    listed = quoted_names(enum_values)
+    if listed is not None:
+        return f"[{listed}]"
+    counted = "1 enum value" if len(enum_values) == 1 else f"{len(enum_values)} enum values"
+    return f"the field's {counted} (memory_schema.list lists the enumeration)"
 
 
 def _check_constraints(
