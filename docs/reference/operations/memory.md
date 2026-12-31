@@ -2065,8 +2065,8 @@ List memory keys under this identity, optionally filtered.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `owner` | `str \| None` | `None` | Only decisions this person owns, named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified; any other value is a 422. |
-| `decision_maker` | `str \| None` | `None` | Only decisions this person made, in the forms `owner` takes. |
+| `owner` | `str \| None` | `None` | Only decisions this person owns and that are not `high`; the person is named by a person address (entity:&lt;kind>/&lt;key>, as `owner_address` serves it) or an email a Loom account holds verified, and any other value is a 422. |
+| `decision_maker` | `str \| None` | `None` | Only decisions this person made and that are not `high`, in the forms `owner` takes. |
 | `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | `None` | Only decisions mined from a meeting, chat, email, issue or document while a source of that origin is still read or kept, or `recorded` ones (written by decision.record, or mined from sources that are all gone). |
 | `since` | `AwareDatetime \| None` | `None` | Only decisions said at or after this time, ISO 8601 with an offset: a decision's valid_at (a mined decision's said time), else when it was written. |
 | `until` | `AwareDatetime \| None` | `None` | Only decisions said at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
@@ -2099,7 +2099,7 @@ List memory keys under this identity, optionally filtered.
 | `known_as_of` | `datetime \| None` | `None` | Record time: the keys a list with no time field would have returned at that instant, from the version history, in key order. |
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out an entry whose world start was not stated by its writer (the coverage counts it). |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of a list at another time. |
-| `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
+| `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case, and no `high` row when one of them is a `decision:owner:` or `decision:maker:` tag; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
 | `private_to` | `str` | `''` | Only the private notes about this team's namespace. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
@@ -2497,7 +2497,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that used ea
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `prefix` | `str` | `''` | Narrow the listing: a key prefix (`lesson_`), any-match tags. |
-| `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
+| `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags, and no `high` one when one of them is a `decision:owner:` or `decision:maker:` tag; empty = no tag filter. |
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
 | `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |

@@ -1574,7 +1574,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # the same time fields and filters as the first request: every page then reads the
     # first page's record time. `limit` may change. None = the first page.
     cursor: str | None = Field(default=None, max_length=4096, json_schema_extra=MCP_HIDDEN)
-    # Only rows carrying any one of these tags, in any case; empty = no tag filter.
+    # Only rows carrying any one of these tags, in any case, and no `high` row when one
+    # of them is a `decision:owner:` or `decision:maker:` tag; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=64)
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
@@ -1769,6 +1770,8 @@ class _MemoryListEntry(
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
+    # The row's tags; a `high` row's without its `decision:owner:` and `decision:maker:`
+    # tags, which memory.get serves with the value.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Writer's identity tuple, so cross-agent list views (agent="*") can re-issue
