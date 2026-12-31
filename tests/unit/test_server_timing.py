@@ -8,10 +8,11 @@ the person reporting it already has open.
 The two store parts, `ch` and `pg`, go to a request that reads the whole namespace. A
 request that reads below it (a token pinned to a user, an `own_user` or `own_session`
 scope, a scope that does not resolve) is answered with `app`, `handler` and `provider`
-alone, and its ledger row keeps every figure. A request marked as one that touched a
-mirror is answered with `app`, `handler` and `provider` alone, and its ledger row keeps
-every figure. A request that holds its store parts back (it asked for rows its caller may
-not be admitted to, or answered an id as missing) is answered with them alone, and its
+alone, and the ledger row of such an op request keeps none of the figures the two parts
+would carry (`gates.read_scope`). A request marked as one that touched a mirror is
+answered with `app`, `handler` and `provider` alone, and its ledger row keeps every
+figure. A request that holds its store parts back (it asked for rows its caller may not
+be admitted to, or answered an id as missing) is answered with them alone, and its
 ledger row keeps none of the figures the two parts would carry."""
 
 from __future__ import annotations

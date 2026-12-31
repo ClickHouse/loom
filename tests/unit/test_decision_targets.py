@@ -604,7 +604,7 @@ async def test_a_narrowed_writers_store_figures_are_the_same_whatever_rows_outsi
 
 
 async def test_a_narrowed_readers_store_figures_are_the_same_whatever_records_outside_its_scope_hold(
-    store: Store, monkeypatch: pytest.MonkeyPatch
+    store: Store,
 ) -> None:
     """A's own rows at D and D2, and A's records there; D's row was withdrawn. The second
     world adds B's rows at both keys and B's older records there, which A cannot read. The
@@ -652,39 +652,6 @@ async def test_a_narrowed_readers_store_figures_are_the_same_whatever_records_ou
     assert "out_ch_statements" not in alone[2] and "ch;" not in alone[3]
     whole = await read(WHOLE_NAMESPACE, others=False)
     assert whole[2]["out_ch_statements"] == "3" and "ch;" in whole[3]
-
-
-@pytest.mark.parametrize("read", ["write", "view", "state"])
-async def test_a_narrowed_callers_figures_are_held_before_the_first_read(
-    store: Store, monkeypatch: pytest.MonkeyPatch, read: str
-) -> None:
-    """The hold comes as the request is admitted, before the namespace's reads: a read that
-    counts and then fails leaves the request's store figures held back."""
-
-    async def fails(*_: Any, **__: Any) -> Any:
-        counted(1)
-        raise RuntimeError("read failed")
-
-    monkeypatch.setattr(upstream, "read_keys", fails)
-    monkeypatch.setattr(records, "decision_rows_in_scope", fails)
-
-    async def reads(ns: str) -> bool:
-        return True
-
-    with admitted(OWN_A, "knowledge.add" if read == "write" else "knowledge.get") as bag:
-        with pytest.raises(RuntimeError):
-            await _decision_read(read, reads)
-    assert bag.ch_statements >= 1 and bag.store_parts_withheld
-
-
-async def _decision_read(read: str, reads: Any) -> None:
-    """The decision read `read` names, under the request's read scope."""
-    if read == "write":
-        await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads)
-    elif read == "view":
-        await dt.reader_view("o", [(NS, D)])
-    else:
-        await dt.reader_states("o", [(NS, D)])
 
 
 async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) -> None:

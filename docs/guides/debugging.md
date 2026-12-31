@@ -50,8 +50,9 @@ deletes `memory.apply` and `memory.set_from_messages` make at the version they r
 put-back of the chunks that version shares reads rows the caller may not be served, for a
 blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also removes
 matches its caller cannot read, for a request whose read scope is narrowed to a user or a
-session or does not resolve, whatever it reads, since the granules it reads hold other
-users' rows beside its own ([the request
+session, by an audience, or does not resolve, whatever it reads, and for the MCP primer of
+a token narrowed to a user or a session, since the granules it reads hold other users' rows
+beside its own ([the request
 ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and for
 `cost.summary` with `compute` among its `measures`,
 as a second guard behind the private work its compute read runs as, should a statement of
@@ -109,7 +110,8 @@ an `own_user` or `own_session`
 [marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
 ledger row of a request that reads the whole namespace, of an MCP call and of a marked one
 carries the same figures as `out_provider_wait_ms`, `out_ch_*`, `out_pg_statements`,
-`out_pg_elapsed_ms` and `out_pg_wait_ms`; a narrowed request is a held one (below).
+`out_pg_elapsed_ms` and `out_pg_wait_ms`. A narrowed op request is a held one (below); a
+narrowed `/v1/me/*` request only drops the two parts, and its row keeps the figures.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,

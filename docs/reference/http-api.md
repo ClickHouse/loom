@@ -612,12 +612,12 @@ Loom omits the database details from `Server-Timing` if the request:
   and a native withhold's check of an address included, or makes a knowledge write by
   address ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
-The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
-marked request. The row of a held request, one that Loom omits them for in the
-list above, leaves out the statement figures too and holds `store_parts_withheld = "true"`,
-and `cost.summary` counts its compute only for an org admin
-([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
-statements in `system.query_log` by request id. A compute summary's measure reads are
+The ledger row of a marked request, and of a `/v1/me/*` request that reads below the whole
+namespace, keeps the store figures `Server-Timing` leaves out. The row of a held request,
+one that Loom omits them for in the list above, leaves out the statement figures too and
+holds `store_parts_withheld = "true"`, and `cost.summary` counts its compute only for an org
+admin ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds
+its statements in `system.query_log` by request id. A compute summary's measure reads are
 private work: their statements carry `cost.summary` in `log_comment` and no request id, and
 an operator finds them by that comment within the request's time window.
 

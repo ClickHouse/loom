@@ -4621,19 +4621,24 @@ rows cost
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 
 A request whose read scope is narrowed to a user or a session, one under an audience that
-narrows its reads and one whose read scope does not resolve hold their store parts back
-too, whatever they read, decided once as the transports resolve the scope
-(`gates.read_scope`), before any statement, from the scope alone. `loom.memory` and the
-tables beside it sort by agent before user and session, so the granules that hold the
-caller's rows hold other users' and sessions' rows beside them, and a read that keeps to
-the scope by a user or a session condition reads those too: no condition prunes inside a
-granule. Whatever such a request reads, a list by recency or by score, its counts and its
-change watermark, a key read, a search leg or a decision read, the rows and bytes it reads
-can grow with another user's row in those granules while its answer stays the same. So its
-row keeps none of its statements' figures and holds `store_parts_withheld = "true"`,
-`cost.summary` counts its compute for an org admin alone, and its `Server-Timing` has no
-`ch` or `pg` part. A request that reads the whole namespace keeps its figures where its
-label scope and the org allow.
+narrows its reads and one whose read scope does not resolve hold their store parts back too,
+whatever they read, decided once as the transports resolve the scope (`gates.read_scope`),
+before any statement of the handler, from the scope alone. The hold covers the whole
+request, so it also covers what the transport read before the gate (the caller's
+authorization, its rate tier, a bot's cost); a request refused before the gate keeps those
+figures. The MCP primer renders the caller's profile under no op gate, on every surface that
+serves it, `loom_activate` and the `loom` prompt among them, so it holds them back itself
+before the render for a token that reads below the whole namespace
+(`mcp_primer._profile_section`). `loom.memory` and the tables beside it sort by agent before
+user and session, so the granules that hold the caller's rows hold other users' and
+sessions' rows beside them, and a read that keeps to the scope by a user or a session
+condition reads those too: no condition prunes inside a granule. Whatever such a request
+reads, a list by recency or by score, its counts and its change watermark, a key read, a
+search leg or a decision read, the rows and bytes it reads can grow with another user's row
+in those granules while its answer stays the same. So its row keeps none of its statements'
+figures and holds `store_parts_withheld = "true"`, `cost.summary` counts its compute for an
+org admin alone, and its `Server-Timing` has no `ch` or `pg` part. A request that reads the
+whole namespace keeps its figures where its label scope and the org allow.
 
 A request touched a labelled row when it noted one (`audit_label.note`, the same rows an
 audit row takes labels from, `request_work.note_labelled_row`) or when its served record
