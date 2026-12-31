@@ -747,8 +747,12 @@ ago; `replaced`: a newer row or another writer's holds the key, or a person dele
 blacklisted or redacted its text since). A restore that fails counts in neither, notes
 the degradation `decisions_deferred`, and the worker revives the row within the window
 (R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
-never restored. A decision restored on its own (`memory.restore`) while its document is
-gone is kept with `kept_by = restored`.
+never restored. A document restored in its namespace's derived shadow reads no edge and
+restores none: mining refuses a shadow's name and a label that names a namespace
+([labels](labels.md#mined-decisions)), so no edge cites the shadow, and the edges under
+the namespace at the same address are its own row's, which stays deleted. A decision
+restored on its own (`memory.restore`) while its document is gone is kept with
+`kept_by = restored`.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the served decisions mined from it alone that a removal would retire or

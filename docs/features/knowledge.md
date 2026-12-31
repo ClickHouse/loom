@@ -12874,7 +12874,9 @@ newer row or another writer's took the key, or a person deleted, blacklisted or
 redacted its text since) and `expired` (retired more than 14 days ago). A decision whose
 restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
 and the `decision_cascade` worker restores it within the 14 days. A decision purged
-after a privacy removal never comes back.
+after a privacy removal never comes back. A document whose label names a namespace brings
+back none: no decision is mined from it
+([mined decisions](../architecture/labels.md#mined-decisions)).
 
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and

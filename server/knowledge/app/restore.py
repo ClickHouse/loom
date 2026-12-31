@@ -270,9 +270,15 @@ async def _served_row(
 async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
     """The decisions the cascade retired with the document: (restored, replaced,
     expired). Never fails the restore, which stands; the lineage worker restores the rest
-    within 14 days."""
+    within 14 days. A document stored in the derived shadow has none, and no edge is read:
+    mining refuses a reserved name (`decision_extract._target`) and a label that names a
+    namespace (`decision_extract._label`), so no edge names the shadow. The target's
+    edges at the address are those of the target's row, which a restore in the shadow
+    leaves deleted, so their decisions stay retired."""
     from server.memory.app import decision_lineage
 
+    if naming.is_shadow(doc.namespace):
+        return 0, 0, 0
     try:
         counts = await decision_lineage.restore_for_document(doc.org, doc.namespace, doc.source_uri)
     except Exception as e:  # noqa: BLE001 — the document restore stands; the lineage worker restores them
