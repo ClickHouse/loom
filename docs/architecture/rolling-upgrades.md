@@ -31723,7 +31723,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the mixed-version gate checks that the stored entities are at N's version while both
       builds answer `insights.query`.
 
-1154. **A narrowed caller's decision reads hold the request's store figures back** (no
+1208. **A narrowed caller's decision reads hold the request's store figures back** (no
       migration, no setting, no stored form, no wire field; `decision_targets.resolve_refs`,
       `decision_targets.reader_view`, `decision_targets.reader_states`). N holds back the
       statement count, rows and bytes read of a request whose read scope is narrowed to a
