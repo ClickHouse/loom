@@ -200,7 +200,10 @@ key the caller is served, would store it in the shadow:
 namespaces, or none where restricted documents' items alone store it apart, whatever a
 kept version of the old key would answer. A move that changes such a row's type or drops
 its `decision` tag is refused the same while it keeps a redirect, which keeps the row's
-type and tags. The op takes no declaration, so, as an ingest op, it stands on an implicit
+type and tags, and so is a move of any row whose label would store it in the shadow over
+such a row of the namespace at the new key that the caller reads
+(`write._retires_kind_row`).
+The op takes no declaration, so, as an ingest op, it stands on an implicit
 `labels: []` when no run of the request recorded a read: a bot that read nothing is not
 refused `derivation_required`, and its text takes the row's label alone. A stored label's
 counters (`labels.count_stored`) name `memory.move`: `loom.write.label_declared_empty` for
@@ -2525,7 +2528,12 @@ it, so the write stores only what such a record can carry:
   (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by
   keeping the held head's type (`_as_held`), judged again by its final type and tags, and
   a revision or a restore of one stored in the shadow, naming none
-  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its source's type
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A write of any other row
+  through those ops, a fact sent with no kind's type or `decision` tag included, is
+  refused the same, naming the label's namespaces, when its label stored apart would
+  supersede such a row of the namespace at its key (`write._retires_kind_row`): that
+  row's record would stay paired with a version no reader is served. Only a version the
+  caller reads is judged, and a kept row supersedes none. A copy keeps its source's type
   and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`, a copy
   rule's run) whose own label names a namespace or a person is refused too, naming them
   (`labels.label_for_copy`). It is judged by the source row the caller is served and the

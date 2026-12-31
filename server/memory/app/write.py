@@ -119,13 +119,15 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_SET = "memory.set"
-# A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
-# stored in the namespace, and a redaction pairs a record with the namespace's versions.
+# A kind's row, or a write over one, refused a label stored apart (`_set_fetch_existing`):
+# its typed record is stored in the namespace, and a redaction pairs a record with the
+# namespace's versions.
 _KIND_ROW_APART: Final = (
-    labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
-    "that of the version of the key it replaces, that {what}. Nothing was written. Write "
-    "the key from a call that reads none of it and is served no labelled version of the "
-    "key, or save the content with memory.set under another type."
+    labels.KIND_ROW_STORED + " This write is such a row or replaces one, and would be stored "
+    "under a label, its own or that of the version of the key it replaces, that {what}. "
+    "Nothing was written. Write the key from a call that reads none of it and is served no "
+    "labelled version of the key, or save the content with memory.set under another type, "
+    "at a key that holds no such row."
 )
 KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
     "{what}", "names namespaces or a person not every reader there reads: {names}"
@@ -352,7 +354,8 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
     with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
     sent with `disclosure` is a disclosure (`_disclosed_set`). A write of a kind's type, or
-    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`)."""
+    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`), and so
+    is any write over such a row of the namespace (`_retires_kind_row`)."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input.disclosure is not None:
         return await _disclosed_set(input, input.disclosure)
@@ -672,8 +675,9 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     refused `label_too_wide` where that widens it past the limit
     (`labels.held_to_width`), and, with cause `record`, for a kind's or a decision's row
     (`MemorySetInput._kind_row`) whose label, settled beside a kept version, is stored
-    apart. For memory.move's new text it is refused where it would not land under its
-    row's user with its row's kept entries
+    apart, or for any row whose label stored apart would supersede such a row of the
+    namespace that the request reads (`_retires_kind_row`). For memory.move's new text it
+    is refused where it would not land under its row's user with its row's kept entries
     (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
     that name, whatever the label scope admits, a deleted one too, is what the row's
     version and commit are held to. One a blacklist sweep deleted has the pattern check that
@@ -722,17 +726,30 @@ async def _settled_at_key(
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
-    if input._kind_row and stored is not None and stored.stored_apart:
-        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
-        raise labels.not_carried(text, stored.names, cause="record")
+    stored_in = _stored_in(input, stored)
+    if stored is not None and stored.stored_apart:
+        if input._kind_row or _retires_kind_row(pair, stored_in, stored):
+            text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+            raise labels.not_carried(text, stored.names, cause="record")
     if input._renamed_user is not None:
         labels.refuse_renamed_readers(
             stored, input.user_id, input._renamed_label, input._renamed_user
         )
-    stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
     return head, pair, stored, asked
+
+
+def _retires_kind_row(pair: Pair[Any], stored_in: str, stored: LabelSet) -> bool:
+    """Whether a write of `stored` whose row lands in `stored_in`, the derived shadow,
+    supersedes a kind row of the namespace itself (`labels.is_kind_row`) that the request
+    reads: one of the key's versions under the target that go with the row
+    (`Pair.others`, `_supersede_other_name`), whatever type and tags the write sends. Its
+    record would stay paired with a version no reader is served. A kept row supersedes
+    none, and a version the request does not read is never judged, as it is never
+    compared."""
+    retired = pair.admitted(pair.others(stored_in, kept=labels.is_kept(stored)))
+    return any(labels.is_kind_row(str(r.memory_type), r.tags or ()) for r in retired)
 
 
 async def refuse_as_stored(input: MemorySetInput) -> None:

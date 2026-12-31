@@ -1189,6 +1189,63 @@ async def test_a_held_restatement_of_a_decision_under_a_label_stored_apart_is_re
     assert list(_live(store)) == [NS]
 
 
+@pytest.mark.parametrize("value", ["we chose the log", "we chose the queue"], ids=["new", "same"])
+@pytest.mark.parametrize("op", ["set", "pin", "bulk_set"])
+@pytest.mark.parametrize(
+    ("memory_type", "tags"),
+    [("decision", []), ("requirement", []), ("semantic", ["decision"])],
+    ids=["decision", "requirement", "tagged"],
+)
+async def test_a_fact_over_a_kind_row_under_a_label_stored_apart_is_refused(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    memory_type: str,
+    tags: list[str],
+    op: str,
+    value: str,
+) -> None:
+    """A decision, a requirement or a row tagged a decision is stored in the namespace,
+    beside the record a redaction pairs with the namespace's versions of its key. A write
+    of that key sent as a fact, with no kind's type or tag (memory.set, memory.pin, or a
+    memory.bulk_set entry written alone), new text or the row's own, under a label stored
+    apart is refused 422 `label_too_wide`, cause `record`, limit 0, naming the label's
+    namespaces, with nothing stored. Fails when the fact lands in the shadow and the kind
+    row of the namespace is tombstoned, leaving its record paired with a version no
+    reader is served."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import bulk_labels
+
+    await mem.handle_memory_set(_body("we chose the queue", memory_type=memory_type, tags=tags))
+    before = list(store.versions)
+    _scope(monkeypatch, served=True)
+    monkeypatch.setattr(write, "_write_label", _labelled)
+    text = write.KIND_ROW_LABEL_TEXT.format(names="r1")
+    if op == "bulk_set":
+
+        async def entry_label(*_a: Any, **_kw: Any) -> LabelSet:
+            return LABELLED
+
+        monkeypatch.setattr(labels, "entry_label", entry_label)
+        sent = MemoryBulkSetInput(
+            org=ORG, namespace=NS, entries=[{"memory_key": KEY, "value": value}], **WHO
+        )
+        (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+        assert (result.conflict_verdict, result.next) == (
+            "write_refused",
+            f"VALIDATION_FAILED: {text}",
+        )
+    else:
+        handler = write.handle_memory_set_op if op == "set" else mem.handle_memory_pin_op
+        with pytest.raises(LabelTooWideError) as refused:
+            await handler(_body(value))
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        assert refused.value.message == text
+    assert store.versions == before
+    assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {NS: memory_type}
+
+
 @pytest.mark.parametrize(
     ("sent_type", "classified", "refused"),
     [("semantic", "decision", True), ("decision", "semantic", False)],
