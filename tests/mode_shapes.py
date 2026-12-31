@@ -579,7 +579,7 @@ P_KEPT: tuple[Kept, ...] = (
             "memory_chunks",
             "memory_code_links",
             "memory_embeddings",
-            "memory_reinforcement",
+            "memory_folds",
             "memory_user_corrections",
             "session_summaries",
         ),

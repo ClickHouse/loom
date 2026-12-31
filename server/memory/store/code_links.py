@@ -13,6 +13,7 @@ from typing import Any, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
 from server.core import governance_journal, label_scope, naming, pg, pg_registry, request_work
+from server.core.ch import decision_reads
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index, keys_holding
@@ -150,13 +151,16 @@ async def drop_rows_of_erased(ch: _CHClient, table: str, rows: Sequence[Mapping[
 async def erasing_orgs(ch: _CHClient, orgs: list[str]) -> set[str]:
     """The orgs among `orgs` with an erasure not finished, or finished in the last day; a
     failed one that is never retried stops counting a day after it ended. A session saga
-    does not count: it removes no memory a link or an instruction ref points at."""
-    rows = await ch.query_all(
-        "SELECT DISTINCT org FROM loom.erasure_requests FINAL WHERE org IN {orgs:Array(String)} "
-        "AND (completed_at IS NULL OR completed_at > now() - INTERVAL 1 DAY) "
-        "AND scope_type != 'session'",
-        params={"orgs": orgs},
-    )
+    does not count: it removes no memory a link or an instruction ref points at. A
+    decision statement."""
+    with decision_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT org FROM loom.erasure_requests FINAL "
+            "WHERE org IN {orgs:Array(String)} "
+            "AND (completed_at IS NULL OR completed_at > now() - INTERVAL 1 DAY) "
+            "AND scope_type != 'session'",
+            params={"orgs": orgs},
+        )
     return {str(r["org"]) for r in rows}
 
 

@@ -170,3 +170,21 @@ async def test_a_form_the_caller_s_labels_hide_holds_nothing(
     assert (await resolved(hiding))[0] == {PERMALINK: DAY, EDIT: None}
     found, read = await resolved(None)
     assert found == {PERMALINK: THREAD, EDIT: EDIT} and len(read) == 1
+
+
+async def test_a_value_s_forms_read_no_document(stored) -> None:
+    """Fails when `document_address_forms` reads a document, or the team ids for a value
+    that is no Slack message link, or answers a form `document_addresses_in` may resolve
+    to outside a value's forms, or its typed value anywhere but first."""
+    store = stored({THREAD: None})
+    view = f"https://docs.google.com/document/d/{FILE}/view?usp=sharing"
+    plain = await sources.document_address_forms(ORG, NS, [view, "docs://payroll.pdf"])
+    assert plain == {
+        view: [view, view.split("?")[0], EDIT],  # the link without its query is the /view form
+        "docs://payroll.pdf": ["docs://payroll.pdf"],
+    }
+    assert (store.team_reads, store.head_reads) == (0, [])
+    forms = await sources.document_address_forms(ORG, NS, [PERMALINK])
+    assert forms == {PERMALINK: [PERMALINK, THREAD, DAY]}
+    assert (store.team_reads, store.head_reads) == (1, [])
+    assert await sources.document_address(ORG, NS, PERMALINK) in forms[PERMALINK]
