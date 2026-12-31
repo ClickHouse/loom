@@ -116,7 +116,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", ensure_kind_schema)
     monkeypatch.setattr(kind_records, "write_versions_by_ids", write)
-    monkeypatch.setattr(kind_records, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(kind_records, "own_heads_by_ids", heads_by_ids)
     monkeypatch.setattr(kind_status, "recompute", never)
     return w
 

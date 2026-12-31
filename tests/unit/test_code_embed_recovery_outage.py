@@ -20,6 +20,7 @@ from server.code.workers import embed_recovery as w
 from server.core.errors import ProviderUnavailableError
 from server.embedding.outage import UNPROBED_TEXTS, Outage
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 from server.settings import settings
 from tests.unit.test_code_embed_recovery_reuse import _Repo
 from tests.unit.test_workers_poll_the_work import _chunk_stub, _FakeCodeRepo, _summary_stub
@@ -175,7 +176,7 @@ def test_texts_not_answered_after_an_answered_probe_send_no_probe_of_their_own()
     emb = _Down(unanswered=("def f0()", "def f1()"))
     emb.down = False
     texts = ["def f0()", "def f1()", "def f2()"]
-    vectors, failures = asyncio.run(w._vectors_for(emb, texts, Outage()))
+    vectors, failures = asyncio.run(w._vectors_for(emb, texts, Outage(), DEPLOYMENT_TEXT))
     assert set(vectors) == {2} and failures == {}
     assert emb.calls == {"": 5}  # the batch, the probe, then each text alone
 
@@ -187,7 +188,7 @@ def test_texts_not_answered_after_an_answered_probe_are_probed_again_every_few()
     texts = [f"def x{i}()" for i in range(7)]
     emb = _Down(unanswered=tuple(texts))
     emb.down = False
-    assert asyncio.run(w._vectors_for(emb, texts, Outage())) == ({}, {})
+    assert asyncio.run(w._vectors_for(emb, texts, Outage(), DEPLOYMENT_TEXT)) == ({}, {})
     assert UNPROBED_TEXTS == 4
     assert emb.calls == {"": 10}  # the batch, the probe, x0-x4, the probe, x5 and x6
 
@@ -204,7 +205,7 @@ def test_a_provider_that_goes_down_after_a_probe_is_found_within_a_few_texts() -
     texts = [f"def f{i}()" for i in range(12)]
     emb, outage = _UpOnce(unanswered=tuple(texts)), Outage()
     emb.down = False
-    assert asyncio.run(w._vectors_for(emb, texts, outage)) == ({}, {})
+    assert asyncio.run(w._vectors_for(emb, texts, outage, DEPLOYMENT_TEXT)) == ({}, {})
     assert outage.down
     # The batch, the probe it answered, f0-f4, and the probe that found it down: f5-f11
     # are not sent.
@@ -228,7 +229,7 @@ def test_a_refused_text_is_an_answer_between_two_orgs_unanswered_probes() -> Non
 def test_a_call_of_one_text_not_answered_is_not_sent_again(down: bool) -> None:
     outage, emb = Outage(), _Down(unanswered=("def f0()",))
     emb.down = down
-    assert asyncio.run(w._vectors_for(emb, ["def f0()"], outage)) == ({}, {})
+    assert asyncio.run(w._vectors_for(emb, ["def f0()"], outage, DEPLOYMENT_TEXT)) == ({}, {})
     assert emb.calls == {"": 2} and outage.down is down
 
 
@@ -252,7 +253,9 @@ def test_a_text_never_answered_after_another_orgs_outage_does_not_stand_for_the_
 def test_a_refused_text_is_still_its_rows_failure() -> None:
     emb = _Down(refused=("def f0()",))
     emb.down = False
-    vectors, failures = asyncio.run(w._vectors_for(emb, ["def f0()", "def f1()"], Outage()))
+    vectors, failures = asyncio.run(
+        w._vectors_for(emb, ["def f0()", "def f1()"], Outage(), DEPLOYMENT_TEXT)
+    )
     assert set(vectors) == {1} and failures == {0: "400 this text is refused"}
 
 

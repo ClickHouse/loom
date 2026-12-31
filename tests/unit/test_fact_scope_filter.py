@@ -766,7 +766,7 @@ async def test_stack_entries_carry_their_scope_label(
         return [None] * len(rows), [None] * len(rows), [None] * len(rows), [None] * len(rows)
 
     def stored(key: str, tags: list[str]) -> dict[str, Any]:
-        ident = {"memory_id": f"id-{key}", "session_id": "s-abc"}
+        ident = {"namespace": "ns", "memory_id": f"id-{key}", "session_id": "s-abc"}
         return {"memory_key": key, "value": '"text"', "tags": tags, **ident}
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)

@@ -98,6 +98,7 @@ READS: dict[str, frozenset[str]] = {
             "known_uris",
             "label_hidden",
             "label_judged",
+            "labels_of_versions",
             "label_split",
             "list_deleted",
             "list_rows_at",
@@ -105,6 +106,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_uris_by_link",
             "live_versions",
+            "mark_label_heads",
             "mining_heads",
             "ordinary_live_source_uris",
             "own_document_counts",
@@ -372,9 +374,9 @@ APPLIES = frozenset(
         "knowledge.app.item_links_read.visible",
         "knowledge.app.link_audits._read",
         "knowledge.app.link_audits._readable",
-        "knowledge.app.link_filters._holding",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.link_filters._not_linked",
+        "knowledge.app.link_filters._readable",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
@@ -622,6 +624,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # an uploaded mail thread's write reads the revision its part holds at the uploader's
     # own address, so the same text again is `unchanged` and a newer one is not overwritten
     "knowledge.app.mail_ingest._write_own": "writer",
+    # a mark wave reads the labels of the shadow documents and versions it raises
+    # episodes from, under the wave's claims, to label each episode it writes
+    "knowledge.app.mark_writes._described": "writer",
+    "knowledge.app.mark_writes._shadow_labels": "writer",
     # a source media job reads the stored copy's revision: a withheld store transcript or
     # a newer revision still supersedes the job, or the job would write over the copy
     "knowledge.app.media_sources._head_revision": "writer",
@@ -722,16 +728,18 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.media_sources._write_original": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
-    "knowledge.app.writes._bulk_delete_judged": "writer",
+    "knowledge.app.writes._bulk_delete_served": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
     "knowledge.app.writes._bulk_write": "writer",
     "knowledge.app.writes._claim_rows": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
+    "knowledge.app.writes._delete_stored": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
+    "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._remove_document": "writer",

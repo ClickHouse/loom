@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT
 
 HELD = [
     customer.ModelCallsDisabled("model calls are switched off for org 'acme'"),
@@ -633,7 +634,7 @@ def test_code_ingest_lets_a_held_embed_or_description_through(error) -> None:
 
     refusing = _Refusing()
     with pytest.raises(type(error)):  # not a stub with a recorded failure
-        asyncio.run(ingest._embed_texts(["def f(): pass"], refusing))
+        asyncio.run(ingest._embed_texts(["def f(): pass"], refusing, DEPLOYMENT_TEXT))
     assert refusing.calls == 1  # a held batch is not retried text by text
 
     class _Short:  # the batch answers short: the per-text fallback is held
@@ -646,7 +647,7 @@ def test_code_ingest_lets_a_held_embed_or_description_through(error) -> None:
             raise error
 
     with pytest.raises(type(error)):
-        asyncio.run(ingest._embed_texts(["def f(): pass"], _Short()))
+        asyncio.run(ingest._embed_texts(["def f(): pass"], _Short(), DEPLOYMENT_TEXT))
     chunk = SimpleNamespace(scope="f", kind="function", content="def f(): pass", path="a.py")
     llm = SimpleNamespace(complete=_raise(error))
     with pytest.raises(type(error)):  # not an empty description

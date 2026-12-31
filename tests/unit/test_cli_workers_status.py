@@ -298,6 +298,16 @@ def test_the_retirement_worker_keeps_its_two_readings_and_prints_no_outcome_line
     assert cli.count_lines({"counts": one})[1].endswith(
         "1 kept decision left for a person, 1 document left unasked to be mined again"
     )
+    # Decisions waiting on a mirror row no record states, said on a line of their own.
+    waiting = cli.count_lines({"counts": {**unnarrowed, "narrowed_unrecorded": 2}})
+    assert waiting[1:] == [
+        "last pass, narrowed sources: 2 kept decisions waiting for a record at their "
+        "copy's key in the mirror"
+    ]
+    assert cli.count_lines({"counts": {**one, "narrowed_unrecorded": 1}})[2] == (
+        "last pass, narrowed sources: 1 kept decision waiting for a record at its "
+        "copy's key in the mirror"
+    )
     # No other worker prints the sentences.
     assert cli.worker_lines("aging", {**OK, "counts": COUNTS}) == [
         "aging: healthy, last run 2026-03-01T12:00:00+00:00, pass ok"

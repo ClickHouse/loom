@@ -113,6 +113,12 @@ def refuse_held(
     full = len(listed) >= ROWS
     if full or any(may_cover_stored(t, v, namespace, sessions) for t, v in listed):
         whole = full or any(may_cover_stored(t, v, namespace) for t, v in listed)
-        raise ErasureUnfinished(
-            f"{what} waits for an unfinished erasure that may reach it", whole_namespace=whole
-        )
+        raise unfinished(what, whole_namespace=whole)
+
+
+def unfinished(what: str, *, whole_namespace: bool) -> ErasureUnfinished:
+    """The refusal of `what` that an unfinished erasure holds back (`refuse_held`)."""
+    return ErasureUnfinished(
+        f"{what} waits for an unfinished erasure that may reach it",
+        whole_namespace=whole_namespace,
+    )
