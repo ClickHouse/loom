@@ -89,12 +89,9 @@ async def test_a_routed_orgs_close_match_check_goes_to_its_route(
     assert endpoint.calls == [(ORG, [reworded, RULE])]
 
 
-async def test_a_plans_rules_of_a_derived_shadow_go_in_a_call_of_their_own(
-    world: World, endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A shadow's text is outside every route's scope. Fails when the plan embeds its
-    rules in one call with the namespace's, which the route then holds as text of mixed
-    scope."""
+@pytest.fixture
+def shadow(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
+    """The plans' namespace P with a derived shadow, and the deployment's embedder."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={"P~derived": (1,)})
@@ -104,11 +101,39 @@ async def test_a_plans_rules_of_a_derived_shadow_go_in_a_call_of_their_own(
     monkeypatch.setattr(
         instructions_plan, "get_embedder", lambda: FakeNGramEmbedder(dim=8, space=SPACE)
     )
-    world.memory(1, "Run the checks before you push code.")
-    world.memory(2, "Keep migrations additive.", ns="P~derived", label_set_id=1)
+    return world
+
+
+@pytest.mark.parametrize("shadow_first", [False, True])
+async def test_a_plans_rules_of_a_derived_shadow_go_in_a_call_of_their_own(
+    shadow: World, endpoint: _Endpoint, shadow_first: bool
+) -> None:
+    """A shadow's text is outside every route's scope. Fails when the plan embeds its rules
+    in one call with the namespace's, which the route then holds as text of mixed scope, or
+    when the startup lines go in the shadow's call, to the deployment's embedder, because a
+    shadow's rule ranks first."""
+    shadow.memory(1, "Run the checks before you push code.")
+    shadow.memory(
+        2,
+        "Keep migrations additive.",
+        ns="P~derived",
+        label_set_id=1,
+        reinforcement=5 if shadow_first else 0,
+    )
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert out.unavailable == []
     assert endpoint.calls == [(ORG, ["Run the checks before you push code.", RULE])]
+
+
+async def test_the_startup_lines_of_a_plan_whose_rules_are_all_a_shadows_go_to_the_route(
+    shadow: World, endpoint: _Endpoint
+) -> None:
+    """Fails when the startup lines ride the shadow's call, so the repository's lines go to
+    the deployment's embedder though the route serves the namespace."""
+    shadow.memory(2, "Keep migrations additive.", ns="P~derived", label_set_id=1)
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert out.unavailable == []
+    assert endpoint.calls == [(ORG, [RULE])]
 
 
 async def _durable_check(monkeypatch: pytest.MonkeyPatch, state: WorkflowState) -> list[Any]:

@@ -311,10 +311,9 @@ async def _clickgap_dry_run_report(
     try:
         embedder = get_embedder()
         live_model = embedder.model_name
-        # A dry run reads no store, the routes included: its probe is the deployment's.
-        probe = await _clickgap_embed_texts(
-            embedder, [str(lesson_rows[0]["text"] or "x")], org="", ns=""
-        )
+        # A dry run reads no store, the routes included: its probe asks the deployment's
+        # embedder with a fixed text, never one of the org's.
+        probe = await _clickgap_embed_texts(embedder, ["embedder probe"], org="", ns="")
         print(f"  embedder: {live_model} (dim={len(probe[0]) if probe else 0}) — reachable")
     except EmbedderKeyMissing as e:
         # The refusal's own fix names Settings → Models & keys, where the key may already

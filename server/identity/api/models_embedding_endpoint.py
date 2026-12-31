@@ -99,11 +99,11 @@ class OrgEmbeddingEndpointOutput(AudienceEcho):
     admitted_private: bool = False
     # What the route moves: embedding calls only.
     note: str = ""
-    # Moves when the route's URL, key or verified spaces change, and when it is cleared: a
-    # save sends it back as `expected_generation`.
+    # Moves when the route's URL, key or verified spaces change, when it is cleared and when
+    # a recheck stores a new failure: a save sends it back as `expected_generation`.
     generation: int = 0
-    # The org admin who last set or cleared the route, and when; a call's failure and a
-    # platform admin's change move neither.
+    # The org admin who last set or cleared the route, and when; a call's failure, a recheck
+    # and a platform admin's change move neither.
     updated_by: str = ""
     updated_at: datetime | None = None
 

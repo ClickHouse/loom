@@ -1282,27 +1282,28 @@ class _Planner:
         """The rules' vectors, then the startup lines': one call per namespace the rules are
         stored in, which an org's embedding route judges by that namespace and its rows'
         label removals, as it judged their writes (`embedding_route.storing`). The startup
-        lines, the client's own text, go in the first call."""
-        at: dict[str, list[int]] = defaultdict(list)
+        lines, the client's own text, are judged as text of the first rule's namespace (its
+        target, for a rule stored in a derived shadow) and go in that namespace's call,
+        alone when no rule is stored there."""
+        first = target_of(rules[0].memory.namespace)
+        stored: dict[str, list[int]] = {first: []}
         for i, rule in enumerate(rules):
-            at[rule.memory.namespace].append(i)
-        first = next(iter(at))
-        lines = [f.text for f in self.start_lines]
-
-        async def embed(namespace: str) -> list[list[float]]:
-            mine = [rules[i] for i in at[namespace]]
-            heads = [self.heads[r.memory.identity] for r in mine]
-            removals = sorted({entry for head in heads for entry in head.reach_removed})
-            texts = [r.text for r in mine] + (lines if namespace == first else [])
-            with embedding_route.storing(self.org, namespace, removals):
-                return await embedder.embed_many(await fit_inputs(embedder, texts, path="memory"))
-
-        found = dict(zip(at, await asyncio.gather(*map(embed, at)), strict=True))
+            stored.setdefault(rule.memory.namespace, []).append(i)
         vectors: list[list[float]] = [[] for _ in rules]
-        for namespace, positions in at.items():
-            for i, vector in zip(positions, found[namespace], strict=False):
+        lines: list[list[float]] = []
+        for namespace, positions in stored.items():
+            mine = [rules[i] for i in positions]
+            removals = {e for r in mine for e in self.heads[r.memory.identity].reach_removed}
+            texts = [r.text for r in mine]
+            if namespace == first:
+                texts += [f.text for f in self.start_lines]
+            with embedding_route.storing(self.org, namespace, sorted(removals)):
+                found = await embedder.embed_many(await fit_inputs(embedder, texts, path="memory"))
+            for i, vector in zip(positions, found[: len(mine)], strict=True):
                 vectors[i] = vector
-        return vectors + found[first][len(at[first]) :]
+            if namespace == first:
+                lines = found[len(mine) :]
+        return vectors + lines
 
     async def _threshold(self, rule: _Rule) -> float:
         """The close cut for the rule, read once per plan for its namespace and type: the

@@ -7,6 +7,7 @@ the row as it is, and a route changed, held or unopenable meanwhile is left alon
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -189,6 +190,27 @@ def test_a_pass_clears_a_checks_failure_and_keeps_the_generation(
     table.rows["acme", "served"] = {**_row(table), "last_error": failure}
     assert _pass() == 1
     assert (_row(table)["last_error"], _row(table)["generation"]) == ("", 1)
+
+
+def test_a_recheck_moves_neither_who_changed_the_route_nor_when(
+    table: _Table, verify: _Verify, org_admin, settings_override
+) -> None:
+    """Fails when a recheck that passes, clearing a check's failure, or one that fails,
+    moving the generation, moves the time the panel shows beside the org admin who last
+    changed the route."""
+    settings_override(embedding_route_recheck_interval_s=0)
+    _set()
+    saved = datetime(2026, 1, 1)
+    failure = "verification failed for fake-8: the endpoint answered HTTP 502"
+    table.rows["acme", "served"] = {**_row(table), "last_error": failure, "updated_at": saved}
+    assert _pass() == 1
+    assert _row(table)["last_error"] == ""
+    verify.why[SPACE] = "the endpoint answered HTTP 500"
+    assert _pass() == 1
+    assert _row(table)["generation"] == 2
+    shown = _read()
+    assert shown.state == "failing"
+    assert (shown.updated_by, shown.updated_at) == ("alice", saved)
 
 
 def test_a_change_of_the_spaces_a_role_serves_checks_the_route_at_once(

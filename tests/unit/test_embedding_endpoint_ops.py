@@ -445,8 +445,9 @@ def test_a_save_of_a_route_changed_since_its_caller_read_it_is_refused_unverifie
 def test_only_an_org_admins_set_or_clear_moves_who_changed_the_route_and_when(
     table, verify, org_admin
 ) -> None:
-    """Fails when a call's failure, a recheck's or a platform admin's change moves the
-    time the panel shows beside the org admin who last changed the route."""
+    """Fails when a call's failure or a platform admin's change moves the time the panel
+    shows beside the org admin who last changed the route (a recheck's:
+    test_embedding_route_recheck)."""
     from server.llm.embedding_route import _keep_error, route_of_row
 
     saved = _set()

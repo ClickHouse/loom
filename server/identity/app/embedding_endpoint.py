@@ -343,10 +343,19 @@ async def handle_org_set_embedding_endpoint(
     _require_unchanged(org, before, input.expected_generation)
     if why := _url_refusal(base_url, before):
         raise ValidationError(f"base_url: {why}", field="base_url")
+    same_url = embedding_route.endpoint_public(base_url) == embedding_route.endpoint_public(
+        str(before["base_url"])
+    )
+    if input.api_key is not None:
+        key = input.api_key
+    elif same_url:
+        key = secrets_at_rest.unseal(embedding_routes.KEY_PURPOSE, str(before["key_enc"]))
+    else:
+        key = ""  # a key is never sent to a host it was not given for
     candidate = embedding_route.Route(
         org=org,
         base_url=base_url,
-        key=_key(input, base_url, before),
+        key=key,
         key_lost=False,
         fallback=input.fallback_to_deployment,
         concurrency=input.concurrency,
@@ -374,9 +383,8 @@ async def handle_org_set_embedding_endpoint(
     async with embedding_route_change(org):
         row = await _current(org, input.role)
         # The verification vouches for the route as `before` held it, and for no URL, key
-        # or clear written since.
+        # or clear written since: each of those moves the generation.
         _require_unchanged(org, row, int(before["generation"]))
-        key = _key(input, base_url, row)
         return await _save(org, input.role, base_url, key, input, spaces, row)
 
 
@@ -389,18 +397,6 @@ def _require_unchanged(org: str, row: dict[str, Any], generation: int | None) ->
             "nothing was saved: read it again",
             reason="embedding_route_changed",
         )
-
-
-def _key(input: OrgSetEmbeddingEndpointInput, base_url: str, row: dict[str, Any]) -> str:
-    """The key a save of `base_url` sends and stores: the one sent, else the key `row`
-    stores while the URL stays the same, else none, since a key is never sent to a host it
-    was not given for."""
-    if input.api_key is not None:
-        return input.api_key
-    stored = embedding_route.endpoint_public(str(row["base_url"]))
-    if embedding_route.endpoint_public(base_url) != stored:
-        return ""
-    return secrets_at_rest.unseal(embedding_routes.KEY_PURPOSE, str(row["key_enc"]))
 
 
 async def _save(
