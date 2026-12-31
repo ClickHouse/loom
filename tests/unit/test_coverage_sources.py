@@ -400,14 +400,17 @@ async def test_live_sources_of_kinds_are_those_kinds_alone_from_the_same_read(
 async def test_a_read_is_tagged_with_the_request_that_started_it_and_charged_to_the_org(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.core import ch
+    """Every search of the namespaces shares the read: it carries the org's quota key and
+    tenant key. Fails when it counts under the `-` tenant key: the reads of every org would
+    then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
     from server.core.logging_config import request_id_var
 
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[str, str, str]] = []
     sources_in = fake.coverage_sources_in
 
     async def tagged(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
-        seen.append((ch.current_query_tag(), ch.quota_key_var.get()))
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
         return await sources_in(org, namespaces, limit=limit)
 
     monkeypatch.setattr(store, "coverage_sources_in", tagged)
@@ -416,7 +419,7 @@ async def test_a_read_is_tagged_with_the_request_that_started_it_and_charged_to_
         await coverage_sources.coverage_sources(ORG, ["team"])
     finally:
         request_id_var.reset(token)
-    assert seen == [("knowledge.coverage_sources req-7", f"{ORG}:")]
+    assert seen == [("knowledge.coverage_sources req-7", f"{ORG}:", ORG)]
 
 
 async def test_beside_answers_the_work_error_and_the_read_still_fills_the_cache(

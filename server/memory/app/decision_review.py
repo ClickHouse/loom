@@ -286,11 +286,13 @@ def via(*, repeat: bool) -> Iterator[None]:
 
 async def review_fleet_ready() -> bool:
     """Every live replica runs a build that reads review records; a true answer is kept
-    FLEET_READY_CACHE_S, a false one never."""
+    FLEET_READY_CACHE_S, a false one never. The fleet's read is the request's private work
+    (`ch.uncounted_in_request`)."""
     global _ready_until
     if time.monotonic() < _ready_until:
         return True
-    ready = await machines.fleet_at(ch.get_client(), DECISION_REVIEW_MIGRATION)
+    with ch.uncounted_in_request():
+        ready = await machines.fleet_at(ch.get_client(), DECISION_REVIEW_MIGRATION)
     if ready:
         _ready_until = time.monotonic() + FLEET_READY_CACHE_S
     return ready
