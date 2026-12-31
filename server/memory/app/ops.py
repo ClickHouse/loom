@@ -20,6 +20,7 @@ from server.embedding.documents import document_vectors
 from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_admin import (
     MemoryAgentsListInput,
     MemoryAgentsListOutput,
@@ -439,7 +440,7 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
 
 
 async def _page_vectors(
-    embedder: Any, texts: list[tuple[str, str, str]]
+    embedder: Any, texts: list[tuple[str, str, str]], stored: Stored
 ) -> list[tuple[list[float], list[float]] | None]:
     """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`:
     one batch of the value texts, then the key texts that exist (memory.set embeds both),
@@ -467,7 +468,10 @@ async def _page_vectors(
         keyed = [i for i, (_e, _t, key) in enumerate(part) if key]
         try:
             got = await document_vectors(
-                embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed], path="memory"
+                embedder,
+                [t for _e, t, _k in part] + [part[i][2] for i in keyed],
+                path="memory",
+                stored=stored,
             )
         except Exception as e:  # only a refused text is split out; anything else fails the call
             if not (why := refused_text(e)):
@@ -476,7 +480,7 @@ async def _page_vectors(
             if not probed and not isinstance(e, EmbedderInputTooLarge):
                 probed = True
                 word = "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
-                await document_vectors(embedder, [word], path="memory")
+                await document_vectors(embedder, [word], path="memory", stored=stored)
             if len(part) == 1:
                 out.append(None)
                 return
@@ -549,7 +553,9 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
             target_dim=embedder.dim,
         )
 
-    paired = await _page_vectors(embedder, texts)
+    # Every row of the page is stored in the namespace, each under its label's removals.
+    removals = [e for r in rows for e in r.get("reach_removed") or ()]
+    paired = await _page_vectors(embedder, texts, Stored(input.org, input.namespace, removals))
     if not paired:
         raise RequestDeadlineError(
             "memory.reindex neither embedded nor left out a memory before the request's "

@@ -1183,10 +1183,10 @@ async def handle_working_memory_append(
     pointer bookmark, and appends atomically. Under the Postgres authority an append past
     a stored block's `char_limit` whose text Postgres cannot store is refused as the store
     refuses its row (`pg_working_memory.refuse_unstorable_content`), whatever `on_overflow`
-    holds, so it archives nothing. An addition to a missing block that is longer than the
-    default limit is refused for its size first, under either authority: it has nothing
-    to archive, so its refusal names no `on_overflow` option. `label`'s set is already
-    stored (`_label`)."""
+    holds, so it archives nothing. What is left of an addition to a missing block is checked
+    against the default limit before the store sees its text, under either authority: more
+    than the limit is refused for its size and, with nothing to archive, its refusal names no
+    `on_overflow` option. `label`'s set is already stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.compact_summary)

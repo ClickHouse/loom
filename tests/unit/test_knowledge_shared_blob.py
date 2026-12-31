@@ -311,13 +311,15 @@ def test_delete_and_bulk_delete_supersede_without_touching_the_originals(
 
 
 def test_bad_base64_is_a_validation_error(store) -> None:
+    """Refused where the write first reads the bytes it sends (`_fresh_original`), before
+    it decides anything over its address."""
     from server.core.errors import ValidationError
 
     bad = KnowledgeAddInput(
         org="o", namespace="n", source_uri="doc-a", content="x", original_bytes_b64="not base64!"
     )
-    with pytest.raises(ValidationError):
-        asyncio.run(kh._resolve_blob(bad, None, uploader="-", fresh=kh._fresh_original(bad)))
+    with pytest.raises(ValidationError, match="original_bytes_b64 is not valid base64"):
+        kh._fresh_original(bad)
 
 
 def test_an_end_user_s_upload_is_recorded_before_its_bytes() -> None:

@@ -253,7 +253,7 @@ async def unserved_refs(
             judged = heads.get(other)
             if judged is not None and left_by_a_move(judged):
                 judged = None
-        if judged is None or not label_scope.admits(judged, label):
+        if judged is None or not label_scope.admits(judged, label, table="loom.memory"):
             out.add(key)
     return out
 

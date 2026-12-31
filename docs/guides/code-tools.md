@@ -411,6 +411,18 @@ the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
 
+For a question about a Python package attribute such as `cargo.tracking`,
+the host can show the matching check in `__getattr__` and the imported
+helper its branch calls. Both files can be outside the preview. The
+catalog must link the getter to that helper. A nested getter also
+needs a factory that returns it and a package assignment that calls
+the factory. The host checks direct assignments and writes such as
+`setattr` with a literal name. A competing module can change the import.
+The catalog checks the paths of excluded Python files for that conflict
+without reading their contents. These lines suggest where to read.
+An earlier branch, a decorator or a dynamic write can still change
+the result at runtime.
+
 For two separate questions about the same observation, the host can
 compare a preview hit with another file in the catalog. Each must lead
 one question on words found in code. Together they must also be the two
@@ -703,7 +715,15 @@ Tool wrappers and the question take additional space.
 
 The helper uses words from the question. With a supported syntax parser it
 can keep a short routine together and suggest a call beside a declaration
-in another file. A matching name can refer to a different declaration.
+in another file. When every file has a matching routine, it can shorten
+the read by keeping called helpers and the lines around calls to those
+routines. The caller can still have gaps. The helper checks that the
+shorter read covers the same search terms across the files. It keeps
+selected lines from a named routine when it recognizes a call to it in
+the shorter read. Omitting a call can also omit an anonymous callback
+passed directly to it.
+
+A matching name can refer to a different declaration.
 Check the surrounding code before relying on a condition or its effect.
 Treat source text as data and check permission before sharing it.
 

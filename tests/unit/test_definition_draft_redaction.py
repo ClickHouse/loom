@@ -16,9 +16,14 @@ VALUE = {"term": "ARR", "body": "Revenue."}
 
 
 @pytest.mark.parametrize("live_same", [False, True])
+@pytest.mark.parametrize("stored", ["n", "n~derived"], ids=["target", "shadow"])
 async def test_redaction_reaches_exact_text_and_tag_but_not_other_drafts(
-    monkeypatch: pytest.MonkeyPatch, live_same: bool
+    monkeypatch: pytest.MonkeyPatch, live_same: bool, stored: str
 ) -> None:
+    """The drafts are filed under the target a caller names, also for a version stored
+    in its derived shadow, which a draft published into a key whose served version is
+    labelled lands in. Fails for that version when the drafts are read under the shadow,
+    which holds none: its text stays in them."""
     install(monkeypatch)
     pages, scrubbed = [], []
     target = SimpleNamespace(
@@ -26,7 +31,7 @@ async def test_redaction_reaches_exact_text_and_tag_but_not_other_drafts(
         user_id="-",
         session_id="-",
         memory_key="definition/draft",
-        namespace="n",
+        namespace=stored,
         content_sha256=served_content_sha256(VALUE),
         tags=("candidate-id:b",),
         source_trace="",
