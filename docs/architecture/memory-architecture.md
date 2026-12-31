@@ -2127,13 +2127,14 @@ and shared duplicate selection by phrase completion.
    one row an agent, user and key, with no session and no label column. A row of the
    namespace takes the folded row written for the memory it holds, so a copy of the key in
    another session lends it none. A row of the derived shadow takes none and ranks by its
-   write-time base. Neither is read unless the ClickHouse pool has a free slot for each
-   read sent, and the holds read takes at most 0.25 s. When either read fails or is not
-   sent, or the holds read takes longer, every row keeps its write-time base, a pinned row
-   is boosted and a locked one decays, and `degraded` names `reinforcement_unread`. A
-   configured reranker reorders the pool and fails open: identifier-pinned rows keep their
-   slots and are not sent to it, and a changed order hands out the pool's own scores in the
-   new order.
+   write-time base, so a pool stored in the shadow alone sends the holds read alone, and
+   the fold read it does not send names no degradation. Neither is read unless the
+   ClickHouse pool has a free slot for each read sent, and the holds read takes at most
+   0.25 s. When the pool has no slot for them, either read fails, or the holds read takes
+   longer, every row keeps its write-time base, a pinned row is boosted and a locked one
+   decays, and `degraded` names `reinforcement_unread`. A configured reranker reorders the
+   pool and fails open: identifier-pinned rows keep their slots and are not sent to it,
+   and a changed order hands out the pool's own scores in the new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
    is `below_threshold`, then the calibrator's `low_calibrated_confidence`. After a
    reranker, these gates read the served rows in fused order (`gate_order`), not the

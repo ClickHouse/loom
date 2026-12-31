@@ -115,9 +115,8 @@ async def _fold_reinforcement_into_rows(
     it takes, so the two are one read: a failure of either, or a holds read past
     `HOLDS_WAIT_S`, cuts the other. Neither is sent unless the ClickHouse pool has a free
     slot for each read sent, so the optional reads take no place in its queue ahead of the
-    search's own.
-    Never raises: a replica that cannot serve the read keeps the SQL's write-time base, the
-    value an unfolded row carries."""
+    search's own. Never raises: a replica that cannot serve the read keeps the SQL's
+    write-time base, the value an unfolded row carries."""
     global _reinforcement_read_failures
     from server.memory.app.reinforcement import (
         apply_folded_reinforcement,

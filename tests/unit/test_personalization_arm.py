@@ -278,6 +278,31 @@ def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded, 
     assert rescored == 0 and UNREAD in degraded
 
 
+def test_a_pool_stored_in_the_shadow_sends_the_holds_read_in_one_free_slot(monkeypatch, degraded):
+    """A row of the derived shadow takes no folded row, so for a pool stored in the shadow
+    alone the fold read sends no statement, and one free slot is room for the holds read:
+    it is sent and no degradation is named. Fails when the check asks for a slot for the
+    fold read too, which leaves the holds unread and names `reinforcement_unread`."""
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: slots <= 1)
+    held: list[str] = []
+
+    async def holds_read(org: str, *_: Any, **__: Any) -> dict[HoldKey, Hold]:
+        held.append(org)
+        return {}
+
+    monkeypatch.setattr(search, "fetch_holds", holds_read)
+    rows = [
+        {**_ranked("k1", 0.9, 0.08, 9), "namespace": "n~derived"},
+        {**_ranked("k2", 0.7, 0.01, 2), "namespace": "n~derived"},
+    ]
+    ch = StubCH()
+    q = _q(search_mode="hybrid")
+    asyncio.run(asyncio.wait_for(search._fold_reinforcement_into_rows(ch, q, rows), timeout=5))
+    # The holds read was sent, the fold read sent the table no statement.
+    assert (held, ch.calls) == (["o"], [])
+    assert UNREAD not in degraded
+
+
 def test_eligibility_gates_priors_on_provenance(monkeypatch):
     ch = StubCH([_row()])
     asyncio.run(
