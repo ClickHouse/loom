@@ -8,21 +8,31 @@ import asyncio
 import contextlib
 import json
 import math
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from server.auth import identity_index, jit, login, oidc, self_signup, tenancy
-from server.core import org_admins, org_names, org_registry, shielded
+from server.core import (
+    org_admins,
+    org_names,
+    org_registry,
+    pg,
+    pg_grants,
+    pg_registry,
+    request_work,
+    shielded,
+)
 from server.core.errors import BackendUnavailableError
 from server.identity.workers import identity_index_reconcile
 from server.observability import metrics
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.claims_fake import memory_claims
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, rows_read, run
 
 
 @pytest.fixture(autouse=True)
@@ -240,6 +250,102 @@ async def test_a_live_email_grant_is_read_from_clickhouse(
     assert not await identity_index.granted("other", "inv@x.com")
     for ended in ("gone@x.com", "old@x.com", "asked@x.com"):
         assert not await identity_index.granted("acme", ended)
+
+
+# The address's one grant, revoked, so that `account_gone` and `grant_gone` each read who
+# still holds it in both tables.
+_REVOKED = (
+    "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by,"
+    " revoked_at, version) VALUES ('o', 'docs', 'inv@x.com', 'viewer', 'op', now(), 1)"
+)
+# Other principals' grants and accounts.
+_OTHERS = (
+    "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by, version)"
+    " SELECT 'o', 'docs', concat('member', toString(number)), 'viewer', 'op', 1"
+    " FROM numbers(500)",
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)"
+    " SELECT 'o', concat('home-member', toString(number)), concat('member', toString(number)),"
+    " concat('member', toString(number), '@x.com') FROM numbers(300)",
+)
+
+
+class _Counting:
+    """A client over the store kept under `path` that notes each statement's rows read on
+    the bound work, as the client notes a statement's summary (64 bytes a row)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.statements = 0
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        self.statements += 1
+        rows, read = rows_read(sql, params, path=self.path)
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 64 * read, "elapsed_ns": 1_000_000}
+        )
+        return rows[0] if rows else None
+
+
+async def _in_request(gone: Callable[[str, str], Awaitable[None]]) -> request_work.RequestWork:
+    """The work `gone` of inv@x.com in org `o` counts on the HTTP request it runs in."""
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
+        await gone("inv@x.com", "o")
+    await shielded.drain()
+    return bag
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("gone", [identity_index.account_gone, identity_index.grant_gone])
+async def test_other_principals_rows_count_no_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    router: list[tuple[str, dict[str, Any]]],
+    tmp_path: Path,
+    gone: Callable[[str, str], Awaitable[None]],
+) -> None:
+    """Fails when the reads of who still holds an address count on the request that took
+    it off: under ClickHouse-only each takes in every account or every grant row of the
+    org, so its rows and bytes, and the `ch` part of `Server-Timing`, would tell the caller
+    how many other principals the org holds."""
+
+    async def counted(world: str, *others: str) -> tuple[int, ...]:
+        path = tmp_path / world
+        run([ddl("namespaces"), ddl("namespace_grants"), _REVOKED, *others], "SELECT 1", path=path)
+        client = _Counting(path)
+        monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+        bag = await _in_request(gone)
+        return bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, client.statements
+
+    alone = await counted("alone")
+    # Both reads ran, and the request counted the same work in each world.
+    assert await counted("crowded", *_OTHERS) == alone and alone[3] == 2
+    assert router == [("remove", {"email": "inv@x.com", "org": "o"})] * 2
+
+
+@pytest.mark.parametrize("gone", [identity_index.account_gone, identity_index.grant_gone])
+async def test_under_postgres_the_holders_reads_count_no_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    router: list[tuple[str, dict[str, Any]]],
+    gone: Callable[[str, str], Awaitable[None]],
+) -> None:
+    """Under Postgres the reads run as private work too: the account read's rows are every
+    active account of the org whose address holds the key."""
+    reads: list[Any] = []
+
+    def noted(answer: Any) -> Callable[..., Awaitable[Any]]:
+        async def read(*_: Any) -> Any:
+            request_work.note_pg_statement(1.0)
+            reads.append(answer)
+            return answer
+
+        return read
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_grants, "exists", noted(False))
+    monkeypatch.setattr(pg_registry, "select", noted([]))
+    bag = await _in_request(gone)
+    assert len(reads) == 2 and bag.pg_statements == 0
+    assert router == [("remove", {"email": "inv@x.com", "org": "o"})]
 
 
 async def test_a_reactivated_account_posts_a_member_row_verified_when_linked(

@@ -12,10 +12,10 @@ within CLAIM_TTL_S of it (`bounded`), so a failure between them leaves at most a
 no account, which only misroutes a sign-in to an org that refuses it, never an account
 with no row; a failed `add` fails its write (503). Under `fixed` nothing reads the index
 for sign-in, so every post is best effort and runs on its own: the write never waits for
-the router. Under `personal` a `remove`, and an add that follows a write already stored (a
-grant writer's, or `account_gone`'s invited row), are best effort too. A best-effort post
-that fails is logged at most once a minute, counted on `loom.identity_index.posts_skipped`
-and left to the daily reconcile.
+the router. Under `personal` only an add posted before its account write fails that write:
+every post that follows a write already stored is best effort too. A best-effort post that
+fails is logged at most once a minute, counted on `loom.identity_index.posts_skipped` and
+left to the daily reconcile.
 """
 
 from __future__ import annotations
@@ -141,30 +141,34 @@ async def removed(email: str, org: str) -> None:
 
 async def named(org: str, email: str) -> bool:
     """Whether an active account of `org` names `email`, as the router keys an address
-    (`hashing.index_email`), read past every write that landed."""
-    from server.core.ch import get_client, own_write_reads
+    (`hashing.index_email`), read past every write that landed. Private work inside a
+    request (`ch.uncounted_in_request`): under ClickHouse-only the read takes in every
+    account of the org, `loom.namespaces` being sorted by `(org, namespace)`, and under
+    Postgres other active accounts of the org too."""
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
 
-    if pg.enabled():
-        # Compared here, as the router keys an address: Postgres's lower() folds by the
-        # database's locale. A release, a delete, a relink, a deactivation and each email
-        # grant's revoke ask, so the head narrows the rows first: after NFKC only an ASCII
-        # character lower-cases to ASCII, so an ASCII key is part of every address it
-        # matches once that is NFKC'd with its ASCII letters lowered.
-        key = index_email(email)
-        where, args = "org = $1 AND active AND contact_email <> ''", [org]
-        if key.isascii():
-            address = pg_registry.folded("normalize(contact_email, NFKC)")
-            where += f" AND strpos({address}, $2) > 0"
-            args.append(key)
-        rows = await pg_registry.select(("contact_email",), where, *args)
-        return any(index_email(str(r["contact_email"])) == key for r in rows)
-    with own_write_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
-            "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
-            "AND active = 1 LIMIT 1",
-            params={"org": org, "email": index_email(email)},
-        )
+    key = index_email(email)
+    with uncounted_in_request():
+        if pg.enabled():
+            # Compared here, as the router keys an address: Postgres's lower() folds by the
+            # database's locale. A release, a delete, a relink, a deactivation and each
+            # email grant's revoke ask, so the head narrows the rows first: after NFKC only
+            # an ASCII character lower-cases to ASCII, so an ASCII key is part of every
+            # address it matches once that is NFKC'd with its ASCII letters lowered.
+            where, args = "org = $1 AND active AND contact_email <> ''", [org]
+            if key.isascii():
+                address = pg_registry.folded("normalize(contact_email, NFKC)")
+                where += f" AND strpos({address}, $2) > 0"
+                args.append(key)
+            rows = await pg_registry.select(("contact_email",), where, *args)
+            return any(index_email(str(r["contact_email"])) == key for r in rows)
+        with own_write_reads():
+            row = await get_client().query_one(
+                "SELECT 1 AS x FROM loom.namespaces FINAL WHERE org = {org:String} "
+                "AND lowerUTF8(trimBoth(normalizeUTF8NFKC(contact_email))) = {email:String} "
+                "AND active = 1 LIMIT 1",
+                params={"org": org, "email": key},
+            )
     return row is not None
 
 
@@ -188,22 +192,25 @@ async def holds_registry_rows(org: str) -> bool:
 
 async def granted(org: str, email: str) -> bool:
     """Whether a live grant of `org` is stored under `email`, read past every write that
-    landed."""
+    landed. Private work inside a request, as `named` is: under ClickHouse-only the read
+    takes in every grant row of the org, `loom.namespace_grants` being sorted by `(org,
+    namespace, subject)`."""
     from server.core import pg_grants
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import get_client, own_write_reads, uncounted_in_request
     from server.core.grant_sql import LIVE_GRANT
 
     subject = email.strip().lower()
-    if pg.enabled():
-        return await pg_grants.exists(
-            f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, subject
-        )
-    with own_write_reads():
-        row = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
-            params={"org": org, "email": subject},
-        )
+    with uncounted_in_request():
+        if pg.enabled():
+            return await pg_grants.exists(
+                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, subject
+            )
+        with own_write_reads():
+            row = await get_client().query_one(
+                "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
+                params={"org": org, "email": subject},
+            )
     return row is not None
 
 

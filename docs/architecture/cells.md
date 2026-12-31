@@ -632,20 +632,20 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   address off an account removes its row unless another active account of the org names it,
   and posts it back invited while a live grant of the org is stored under it; the retry of a
   claim release cut off after it cleared the account does so for each address the account
-  keeps in `released_aliases`. Under `personal` an account writer posts before its write and
-  runs both within `CLAIM_TTL_S`, so a failure leaves at most a row with no account, and a
-  failed post fails the write; a removal or an invited row that follows a write already
-  stored is best effort; an owner claim's redeem posts the owner's row before it spends the
-  claim. Under `fixed` every post is best effort and runs on its own, so no write waits for
-  the router; a failed one is counted on `loom.identity_index.posts_skipped`. A deleted
-  org's rows and verified domains go with its deleted post. The router holds a keyed hash of
-  each account's contact email, deleted with the account, at the latest by the next daily
-  reconcile, and every row of an org at its deletion. The reconcile keeps an owner row it
-  did not see only while the personal org's `loom.namespaces` holds no row, so one whose
-  account was released or deleted goes within a day. One of a personal org that never got an
-  account goes at the first reconcile a week after the org was made, or once a newer key is
-  set; the org stays, empty, for a platform admin to delete, and the person's next sign-in
-  makes a new one.
+  keeps in `released_aliases`. Under `personal` a writer that gives an account its row posts
+  it before the write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
+  with no account. Only an add posted before its account write fails that write; every post
+  that follows a write already stored is best effort. An owner claim's redeem posts the
+  owner's row before it spends the claim. Under `fixed` every post is best effort and runs
+  on its own, so no write waits for the router; a failed one is counted on
+  `loom.identity_index.posts_skipped`. A deleted org's rows and verified domains go with its
+  deleted post. The router holds a keyed hash of each account's contact email, deleted with
+  the account, at the latest by the next daily reconcile, and every row of an org at its
+  deletion. The reconcile keeps an owner row it did not see only while the personal org's
+  `loom.namespaces` holds no row, so one whose account was released or deleted goes within a
+  day. One of a personal org that never got an account goes at the first reconcile a week
+  after the org was made, or once a newer key is set; the org stays, empty, for a platform
+  admin to delete, and the person's next sign-in makes a new one.
 - **The reconcile.** `loom identity reindex` and the `identity_index_reconcile` worker write
   every org's rows from its accounts and email grants, in posts within the router's body
   limit, and delete the rows the pass did not see, within a grace of ten times the
