@@ -158,23 +158,30 @@ def held_key_row(
 
 async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowLease]) -> int:
     """Write the `held_keys` row of each version a document target of `holds` names that
-    lacks one, on `entry`'s shards: the version's document key re-wrapped under the hold's
-    key, made where the hold has none. The rows go through the namespace's writer under the
-    step's writer leases `held` (`content_writer.write_as_operation`), so they reach the
-    batch log a restore replays; then they are read back under sequential consistency:
-    BackendUnavailableError when one is refused or missing, so no key is deleted. The
-    writer sends them on the source copy of the namespace's flipped move too, until its
-    drop, ahead of the namespace's own (`content_writer._send_to_source_copies`), so that
-    copy lacks none the namespace's shards hold when the rule runs there. A version whose
-    source key no hold keeps gets no row, and the rule erases it. The rows written."""
+    lacks one, read on the shard that holds each document's bucket (`Entry.shard_of`), as
+    the rule and the kept source keys are read by bucket: a split's source copy keeps the
+    moved buckets' rows as they were at the flip. Each row is the version's document key
+    re-wrapped under the hold's key, made where the hold has none. The rows go through the
+    namespace's writer under the step's writer leases `held`
+    (`content_writer.write_as_operation`), so they reach the batch log a restore replays;
+    then they are read back under sequential consistency: BackendUnavailableError when one
+    is refused or missing, so no key is deleted. The writer sends them on the source copy of
+    the namespace's flipped move too, until its drop, ahead of the namespace's own
+    (`content_writer._send_to_source_copies`), so that copy lacks none the namespace's
+    shards hold when the rule runs there. A version whose source key no hold keeps gets no
+    row, and the rule erases it. The rows written."""
     if not holds.shard.doc_holds:
         return 0
     async with pg.transaction() as conn:
         await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
+    by_shard: dict[int, set[bytes]] = {}
+    for doc_key, _ in holds.shard.docs:
+        by_shard.setdefault(entry.shard_of(doc_key), set()).add(doc_key)
     lacking: list[store.Lacking] = []
-    for shard_id in entry.shard_ids():
+    for shard_id, doc_keys in sorted(by_shard.items()):
         c = await content_directory.writer_client(shard_id)
-        lacking += await store.lacking(c, entry.org_id, entry.ns_id, holds.shard)
+        mine = holds.shard.of_docs(doc_keys)
+        lacking += await store.lacking(c, entry.org_id, entry.ns_id, mine)
     rows = await _held_key_rows(entry, holds.owner, lacking) if lacking else {}
     if not rows:
         return 0

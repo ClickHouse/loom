@@ -1907,11 +1907,12 @@ namespace's writer then runs, ahead of its queued batches:
   as `document_people.scrub` rewrites a document's people in the cell.
 
 A version whose newest head is `erased` or scrubbed is not read again, so a run that
-completes leaves none to find. A writer's refusal fails the step, which runs again. The
-earlier head rows that still name the user, among them the batch's row below a user's
-`withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
-code rows, stay on the shard, refused by the head check, until the masking pass deletes them
-([the masking pass](#the-masking-pass)).
+completes leaves none to find. A writer's refusal fails the step, which runs again, and so
+does a namespace of the org being restored when the step starts, or when a page that read it
+is about to write (`namespace_restoring`). The earlier head rows that still name the user,
+among them the batch's row below a user's `withdrawn` version that the erasure stripped, and
+an erased version's segments, vectors and code rows, stay on the shard, refused by the head
+check, until the masking pass deletes them ([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -3266,11 +3267,13 @@ namespace, a restore on each shard as on any, and the residue census reads every
 directory row names. A user erasure, and the hold release leg's run of its waits, read on
 each shard only the documents of its buckets there, so from the flip they read the moved
 documents' heads and holds on the target alone, and the writer copies the step's heads to
-the source copy (`content_writer._send_to_source_copies`). Each page reads the directory row
-again after its reads and before its writes: a flip since fails the step, or the run, which
-runs again on the row as it is then. A target lost before the split's drop is claimed sets
-the moved buckets back on the source (`content_restore.set_back`), which stays `active` for
-the rest.
+the source copy (`content_writer._send_to_source_copies`). A namespace erasure under a
+document hold reads the versions that lack a kept key on the shard of each document's bucket
+alone, and the writer copies a moved document's kept keys to the source copy too. Each page
+of a user erasure reads the directory row again after its reads and before its writes: a
+flip or a restore since fails the step, or the run, which runs again on the row as it is
+then. A target lost before the split's drop is claimed sets the moved buckets back on the
+source (`content_restore.set_back`), which stays `active` for the rest.
 
 Between the flip and the source's drop and recount:
 

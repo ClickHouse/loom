@@ -2959,14 +2959,17 @@ async def pair_versions[R](
 
 
 async def served_by[K, R](
-    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope
+    org: str, groups: Mapping[K, Sequence[R]], scope: LabelScope, *, table: str = ""
 ) -> dict[K, R | None]:
     """The version of each of `groups`, one key's or address's live versions, that the
     request is served, as `key_pair` serves one (a person's kept version to that person
     alone, never under the per-item mode `none`), or None: for a read that compares
-    against it and removes nothing. A capped shadow's unknown sets take one read for every
-    group (`_split_all`)."""
-    return {k: pair.served for k, pair in (await _split_all(org, groups, scope)).items()}
+    against it and removes nothing. Versions of `table`, a table that names its writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), carry it, and the request is served its own of a set
+    it reads on its own rows alone (`LabelScope.own_only`), as `key_pairs` serves them. A
+    capped shadow's unknown sets take one read for every group (`_split_all`)."""
+    split = await _split_all(org, groups, scope, table=table)
+    return {k: pair.served for k, pair in split.items()}
 
 
 async def serves(org: str, row: Any) -> bool:
