@@ -1766,6 +1766,10 @@ text with `memory.set` under a type of no kind and without the `decision` tag. A
 answers 503 when a grant, the sealing root, the caller's reads or the label state cannot be
 read, and writes nothing.
 
+A restore that matches a file's memories to stored versions has no `ch` or `pg` part in
+its `Server-Timing`, and its ledger row no statement figures: the match reads versions in
+every namespace of the organization, those the caller cannot read included.
+
 During a rolling upgrade, a replica of the earlier build can answer a restore. That build
 does not read `labelled_memories`: it restores the rest of the file, answers
 `counts.memories` equal to the file's `memory_count` alone, and records the restore as
@@ -2058,7 +2062,11 @@ person's entry, and the removals that lapsed whose namespace the reader reads, e
 why; a read that takes `fields` keeps the `label` its answer carries, whether or not they
 name it. A holder of a label namespace's declassify role removes it from the labels of
 selected rows after a dry run, and reviews the labelled outputs of the namespaces it
-answers for ([declassify](../../architecture/labels.md#declassify)).
+answers for ([declassify](../../architecture/labels.md#declassify)). A `filter` whose
+`tags` name a people tag of a decision (`decision:owner:<key>`, `decision:maker:<key>`)
+selects no memory whose sensitivity is `high`, on the dry run and on the confirm alike;
+`items` name one ([who decided, who owns
+it](../tasks-and-decisions.md#who-decided-who-owns-it)).
 
 ## Where to use it
 

@@ -17664,7 +17664,7 @@ export interface KnowledgeSourceUpdateOutput {
   applied?: Applied[];
   /** The link profile after an applied profile change; left out otherwise. */
   profile?: ProfileAnswer | null;
-  /** With profile and dry_run: what the change would do to the source's stored items; left out otherwise. */
+  /** With profile and dry_run: what the change would do to the source's stored items, answered with the source's name and nothing else of it; left out otherwise. */
   preview?: ProfilePreview | null;
   /** With group_evidence and dry_run: what the change admits; left out otherwise. */
   group_evidence?: KnowledgeSourceGroupEvidencePreview | null;
