@@ -109,15 +109,19 @@ and a missing id give the same answer, the same statements and the same figures.
 holds for `get` (and `run.revision_runs`, which reads a report by its rule), the related
 reports a `get` lists, the related reports a submit or an update names,
 `knowledge.reports.evidence`, a `report:` reference of a correction
-([corrections](corrections.md)) and a report a suite case's origin names
-([regression suites](regression-suites.md)). A maintainer reads every report, so their
-reads stay counted. A reporter who is no maintainer loses the figures of the reads of
-reports alone: their own report's and those of the reports it relates. The role check
-does not depend on any report and stays counted, as does the rest of the request. A read
-of one report takes the label scope before the read, counted. Under ClickHouse
-`latest_many` and `reporters` take the scope inside the read, so where the request has
-not taken it before, its build is private work too; a check of it that cannot be
-verified still marks the answer the server's (`fail_closed.noting_unverified_private`).
+([corrections](corrections.md)) and a report a suite case's origin names ([regression
+suites](regression-suites.md)). A maintainer reads every report, so their reads stay
+counted, with two exceptions. `knowledge.reports.evidence` answers the reporter alone, so
+its read of the report is private work for every caller. The reports the cases of a
+`knowledge.suites.get` answer name are read in one statement, private work unless the
+caller administers every namespace it reads. A reporter who is no maintainer loses the
+figures of the reads of reports alone: their own report's and those of the reports it
+relates. The role check does not depend on any report and stays counted, as does the rest
+of the request. A read that serves one report (`served_report`) takes the label scope
+before the read, counted. Under ClickHouse `latest_many` and `reporters` take the scope
+inside the read, so where the request has not taken it before, its build is private work
+too; a check of it that cannot be verified still marks the answer the server's
+(`fail_closed.noting_unverified_private`).
 
 The caller must be able to read the target: a memory key is read as `memory.get` reads it
 under the body's identity tuple (`readable_version` in `server/memory/app/handlers.py`,

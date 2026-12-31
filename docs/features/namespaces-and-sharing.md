@@ -1491,10 +1491,22 @@ shows served memories and no recall. `served_7d` is that figure: one for each me
 agent's read returned from the namespace on today and the six days before it (UTC),
 context packs included. A read by the dashboard or the assistant, a lookup by key and an
 evaluation read are not counted, and the figure does not follow `activity_seconds`. It
-names no reader and no memory. A namespace that served nothing answers 0; `null` means
-the read failed or passed its two-second limit, which the answer's `degraded` list names
-as `served_7d: unread`, and the other figures still answer. Each namespace row of the
-dashboard's Flow page shows the same number.
+names no reader and no memory. It counts the reads of the rows of the namespace and its
+derived shadow that the caller may read, as `namespace.worklist`'s `served_total` does: a
+read of a row under a removal the caller does not hold, or of a labelled row it does not
+read, adds nothing. A caller who reads every row of the namespace and none of its shadow,
+as every caller does in an org with no label and no removal, is summed from the served
+rows alone, so the reads of rows since erased or purged count too; any other caller's
+reads are matched to the stored rows, so that call is held to the larger latency budget of
+the `matched_served` shape. A namespace that served nothing answers 0; `null`
+means the read failed or passed its two-second limit, which the answer's `degraded` list
+names as `served_7d: unread`, and the other figures still answer. Each namespace row of
+the dashboard's Flow page (`/v1/me/sharing-summary`) shows the same number: each
+namespace is summed or matched as its own `namespace.summary` call does it, whatever the
+caller's other namespaces hold, in one read for the page, so only the namespaces with a
+label or a removal that reaches the caller pay the matched read. The page lists no
+namespace whose default label the caller does not hold, as `namespace.list_mine` lists
+none, and counts nothing of it.
 
 Every `namespace.audit` and `namespace.validate` finding carries the same evidence fields,
 so the CLI, the dashboard and an MCP client read one shape:
@@ -2228,10 +2240,12 @@ from the reader (the org has ever stored a label set or holds a removal entry), 
 only the links out of a key that holds a live memory the reader can see, and a window
 ends after 100,000 of those: a link out of a memory the reader's labels hide neither
 fills the 2,000 nor dates a change, so the answer is the one the reader gets where that
-memory was never written. Finding those keys reads the namespace's memories, about one
-scan of them for the first statement and one or two for each window. Elsewhere no memory
-is hidden from the reader, and every counted link counts, one out of a deleted memory's
-key too. A namespace with no link the read takes answers after one statement, which runs
+memory was never written. Each window is then one statement, which also finds where the
+window ends, so the read sends as many statements as where those memories were never
+written. Finding those keys reads the namespace's memories, about one scan of them for
+the first statement and one for each window. Elsewhere no memory is hidden from the
+reader, and every counted link counts, one out of a deleted memory's key too. A
+namespace with no link the read takes answers after one statement, which runs
 for what is left of the call's 3-second budget less 0.3 seconds; one cut short leaves
 the kind unavailable. The read then stops at the namespace's end, after 2.5 seconds, or
 what is left of the budget less 0.3 seconds if that is shorter, which it keeps for the

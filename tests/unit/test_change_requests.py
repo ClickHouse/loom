@@ -318,7 +318,7 @@ def test_a_text_refused_beside_a_pin_keeps_its_label_and_whose_it_is(labelled: s
         "everywhere", _MID, "-", "-", sha256_value(_HELD), False, high=labelled == "holder"
     )
     row = _head(user_id="u1", value=_NEW, sensitivity="high" if labelled == "written" else "")
-    change = pin_guard.held_change(holder, dict(row), _NEW)
+    change = pin_guard.held_change(holder, dict(row), _NEW, apart=False)
     assert change is not None
     assert (change.users, change.high) == ({"-", "u1"}, bool(labelled))
 

@@ -461,11 +461,11 @@ async def test_the_call_decides_its_figures_before_the_barrier_and_any_section(
     seen: list[tuple[str, bool]] = []
 
     @contextlib.asynccontextmanager
-    async def barrier(org: str, namespaces: Sequence[str]) -> AsyncIterator[None]:
+    async def barrier(org: str, namespaces: Sequence[str], **_kw: object) -> AsyncIterator[None]:
         seen.append(("barrier", request_work.store_parts_withheld()))
         yield
 
-    async def status(input: CuratorStatusInput) -> None:
+    async def status(input: CuratorStatusInput, *, served: object) -> None:
         seen.append(("sections", request_work.store_parts_withheld()))
 
     monkeypatch.setattr(label_scope, "_labels_possible", check)

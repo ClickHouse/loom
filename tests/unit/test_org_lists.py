@@ -1789,12 +1789,12 @@ def test_the_cells_rows_are_the_levels_the_state_reads() -> None:
     assert CENTRE not in store._STATE_LEVELS
 
 
-@pytest.mark.parametrize("fenced", [False, True])
-async def test_a_check_stops_once_a_move_fences_its_org(
-    monkeypatch: pytest.MonkeyPatch, fenced: bool
+@pytest.mark.parametrize("stop", ["", "fenced", "gate shut"])
+async def test_a_check_stops_once_a_move_fences_its_org_or_the_cell_gate_shuts(
+    monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
     # Both cells of a move between them reach the org's shards: only the one that serves the
-    # org checks its lists.
+    # org checks its lists, and a process whose gate is shut may not have read the fence.
     class _Lease:
         held = True
 
@@ -1810,7 +1810,64 @@ async def test_a_check_stops_once_a_move_fences_its_org(
         seen.append(held())
 
     monkeypatch.setattr(leases, "take", take)
-    monkeypatch.setattr(org_registry, "fenced", lambda org: fenced and org == "o")
+    monkeypatch.setattr(org_registry, "fenced", lambda org: stop == "fenced" and org == "o")
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: stop == "gate shut")
     monkeypatch.setattr(app, "check", check)
     await app.run("o", ORG)
-    assert seen == [not fenced]
+    assert seen == [not stop]
+
+
+async def test_a_check_stopped_before_it_begins_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The counts and a dropped model's deletes come before the first model's step.
+    async def org_entries(org: str) -> list[Entry]:
+        raise AssertionError("a stopped check reads no namespace")
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    with pytest.raises(app.Stopped):
+        await app.check("o", ORG, held=lambda: False)
+
+
+async def test_a_check_stopped_during_a_dropped_model_finishes_it_and_drops_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A drop stopped between its cell delete and its shard deletes would leave shard rows
+    # that no later check finds, so the stop lands before the next model's drop.
+    done: list[tuple[str, str]] = []
+    holding = [True]
+
+    async def org_entries(org: str) -> list[Entry]:
+        return [_entry(NS, ("m",))]
+
+    async def read_state(org_id: int) -> OrgState:
+        return OrgState(ORG, {}, {})
+
+    async def present(org_id: int) -> set[tuple[str, int]]:
+        return {("a", 1), ("b", 1)}
+
+    async def writer_client(shard: int) -> Any:
+        return CLIENT
+
+    async def org_rows_by_ns(c: Any, org_id: int, ns_ids: Any) -> dict[int, int]:
+        return {NS: 1}
+
+    async def drop_model(org: str, org_id: int, model: str) -> None:
+        done.append(("cell", model))
+        holding[0] = False  # a move fences the org while the drop waits
+
+    async def drop_other(c: Any, org_id: int, model: str, keep: Any) -> None:
+        done.append(("shard", model))
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(store, "state", read_state)
+    monkeypatch.setattr(store, "present", present)
+    monkeypatch.setattr(store, "org_rows_by_ns", org_rows_by_ns)
+    monkeypatch.setattr(store, "drop_model", drop_model)
+    monkeypatch.setattr(store, "drop_other", drop_other)
+    monkeypatch.setattr(store, "insert", Inserted())
+    monkeypatch.setattr(app, "_wait_s", lambda: 0.0)
+    with pytest.raises(app.Stopped):
+        await app.check("o", ORG, held=lambda: holding[0])
+    assert done == [("cell", "a"), ("shard", "a")]

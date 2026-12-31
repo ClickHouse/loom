@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.ch_params import spelled
 from server.erasure.store.speaker_code_rows import CODE_ROWS, count_code_rows
 
 
@@ -23,7 +24,7 @@ async def test_one_count_per_code_table_by_the_logins() -> None:
     assert got == {table: i for i, table in enumerate(CODE_ROWS, 1)}
     for sql, params in ch.sent:
         assert sql.startswith("SELECT count() AS n FROM loom.code_")
-        assert "lowerUTF8(author) IN {logins:Array(String)}" in sql
+        assert spelled("author", "logins") in sql
         assert "FINAL" not in sql  # tombstoned rows are left too
         assert params == {"org": "acme", "ns": ["code"], "logins": ["p-login"]}
     # A decision read names no author: the change it read does.

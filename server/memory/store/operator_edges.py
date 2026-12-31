@@ -22,11 +22,11 @@ themselves; `watched_edge_rows` answers every author's row, for a write that cop
 removes them.
 
 The worklist walks a namespace's watched edges in windows of edge rows in key order
-(`window_end`, then `counted_edge_window`), and it and `memory.health` ask first whether
-the namespace holds one (`any_counted_edge`). Where a row may be hidden from the request,
-each of those reads, and the read of the edges into one key the worklist is asked about
-(`edges_into` with a scope), takes only the edges out of a key that holds a live row the
-request reads (`_served_only`).
+(`edge_window`), and it and `memory.health` ask first whether the namespace holds one
+(`any_counted_edge`). Where a row may be hidden from the request, each of those reads, and
+the read of the edges into one key the worklist is asked about (`edges_into` with a
+scope), takes only the edges out of a key that holds a live row the request reads
+(`_served_only`), and a window is one statement that also says where it ends.
 
 A hypothesis's status is derived from every evidence edge into it (`evidence_into`), and
 the hypotheses an experiment assesses are found from the edges out of it
@@ -309,15 +309,28 @@ async def _served_only(
     org: str,
     namespace: str,
 ) -> str:
+    """`sql` with its `/*served*/` mark made the served-key condition (`_served`), or
+    dropped with no `scope` and where no row can be hidden from the request (`_judges`)."""
+    if scope is None or not await _judges(org, scope):
+        return sql.replace(_SERVED, "")
+    return await _served(sql, sources, scope, params, org=org, namespace=namespace)
+
+
+async def _served(
+    sql: str,
+    sources: str,
+    scope: ReadFilters,
+    params: dict[str, Any],
+    *,
+    org: str,
+    namespace: str,
+) -> str:
     """`sql` with its `/*served*/` mark made the condition that an edge's `from_key` is
     one of the keys `sources` selects that holds a row the request reads (`_SERVED_KEYS`),
     filled for the request, holding its store figures back by its scope
-    (`past_time.heads_filled`). The mark is dropped with no `scope`, and where no row can
-    be hidden from the request (`_judges`). The rows are ClickHouse's copy under the
-    Postgres authority: a row whose head there took a removal or moved into the shadow
-    still counts until its revision is published."""
-    if scope is None or not await _judges(org, scope):
-        return sql.replace(_SERVED, "")
+    (`past_time.heads_filled`). The rows are ClickHouse's copy under the Postgres
+    authority: a row whose head there took a removal or moved into the shadow still counts
+    until its revision is published."""
     served = f"\n          AND from_key IN ({_SERVED_KEYS.replace('/*sources*/', sources)})"
     return await heads_filled(
         sql.replace(_SERVED, served), scope, params, org=org, namespace=namespace
@@ -387,51 +400,24 @@ def _counted_sources(range_sql: str = "") -> str:
     return "SELECT from_key" + _COUNTED_EDGES.replace("/*range*/", range_sql)
 
 
-# The `from_key` of the edge row `rows` past `after` in key order, read with no FINAL:
-# where a window of the namespace's edge rows ends. Every edge row counts, whatever its
-# relation, unless `/*counted*/` names the rows the walk takes.
+# The `from_key` of the edge row `rows` past `after`, whatever its relation, read in key
+# order with no FINAL: where a window of the namespace's edge rows ends.
 _WINDOW_END_SQL = """
         SELECT from_key FROM loom.operator_edges
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND from_key > {after:String}/*counted*/
+        WHERE org = {org:String} AND namespace = {ns:String} AND from_key > {after:String}
         ORDER BY from_key, to_key, relation
         LIMIT 1 OFFSET {rows:UInt32}
         """
-_COUNTED_ROW = """
-          AND relation IN {watched:Array(String)} AND tombstoned_at IS NULL
-          AND from_key != concat('reflection:', run_id)/*served*/"""
 
 
 async def window_end(
-    org: str,
-    namespace: str,
-    *,
-    after: str,
-    rows: int,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, *, after: str, rows: int, ch: _CHClient | None = None
 ) -> str | None:
     """The `from_key` of the edge row `rows` past `after`, so a window `(after, end]` holds
-    at most `rows` edge rows plus that key's others; None when fewer rows are left. Where a
-    row at an edge's key may be hidden from the request (`_judges`), the rows counted are
-    the counted edges out of a key that holds a live row the request reads inside `scope`
-    (`_served_only`), so where a window ends follows no row the request cannot read; that
-    second read runs only past a first that finds more than `rows` edge rows of any kind,
-    and the window it bounds may then hold more edge rows than `rows`."""
-    ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "after": after, "rows": int(rows)}
-    found = await ch.query_all(_WINDOW_END_SQL.replace("/*counted*/", ""), params)
-    if found and await _judges(org, scope):
-        params["watched"] = sorted(WATCHED)
-        sql = await _served_only(
-            _WINDOW_END_SQL.replace("/*counted*/", _COUNTED_ROW),
-            _counted_sources(_AFTER_KEY),
-            scope,
-            params,
-            org=org,
-            namespace=namespace,
-        )
-        found = await ch.query_all(sql, params)
+    at most `rows` edge rows plus that key's others; None when fewer rows are left."""
+    found = await (ch or _default_client()).query_all(
+        _WINDOW_END_SQL, {"org": org, "ns": namespace, "after": after, "rows": int(rows)}
+    )
     return str(found[0]["from_key"]) if found else None
 
 
@@ -449,37 +435,85 @@ _WINDOW_SQL = """
 
 
 async def counted_edge_window(
-    org: str,
-    namespace: str,
-    *,
-    after: str,
-    end: str | None,
-    scope: ReadFilters,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, *, after: str, end: str | None, ch: _CHClient | None = None
 ) -> list[Edge]:
     """The live counted edges whose `from_key` is past `after` and, with an `end`, at or
-    before it, each once: a run reflection's left out, and so is an edge out of a key that
-    holds no live row the request reads inside `scope` (`_served_only`)."""
+    before it, each once: a run reflection's left out."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "after": after,
         "watched": sorted(WATCHED),
     }
-    bound = _AFTER_KEY
+    bound = ""
     if end is not None:
-        bound += _UP_TO_END
-        params["end"] = end
-    sql = await _served_only(
-        _WINDOW_SQL.replace("/*end*/", _UP_TO_END if end is not None else ""),
-        _counted_sources(bound),
+        bound, params["end"] = _UP_TO_END, end
+    sql = _WINDOW_SQL.replace("/*end*/", bound).replace(_SERVED, "")
+    rows = await (ch or _default_client()).query_all(sql, params)
+    return [as_edge(r) for r in collapse(rows)]
+
+
+# A window of the counted edges past `after` out of keys that hold a row the request
+# reads: the first `{take}` edge rows in key order and the rest of the last one's key. The
+# window and where it ends come from one statement, so the namespace's rows are read once
+# a window for the served keys, which are judged among every counted edge past `after`
+# (`_SERVED_KEYS`). FINAL reads every edge row past `after` before the LIMIT.
+_SERVED_WINDOW_SQL = (
+    _WINDOW_SQL.replace("/*end*/", "")
+    + """ORDER BY from_key
+        LIMIT {take:UInt32} WITH TIES
+        """
+)
+
+
+class EdgeWindow(NamedTuple):
+    """One window of the walk: its counted edges, each once, and the key the next window
+    starts past, None where this one reaches the namespace's end."""
+
+    edges: list[Edge]
+    end: str | None
+
+
+async def edge_window(
+    org: str,
+    namespace: str,
+    *,
+    after: str,
+    rows: int,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> EdgeWindow:
+    """The window of the namespace's counted edges past `after` in key order: at most
+    `rows` edge rows plus the next one and the rest of its key, so a key's edges share a
+    window. Where a row at an edge's key may be hidden from the request (`_judges`), one
+    statement (`_SERVED_WINDOW_SQL`) counts and takes only the counted edge rows out of a
+    key that holds a live row the request reads inside `scope` (`_served`), so a window's
+    edges, where it ends and how many statements the walk sends follow no row the request
+    cannot read. Elsewhere it is where the window ends among every edge row, whatever its
+    relation (`window_end`), then its counted edges (`counted_edge_window`)."""
+    if not await _judges(org, scope):
+        end = await window_end(org, namespace, after=after, rows=rows, ch=ch)
+        return EdgeWindow(
+            await counted_edge_window(org, namespace, after=after, end=end, ch=ch), end
+        )
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "after": after,
+        "watched": sorted(WATCHED),
+        "take": int(rows) + 1,
+    }
+    sql = await _served(
+        _SERVED_WINDOW_SQL,
+        _counted_sources(_AFTER_KEY),
         scope,
         params,
         org=org,
         namespace=namespace,
     )
-    rows = await (ch or _default_client()).query_all(sql, params)
-    return [as_edge(r) for r in collapse(rows)]
+    found = await (ch or _default_client()).query_all(sql, params)
+    end = str(found[-1]["from_key"]) if len(found) > rows else None
+    return EdgeWindow([as_edge(r) for r in collapse(found)], end)
 
 
 # Whether the namespace holds a counted edge: where no row can be hidden from the request

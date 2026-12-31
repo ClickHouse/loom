@@ -694,6 +694,7 @@ _CATALOGUE = frozenset(
         "document_protected",
         "document_protected_no_actor",
         "draft_decided",
+        "draft_label_unknown",
         "draft_live",
         "draft_outdated",
         "draft_person_only",

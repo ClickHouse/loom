@@ -19,10 +19,14 @@ answer is stored as one when a hit of its window quotes or names a memory whose 
 hit of the window has, or keeps its call outside the cache. A precedent lists the ranked
 rows its window leaves out beside its hits, as the cache rows do, and the read that
 serves it compares none of them. No answer is stored as a precedent when one of those
-rows is outside the scopes its key was hashed from."""
+rows is outside the scopes its key was hashed from. A precedent lists a superseded row of
+its window under a hash of the row's content hash, the row that replaced it and the day it
+was replaced, and is served again only while each row of its window has the hash it was
+stored with."""
 
 from __future__ import annotations
 
+from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -49,6 +53,7 @@ from server.memory.app.search.assemble import _summary_hit_to_wire
 from server.memory.app.search.evidence import _derived_evidence_hit, _temporal_diff_evidence_hit
 from server.memory.app.search.vector_legs import _wire_hit
 from server.memory.domain.evidence_pack import pack_evidence
+from server.memory.domain.precedents import row_sha256
 from server.memory.store import decision_purge, redaction
 from server.memory.store.rows import identity_key
 from server.observability import degradations
@@ -65,7 +70,7 @@ from tests.unit.test_ask_raw_turn_cache import (
 from tests.unit.test_ask_raw_turn_cache import cache as cache  # the fixture
 from tests.unit.test_current_state_observation import StubCH
 from tests.unit.test_derived_facts_plane import _GrabCH
-from tests.unit.test_memory_ask import _hit
+from tests.unit.test_memory_ask import _hit, _search_output
 from tests.unit.test_memory_ask_precedents import H1, H2, _ask, _fan_out, _stored_in
 from tests.unit.test_memory_ask_precedents import fast_env as fast_env  # the fixture
 from tests.unit.test_memory_ask_precedents import prec_env as prec_env  # the fixture
@@ -1103,23 +1108,62 @@ async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_windo
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize(("index", "key"), [(6, "m 7"), (11, "m12")], ids=["seventh", "twelfth"])
 async def test_no_precedent_is_stored_when_the_key_does_not_read_a_row_the_line_does_not_name(
-    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch, index: int, key: str
 ) -> None:
-    """The ask reads `ns`, and of the ten rows the window leaves out the one with the key
-    `m 7` is stored in the namespace `b`. The prompt's one line prints eight keys and not
-    that one, the scopes the precedent's key was hashed from do not read the row, and no
-    answer is stored. Fails when the store reads against those scopes only the rows whose
-    keys the line prints, or only the last row the window leaves out."""
+    """The ask reads `ns`, and of the ten rows the window leaves out one is stored in the
+    namespace `b`: the seventh ranked row, with the key `m 7`, or the twelfth and last,
+    `m12`. The prompt's one line prints eight keys and not that one, the scopes the
+    precedent's key was hashed from do not read the row, and no answer is stored. Fails
+    when the store reads against those scopes only the rows whose keys the line prints,
+    only the last row the window leaves out, or only the first eight of them."""
     _twelve_ranked_rows(prec_env, monkeypatch)
-    _stored_in(prec_env.hits[6], "b")
-    assert prec_env.hits[6].memory_key == "m 7"
+    _stored_in(prec_env.hits[index], "b")
+    assert prec_env.hits[index].memory_key == key
     degradations.begin()
     out = await _ask()
     assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
     assert degradations.current() == [], "no read of the ask fell back"
     [(_system, user)] = prec_env.llm.calls
-    assert "keys: m3, m4, m5, m6, m8, m9, m10, m11, …." in user and "m 7" not in user
+    assert "keys: m3, m4, m5, m6, m8, m9, m10, m11, …." in user and key not in user
+    assert prec_env.inserts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_no_precedent_is_stored_over_a_superseded_row_of_another_namespace_a_later_leg_ranks(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question of two parts searches its second part on its own. That search ranks a
+    superseded row stored in the namespace `b`, which the ask does not read, ahead of a
+    row of `ns`. The ask does not include superseded rows, so the window keeps the row
+    of `ns` and not the superseded one, and the prompt's one line stands for it by its
+    key. The scopes the precedent's key was hashed from do not read that row, and no
+    answer is stored. Fails when the store reads against those scopes the ranked rows
+    past the window's size in place of the rows the settled window leaves out, or when
+    the line leaves out a row the last pass over superseded rows dropped."""
+    old = _stored_in(_hit("m9", excerpt="lived in Bergen"), "b")
+    old.status = "superseded"
+    later = [old, _hit("m3", excerpt="painted the hallway teal")]
+    prec_env.hashes["m3"] = "c" * 64
+    queries: list[str] = []
+
+    async def search(search_input: Any) -> Any:
+        queries.append(search_input.query)
+        return _search_output(list(prec_env.hits if len(queries) == 1 else later))
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+    monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
+    question = "What is my favorite color? Also, where do I live?"
+    degradations.begin()
+    out = await _ask(query=question)
+    assert queries == [question, "where do I live?"]
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert "keys: m9." in user and "painted the hallway teal" in user
+    assert "lived in Bergen" not in user
     assert prec_env.inserts == []
 
 
@@ -1376,23 +1420,130 @@ async def test_no_precedent_is_stored_over_a_superseded_hit_whose_successor_no_w
     assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
 
 
+def _a_replaced_row_and_the_row_that_replaced_it(env: Any) -> None:
+    """The window of `_beside_a_replaced_row` with the row `m7` as its third hit."""
+    env.hits = [*_beside_a_replaced_row(), _hit("m7", excerpt="lives in Bergen")]
+    env.hashes["m7"] = "c" * 64
+
+
+# What a precedent over that window lists for `m1`, the superseded `m2` and `m7`.
+_REPLACED_HASHES = [H1, row_sha256(H2, "m7 2026-01-05"), "c" * 64]
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_rows_beside_the_search")
 async def test_a_precedent_is_stored_when_the_window_holds_the_row_that_replaced_a_hit(
-    prec_env: Any,
+    fast_env: Any,
 ) -> None:
     """The same window with the row `m7` as its third hit: the precedent lists the row
-    that replaced `m2` under its own key, with its content hash, and the same ask sent
-    again is served from it with no model call. Fails when a superseded hit keeps an
-    answer out of the precedents whatever its window holds."""
-    prec_env.hits = [*_beside_a_replaced_row(), _hit("m7", excerpt="lives in Bergen")]
-    prec_env.hashes["m7"] = "c" * 64
+    that replaced `m2` under its own key, with its content hash, and `m2` under the hash
+    of its content hash, the row that replaced it and the day it was replaced. The same
+    ask sent again is served from it before retrieval, and a third time after a
+    retrieval, with no model call. Fails when a superseded hit keeps an answer out of
+    the precedents whatever its window holds, when a superseded row is listed under its
+    content hash alone, or when two reads of one unmoved row give two hashes."""
+    _a_replaced_row_and_the_row_that_replaced_it(fast_env)
     out = await _ask(include_superseded=True)
     assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
-    [stored] = prec_env.inserts
-    assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m7"], [H1, H2, "c" * 64])
+    [stored] = fast_env.inserts
+    assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m7"], _REPLACED_HASHES)
     again = await _ask(include_superseded=True)
-    assert again.source == "precedent" and len(prec_env.llm.calls) == 1
+    assert (again.source, again.route_reason) == ("precedent", "precedent:unmoved:reused=1")
+    assert fast_env.searches == 1
+    fast_env.marks["ns"] = stored["retrieved_at"].replace(tzinfo=UTC)
+    third = await _ask(include_superseded=True)
+    assert (third.source, third.route_reason) == ("precedent", "precedent:reused=2")
+    assert fast_env.searches == 2 and len(fast_env.llm.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("read", ["after_retrieval", "before_retrieval"])
+@pytest.mark.parametrize(
+    "move", ["another_day", "replaced_by_another_row", "successor_superseded", "superseded"]
+)
+async def test_a_stored_answer_is_synthesized_again_once_the_state_of_a_window_row_moves(
+    fast_env: Any, move: str, read: str
+) -> None:
+    """A stored answer is served again only while each row of its window has the hash it
+    was stored with. `superseded`: a row of the window is superseded. The other three
+    start from a window of a superseded row and the row that replaced it: `another_day`,
+    the superseded row names another day, `replaced_by_another_row`, the superseded row
+    names another row, and `successor_superseded`, the row that replaced it is superseded
+    in turn. The same ask is then synthesized again, by the read before retrieval and,
+    once a write has marked the namespace, by the check after it. Under `another_day` the
+    window holds the row that replaced the superseded row, so the new answer is stored
+    over the precedent, with the hash of the superseded row's state on that day. Fails
+    when a row of a window is compared by its content hash alone, or a superseded row
+    without the day it names."""
+    if move != "superseded":
+        _a_replaced_row_and_the_row_that_replaced_it(fast_env)
+    first = await _ask(include_superseded=True)
+    assert first.source == "synthesized"
+    [stored] = fast_env.inserts
+    if move == "successor_superseded":
+        fast_env.hits[2] = _replaced("m7", "lives in Bergen", "m8")
+    elif move == "another_day":
+        fast_env.hits[1].superseded_at = "2026-02-03 00:00:00"
+    else:
+        by = "m7" if move == "superseded" else "m8"
+        fast_env.hits[1] = _replaced("m2", "lives in Oslo", by)
+    if read == "after_retrieval":
+        fast_env.marks["ns"] = stored["retrieved_at"].replace(tzinfo=UTC)
+    again = await _ask(include_superseded=True)
+    assert again.source == "synthesized"
+    assert len(fast_env.llm.calls) == 2 and fast_env.searches == 2
+    if move == "another_day":
+        [_first, newest] = fast_env.inserts
+        assert newest["window_sha256"] == [H1, row_sha256(H2, "m7 2026-02-03"), "c" * 64]
+    else:
+        assert fast_env.inserts == [stored]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_that_lists_a_superseded_row_under_its_content_hash_is_stored_again(
+    fast_env: Any,
+) -> None:
+    """A stored row that lists the superseded row of its window under the row's content
+    hash, as a build that hashes no state of a row stores it: the same ask is synthesized
+    once more, the new answer is stored over the row with the hash of the superseded
+    row's state, and the next ask is served from it. Fails when a superseded row listed
+    under its content hash alone is served, or when the answer synthesized again is not
+    stored over it."""
+    _a_replaced_row_and_the_row_that_replaced_it(fast_env)
+    await _ask(include_superseded=True)
+    [stored] = fast_env.inserts
+    assert stored["window_sha256"] == _REPLACED_HASHES
+    # A new list: the stand-in keeps a shallow copy of each insert.
+    fast_env.stored[stored["precedent_key"]]["window_sha256"] = [H1, H2, "c" * 64]
+    again = await _ask(include_superseded=True)
+    assert again.source == "synthesized" and len(fast_env.llm.calls) == 2
+    assert len(fast_env.inserts) == 2
+    newest = fast_env.inserts[-1]
+    assert (newest["window_sha256"], newest["reuse_count"]) == (_REPLACED_HASHES, 0)
+    third = await _ask(include_superseded=True)
+    assert third.source == "precedent" and len(fast_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_no_precedent_is_stored_over_a_window_key_the_read_answers_no_row_for(
+    prec_env: Any,
+) -> None:
+    """The read of a window's rows answers no row for the key `m2`, as for a row past its
+    expiry or its stated validity: the answer is served and stored as no precedent, and
+    the same ask sent again is synthesized again. Fails when the store lists the pairs
+    its read answered alone."""
+    del prec_env.hashes["m2"]
+    degradations.begin()
+    out = await _ask()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    assert prec_env.inserts == []
+    again = await _ask()
+    assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+    assert prec_env.inserts == []
 
 
 def _a_replaced_row_past_the_window(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:

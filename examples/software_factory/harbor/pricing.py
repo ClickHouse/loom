@@ -6,6 +6,9 @@ MODELS = {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"}
 SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing"
 CACHE_WRITE_5M = Decimal("1.25")
 CACHE_WRITE_1H = Decimal("2")
+# The planning figure for one attempt: solver $3 plus Loom roles $0.6. The spend cap
+# counts the next attempt or judge pair at it, and a finished one with no reported cost.
+PER_ATTEMPT_HIGH_USD = 3.60
 
 
 def rates(model, incoming, *, ceiling=False):

@@ -58,7 +58,9 @@ A unit file whose cases run this tree's code as real processes stays in `tests/u
 
 ## Shared unit helpers
 
-Each helper is narrow and typed, and a new one comes with a test of its own; an underscore module with none is held by the tests that import it. A helper builds the input or plays a boundary; the scenario and its assertions stay in the test.
+Each helper is narrow and typed, and a new one comes with a test of its own; a module with none is held by the tests that import it. A helper builds the input or plays a boundary; the scenario and its assertions stay in the test.
+
+`tests/unit/test_unit_helper_table.py` checks this table: every underscore module of `tests/unit` has one row, every row names one Python file that exists, and every function of a listed module is annotated.
 
 | Module                                 | What it gives a test                                                                                                                                                                                    |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -126,6 +128,7 @@ Each helper is narrow and typed, and a new one comes with a test of its own; an 
 | `tests/unit/_migration_example.py`     | `load_example(...)`, `EXAMPLE`: the example file of the agent framework migration guide, loaded as a module                                                                                             |
 | `tests/unit/_module_assignments.py`    | `assigned(...)`: a module's top-level assignment read from its source with `ast`, for code the unit job does not install                                                                                |
 | `tests/unit/_ontology_rows.py`         | `stored_row(...)`: a stored row of `loom.namespace_ontology`, every column at its default but the fields given                                                                                          |
+| `tests/unit/_own_row_readers.py`       | `own_reader(...)`, `OWN_MODES`, `TARGET`, `ORG`, `WRITER`, `LABEL_SET`: a reader of a shadow's set on its own rows alone, in each way a request reads it so, and the per-item block it reads in         |
 | `tests/unit/_page_lists.py`            | `page_list(...)`, `record_keys(...)`: a string list a dashboard source file declares, read as the page sends it, and the keys of a record it declares                                                   |
 | `tests/unit/_pg_tables.py`             | `migrated_sql()`: the Postgres migrations' SQL in apply order, less the `CREATE TABLE` of each table a later file drops                                                                                 |
 | `tests/unit/_proven_rows.py`           | `source_row(...)`, `proven_value(...)`: a ClickHouse live source's stored row and a proven-query record's value                                                                                         |

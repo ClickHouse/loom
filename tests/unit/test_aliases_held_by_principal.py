@@ -7,7 +7,12 @@ account whose verified contact email it is, a grant under it (revoked too), and 
 request row of either ledger stream whose subject it is with no `impersonated_by` (a
 user token's own read). False for an unverified contact email, a trusted caller's
 acting-for row, a row of another kind, and an address nothing names. Every branch folds
-with `lowerUTF8`, so a non-ASCII capital matches as the erasure predicates match it.
+the column and the address with `lowerUTF8`, so a non-ASCII capital matches as the erasure
+predicates match it, one Python's `str.lower()` keeps (`NEWER_CAPITAL`) included. Under the
+Postgres authority the names the heads read back are folded so: for the whole org in the
+ledger's statement; for an administrator of some namespaces, the grant names in the counted
+ledger statement bound to those namespaces, and the account names in a private statement of
+their own.
 
 A defect these fail on: a Loom user's receipts deleted by a person erasure because the
 check missed one kind of principal, or a non-user kept because a trusted caller's
@@ -21,7 +26,14 @@ from typing import Any
 import pytest
 
 from server.auth import aliases
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    NEWER_CAPITAL,
+    NEWER_CAPITAL_LOWERED,
+    LocalCH,
+    assert_folds_apart,
+    ddl,
+)
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -89,6 +101,11 @@ SETUP = (
     _account("upper", "ÄBC@example.com", "", "argon2-hash"),
     _grant("team", "ÖG@example.com"),
     _event("agent_events", "ÜR@example.com"),
+    # A capital Python keeps and lowerUTF8 lowers, in every branch.
+    _account("newer", f"{NEWER_CAPITAL}mile@example.com", "", "argon2-hash"),
+    _account("u-newer", "u-newer", f"{NEWER_CAPITAL}sso@example.com", ""),
+    _grant("team", f"{NEWER_CAPITAL}g@example.com"),
+    _event("agent_events", f"{NEWER_CAPITAL}r@example.com"),
     # Several rows naming one address.
     _account("many-1", "many@example.com", "", ""),
     _account("many-2", "many@example.com", "", ""),
@@ -122,6 +139,61 @@ def ch() -> LocalCH:
 )
 async def test_a_loom_principal_is_held(ch: LocalCH, email: str) -> None:
     assert await aliases.held_by_loom_principal(ORG, email, ch=ch) is True
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        f"{NEWER_CAPITAL}MILE@Example.com",
+        f"{NEWER_CAPITAL}sso@example.com",
+        f"{NEWER_CAPITAL}g@example.com",
+        f"{NEWER_CAPITAL}r@example.com",
+    ],
+    ids=["handle", "verified email", "grant", "ledger"],
+)
+async def test_a_loom_principal_whose_address_holds_a_capital_python_keeps_is_held(
+    ch: LocalCH, email: str
+) -> None:
+    """Fails when a branch compares the column folded with `lowerUTF8` with the address
+    as Python lowered it: `lowerUTF8` lowers `NEWER_CAPITAL`, which `str.lower()` keeps,
+    so the check answers false, and a person erasure takes the address as a spelling
+    whose terms, folded on both sides, delete that Loom user's receipts and ledger rows."""
+    assert_folds_apart()
+    assert await aliases.held_by_loom_principal(ORG, email, ch=ch) is True
+
+
+async def test_a_person_erasure_leaves_out_an_address_a_loom_account_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`speaker_saga._receipt_scope` binds as the person's spellings the addresses no Loom
+    principal holds: the account's handle that starts with `NEWER_CAPITAL` stays out, and
+    an address no principal holds goes in. Fails when the check misses the account."""
+    from types import SimpleNamespace
+
+    from server.core import ch as ch_mod
+    from server.erasure.app import saga_steps, speaker_saga
+    from server.erasure.domain.person_hash import person_hash
+    from server.erasure.domain.speaker_match import HashedPerson
+    from server.erasure.store import steps_ledgers
+
+    assert_folds_apart()
+    account, other = f"{NEWER_CAPITAL}mile@example.com", "nobody@example.com"
+
+    async def no_mirrors(org: str, namespaces: list[str]) -> list[str]:
+        return []
+
+    async def values(org: str, namespaces: Any, **_: Any) -> list[str]:
+        return [account, f"user:{account}", other]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: LocalCH(*SETUP))
+    monkeypatch.setattr(saga_steps, "mirrors_of", no_mirrors)
+    monkeypatch.setattr(steps_ledgers, "speaker_values", values)
+    emails = frozenset(person_hash(ORG, "email", a) for a in (account, other))
+    person = HashedPerson(ORG, emails, frozenset(), frozenset())
+    scope = SimpleNamespace(namespaces=("n",))
+    namespaces, spellings = await speaker_saga._receipt_scope(ORG, scope, person, {})  # type: ignore[arg-type]
+    assert namespaces == ["n"]
+    assert spellings == [other]
 
 
 @pytest.mark.parametrize(
@@ -180,6 +252,7 @@ async def test_the_read_takes_the_ddl_deadline(monkeypatch: pytest.MonkeyPatch) 
 _HEAD = (
     (ORG, "Head@Example.com"),
     (ORG, "ÄH@example.com"),
+    (ORG, f"{NEWER_CAPITAL_LOWERED}g@example.com"),
     ("other", "elsewhere@example.com"),
 )
 # The registry's head with the links': (org, handle, contact email, verified) of each
@@ -192,6 +265,11 @@ _ACCOUNTS = (
     (ORG, "late", "late@example.com", True),
     (ORG, "mallory", "victim@example.com", False),
     (ORG, "ÄBC@example.com", "", False),
+    # The letter `lowerUTF8` lowers `NEWER_CAPITAL` to, in a handle, a verified contact
+    # email and one never verified.
+    (ORG, f"{NEWER_CAPITAL_LOWERED}mile@example.com", "", False),
+    (ORG, "u-old", f"{NEWER_CAPITAL_LOWERED}sso@example.com", True),
+    (ORG, "old-mallory", f"{NEWER_CAPITAL_LOWERED}victim@example.com", False),
 )
 
 
@@ -210,7 +288,7 @@ def pg_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     def read_back(text: str, lowered: str) -> bool:
         return text.translate(ascii_lower) == lowered or not text.isascii()
 
-    async def fetch_rows(sql: str, org: str, lowered: str) -> list[dict[str, Any]]:
+    async def fetch_rows(sql: str, org: str, lowered: str, *_: Any) -> list[dict[str, Any]]:
         sent.append(sql)
         if "loom.namespace_grants" in sql:
             return [{"subject": s} for o, s in _HEAD if o == org and read_back(s, lowered)]
@@ -282,6 +360,48 @@ async def test_postgres_reads_the_accounts_and_their_links_from_the_heads(
     assert await aliases.held_by_loom_principal(ORG, email, ch=_Counting(*SETUP)) is held
     assert len(pg_head) == 2
     assert all("loom.namespaces" not in sql and "loom.sso_links" not in sql for sql in sent)
+
+
+@pytest.mark.parametrize(
+    "email,held",
+    [
+        (f"{NEWER_CAPITAL}MILE@Example.com", True),
+        (f"{NEWER_CAPITAL}sso@example.com", True),
+        (f"{NEWER_CAPITAL}g@example.com", True),
+        (f"{NEWER_CAPITAL}victim@example.com", False),
+    ],
+    ids=["handle", "verified email", "grant", "unverified email"],
+)
+async def test_postgres_holds_an_address_a_head_name_folds_onto_with_lowerutf8(
+    pg_head: list[str], email: str, held: bool
+) -> None:
+    """The heads store a name with U+019B, which `lowerUTF8` lowers U+A7DC to and
+    `str.lower()` does not: the person terms fold an address with U+A7DC onto that name, so
+    the check holds it too, folding the names the heads read back with `lowerUTF8`. Fails
+    when the heads' names are compared by `str.lower()` alone: the check answers false, and
+    a person erasure's terms take that Loom user's receipts and ledger rows."""
+    assert_folds_apart()
+    assert await aliases.held_by_loom_principal(ORG, email, ch=LocalCH(*SETUP)) is held
+
+
+@pytest.mark.parametrize(
+    "email,held",
+    [
+        (f"{NEWER_CAPITAL}MILE@Example.com", True),
+        (f"{NEWER_CAPITAL}sso@example.com", True),
+        (f"{NEWER_CAPITAL}victim@example.com", False),
+    ],
+    ids=["handle", "verified email", "unverified email"],
+)
+async def test_postgres_an_administrators_check_folds_the_account_names_read_back(
+    pg_head: list[str], email: str, held: bool
+) -> None:
+    """An administrator's check reads the accounts as for the whole org: an account the
+    heads store with U+019B holds an address spelled with U+A7DC. Fails when the names
+    `_account_candidates` reads back are compared by `str.lower()` alone."""
+    assert_folds_apart()
+    check = aliases.held_by_loom_principal(ORG, email, namespaces=["n"], ch=LocalCH(*SETUP))
+    assert await check is held
 
 
 async def test_postgres_refuses_before_the_links_copy_has_passed(
@@ -389,19 +509,31 @@ async def test_an_administrators_check_binds_its_counted_read_to_its_namespaces(
     assert len(sent) == 2 and "loom.namespaces FINAL" in sent[1]
 
 
-# The grant head with each row's namespace: (org, namespace, subject).
-_HEAD_GRANTS = ((ORG, "sales", "Head@Example.com"), (ORG, "hr", "hr@example.com"))
+# The grant head with each row's namespace: (org, namespace, subject), with the letter
+# `lowerUTF8` lowers `NEWER_CAPITAL` to in a grant on each namespace.
+_HEAD_GRANTS = (
+    (ORG, "sales", "Head@Example.com"),
+    (ORG, "hr", "hr@example.com"),
+    (ORG, "sales", f"{NEWER_CAPITAL_LOWERED}g-sales@example.com"),
+    (ORG, "hr", f"{NEWER_CAPITAL_LOWERED}g-hr@example.com"),
+)
 
 
 @pytest.fixture
 def pg_bounded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ...]]]:
     """Postgres as the authority, its grant head holding `_HEAD_GRANTS` and its registry
-    `_ACCOUNTS`; each statement noted as the pool notes one on the request's work, and
-    sent, with its arguments, in order."""
+    `_ACCOUNTS`, answering each statement as Postgres does (lower() on a "C" column folds
+    ASCII letters alone, and a text with another character is read back); each statement
+    noted as the pool notes one on the request's work, and sent, with its arguments, in
+    order."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants, request_work
 
     sent: list[tuple[str, tuple[Any, ...]]] = []
+    ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+    def read_back(text: str, lowered: str) -> bool:
+        return text.translate(ascii_lower) == lowered or not text.isascii()
 
     async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         request_work.note_pg_statement(1.0)
@@ -412,12 +544,13 @@ def pg_bounded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ..
             return [
                 {"subject": s}
                 for o, ns, s in _HEAD_GRANTS
-                if o == org and s.lower() == lowered and (within is None or ns in within)
+                if o == org and read_back(s, lowered) and (within is None or ns in within)
             ]
         return [
             {"owner_email": handle, "contact_email": contact, "verified": verified}
             for o, handle, contact, verified in _ACCOUNTS
-            if o == org and lowered in (handle.lower(), contact.lower())
+            if o == org
+            and (read_back(handle, lowered) or (contact and read_back(contact, lowered)))
         ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -472,3 +605,26 @@ async def test_postgres_an_administrators_check_reads_its_grants_and_the_account
     assert "namespace = ANY($3::text[])" in grants[0] and grants[1][2] == ["sales"]
     assert bool(sent) is ledger_read
     assert all("loom.namespaces" not in sql and "namespace_grants" not in sql for sql in sent)
+
+
+@pytest.mark.parametrize(
+    ("email", "held"),
+    [
+        (f"{NEWER_CAPITAL}G-Sales@example.com", True),
+        (f"{NEWER_CAPITAL}g-hr@example.com", False),
+    ],
+    ids=["grant on the namespace", "grant on another namespace"],
+)
+async def test_postgres_an_administrators_check_folds_its_grant_names_read_back(
+    pg_bounded: list[tuple[str, tuple[Any, ...]]], email: str, held: bool
+) -> None:
+    """The grant head stores a subject with U+019B, which `lowerUTF8` lowers U+A7DC to and
+    `str.lower()` does not: an administrator of `sales` holds an address spelled with
+    U+A7DC by the grant on `sales`, folded with `lowerUTF8` in the statement bound to its
+    namespaces, and not by the same grant on `hr`, which it does not read. Fails when the
+    grant names read back are compared by `str.lower()` alone: a namespace admin's export
+    does not take the grantee for the person's Loom user, and leaves out the receipts filed
+    under that user's id."""
+    assert_folds_apart()
+    check = aliases.held_by_loom_principal(ORG, email, namespaces=["sales"], ch=LocalCH(*SETUP))
+    assert await check is held
