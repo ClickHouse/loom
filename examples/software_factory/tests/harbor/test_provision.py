@@ -115,13 +115,13 @@ class ProvisioningContracts(unittest.TestCase):
         provision._mint.side_effect = mint
         provision._mint_setup.return_value = installer
         provision._source.return_value = (head, {"src/a.py": "source"})
-        rows = {note["key"]: {"found": True, "content_sha256": "sha"} for note in notes}
+        rows = {note["key"]: {"content_sha256": "sha"} for note in notes}
         provision._gets.side_effect = [(rows, {"checked_head": head})] * (reads - 1) + [
             RuntimeError("Reached the read-back")
         ]
         answers = {
             "anchor_fingerprints": {"anchors": {}},
-            "audit": {"source_scope": {}, "compiler_rows": {}, "provenance": {}},
+            "audit": {"source_scope": {}},
         }
         provision._rpc.side_effect = lambda operation, body=None: answers.get(operation)
         provision._status.return_value = {"response": {"git_head": head}, "request_id": "r"}
