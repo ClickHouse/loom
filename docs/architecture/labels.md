@@ -2257,20 +2257,20 @@ answers that key, whatever the head holds and whether or not it is published
 (`pg_validation.Verdict.HIDDEN`). It is dropped, so the older revision ClickHouse still
 holds is not served, and it is not counted in `stale_dropped`. Its place is filled as a
 stale hit's place is. Whether the check reads the rest of the remainder, what it counts in
-`stale_dropped` and the names it reports rejected or replacing are decided as if such
-hits were served. Where only their places send a page on, or leave it shorter than it is
-if they were served, it reads the rest as private work that judges as the request did and
+`stale_dropped` and the names it reports rejected or replacing are decided as if such hits
+were served. Where only their places send a page on, or leave it shorter than it is if
+they were served, it reads the rest as private work that judges as the request did and
 keeps what it notes to itself (`namespace_labels.judged_apart`): no count or
 `Server-Timing` part counts it; only the search's time grows by it
 ([search](storage-authority.md#search)). So neither `stale_dropped` nor the statements
 validation sends tell a key with such a head from one whose readable head still shows the
 document. A check that read could not verify marks the answer the server's, as a links
-read's does: its rows fill no place, so an outage can leave the page short. The page is the one served once that head is published only
-where the refill picks what the ranking would: a page with no name fills a place in rank
-order, as it fills a stale hit's, under none of the ranking's per-key, session, summary
-or speaker limits.
-`memory.search_trace`, the recent-first and anchor-first tiers, a parked page and
-`memory.ask`'s pool drop such a hit uncounted too.
+read's does: its rows fill no place, so an outage can leave the page short. The page is
+the one served once that head is published only where the refill picks what the ranking
+would: a page with no name fills a place in rank order, as it fills a stale hit's, under
+none of the ranking's per-key, session, summary or speaker limits. `memory.search_trace`,
+the recent-first and anchor-first tiers, a parked page and `memory.ask`'s pool drop such a
+hit uncounted too.
 
 ### The key-axis probe
 
@@ -4402,8 +4402,9 @@ the request's scope reads what its hit was read from, in the namespace or its sh
 It fails closed: a key no row holds now, such as one whose row retention or an erasure
 removed, is not served, since nothing tells whether that row was labelled, and a read that
 fails serves nothing. Under the Postgres authority the reads start once ClickHouse holds
-every revision committed in the namespace and its shadow (`published_reads`), or the read
-fails. A trace row lists only the served keys, and its `result_count` leaves the others out, so
+every revision committed in the namespace and its shadow that the caller's label scope
+admits (`published_reads` with that `scope`), or the read fails. A trace row lists only
+the served keys, and its `result_count` leaves the others out, so
 neither an admin reading another caller's searches nor a reader whose entry lapsed is served
 a key its labels hide. A key is judged by its name, not by the row its hit came from: a key
 the reader reads some row of is listed with the score a hidden row of it took, and a key

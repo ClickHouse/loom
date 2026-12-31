@@ -48,10 +48,11 @@ On `run.get`, `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and
 It counts the distinct keys returned by the searches logged under the `run_id` from a minute
 before the run began; a search labelled with the id more than a minute before its `run.begin`
 is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
-`run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
-when it lags past the wait, whatever keys the run recalled. `run.complete` with the log on
-waits the same way but is never refused for it: when the wait fails, the close is stored as
-usual and answers `recalled: -1`.
+`run.get` first waits for ClickHouse to hold what the namespace committed that your label scope
+admits, and answers 503 when it lags past the wait, whatever keys the run's searches returned;
+a write you cannot read holds no wait. `run.complete` with the log on waits the same way but is
+never refused for it: when the wait fails, the close is stored as usual and answers
+`recalled: -1`.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item

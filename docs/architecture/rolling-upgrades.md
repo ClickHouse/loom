@@ -32072,10 +32072,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       report's `skipped`. N-1 waits for every revision of the names it reads, so any of
       those can follow a write to a row the caller does not read. While both builds serve,
       the same read can wait, answer 503 or note a parked write by the replica that served
-      it. The statements read the
-      tables N-1 reads and write nothing. No operator step is needed and a rollback needs
-      none. `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and
-      the `integration-postgres` job runs N's statements
+      it. The statements read the tables N-1 reads and write nothing. No operator step is
+      needed and a rollback needs none.
+      `tests/unit/test_reads_wait_for_readable_revisions.py` checks N's side, and the
+      `integration-postgres` job runs N's statements
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 

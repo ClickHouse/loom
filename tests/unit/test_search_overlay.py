@@ -1229,19 +1229,30 @@ async def test_each_pass_of_a_request_reads_privately_from_copies_of_its_own(
     second pass's private read reads a memo the first one filled, or one a read outside
     private work reads: it would take a scope or an answer that read made in place of the
     statements it would send, and judge as that read did rather than as the request did."""
+    from server.auth import context
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    reader = AuthInfo(
+        subject="ana", org="o", namespaces=("n",), roles=(Role.VIEWER,), is_service_account=False
+    )
     hidden_world = _Search(monkeypatch)
     hidden_world.owe(2, _hidden("k", 2), parked=parked)
     hidden_world.heads = {key: (2, True) if key == "k" else (3, False) for key in "kxyzw"}
     with request_work.http_owner({}):
         request_work.begin()
         degradations.begin()
-        _bind_memos()
-        pages = [
-            await _validated(
-                hidden_world, ["k", "x"], ["y", "z", "w"], named=True, per_speaker_quota=1
-            )
-            for _ in range(2)
-        ]
+        # The memos binding a principal binds, each a real one.
+        context.set_current_auth(reader)
+        try:
+            pages = [
+                await _validated(
+                    hidden_world, ["k", "x"], ["y", "z", "w"], named=True, per_speaker_quota=1
+                )
+                for _ in range(2)
+            ]
+        finally:
+            context.set_current_auth(None)
     assert [page[1:4] for page in pages] == [(["x", "w"], ["y", "z"], 4)] * 2
     assert hidden_world.private == [True, True]
 

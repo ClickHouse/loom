@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -195,10 +196,10 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when `keys_read` judges keys before ClickHouse holds what the namespace and
-    its derived shadow committed under the Postgres authority, where a key moved behind a
-    label is still read as plain, waits under no label scope, so a revision the caller does
-    not read can hold it, or serves a key once the wait fails. A key no row holds is not
-    served."""
+    its derived shadow committed that the caller's label scope admits, under the Postgres
+    authority, where a key moved behind a label the caller holds is still read as plain;
+    when it waits under no label scope, so a revision the caller does not read can hold it;
+    or when it serves a key once the wait fails. A key no row holds is not served."""
     trail: list[Any] = []
     behind = False
 
@@ -225,6 +226,33 @@ def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_i
     with pytest.raises(ProjectionBehindError):
         asyncio.run(key_holders.keys_read(ORG, NS, ["k"]))
     assert len([t for t in trail if t[0] == "read"]) == 1
+
+
+def test_a_runs_wait_follows_the_scope_it_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `run_keys_served` waits for Postgres under no label scope, or under
+    another than the one it loaded of the namespace: a revision the caller does not read
+    would hold the run's reads, or refuse them while ClickHouse lags."""
+    loaded = LabelScope(targets=(NS,))
+    waits: list[tuple[list[str], Any]] = []
+
+    @asynccontextmanager
+    async def published(org: str, namespaces: Any, **kw: Any) -> AsyncIterator[None]:
+        waits.append((list(namespaces), kw.get("scope")))
+        yield
+
+    async def run_trace_keys(*_: Any, **__: Any) -> list[str]:
+        return []
+
+    async def judge(keys: set[str]) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=loaded))
+    monkeypatch.setattr(pg_validation, "published_reads", published)
+    monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
+    run = key_holders.run_keys_served(ORG, NS, "r1", 5, judge=judge)
+    assert asyncio.run(run) == ([], set())
+    ((names, scope),) = waits
+    assert names == [NS, shadow_of(NS)] and scope is loaded
 
 
 def _admitted(monkeypatch: pytest.MonkeyPatch, *, behind: bool = False) -> list[list[str]]:
