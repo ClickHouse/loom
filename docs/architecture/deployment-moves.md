@@ -421,12 +421,16 @@ instead of replacing:
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`), but for the
   directory row a start gives each org its configuration names, at version 1 with no claim
   (`consolidate_ch.STARTED`), which shows no use of the org. Once the claim names the org
-  and its checks passed, the pass deletes that row (`consolidate_ch.drop_started`), so
-  until the absorb lands the org has no directory row here and the writes that read one
-  refuse it, as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem
-  and the host's `loom org admin add`, and no start writes it again; the pass says so. Once
-  a pass or an abandon ends, done or failed, still holding the absorb's lease, each
-  configured org with no row that no absorb begun here brings gets the start's row back
+  and its checks passed, the pass deletes that row under the org's lease, which every write
+  of an org's directory and admin rows takes with no router, after it read those rows again
+  (`instance_absorb._drop_started`): a start, `org.create`, `org.update`, an admin row or
+  the host's `loom org admin add` either landed before, and the pass refuses the org, or
+  comes after and finds the claim or no row. So until the absorb lands the org has no
+  directory row here and the writes that read one refuse it, as before the start wrote it:
+  `org.update`, `org.admin.add`, a claim's redeem and the host's `loom org admin add`, and
+  no start or admin grant writes one again; the pass says so. Once a pass or an abandon
+  ends, done or failed, still holding the absorb's lease, each configured org with no row
+  that no absorb begun here brings gets the start's row back
   (`instance_absorb.give_rows_back`), and the run names them: an org the absorb no longer
   brings, every org of an abandoned absorb, and an org that landed from a source that held
   no directory row of it, as on a deployment with auth off. The host's command gives an org
@@ -465,8 +469,8 @@ instead of replacing:
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
-  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import or a
-  create that checked before the claim and writes after the pass's second check, and N-1,
+  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import that
+  checked before the absorb's claim and writes after the pass's second check, and N-1,
   serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
   import worker read no absorb's claim: no import, merge, org create or sign-up names the
   orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,

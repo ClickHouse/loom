@@ -280,17 +280,22 @@ def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]
 
 
 def held_rows(
-    client: Any, database: str, orgs: Sequence[str], *, but_started: bool = False
+    client: Any,
+    database: str,
+    orgs: Sequence[str],
+    *,
+    but_started: bool = False,
+    tables: Sequence[str] = (),
 ) -> dict[str, dict[str, int]]:
-    """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows;
-    with `but_started`, not counting the directory row a start writes (`STARTED`). Until the
-    Postgres copy commits, a pass deletes the orgs' rows in each unit it copies, and every
-    row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those are the
-    absorb's own copies only when none but a start's directory row were here as each org's
-    check passed, once its claim named the org, and that row is deleted then
-    (`drop_started`)."""
+    """This side's tables an absorb copies that hold rows of `orgs`, or those of `tables`:
+    table -> org -> rows; with `but_started`, not counting the directory row a start writes
+    (`STARTED`). Until the Postgres copy commits, a pass deletes the orgs' rows in each unit
+    it copies, and every row of an org that left the source (`_Unit._drop_ours`,
+    `drop_orgs`): those are the absorb's own copies only when none but a start's directory
+    row were here as each org's check passed, once its claim named the org, and that row is
+    deleted then (`drop_started`)."""
     out = {}
-    for name in sorted(org_tables(client, database)):
+    for name in sorted(tables or org_tables(client, database)):
         where, params = _where(orgs, None, _but_started(name) if but_started else NO_FILTER)
         rows = client.query(
             f"SELECT org, count() FROM {move_ch.quoted(database)}.{move_ch.quoted(name)} "
@@ -1372,7 +1377,8 @@ def copied_objects(dst: Any, database: str, orgs: Sequence[str], root: str) -> l
 
 def drop_started(dst: Any, database: str, orgs: Sequence[str]) -> list[str]:
     """Delete the directory rows a start wrote here of `orgs` (`STARTED`), once an absorb's
-    claim names them and their checks passed; the orgs it deleted one of, in name order.
+    claim names them and their checks passed, under the orgs' leases
+    (`instance_absorb._drop_started`); the orgs it deleted one of, in name order.
     The org has no row here until the absorb lands it, or lets it go and the pass or abandon
     that did so ends, which gives a configured org its row back
     (`instance_absorb.give_rows_back`). Read first, so a pass with none to delete runs no

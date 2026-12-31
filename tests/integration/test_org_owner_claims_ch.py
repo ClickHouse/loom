@@ -414,10 +414,11 @@ async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here
 async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_changes_it(
     ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pass deletes the start's directory row once its claim names the org and its
-    checks passed (`consolidate_ch.drop_started`). Until the absorb lands, the host's
-    command in both forms, org.update, org.admin.add, a reissue and a start find no row and
-    refuse or write nothing, so the landing replaces nothing done here meanwhile. The
+    """The pass deletes the start's directory row under the org's lease once its claim
+    names the org and its checks passed (`instance_absorb._drop_started`). Until the absorb
+    lands, the host's command in both forms, org.update, org.admin.add, a reissue, a start
+    and an admin grant find no row or the claim and refuse or write nothing, so the landing
+    replaces nothing done here meanwhile. The
     start's audit row, the deployment's, stays. Once the absorb no longer claims the org,
     the run that let it go gives it the start's row back
     (`instance_absorb.give_rows_back`)."""
@@ -438,7 +439,7 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
     ia._target_checks(ch_client, "loom", None, [org])
     cc.claim_orgs(ch_client, "loom", key, [org])
     try:
-        assert cc.drop_started(ch_client, "loom", [org]) == [org]
+        assert await ia._drop_started(ch_client, "loom", [org], None) == [org]
         assert cc.drop_started(ch_client, "loom", [org]) == []
         # An account a sign-up wrote meanwhile, so `--subject` reaches the org's row.
         await self_signup.provision_account(
@@ -462,6 +463,8 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
         with acting_as(owner), pytest.raises(NotFoundError):
             await org_admin_changes.handle_add(add)
         assert await local_orgs.configure({org}) == []
+        with pytest.raises(OrgExistsError, match="brings it here and has not landed"):
+            await org_admins.grant(org, "ann")
         lines: list[str] = []
         await ia.give_rows_back(lines.append)
         assert lines == [] and not await local_orgs.recorded(org)
@@ -480,6 +483,51 @@ async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_c
     with acting_as(ADMIN):
         got = await handlers.handle_get(OrgGetInput(name=org))
     assert (got.origin, got.version, got.owner_claim_version) == ("config", 1, 0)
+
+
+async def test_an_org_update_holding_the_orgs_lease_refuses_the_absorb_that_claimed_it_meanwhile(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org.update read a configured org's start row and holds the org's lease when an
+    absorb claims the org and its pass, its checks passed, comes to delete that row. The
+    pass waits for the lease, reads the org's directory and admin rows again, finds the
+    update's row and refuses the org, deleting nothing: with no lease it would delete the
+    start's row and leave the update's beside its claim, which its next pass deletes as its
+    own copy."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import instance_absorb as ia
+
+    org = unique_org("updated")
+    key = f"absorb:d2:{org}"
+    await local_orgs.configure({org})
+    write = local_orgs._write
+    holding, go_on = asyncio.Event(), asyncio.Event()
+
+    async def held_write(row: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+        holding.set()
+        await go_on.wait()
+        return await write(row, *args, **kwargs)
+
+    monkeypatch.setattr(local_orgs, "_write", held_write)
+    with acting_as(ADMIN):
+        update = asyncio.create_task(
+            handlers.handle_update(OrgUpdateInput(name=org, version=1, display_name="Renamed"))
+        )
+    await holding.wait()
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        step = asyncio.create_task(ia._drop_started(ch_client, "loom", [org], None))
+        await asyncio.sleep(0.5)
+        assert not step.done()  # it waits for the update's lease
+        go_on.set()
+        assert (await update).version == 2
+        with pytest.raises(ia.AbsorbRefused, match=rf"holds rows of {org} \(org_directory 1\)"):
+            await step
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert (got.version, got.display_name) == (2, "Renamed")
 
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself

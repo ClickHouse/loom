@@ -18,7 +18,7 @@ import pytest
 from server import boot
 from server.auth import local_orgs, org_claims
 from server.cli import org as org_cli
-from server.core import cell, org_admins, org_registry
+from server.core import cell, leases, org_admins, org_registry
 from server.core.errors import OrgExistsError
 from server.identity.app import org_admin_changes
 from server.identity.store import namespaces as namespaces_repo
@@ -147,6 +147,32 @@ async def test_a_start_gives_no_row_to_a_configured_org_an_absorb_not_landed_bri
     assert await local_orgs.configure({"acme", "beta"}) == ["acme"]
 
 
+@pytest.mark.parametrize("by", ["a start", "the host's command"])
+async def test_a_row_for_an_org_an_absorb_claims_once_it_began_is_not_written(
+    tables: _Tables, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """An absorb claims acme after the start or the host's `loom org admin add` read acme's
+    row and the absorbs, before it takes acme's lease. Each reads the absorbs again under
+    the lease, which the absorb's pass takes to delete a start's row, so it writes no row
+    the pass would then delete as its own copy: the start skips acme, the host's command
+    refuses it. Fails when the absorbs are read only before the lease."""
+    monkeypatch.setattr(local_orgs, "directory", lambda: _InUse("acme"))
+    take = leases.take
+
+    async def claimed_meanwhile(name: str, **kw: Any) -> Any:
+        tables.absorbing["absorb:d2:acme"] = ["acme"]
+        return await take(name, **kw)
+
+    monkeypatch.setattr(leases, "take", claimed_meanwhile)
+    if by == "a start":
+        assert await local_orgs.configure({"acme"}) == []
+    else:
+        with pytest.raises(OrgExistsError, match="an absorb from deployment d2 brings it here"):
+            await local_orgs.register("acme", "operator:ops")
+    assert tables.inserts == {local_orgs.TABLE: [], org_admins.TABLE: []}
+    assert tables.leases_taken == ["org-directory:acme"]
+
+
 async def test_an_absorb_run_gives_a_configured_org_left_with_no_row_the_starts_row(
     tables: _Tables, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -181,10 +207,11 @@ async def test_an_absorb_run_gives_a_configured_org_left_with_no_row_the_starts_
 
     monkeypatch.setattr(local_orgs, "configure", busy)
     await ia.give_rows_back(lines.append)
+    # Some may have been written before the failure.
     assert lines[-1] == (
-        "  the directory rows of configured orgs that have none were not written (OVERLOADED: "
+        "  writing the directory rows of configured orgs that have none failed (OVERLOADED: "
         "another change of org 'x' is running; retry): a server's next start or "
-        "`loom org admin add` writes them"
+        "`loom org admin add` writes those still missing"
     )
     monkeypatch.setattr(local_orgs, "configure", lambda orgs: pytest.fail("configured"))
     monkeypatch.setattr(org_registry, "gates_locally", lambda: False)

@@ -15,13 +15,14 @@ platform admin's org.update or that command's --claim issues its claim. A platfo
 org.create of another org already in use (it holds a tenant row) registers it with an owner
 claim; a sign-up refuses such a name. Each write reads the org's row and writes its next
 version under the org's lease, one writer at a time across replicas, so two redeems never
-both spend one claim.
+both spend one claim, and an absorb's pass deletes a start's row under the same lease
+(`instance_absorb`).
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -226,9 +227,14 @@ async def _used(org: str) -> bool:
 @asynccontextmanager
 async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
     """`org`'s row, read under its lease, which is held for the block. The org's admin rows
-    are written under the same lease (`org_admins.lease_name`)."""
+    are written under the same lease (`org_admins.lease_name`), and an absorb's pass deletes
+    a start's row under it. A row sent under it has landed or can no longer land once the
+    lease is free, so the next holder reads it."""
     async with leases.holding(
-        org_admins.lease_name(org), ttl_s=org_admins.LEASE_TTL_S, wait_s=org_admins.LEASE_WAIT_S
+        org_admins.lease_name(org),
+        ttl_s=org_admins.LEASE_TTL_S,
+        wait_s=org_admins.LEASE_WAIT_S,
+        settle_writes=True,
     ) as held:
         if not held:
             raise OverloadedError(
@@ -307,14 +313,10 @@ async def create(
 
 
 async def _refuse_absorbed(org: str) -> None:
-    """OrgExistsError where an absorb begun here and not landed brings `org`: each of its
-    passes deletes the org's rows here as its own copies, and its directory row lands last."""
+    """OrgExistsError where an absorb begun here and not landed brings `org`
+    (`absorbs_here.refusal`)."""
     if absorbed := await absorbs_here.unlanded(get_client(), [org]):
-        raise OrgExistsError(
-            f"org {quoted_name(org)} exists: an absorb from deployment "
-            f"{absorbed[org][0]} brings it here and has not landed",
-            org,
-        )
+        raise absorbs_here.refusal(org, absorbed)
 
 
 def _first_row(
@@ -357,10 +359,13 @@ async def _give_row(
 ) -> bool:
     """Write `org` a row with no owner claim unless it has one, under the org's lease, so
     concurrent calls write one, and its audit row as `_write` does. Whether this call wrote
-    it."""
+    it. OrgExistsError for an org an absorb begun here and not landed brings, read under
+    the lease: the absorb's pass deletes a start's row under it, so a row written here
+    either lands before the pass's read, which refuses the org, or sees its claim."""
     async with _changing(org) as row:
         if row is not None:
             return False
+        await _refuse_absorbed(org)
         new = _first_row(org, org_names.display_for(org), origin)
         await _write(new, actor, "create", audit_org=audit_org, origin=origin)
     return True
@@ -377,11 +382,11 @@ async def configure(orgs: Iterable[str]) -> list[str]:
     (`consolidate_ch.STARTED`). The orgs written, in name order."""
     # A read first: once the row exists, a start takes no lease for it and reads no absorb.
     missing = [o for o in sorted(set(orgs) - cell.ORG_FREE) if await _read(o) is None]
-    absorbed = await absorbs_here.unlanded(get_client(), missing)
     written = []
     for org in missing:
-        if org not in absorbed and await _give_row(org, "config", "-", audit_org="-"):
-            written.append(org)
+        with suppress(OrgExistsError):  # an absorb begun here brings it
+            if await _give_row(org, "config", "-", audit_org="-"):
+                written.append(org)
     return written
 
 
@@ -390,7 +395,8 @@ async def register(org: str, actor: str) -> None:
     `loom org admin add`: origin `config` where the configuration names it, as a start
     writes, and `backfill` for another org in use here, which was in use before its row.
     OrgExistsError for an org an absorb begun here and not landed brings, as org.create
-    answers; NotFoundError for a name in no use: org.create makes a new org."""
+    answers, read before the name's use for that error and again under the lease
+    (`_give_row`); NotFoundError for a name in no use: org.create makes a new org."""
     if await _read(org) is not None:
         return
     await _refuse_absorbed(org)

@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import threading
@@ -198,17 +199,28 @@ def add_absorb_parser(isub: Any) -> None:
 # beside a pass deletes what the pass copies and records.
 ABSORB_LEASE = "instance.absorb"
 _LEASE_S = 60  # not a setting: renewed while a pass or abandon runs
+# The loop and ClickHouse client of the run holding `ABSORB_LEASE`, for the thread of a
+# pass it runs: the pass's step under its orgs' leases runs on them (`_drop_started`).
+_RUNNER: contextvars.ContextVar[tuple[asyncio.AbstractEventLoop, Any] | None] = (
+    contextvars.ContextVar("absorb_runner", default=None)
+)
 
 
 @contextlib.asynccontextmanager
 async def alone(ch: Any = None) -> AsyncIterator[None]:
     """Hold `ABSORB_LEASE` for the block, renewed; refused while another pass or abandon
-    holds it. Once the lease is lost the block is cancelled (`leases.cluster_lease`)."""
+    holds it. Once the lease is lost the block is cancelled (`leases.cluster_lease`). The
+    block's loop and `ch` are recorded (`_RUNNER`) for the thread of a pass it runs, which
+    takes the block's context (`shielded.in_thread`)."""
     from server.core import leases
 
     try:
         async with leases.cluster_lease(ABSORB_LEASE, ttl_s=_LEASE_S, ch=ch):
-            yield
+            runner = _RUNNER.set((asyncio.get_running_loop(), ch))
+            try:
+                yield
+            finally:
+                _RUNNER.reset(runner)
     except leases.LeaseBusy:
         raise AbsorbRefused(
             "another absorb pass or abandon runs in this deployment: run this once it ends"
@@ -1074,8 +1086,9 @@ def _check_claimed(checked: _Checked, orgs: list[str], own: str, *, resuming: bo
     """The checks of the orgs new to an absorb (`_preflight`), again once the pass's claim
     `own` names them: another absorb that claimed one, or an import or a merge that wrote
     rows of one, since this pass checked is seen here. Of two absorbs that checked at once,
-    the later to claim sees the other's claim, so at most one copies; an import or a create
-    that checked before this claim and writes after this check is not seen."""
+    the later to claim sees the other's claim, so at most one copies; an import that checked
+    before this claim and writes after this check is not seen. A write of an org's
+    directory or admin rows is read again under the org's lease (`_drop_started`)."""
     dst, target = checked.here
     _refuse_beside_named(checked, orgs, own=own)
     _refuse_begun_elsewhere(checked, orgs, resuming=resuming, own=own)
@@ -1716,7 +1729,7 @@ class _Landing:
     def _track_orgs(self, done: Mapping[Any, Any], committed: bool, say: Say) -> None:
         """Claim the absorb's orgs (`ORGS_CLAIM`), check those new to its record again,
         delete the directory row a start gave each here under the ClickHouse authority
-        (`consolidate_ch.drop_started`), record them (`ORGS_RECORD`), and delete what
+        (`_drop_started`, under its lease), record them (`ORGS_RECORD`), and delete what
         earlier passes copied of an org the source no longer holds, which a pass of every
         org it holds left behind otherwise: the org never landed here, so those rows, the
         objects they name in this deployment's bucket and the state this deployment's
@@ -1732,11 +1745,24 @@ class _Landing:
         database = target.database
         before = cc.recorded_orgs(done)
         left = self.orgs_left(done, committed)
+        new = sorted(set(orgs) - set(before))
+        # A start writes the row under ClickHouse alone; the step that deletes it runs on
+        # the loop of the run holding `ABSORB_LEASE`.
+        runner = _runner_here() if new and self.side is None else None
         claimed = cc.claim_orgs(dst, database, self.absorb_id, [*before, *orgs])
-        if new := sorted(set(orgs) - set(before)):
+        if new:
             begun = cc.ORGS_RECORD in done
             try:
                 _check_claimed(self.checked, new, self.absorb_id, resuming=begun)
+                if runner is not None:
+                    loop, ch = runner
+                    step = _drop_started(dst, database, new, ch)
+                    if cleared := asyncio.run_coroutine_threadsafe(step, loop).result():
+                        say(
+                            f"  deleted the directory row a start gave {', '.join(cleared)} "
+                            "here: org.update and org.admin.add refuse them until the absorb "
+                            "lands them or lets them go"
+                        )
             except BaseException:
                 # The claim back to the record, whatever stopped the check. Should that
                 # write fail too, the claim still refuses others the new orgs, and the
@@ -1747,13 +1773,6 @@ class _Landing:
                 else:
                     cc.forget_claim(dst, database, self.absorb_id)
                 raise
-            # A start writes the row under ClickHouse alone.
-            if self.side is None and (cleared := cc.drop_started(dst, database, new)):
-                say(
-                    f"  deleted the directory row a start gave {', '.join(cleared)} here: "
-                    "org.update and org.admin.add refuse them until the absorb lands them or "
-                    "lets them go"
-                )
             cc.record_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if not left:
             return
@@ -1798,6 +1817,51 @@ class _Landing:
             "updated_at": datetime.now(UTC),
             "actor": request.actor,
         }
+
+
+def _runner_here() -> tuple[asyncio.AbstractEventLoop, Any]:
+    """The loop and client of the run holding `ABSORB_LEASE` (`alone`). AbsorbRefused for
+    a pass that applies outside one, which no runner starts."""
+    if (runner := _RUNNER.get()) is None:
+        raise AbsorbRefused(
+            "this pass runs outside the absorb's lease: run it with `loom instance absorb` "
+            "or `instance.absorb`"
+        )
+    return runner
+
+
+async def _drop_started(dst: Any, database: str, orgs: list[str], ch: Any) -> list[str]:
+    """`consolidate_ch.drop_started` of `orgs`, under the lease every write of an org's
+    directory and admin rows takes with no router (`org_admins.lease_name`), once a second
+    read finds none of those rows but the start's: a start, an org.create, an org.update
+    or an admin row either landed before, and the orgs are refused, or comes after and
+    finds the claim or no row. The statements run in a thread, so this loop keeps renewing
+    `ABSORB_LEASE`, and the block waits for them, so it settles no write as a server's
+    does. The orgs whose row it deleted; AbsorbRefused when a lease is busy, its store does
+    not answer or the block ran past its share of the lease."""
+    from server.cli import consolidate_ch as cc
+    from server.core import leases, org_admins
+    from server.core.shielded import in_thread
+
+    def drop() -> list[str]:
+        tables = ("org_admins", "org_directory")
+        if rows := cc.held_rows(dst, database, orgs, but_started=True, tables=tables):
+            raise _rows_refusal(rows, _NEW_HERE)
+        return cc.drop_started(dst, database, orgs)
+
+    which = " or ".join(orgs)
+    names = [org_admins.lease_name(o) for o in orgs]
+    try:
+        async with leases.holding_all(
+            names, ttl_s=org_admins.LEASE_TTL_S, wait_s=org_admins.LEASE_WAIT_S, ch=ch
+        ) as held:
+            if not held:
+                raise AbsorbRefused(f"another change of org {which} is running: run the pass again")
+            return await in_thread(drop)
+    except leases.LeaseUnavailable as e:
+        raise AbsorbRefused(
+            f"the step under the lease of org {which} did not complete ({e}): run the pass again"
+        ) from None
 
 
 def _changed_since_copy(before: Sequence[str], now: Sequence[str]) -> AbsorbRefused:
@@ -2110,10 +2174,11 @@ async def give_rows_back(say: Say) -> None:
     try:
         written = await boot.configure_org_directory()
     except Exception as e:  # noqa: BLE001 — the pass or abandon is done; a start writes them
-        logging.getLogger(__name__).warning("configured orgs' directory rows not written: %s", e)
+        logging.getLogger(__name__).warning("writing configured orgs' directory rows failed: %s", e)
         say(
-            "  the directory rows of configured orgs that have none were not written "
-            f"({caller_text(e)}): a server's next start or `loom org admin add` writes them"
+            "  writing the directory rows of configured orgs that have none failed "
+            f"({caller_text(e)}): a server's next start or `loom org admin add` writes "
+            "those still missing"
         )
         return
     if written:
@@ -2350,11 +2415,7 @@ def _target_checks(
 
     if not orgs:
         return
-    advice = stuck or (
-        "To add current data, use `loom instance merge`. The org's memory history, "
-        "conversations and tasks stay on the source. On ClickHouse alone, use "
-        "`loom instance absorb --org <source> --as-org <new-name>` to include history."
-    )
+    advice = stuck or _NEW_HERE
     if held := cc.held_orgs(dst, database, orgs):
         raise AbsorbRefused(
             "this deployment already holds "
@@ -2367,15 +2428,30 @@ def _target_checks(
         for name, by_org in cc.held_rows(dst, db, orgs, but_started=True).items()
     }
     if rows:
-        named = sorted({org for by_org in rows.values() for org in by_org})
-        shown = [f"{t} {sum(by_org.values()):,}" for t, by_org in sorted(rows.items())[:5]]
-        more = f", and {len(rows) - 5} tables more" if len(rows) > 5 else ""
-        raise AbsorbRefused(
-            f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
-            + ", ".join(shown)
-            + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
-            f"rows in each table it copies, so it lands orgs that hold none here. {advice}"
-        )
+        raise _rows_refusal(rows, advice)
+
+
+# What the refusal of orgs this deployment holds advises, where a resumed pass under the
+# Postgres authority does not say why it is stuck instead (`_postgres_stuck`).
+_NEW_HERE = (
+    "To add current data, use `loom instance merge`. The org's memory history, "
+    "conversations and tasks stay on the source. On ClickHouse alone, use "
+    "`loom instance absorb --org <source> --as-org <new-name>` to include history."
+)
+
+
+def _rows_refusal(rows: Mapping[str, Mapping[str, int]], advice: str) -> AbsorbRefused:
+    """The refusal of the orgs that `rows` (table -> org -> rows) finds here, though no
+    account, namespace or memory of them (`_target_checks`)."""
+    named = sorted({org for by_org in rows.values() for org in by_org})
+    shown = [f"{t} {sum(by_org.values()):,}" for t, by_org in sorted(rows.items())[:5]]
+    more = f", and {len(rows) - 5} tables more" if len(rows) > 5 else ""
+    return AbsorbRefused(
+        f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
+        + ", ".join(shown)
+        + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
+        f"rows in each table it copies, so it lands orgs that hold none here. {advice}"
+    )
 
 
 def _refuse_custom_retention(
