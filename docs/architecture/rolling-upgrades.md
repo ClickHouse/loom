@@ -31441,23 +31441,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_curator_questions.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1196. **The worklist's ranking and its served sum hold the request's store figures back**
-      (no migration, no setting, no stored form, no wire field; `worklist.ranked`,
-      `served.read_sum`, `request_work.withhold_store_parts_under`). The ranking scans the
-      namespace and its derived shadow by name and applies the label condition after it
-      reads, and the sum matches the ledger's reads to those rows, or under the plain filter
-      reads the ledger rows of the namespace, whose merged granule can hold its shadow's
-      beside them. N holds back the statement count, rows and bytes read of a
-      `namespace.worklist` request where either reads under a scope whose condition reads a
-      label column, and, in an org that may hold a labelled row, under any other scope, a
-      `count_only` call's ranking included. Its `Server-Timing` carries no `ch` or `pg` part
-      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 counts them where no other read of the call holds them back, so
-      while both builds serve, the figures N-1 reports for such a call still grow with a row
-      of the namespace or its shadow that the caller is not served. Both builds answer the
-      same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
+1196. **The worklist holds the request's store figures back before its citing read, its
+      ranking and its served sum** (no migration, no setting, no stored form, no wire field;
+      `worklist.waiting`, `worklist.ranked`, `served.read_sum`,
+      `request_work.scope_and_withhold`, `request_work.withhold_store_parts_under`). Each
+      reads by name and applies the label condition after the read; under the plain filter
+      each reads the namespace's name alone, and a merged granule there can hold its
+      shadow's first rows. N holds back the statement count, rows and bytes read of a
+      `namespace.worklist` request that reads any of them, under a scope whose condition
+      reads a label column, and, in an org that may hold a labelled row, under any other
+      scope, a `count_only` call's included. The hold comes before the first of them, so a
+      call that fails after the citing read holds back what that read read. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them where no
+      other read of the call holds them back, so while both builds serve, the figures N-1
+      reports for such a call still grow with a row of the namespace or its shadow that the
+      caller is not served. Holding the figures back changes no answer and no stored row. A
+      rollback needs no step. `tests/unit/test_unkeyed_scan_store_figures.py` checks N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

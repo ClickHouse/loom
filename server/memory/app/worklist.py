@@ -22,6 +22,9 @@ where the deployment records them; that read failing leaves the run numbers unre
 the list whole. A kind that is not a memory row is read by its lister, after the
 statements and one lister after another; a lister that fails makes its own kind
 unavailable and the others answer. A kind above the caller's role is not read at all.
+The citing read, the ranking and the served sum each read by name and apply the label
+condition after the read, so a call that makes any of them holds the request's store
+figures back under its label scope before the first (`request_work.scope_and_withhold`).
 Nothing is written, except that listing change requests closes the ones their memories
 settled, after the response.
 
@@ -57,7 +60,7 @@ from typing import Any, Final
 
 from server.assistant.app.feedback import answer_reports_waiting
 from server.auth import namespace_labels, reach
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
@@ -942,6 +945,11 @@ async def waiting(
     # The citing read, the memory rows, the served sum, then the listers: one statement
     # at a time. The citing read runs whenever its kind is counted: the kind's total
     # needs it. A failed row statement fails the call before any lister reads.
+    if any(k.row for k in readable) or not count_only:
+        # Each of them reads the namespace's rows by name and applies the label condition
+        # after the read: the request's store figures are held back under its scope before
+        # the first, so a call that fails between them reports nothing they read.
+        await request_work.scope_and_withhold(org, [namespace])
     read: dict[str, _Read | NotListed] = {}
     evidence: dict[store.EvidenceRow, str] = {}
     # Whether the citing rule's scan stopped at its cap.
