@@ -212,17 +212,27 @@ async def test_a_refusal_names_an_operator_of_another_org_as_it_is_in_the_org(
         await h._check_store_spec(ORG, spec)
 
 
-async def test_a_source_refusal_quotes_and_bounds_the_names_it_holds(
-    _cfg: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("subject", "shown"),
+    [
+        # fits the bound alone, and is past it only as `platform:<subject>`
+        ("b" * (LISTED_BYTES - 6), NAME_NOT_SHOWN),
+        ("bob's", "'platform:bob\\x27s'"),
+    ],
+    ids=["past-the-bound-in-the-org", "escaped"],
+)
+async def test_a_source_refusal_escapes_and_bounds_the_operator_as_named_in_the_org(
+    _cfg: Any, monkeypatch: pytest.MonkeyPatch, subject: str, shown: str
 ) -> None:
-    """Fails when `_authority` writes a subject past the bound on a listed name whole."""
+    """Fails when `_authority` writes the operator unescaped, or writes it whole when its
+    name in ORG, `platform:<subject>`, is past the bound on a listed name."""
     await handle_tracker_source_add(_add_input())
     monkeypatch.setattr(h, "_admits", _refuses)
-    operator = principal("platform_admin", org="ops", namespaces=("*",), subject="b" * LISTED_BYTES)
+    operator = principal("platform_admin", org="ops", namespaces=("*",), subject=subject)
     with acting_as(operator), pytest.raises(AuthInsufficientError) as refused:
         await h._authority(ORG, SOURCE, "one")
     assert str(refused.value) == (
-        f"principal {NAME_NOT_SHOWN} does not administer tracker source '{SOURCE}'"
+        f"principal {shown} does not administer tracker source '{SOURCE}'"
     )
 
 

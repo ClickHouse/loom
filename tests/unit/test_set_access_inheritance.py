@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as InputError
 
-from server.auth import authz, context, grant_claims
+from server.auth import authz, grant_claims
 from server.code.api.models_repos import CodeRepoSetAccessInput, CodeRepoSetAccessOutput
 from server.code.app import repo_admin as h
 from server.code.app import repos as repos_app
@@ -288,7 +288,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(h, "account_change", account_claimed)
     monkeypatch.setattr(h, "accounts_change", accounts_claimed)
     monkeypatch.setattr(h, "admins_change", claimed)
-    monkeypatch.setattr(h, "current_auth", lambda: None)
     monkeypatch.setattr(h, "restrict_entry", lambda cfg: None)
     monkeypatch.setattr(h, "_directory_row", directory_row)
     monkeypatch.setattr(h, "_write_directory_access", none)
@@ -321,10 +320,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 @pytest.fixture
-def signed_in(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def signed_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """`alice` of ORG calls on her own token, which `current_auth()` and `caller_in()` both
     read, and the restricted gate lets her through (`_refusing`)."""
-    monkeypatch.setattr(h, "current_auth", context.current_auth)
     _refusing(monkeypatch, None)
     with acting_as(principal("writer", org=ORG, subject="alice", service_account=False)):
         yield
@@ -1297,8 +1295,9 @@ async def test_a_value_write_keeps_a_branch_its_directory_row_alone_restricts(
 async def test_a_restricted_branch_takes_its_trunk_readers_through_a_confirmed_preview(
     world: World,
 ) -> None:
-    """Fails when the dry run writes, when it counts a holder the branch already has, or
-    when a confirm lands with a hash taken before a grant on the trunk changed."""
+    """Fails when the dry run writes, when it counts a holder the branch already has, when
+    a confirm lands with a hash taken before a grant on the trunk changed, or when the
+    confirmed write names anyone but the caller as its writer."""
     world.classify("restricted")
     world.grants = {
         TRUNK: [

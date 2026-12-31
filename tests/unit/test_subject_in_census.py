@@ -1599,8 +1599,8 @@ def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
     conditional expression (`x if <test> else y`) takes when the token is there, where the
     test asks only whether it is (`_branch_on`), or in a function that reads the token for
     nothing but that (`_asks_present`). The function-level path reads no polarity: a
-    function that spells the subject of a missing token raises on its first call, so no
-    working site has that shape."""
+    function that spells the subject of a missing token raises whenever none is bound and
+    returns its fallback when one is, so no working site has that shape."""
     found = []
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name == "caller_in":
@@ -1643,8 +1643,8 @@ def _branch_on(call: ast.Call, token: str, parent: dict[ast.AST, ast.AST]) -> bo
 def _present_when(test: ast.AST, token: str) -> bool | None:
     """True where `test` holds when `token` is there, False where it holds when it is not,
     None where it asks anything else. Holding when it is there: a truth test of the token
-    (`_is_token`), `is not None` (`_none_test`) and an `and` of such; when it is not: `is
-    None` and an `or` of such. `not` turns either around."""
+    (`_is_token`), `is not None` (`_none_test`) and an `and` of such; when it is not:
+    `is None` and an `or` of such. `not` turns either around."""
     if isinstance(test, ast.BoolOp):
         want = isinstance(test.op, ast.And)
         sides = {_present_when(value, token) for value in test.values}
@@ -1793,7 +1793,8 @@ def _asks_present(use: ast.Name, parent: dict[ast.AST, ast.AST]) -> bool:
             "return '' if None is auth else subject_in(auth, org)",
             True,
         ),
-        # the token's subject in the branch taken when there is no token
+        # the token's subject in the branch taken when there is no token, in a function that
+        # also reads the token for more (`auth.roles`)
         (
             "auth = current_auth()\nx = auth.roles\n"
             "return subject_in(auth, org) if auth.subject is None else ''",
