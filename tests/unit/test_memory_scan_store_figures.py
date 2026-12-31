@@ -358,13 +358,15 @@ def under_postgres(
 
     monkeypatch.setattr(pg_validation, "admit_review_rows", wait)
     monkeypatch.setattr(pg_memory, "revision_heads", no_rows)
+    monkeypatch.setattr(pg_memory, "newest_live_ids", no_rows)
     monkeypatch.setattr(pg_working_memory, "run_blocks", no_rows)
     monkeypatch.setattr(pg_working_memory, "session_blocks", no_rows)
     return seen
 
 
 # Each read under Postgres whose first statement is the authority's: the wait before a
-# listing's scan, the target's and its peers' heads, a run's and a session's blocks.
+# listing's scan, the target's and its peers' heads, a run's and a session's blocks, and
+# the served-reads and credit steps' pick.
 PG_READERS: dict[str, Callable[[], Awaitable[Any]]] = {
     "memory.dedup_list": lambda: dedup_ops.handle_memory_dedup_list(
         MemoryDedupListInput(org=ORG, namespace=NS)
@@ -379,6 +381,7 @@ PG_READERS: dict[str, Callable[[], Awaitable[Any]]] = {
     "scratchpad.load, a session's blocks": lambda: scratchpad.load(
         ORG, NS, "a", "-", "s1", None, max_chars=1000
     ),
+    "usage.newest_key_ids": lambda: _newest(None),
 }
 
 
