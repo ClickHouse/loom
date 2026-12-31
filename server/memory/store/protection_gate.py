@@ -23,6 +23,7 @@ from server.core.ch import current_query_tag
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import protection
+from server.memory.domain.admission import judged_heads
 from server.memory.domain.proposal_review import (
     other_name,
     row_field,
@@ -120,13 +121,15 @@ async def refuse_row(
     row: Mapping[str, Any], heads: Sequence[Any], *, ch: _CHClient | None = None
 ) -> None:
     """Refuse `row` over `heads`, its key's live versions, as its commit will
-    (`protection.enforce_protection`), before what its handler writes ahead of it. Reads no
-    rule when nobody stands behind a head."""
+    (`protection.enforce_protection`), before what its handler writes ahead of it: a version
+    the request is not served counts as one of another text here too
+    (`admission.unserved`). Reads no rule when nobody stands behind a head."""
     if not any(map(protection.is_protected, heads)):
         return
     if rule := await of(*rule_scope(row), ch=ch):
+        judged = judged_heads([row], dict(enumerate(heads)))
         async with refusals():
-            protection.enforce_protection([row], dict(enumerate(heads)), protection=rule)
+            protection.enforce_protection([row], judged, protection=rule)
 
 
 async def keys_held_apart(

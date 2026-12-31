@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 from tests.unit.document_admission import admitting
 
@@ -1019,7 +1020,9 @@ async def test_a_namespace_erasure_leaves_no_knowledge_heads(
         "erasure.request", {"scope_type": "namespace", "scope_value": ns, "requester": "t"}
     )
     assert out["status"] == "completed", out
-    steps = {s["step"]: s for s in out["steps"]}
+    # The answer withholds its counts from its signed-in caller; the audit row keeps them.
+    erasure_counts.withheld(out)
+    steps, _ = await asyncio.to_thread(erasure_counts.kept, None, out["erasure_id"])
     assert steps["pg_knowledge.delete"]["rows_affected"] >= 3
     for table in ("loom.knowledge_heads", "loom.knowledge_deliveries"):
         assert (

@@ -97,6 +97,7 @@ READS: dict[str, frozenset[str]] = {
             "item_addresses",
             "known_uris",
             "label_hidden",
+            "label_judged",
             "labels_of_versions",
             "label_split",
             "list_deleted",
@@ -346,6 +347,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.readable_heads",
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
+        "knowledge.app.document_reads.stored_apart",
         "knowledge.app.document_state.head_states",
         "knowledge.app.draft_citations._documents",
         "knowledge.app.download_routes._download",
@@ -383,6 +385,7 @@ APPLIES = frozenset(
         "knowledge.app.link_targets.newly_replaced",
         "knowledge.app.link_targets.readable",
         "knowledge.app.link_targets.readable_rows",
+        "knowledge.app.link_targets.reached_rows",
         "knowledge.app.links_read._dependants",
         "knowledge.app.links_read._judged_replacers",
         "knowledge.app.links_read._named",
@@ -487,6 +490,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.decision_mining._discover": "writer",
     "knowledge.app.decision_mining._heads": "writer",
     "knowledge.app.decision_mining._pend": "writer",
+    # the documents of its sources stored in a home's derived shadow alone, which take no
+    # row and are never mined: the pass's outcome counts them
+    "knowledge.app.decision_mining._stored_apart": "count",
     # a facet count's check that the committed head of one copy of each admitted access
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",
@@ -614,7 +620,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.link_targets.document_heads": "writer",
     # the label check of a page's replacers, whose reach and withheld copies are checked
     # next for the replacers it keeps
-    "knowledge.app.links_read._label_hidden": (
+    "knowledge.app.links_read._label_judged": (
         "inner",
         "knowledge.app.links_read._judged_replacers",
     ),
@@ -691,6 +697,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.source_claims.served_document_heads",
     ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
+    # the label check of the addresses a request's exclusion names: an address whose newest
+    # row its scope leaves out answers as one with no copy
+    "knowledge.app.source_retirements._label_hidden": "bound",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements.holding_at": "count",
@@ -747,6 +756,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._delete_stored": "writer",
     "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
+    "knowledge.app.writes._heads_above": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
     "knowledge.app.writes._live_versions": "writer",
     "knowledge.app.writes._over_unserved": "writer",
@@ -765,7 +775,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._unchanged": "writer",
     "knowledge.app.writes.head_refusal": "writer",
     "knowledge.app.writes.prepare_text": "writer",
-    "knowledge.app.writes.unpublished_head": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }

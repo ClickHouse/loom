@@ -225,7 +225,11 @@ async def list_history(
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
     tombstoned + redacted rows; entity-only re-emits are left out, and so is each
-    version the namespace's label scope leaves out.
+    version the label scope of the namespace's target leaves out.
+
+    `identity` naming a derived shadow reads that shadow's versions alone, each judged by
+    its target's label scope (`label_scope.shadows_alone`): a scope built for the shadow's
+    own name holds none of its label sets and would admit every version.
 
     `without` names (memory_id, version) pairs read as if they were never stored: no
     version is compared with one, and none is another's `next_version`.
@@ -251,7 +255,10 @@ async def list_history(
     # The versions the condition leaves out are read too, so the read holds the request's
     # store figures back by its scope.
     params: dict[str, Any] = {}
-    label = await label_scope.scope(identity.org, [identity.namespace])
+    target = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
+    # A shadow's own name holds none of its label sets: its versions are the shadow's rows
+    # alone of the target's scope.
+    label = label_scope.shadows_alone(target) if naming.is_shadow(identity.namespace) else target
     await request_work.withhold_store_parts_under(identity.org, label)
     in_label = label_scope.namespaces_sql(label, params, table="loom.memory_versions")
     if identity.agent == "*":

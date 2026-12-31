@@ -331,16 +331,23 @@ export function Access({
                 className="mt-1 max-h-64 overflow-y-auto divide-y divide-border"
                 rowClassName="flex items-center gap-2 py-1.5 text-xs"
               >
-                {(e) => (
-                  <>
-                    <span className="min-w-0 flex-1">
-                      <span className="block break-words">{e.title || e.document_id}</span>
-                      {e.title && <span className="block break-all font-mono text-text-muted">{e.document_id}</span>}
-                    </span>
-                    <Badge text={RESTORABLE_CHIP} state="neutral" size="sm" />
-                    {letInButton(e.source_uri, e.title || e.document_id)}
-                  </>
-                )}
+                {(e) => {
+                  // A labelled copy's entry keeps its address alone, with no title or
+                  // upstream id: the row and its Let back in name the address.
+                  const shown = e.title || e.document_id || e.source_uri;
+                  return (
+                    <>
+                      <span className="min-w-0 flex-1">
+                        <span className={`block ${shown === e.source_uri ? "break-all font-mono" : "break-words"}`}>
+                          {shown}
+                        </span>
+                        {e.title && <span className="block break-all font-mono text-text-muted">{e.document_id}</span>}
+                      </span>
+                      <Badge text={RESTORABLE_CHIP} state="neutral" size="sm" />
+                      {letInButton(e.source_uri, shown)}
+                    </>
+                  );
+                }}
               </CutList>
             )
           )}

@@ -9,6 +9,7 @@ from functools import partial
 from typing import Any
 
 from server.auth import authz
+from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
 from server.core import audit_label, label_scope, request_work
@@ -415,6 +416,8 @@ async def _answered(
     )
     served = await counts_served(org, [(r.event_type, r.namespace) for r in page])
     counted = await counted_sources(org, events, readable, op="audit.list")
+    # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
+    reads_counts = current_auth() is None
     rows = [
         AuditListRow(
             **{
@@ -429,6 +432,7 @@ async def _answered(
                     names_admins=r.namespace in admin_of,
                     counted_sources=counted,
                     counts_served=served_counts,
+                    reads_counts=reads_counts,
                 ),
             }
         )

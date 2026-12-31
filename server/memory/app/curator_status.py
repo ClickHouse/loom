@@ -806,6 +806,7 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
             ns,
             window_days=codes.PIN_WINDOW_DAYS,
             min_days=codes.PIN_MIN_DAYS,
+            statuses=SERVED_STATUSES,
             limit=cap + 1,
         ),
         _broad_keys(org, ns, cap),
@@ -815,13 +816,14 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
     days = {str(s["id"]): int(s["days"]) for s in served}
     by_row = counted or {}
-    wide = [i for i, (readers, _, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
-    candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
+    wide = {i for i, (readers, _, _) in by_row.items() if readers >= codes.PIN_MIN_READERS}
+    # The served-days read returns candidates alone: live, not pinned, with a served status.
+    # The others are read by the name each is stored in, where its served days are too.
+    others = await store.unpinned_ids(org, ns, sorted(wide - set(days)), statuses=SERVED_STATUSES)
+    candidates = set(days) | {i for _name, i in others}
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
-    days |= await store.served_days_of(
-        org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
-    )
+    days |= await store.served_days_of(org, sorted(others), window_days=codes.PIN_WINDOW_DAYS)
     listed = []
     for i in candidates:
         readers, sessions, at_key = by_row.get(i, (None, None, None))
@@ -952,17 +954,22 @@ async def _primer(org: str, ns: str, pins: list[_Pin] | None) -> CuratorPrimer:
 async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Section:
     """The pins with no `used` label in the window, in key order, then, while the pins
     left are over their startup budget, the least used of those first. Where no fact of
-    the namespace has a `used` label, a pin without one is not known to be unused, so
-    the section lists nothing and says why."""
+    the namespace the caller reads has a `used` label, a pin without one is not known to
+    be unused, so the section lists nothing and says why. A label on a pin answers that
+    already, so the namespace is probed only when no pin has one."""
     if pins is None:
         return _Section(unavailable=codes.TOO_LARGE)
     if not pins:
         return _Section()
-    if not await store.usage_labelled(org, ns):
-        return _Section(unavailable=codes.NO_USAGE_LABELS)
     used = await store.used_since(
-        org, ns, [p.memory_id for p in pins], days=codes.UNPIN_UNUSED_DAYS
+        org, [(p.stored_namespace, p.memory_id) for p in pins], days=codes.UNPIN_UNUSED_DAYS
     )
+    if not used and not await store.usage_labelled(org, ns):
+        return _Section(unavailable=codes.NO_USAGE_LABELS)
+    # Each pin counts the labels recorded under its own name and spends its own tokens: a
+    # person can hold two pins of one id, the shared row's and their kept version, so each
+    # is lifted with its own count.
+    uses = [(p, used.get((p.stored_namespace, p.memory_id), 0)) for p in pins]
     listed = [
         _Listed(
             p.memory_id,
@@ -971,20 +978,20 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
             at_key=p.at_key,
             stored_namespace=p.stored_namespace,
         )
-        for p in pins
-        if p.memory_id not in used
+        for p, n in uses
+        if not n
     ]
-    kept = [(p, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
+    kept = [((p, n), p.tokens, n) for p, n in uses if n]
     listed += [
         _Listed(
             p.memory_id,
             codes.OVER_BUDGET_PIN,
-            count=used[p.memory_id],
+            count=n,
             version=p.version,
             at_key=p.at_key,
             stored_namespace=p.stored_namespace,
         )
-        for p in codes.over_budget(kept)
+        for p, n in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
 
@@ -996,14 +1003,15 @@ def _shown(
     section's order and `section.count` at most: what the answer lists and the scheduled
     pass counts. A fact with no live revision is left out: it changed after the section
     read it. So is a fact the revision names at another key, version or namespace than
-    the section found it at, and a fact whose count is kept by its id (harm reports,
-    days served) where the report reads the id at several keys. The revision read, over
+    the section found it at, except an unpin pin `_pin_copy` judges by its own row, and
+    a fact whose count is kept by its id (harm reports, days served) where the report
+    reads the id at several keys. The revision read, over
     the rows the report reads, decides it: the count of an id's write targets takes only
     the write away (`_apply`) and leaves the fact listed."""
     shown: list[tuple[_Listed, Mapping[str, Any]]] = []
     cited: set[str] = set()
     for f in section.listed:
-        revision = revisions.get(f.memory_id)
+        revision = _pin_copy(f, revisions.get(f.memory_id), ns)
         if (
             revision is None
             # Usage and pin eligibility are counted by ID even when a reader
@@ -1063,6 +1071,38 @@ def _findings(
         partial=partial,
         citing_unavailable=section.citing_unavailable,
     )
+
+
+def _pin_copy(f: _Listed, revision: dict[str, Any] | None, ns: str) -> Mapping[str, Any] | None:
+    """The revision a finding of `f` is judged by: the one the read cites for its id. An
+    `unpin` finding is one stored copy of its id: a person's kept version beside the
+    shared row, or a restored copy at another key, is a pin of its own (`_unpin`), and
+    the read cites one copy an id. A pin it does not cite, while it cites another copy of
+    the id under the other name at the pin's key, or at another key while it reads the id
+    at several keys (`ambiguous_id`), is judged as the read of the pinned rows listed it,
+    and names no write: no write names that copy alone. The revision read alone decides
+    it, over the rows the report reads, as it decides what `_shown` leaves out."""
+    if revision is None or f.code not in (codes.UNUSED_PIN, codes.OVER_BUDGET_PIN) or not f.at_key:
+        return revision
+    same_key = key_in_namespace(revision) == f.at_key
+    # The cited copy is judged by its revision, so one revised or unpinned since the
+    # pinned rows were read is left out at its version check; a copy at another key, with
+    # the id read at that key alone, is the pin moved, left out at its key check.
+    if (same_key and revision.get("stored_namespace", ns) == f.stored_namespace) or not (
+        same_key or revision.get("ambiguous_id")
+    ):
+        return revision
+    agent, user_id, session_id, memory_key = f.at_key
+    return {
+        "memory_id": f.memory_id,
+        "memory_key": memory_key,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "version": f.version,
+        "stored_namespace": f.stored_namespace,
+        "not_one_target": True,
+    }
 
 
 def _flagged_findings(

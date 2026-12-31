@@ -12037,6 +12037,11 @@ fn erasure_request() {
         "erasure.request:steps_completed"
     );
     assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.request:counts_withheld"
+    );
+    assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.request:ignored_args"
@@ -12131,6 +12136,11 @@ fn erasure_status() {
         encoded["copies_reached"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:copies_reached"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.status:counts_withheld"
     );
     assert_eq!(
         encoded["storage_clear_at"],

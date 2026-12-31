@@ -695,6 +695,21 @@ is not served, runs uncounted (`ch.uncounted_in_request`, or `private_work` with
 `ch.op_named`), so its statements count for no request and are grouped under the op in
 `system.query_log`. [Labels](labels.md) names each such use where it describes the work.
 
+A check that refuses because a read it needed failed marks the request's answer the
+server's, which its ledger row counts as a server failure
+(`fail_closed.note_answered_unverified`). Private work hides the request's work bag, and a
+check that keeps its mark (`fail_closed.keeping_unverified`) carries it to the request
+whatever private work surrounds the check; a read that hears its checks apart
+(`fail_closed.noting_unverified` with `apart`) still keeps the mark to itself. Source
+access keeps the marks of a plan's preparation, its checks, its counts of stale and
+left-out copies and a fresh re-read's check of a list: a bot's mapped user whose person
+lookup failed, a connected source whose index cannot be verified for the caller, and a
+gate check that could not verify. So a listing that runs its selection as private work, a
+dry run's sample of a mirrored source and a search's legs count such a read as the
+server's failure in the request's ledger row (the deployment's event views), and so does
+a search's `current` prior whose replacers could not be read, in a page rendered as
+private work.
+
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
 record, and it names the registration and the operation alone. The leg's state, reason,

@@ -1,8 +1,9 @@
 """An erasure receipt names every store its saga reached: each census key with what is
 left there, the server's caches with when they are gone, the mirrors it reached and,
-for a document bucket, its earlier versions. The status repeats the request's answer, a
-caller of another org reads no receipt, and a mirror's receipt names its stores to no
-one. A failed erasure and one in progress past a day raise the gauges
+for a document bucket, its earlier versions. A signed-in caller reads each store without
+its counts (`counts_withheld`), which the ledger row keeps. The status repeats the
+request's answer, a caller of another org reads no receipt, and a mirror's receipt names
+its stores to no one. A failed erasure and one in progress past a day raise the gauges
 `LoomErasureBehind` reads, until the recovery pass completes them."""
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import recovery
 from server.observability import metrics_gauges
 from server.operations.base import Role
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._resources import unique_org
 
 pytestmark = [pytest.mark.slow, pytest.mark.asyncio]
@@ -49,15 +51,24 @@ async def admin(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[A
         yield a
 
 
-def _check_reach(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The answer's stores by key: every census key once, each with nothing left."""
-    reached = answer["copies_reached"]
+def _check_reach(answer: dict[str, Any], ch: Any) -> dict[str, dict[str, Any]]:
+    """The stores the ledger row records, by key, beside the answer's: the answer, to a
+    caller with a principal, names each store once with its step, note and times and
+    without its counts, and the ledger row has every census key once, each with nothing
+    left."""
+    erasure_counts.withheld(answer)
+    shown = answer["copies_reached"]
+    assert {(r["residue"], r["rows"]) for r in shown} == {(None, None)}
+    assert all(r["label"] for r in shown)
+    census = erasure_counts.ledger_census(ch, answer["erasure_id"])
+    reached = erasure_counts.ledger_reached(ch, answer["erasure_id"])
     stores = [r["store"] for r in reached]
     assert len(stores) == len(set(stores)), stores
+    assert [r["store"] for r in shown] == stores
+    assert [(r["step"], r["note"]) for r in shown] == [(r["step"], r["note"]) for r in reached]
     by_store = {r["store"]: r for r in reached}
-    for key in answer["census"]:
+    for key in census:
         assert by_store[key]["residue"] == 0, by_store[key]
-    assert all(r["label"] for r in reached)
     caches = by_store["process_caches"]
     assert caches["note"] == "ttl" and caches["gone_by"] is not None
     return by_store
@@ -125,7 +136,7 @@ async def test_a_namespace_erasure_names_every_store_it_reached(admin: Any, ch_c
 
     result = await admin.erasure.request_namespace(ns, requester="ops@example.com")
     assert result["status"] == "completed"
-    by_store = _check_reach(result)
+    by_store = _check_reach(result, ch_client)
     assert {"loom.memory", "loom.chunks", "loom.documents", *_ALWAYS_COUNTED} <= set(by_store)
     assert set(erasure_census.census_tables("namespace")) <= set(by_store)
     assert by_store["loom.memory"]["step"]
@@ -139,13 +150,13 @@ async def test_a_namespace_erasure_names_every_store_it_reached(admin: Any, ch_c
     assert status["copies_reached"] == result["copies_reached"]
 
 
-async def test_a_user_erasure_names_every_store_it_reached(admin: Any) -> None:
+async def test_a_user_erasure_names_every_store_it_reached(admin: Any, ch_client: Any) -> None:
     target = f"rita-{uuid.uuid4().hex[:6]}"
     await admin.memory.set("diet", "rita is vegetarian", memory_type="preference", user_id=target)
 
     result = await admin.erasure.request_user_id(target, requester="ops@example.com")
     assert result["status"] == "completed"
-    assert "loom.memory" in _check_reach(result)
+    assert "loom.memory" in _check_reach(result, ch_client)
     status = await admin.erasure.status(result["erasure_id"])
     assert status["copies_reached"] == result["copies_reached"]
 

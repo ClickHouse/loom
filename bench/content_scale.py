@@ -4,15 +4,19 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
     plan   --rung R               the gates R judges on this build, the ones held back and
                                   why, and the ones another harness reports
-    rig    --out F [--vectors V --real-queries Q [--real-documents D]]
+    rig    --out F [--vectors V --real-queries Q [--real-documents D] [--check-only]]
                                   the vector leg's records at nested sizes of the real
                                   vectors in V (an .npy of unit rows, read with the queries
                                   in Q) and of the generator, the generator's calibration
                                   and check, and the vector-growth section of a rung's
                                   results: the shared-slope fits; no server. Its points go
-                                  to F's .npz. With D, each real row's document, and V
-                                  holding only the held-out rows, the generator's
-                                  filtered check too
+                                  to F's .npz, and each generator measurement to F's
+                                  .measured.jsonl, which a rerun reads back. With D, each
+                                  real row's document, and V holding only the held-out
+                                  rows, the generator's filtered check too. With
+                                  --check-only, it stops after the checks, and a rerun
+                                  without it to the same F measures the growth sizes and
+                                  adds the vector-growth section
     run    --rung L --rig F --out F
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
@@ -64,6 +68,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -78,8 +83,17 @@ from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 
 # The real vectors' nested sizes the generator is calibrated on, below the held-out one.
-REAL_SIZES = (22_703, 45_406, 90_813, 181_627)
+REAL_SIZES = (corpus.ANCHOR_ROWS, 45_406, 90_813, 181_627)
 HELD_OUT = 363_254
+# The calibration grid's axes, 912 specs: the document's, and the queries' anchors and
+# spread beside 0 anchors, a query that is a chunk of a new document. Within each topic
+# count the widest document spread comes first: a near spec found early drops more of the
+# others.
+GRID_TOPICS = (1024, 2048, 4096, 8192)
+GRID_DOC_SPREADS = (1.0, 0.8, 0.6, 0.4)
+GRID_CHUNK_SPREADS = (0.3, 0.4, 0.5)
+GRID_ANCHORS = (2, 4, 6)
+GRID_QUERY_SPREADS = (0.3, 0.4, 0.5, 0.6, 0.8, 1.0)
 # The generator's nested sizes at rung L, up to its 8.6 x 10^6 chunks.
 GENERATOR_SIZES = (363_254, 1_000_000, 3_000_000, 8_600_000)
 RIG_QUERIES = 400
@@ -128,6 +142,64 @@ def _generated(spec: corpus.Spec, n: int) -> tuple[np.ndarray, np.ndarray, np.nd
         have += len(rows)
         d += 1
     return values, scales, documents
+
+
+def calibration_grid(seed: int, dims: int) -> list[corpus.Spec]:
+    """Every spec the rig calibrates over, the query axes innermost."""
+    queries = [(0, 0.0), *itertools.product(GRID_ANCHORS, GRID_QUERY_SPREADS)]
+    documents = itertools.product(GRID_TOPICS, GRID_DOC_SPREADS, GRID_CHUNK_SPREADS)
+    return [
+        corpus.Spec(
+            seed=seed,
+            dims=dims,
+            topics=t,
+            doc_spread=d,
+            chunk_spread=c,
+            query_anchors=a,
+            query_spread=q,
+        )
+        for t, d, c in documents
+        for a, q in queries
+    ]
+
+
+def measured_path(out: str) -> Path:
+    """Where a rig whose output goes to `out` keeps its generator measurements."""
+    return Path(out).with_suffix(".measured.jsonl")
+
+
+def cached(path: Path, measure: corpus.Measure, made_under: dict[str, Any]) -> corpus.Measure:
+    """`measure`, its figures at each (spec, size) appended to `path` as one JSON line and
+    read back from it first, so a rerun or a wider grid measures nothing twice. `made_under`
+    holds what else the figures depend on, such as the query count, the training seed and
+    the settings the records read: a line made under other values is not read. The file
+    holds one build's measurements: a change to the rig's code needs a new one."""
+
+    def key(spec: Mapping[str, Any], n: float) -> str:
+        return json.dumps([spec, int(n)], sort_keys=True)
+
+    known: dict[str, Mapping[str, float]] = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            found = json.loads(line)
+            if found["made_under"] == made_under:
+                known[key(found["spec"], found["n"])] = found["figures"]
+
+    def measured(spec: corpus.Spec, n: float) -> Mapping[str, float]:
+        k = key(asdict(spec), n)
+        if k not in known:
+            known[k] = dict(measure(spec, n))
+            line = {
+                "spec": asdict(spec),
+                "n": int(n),
+                "made_under": made_under,
+                "figures": known[k],
+            }
+            with path.open("a") as f:
+                f.write(json.dumps(line) + "\n")
+        return known[k]
+
+    return measured
 
 
 def _generator_queries(spec: corpus.Spec, count: int) -> np.ndarray:
@@ -198,13 +270,15 @@ def rig(args: argparse.Namespace) -> int:
         raise SystemExit("--vectors and --real-queries go together")
     if args.real_documents and not args.vectors:
         raise SystemExit("--real-documents goes with --vectors")
+    if args.check_only and not args.vectors:
+        raise SystemExit("--check-only checks the generator against --vectors")
     real = corpus.int8_rows(np.load(args.vectors)) if args.vectors else None
     dims = real[0].shape[1] if real is not None else corpus.Spec.dims
     spec = corpus.Spec(seed=args.seed, dims=dims)
     points: list[fits.Point] = []
     checks: list[fits.Check] = []
-    generated: dict[int, dict[str, np.ndarray]] = {}
     filtered: list[fits.Check] = []
+    found: dict[float, dict[str, float]] = {}
     if real is not None:
         values, scales = real
         queries = np.load(args.real_queries).astype(np.float32)[: args.queries]
@@ -225,7 +299,6 @@ def rig(args: argparse.Namespace) -> int:
                 f"not {len(values):,}"
             )
         order = np.random.default_rng(args.seed).permutation(len(values))
-        found: dict[float, dict[str, float]] = {}
         held: dict[str, np.ndarray] = {}
         held_slice: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         for n in (*REAL_SIZES, HELD_OUT):
@@ -238,19 +311,17 @@ def rig(args: argparse.Namespace) -> int:
                 held = got
                 if documents is not None:
                     held_slice = (*sliced, documents[rows])
-        grid = [
-            corpus.Spec(seed=args.seed, dims=dims, topics=t, doc_spread=s)
-            for t in (1024, 4096)
-            for s in (0.4, 0.6, 0.8)
-        ]
-        spec, calibrated_on = corpus.calibrate(
+        from bench.content_scale_rig import record_settings
+
+        measure = cached(
+            measured_path(args.out),
             lambda s, n: _figures(_generator_records(s, int(n), args.queries, args.seed)),
-            found,
-            grid,
-            HELD_OUT,
+            {"queries": args.queries, "seed": args.seed, "settings": record_settings()},
         )
-        generated[HELD_OUT] = _generator_records(spec, HELD_OUT, args.queries, args.seed)
-        predicted = _figures(generated[HELD_OUT])
+        spec, calibrated_on = corpus.calibrate(
+            measure, found, calibration_grid(args.seed, dims), HELD_OUT
+        )
+        predicted = measure(spec, HELD_OUT)
         predictions = []
         for name in fits.GENERATOR_FIGURES:
             kind, stat = FIGURES[name]
@@ -261,8 +332,20 @@ def rig(args: argparse.Namespace) -> int:
         checks = fits.generator_check(calibrated_on, HELD_OUT, predictions)
         if held_slice is not None:
             filtered = filtered_check(spec, held_slice, queries, args.seed)
+    out: dict[str, Any] = {"spec": asdict(spec), "generator_check": [asdict(c) for c in checks]}
+    if found:
+        # What the calibration's loss and the check read, by size.
+        out["real_figures"] = {str(int(n)): figures for n, figures in found.items()}
+    if filtered:
+        out["filtered_check"] = [asdict(c) for c in filtered]
+    if args.check_only:
+        # A rerun without --check-only to the same --out measures the growth sizes: it reads
+        # the calibration and the held-out prediction back from the measurement file.
+        Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+        print(json.dumps(out, indent=2))
+        return 0
     for n in GENERATOR_SIZES:
-        got = generated.get(n) or _generator_records(spec, n, args.queries, args.seed, codes=False)
+        got = _generator_records(spec, n, args.queries, args.seed, codes=False)
         points.append(fits.Point(fits.GENERATOR, n, got["ivf"]))
     growth = [
         fits.fit(
@@ -273,16 +356,10 @@ def rig(args: argparse.Namespace) -> int:
         )
         for t in TARGET_RECALLS
     ]
-    out = {
-        "spec": asdict(spec),
-        "generator_check": [asdict(c) for c in checks],
-        "vector_growth": {
-            "fit": _fit_json(growth[0]),
-            f"fit at recall {TARGET_RECALLS[1]:g}": _fit_json(growth[1]),
-        },
+    out["vector_growth"] = {
+        "fit": _fit_json(growth[0]),
+        f"fit at recall {TARGET_RECALLS[1]:g}": _fit_json(growth[1]),
     }
-    if filtered:
-        out["filtered_check"] = [asdict(c) for c in filtered]
     Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
     rig_meta = {"rung": "rig"}
     generator_meta = {**rig_meta, "spec": asdict(spec)}
@@ -571,6 +648,11 @@ def parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--queries", type=int, default=RIG_QUERIES)
     s.add_argument("--seed", type=int, default=0)
+    s.add_argument(
+        "--check-only",
+        action="store_true",
+        help="stop after the generator's checks: no growth sizes and no points",
+    )
     s.add_argument("--out", required=True)
     s = sub.add_parser("run")
     s.add_argument("--rung", choices=sorted(gates.RUNGS), default="L")

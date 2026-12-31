@@ -395,8 +395,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     await request_work.withhold_store_parts_under(input.org, label)
     label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     # The pick orders by the score as last folded, from this writer's rows of the fold's
-    # table (by `ns`: it holds no label column); the rows served are raised to their usage
-    # totals.
+    # table (by `ns`: a row of its shadow takes none and orders by its own count); the rows
+    # served are raised to their usage totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     where = f"""
         WHERE org = {{org:String}}

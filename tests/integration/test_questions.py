@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from tests.integration import _erasure_counts as erasure_counts  # noqa: E402
 from tests.integration._resources import (  # noqa: E402
     auth_on,
     letters_id,
@@ -482,7 +483,8 @@ async def test_a_user_erasure_removes_the_persons_questions_and_leaves_no_answer
         raise AssertionError(f"the erasure did not complete: {last}")
 
     erased = await erase("sam@loom.test")
-    assert erased["residue_count"] == 0, erased
+    erasure_counts.withheld(erased)
+    assert not any(erasure_counts.ledger_census(ch_client, erased["erasure_id"]).values())
     # No row version of a task or of its events holds the answer's text or note; the
     # decision keeps both, and its answerer, until decisions are erased by answerer.
     for table in ("loom.tasks", "loom.task_events"):
@@ -506,7 +508,8 @@ async def test_a_user_erasure_removes_the_persons_questions_and_leaves_no_answer
     assert polled["status"] == "answered" and polled["answer"]["choice"] == "other", polled
 
     erased = await erase("Maya@Loom.test")
-    assert erased["residue_count"] == 0, erased
+    erasure_counts.withheld(erased)
+    assert not any(erasure_counts.ledger_census(ch_client, erased["erasure_id"]).values())
     ids = {mayas["question_id"], posted["question_id"]}
     left = ch_client.query(
         "SELECT DISTINCT toString(task_id) FROM loom.tasks WHERE org = {org:String}",

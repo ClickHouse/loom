@@ -1194,7 +1194,7 @@ async def plan_store_check(
     for part in ch_params.chunks(sorted(found)):
         live |= set(
             await sources_store.copies_named(
-                src.org, src.namespace, part, tag=domain.source_tag(src.name)
+                src.org, src.namespace, part, tag=domain.source_tag(src.name), scope=None
             )
         )
     after = replace(before, follow_store=True)

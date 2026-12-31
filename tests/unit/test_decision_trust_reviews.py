@@ -23,6 +23,7 @@ from server.memory.app import decision_trust
 from server.memory.app.decision_trust import review_versions, trust_fields
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
+from server.memory.store.reads import LiveHead
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
@@ -1209,15 +1210,16 @@ async def test_a_read_by_id_serves_the_people_and_the_lead_they_wait_for(reads, 
 @pytest.mark.asyncio
 async def test_a_person_s_kept_version_waits_for_no_review(reads, ana):
     """A person's kept version keeps the decision's id beside the shared version and takes
-    the namespace's record, its lead with it, while decision.review acts on the shared
-    version alone. Fails when the kept version is named the people lead the shared one
-    waits for."""
+    the namespace's record, its lead with it, while the request is served that shared
+    version, which decision.review acts on alone. Fails when the kept version is named the
+    people lead the shared one waits for."""
     shared = _decision()
     kept = _decision(
         memory_id=shared["memory_id"],
         namespace=naming.shadow_of("team"),
         input_namespaces=["user:ana@acme.com#kept"],
     )
+    reads.shared[(ORG, *decision_trust._key(shared))] = LiveHead(shared["memory_id"], ())
     reads.active = [_active(shared, {"outcome": "Ship", "owner": "Ann", "owner_basis": "field"})]
     assert (await _one(shared, with_actions=True)).review_kinds == ["people_lead"]
     t = await _one(kept, with_actions=True)
@@ -1310,11 +1312,12 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     them: decision.review acts on the shared version alone, so an offer judged from the
     kept row's own facts and the records under its own name could offer what
     decision.review refuses, such as a confirm to a person whose confirmation of the
-    shared version stands. Fails too when the kept row is not served the people fields
-    of the key's active record and the `people_unconfirmed` reason they give, which the
-    shared row is served."""
+    shared version stands. Fails too when the kept row, beside the shared row it is served,
+    is not served the people fields of the key's active record and the
+    `people_unconfirmed` reason they give, which the shared row is served."""
     _shadow_reads(monkeypatch, writes=True)
     row = _decision()
+    reads.shared[(ORG, *decision_trust._key(row))] = LiveHead(row["memory_id"], ())
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
     reads.active = [_active(row, body)]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
@@ -1369,7 +1372,10 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
     reads.active = [_active(row, body, rid="r-beta-date")]
     reads.rederiving[_key(row)] = {"r-beta-date"}
-    t = await _one({**row, "namespace": SHADOW}, with_actions=True)
+    moved = {**row, "namespace": SHADOW}
+    # The row carries no label entries, so its own head tells it is no kept version.
+    reads.shared[(ORG, *_key(moved))] = LiveHead(row["memory_id"], ("team#7",))
+    t = await _one(moved, with_actions=True)
     assert (t.origin, t.rederiving, t.review_actions) == ("meeting", True, [])
     assert t.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
     assert t.people is not None and t.people.owner is not None and t.people.owner.name == "Ann"

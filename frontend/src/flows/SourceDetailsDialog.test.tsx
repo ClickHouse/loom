@@ -1825,6 +1825,26 @@ describe("a source's exclusion list", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
+  // Fails when an entry listed by its address alone (a labelled copy's, with no title or
+  // upstream id) is drawn as a blank row, or its Let back in and confirm name nothing.
+  it("an entry listed by its address alone is named by its address", async () => {
+    const address = "source-doc:11111111-2222-4333-8444-000000000005:0eb236e50de35c59";
+    const { user } = open({ ...SHARED, exclusions: [{ source_uri: address, document_id: "", title: "" }] });
+    const excluded = await section("Excluded");
+    expect(within(excluded).getByRole("listitem")).toHaveTextContent(address);
+    await press(user, `Let back in: ${address}`, {
+      title: `Let ${address} back in?`,
+      message: "Loom requests a full sync of decks.",
+      answer: "Let back in",
+    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { remove: [address] },
+      null,
+    );
+  });
+
   // Fails when letting a document back in is sent as an exclusion, when the entry stays,
   // when the document is drawn under Documents before a sync imported it, or when the
   // focus is left on a button that is gone.

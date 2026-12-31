@@ -1989,6 +1989,51 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled(first_cell:
     assert (await org_deletions.start("acme", 9.0)).d_s == 7.0
 
 
+async def test_a_start_naming_a_version_the_org_left_changes_no_row(first_cell: Any) -> None:
+    """The dashboard's start of a deletion names the version its row showed: through the
+    router's route, an org another platform admin reactivated since is refused with 409
+    reason `version` and keeps its row and audit trail; at the current version it starts,
+    and a resend answers the deletion under way."""
+    from server.identity.api.models_org import OrgDeleteInput
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    await pg.execute("INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now())")
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        scheduled = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        back = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=scheduled.version, state="active")
+        )
+    rows = "SELECT * FROM loom_router.org_directory WHERE org = 'acme'"
+    audit = "SELECT count(*) FROM loom_router.audit"
+    before, audited = await first_cell.fetchrow(rows), await first_cell.fetchval(audit)
+    start = OrgDeleteInput(
+        name="acme", immediate=True, reason="legal request", version=scheduled.version
+    )
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        with pytest.raises(PreconditionFailedError) as refused:
+            await handlers.handle_delete(start)
+        assert refused.value.extra["reason"] == "version"
+        assert dict(await first_cell.fetchrow(rows)) == dict(before)
+        assert await first_cell.fetchval(audit) == audited
+        assert (before["state"], before["version"]) == ("active", back.version)
+        at = start.model_copy(update={"version": back.version})
+        started = await handlers.handle_delete(at)
+        assert (started.state, started.version) == ("deleting", back.version + 1)
+        assert started.delete_reason == "legal request" and len(started.receipt) == 64
+        again = await handlers.handle_delete(at)
+    assert (again.state, again.version, again.receipt) == ("deleting", started.version, "")
+    last = await first_cell.fetchrow(
+        "SELECT action, detail FROM loom_router.audit ORDER BY id DESC LIMIT 1"
+    )
+    assert last["action"] == "org_delete"
+    assert json.loads(last["detail"]) == {
+        "org": "acme",
+        "immediate": True,
+        "reason": "legal request",
+    }
+
+
 async def test_a_restore_that_rewound_a_deletion_carries_it_back(first_cell: Any) -> None:
     from server.erasure.app import org_delete
     from server.erasure.store import org_deletions
