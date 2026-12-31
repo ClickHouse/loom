@@ -4706,12 +4706,25 @@ commit is checked against is the pair read's version under the name the write la
 tombstoned one included.
 
 - **Compare.** The pin and lock guards, `if_match_sha256` (`absent` matches when nothing
-  is served), `memory.record.write`'s `if_record_version`, the row's version, expiry,
-  `created_at`, entities and the reply all read `served` alone. A hidden version is never
-  compared, inherited, counted or named: the answer over a key whose only version is
-  hidden is the answer over a key with none, but for a pinned and a protected one, whose
+  is served), `memory.record.write`'s `if_record_version`, expiry, `created_at`, entities
+  and the reply all read `served` alone. A hidden version is never compared, inherited,
+  counted or named: the answer over a key whose only version is hidden is the answer over
+  a key with none, but for the row's version and for a pinned and a protected one, whose
   refusal says that the key is held and whether by a pin or by a person's verification, and
-  nothing else of it.
+  nothing else of it. A `memory.set` draws its version above the key's head under the name
+  the row lands in, of whichever label set, so that the row replaces it, and that version
+  differs from a new key's when the head's writer's clock ran ahead. Whether `memory.set`
+  answers before its verdict reads `served` too, so under the Postgres authority a write
+  over a key whose only live version is hidden answers `pending` at its commit, as at a new
+  key, where a served version would make it wait. The hidden version under the name the
+  row lands in still gets the stub that keeps its search document from serving its readers
+  the replaced value: the step after the answer sends it beside the row's embed and before
+  the row's document (under the Postgres authority once the lanes published the row), as
+  private work, so the request sends and counts what a write at a new key does and no
+  `degraded` note names a stub that failed. The step ends no later than at a new key while
+  the provider call outlasts the stub's send, under the Postgres authority the publication
+  and the send, and at most that send later otherwise
+  ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 - **Protect.** Where only people change what a person pinned or verified, a write is judged
   against the protected version of its key under either name, hidden or served, since it
   would serve in its place: an agent's is refused 423 `memory_protected`, which names
