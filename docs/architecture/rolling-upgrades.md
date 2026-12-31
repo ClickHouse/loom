@@ -29087,18 +29087,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       names is readable, even below 256 or more hidden versions under the other name,
       where N-1 finds no readable version, widens to the user's other identities with
       `holders_at` and a second `versions_at`, and can answer with another identity's
-      version. A read of named versions reads a key a second time only when the version
-      asked is below the newest readable version of a full list, so N sends one statement
-      fewer for each version asked below a list N-1 judged full and N does not. Under a
-      scope whose labels read label columns, N's statement counts the readable versions
-      above each version with a window function: it reads the same rows and bytes as
-      N-1's, returns the hidden versions above the 256th readable one too, and took up to
-      about a quarter more time on a page of 4,096 keys (measured in the change). The
-      statements of one walk (a read by key, each read of up to 4,096 keys of a list page
-      or a search, a read of named versions with its reads again) return at most 2,097,152
-      rows together, twice N-1's most for a walk of 4,096 keys, past which N answers with
-      the 422 of a request too broad, where N-1 returns at most 256 rows a key and never
-      refuses so. The change stores nothing, so a rollback needs no step.
+      version. A read of named versions reads each key once, under each version asked the
+      versions a read by key at it holds, in one statement for each slice of its
+      parameters and under every scope, where N-1 reads every key at the highest version
+      asked and again at each version asked below the newest of a full list, one statement
+      more for each such version, and its overlapping reads return a version once for each
+      list it lies in. Under a scope whose labels read label columns, N's statement counts
+      the readable versions above each version with a window function: it reads the same
+      rows and bytes as N-1's, returns the hidden versions above the 256th readable one
+      too, and took up to about a quarter more time on a page of 4,096 keys (measured in
+      the change). The statements of one walk return at most 2,097,152 rows together for
+      each 4,096 lists of 256 readable versions it may return, a part counted whole (a
+      read by key two a key, each read of up to 4,096 keys of a list page or a search one
+      a key, a read of named versions one a version asked), at least twice the readable
+      versions it may return. Past that, which takes more than 1,048,576 hidden versions,
+      N answers with the 422 of a request too broad, where N-1 returns at most 256 rows a
+      list and never refuses so. The change stores nothing, so a rollback needs no step.
       `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
       gate does not check this rule.
 

@@ -193,11 +193,15 @@ them. `cut` is listed for a key that holds at least 256 versions the caller may 
 a read by key and on a list alike, and only when none of the versions read decides it. A
 version the caller may not read takes none of the 256 places, so it changes neither which
 version answers nor whether `cut` is listed. It comes without its value and the columns
-drawn from it. A read by key, each read of up to 4,096 keys of a list page or a search,
-and a read of named versions with its reads again below a full list each return at most
-2,097,152 versions over all their statements, hidden ones included: twice the 256 versions
-the caller may read of each of 4,096 keys. One that would return more is refused with a
-422 ([limits](#limits)).
+drawn from it. Under a label scope that reads label columns, the versions one read returns
+over all its statements, hidden ones included, are at most 2,097,152 for each 4,096 lists
+of 256 versions the caller may read that it can return, a part of 4,096 counted whole: at
+least twice what it returns with nothing hidden. A read by key counts two lists a key
+(the identity asked and one it widens to), each read of up to 4,096 keys of a list page
+or a search one a key, and a read of named versions one a version asked. A read past
+that, which takes more than 1,048,576 hidden versions, is refused with a 422
+([limits](#limits)). A read of named versions reads each version once, however many of
+the versions asked it lies under.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -1174,7 +1178,7 @@ answered in part ([configuration](../../reference/configuration.md)).
 | Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                        | 30            |
 | Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                       | 4,000,000,000 |
 | Versions of one key the rule walks                  | the newest 256 the caller may read at or below the record time, and the hidden ones above them | fixed         |
-| Versions one read of keys returns                   | 2,097,152 over its statements, hidden ones included: twice 256 for each of 4,096 keys          | fixed         |
+| Versions one read of keys returns                   | under a label scope that reads label columns, 2,097,152 for each 4,096 lists of 256            | fixed         |
 | Keys one list page judges without listing them      | 1,000                                                                                          | fixed         |
 | Rows with no version in the history one read counts | 1,000                                                                                          | fixed         |
 
