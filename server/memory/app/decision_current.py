@@ -199,7 +199,7 @@ async def retire_versions(
     move_row: bool = True,
     purging: Collection[str] = (),
     label: LabelSet | None = None,
-    row: object | None = None,
+    row: object | None,
 ) -> str | None:
     """Tombstone the versions `record_ids` of `key` (no scrub: the history keeps them),
     which no live or kept edge supports any more and no person stood behind, and settle
@@ -291,7 +291,7 @@ async def stamp_said(
     record_id: str,
     said_at: datetime,
     *,
-    row: object | None = None,
+    row: object | None,
 ) -> datetime | None:
     """Store a said time (`valid_at`) on the active version `record_id` of `key`, which
     stores none: a decision mined before versions were kept, whose author edge says when

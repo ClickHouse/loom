@@ -3343,14 +3343,16 @@ removal's id and the sources' addresses, never a source's words. Each carries th
 the decision's head: the worker's own rows take the note its read of the head leaves, and
 the `rederive_purged` rows of the versions the cascade's version leg or a narrowing purges,
 whose read of the head notes nothing, carry the label of that head themselves ([audit rows
-of labelled rows](labels.md#audit-rows-of-labelled-rows)). A decision purge
-deletes the decision's pending rows, which would mark a later decision under the key as
-being stated again; the rows that ended stay, so the removal's counts keep every version
-it ended, a decision it purged whole included, and a namespace erasure deletes them all.
-The table holds one row per version: a later removal that strips a version again takes
-its row over, and an earlier removal's counts no longer include that version. The
-worker's scans of every org's pending rows read only the granules whose state index
-holds a pending row, so the rows that ended cost those scans index reads alone.
+of labelled rows](labels.md#audit-rows-of-labelled-rows)). A row the worker writes for a
+decision whose head is gone (`run_one`, `_expire_key`) has no head to read and carries no
+label; it names the key alone, no document. A decision purge deletes the decision's pending
+rows, which would mark a later decision under the key as being stated again; the rows that
+ended stay, so the removal's counts keep every version it ended, a decision it purged whole
+included, and a namespace erasure deletes them all. The table holds one row per version: a
+later removal that strips a version again takes its row over, and an earlier removal's
+counts no longer include that version. The worker's scans of every org's pending rows read
+only the granules whose state index holds a pending row, so the rows that ended cost those
+scans index reads alone.
 
 ## Lineage links
 

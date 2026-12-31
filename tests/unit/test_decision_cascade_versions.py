@@ -460,7 +460,7 @@ async def test_a_removal_that_leaves_no_version_hands_the_key_to_the_delete(
 
 def _rederiving(monkeypatch: pytest.MonkeyPatch, q: decision_rederive.Queueing) -> list[Any]:
     """`rederivable` answering `q`; what the decision's queue and whole delete note, in
-    order."""
+    order, the whole delete with the head its receipt takes its label from."""
     noted: list[Any] = []
 
     async def rederivable(*_a: Any) -> decision_rederive.Queueing:
@@ -470,7 +470,7 @@ def _rederiving(monkeypatch: pytest.MonkeyPatch, q: decision_rederive.Queueing) 
         noted.append(("queue", [s.record_id for s in plan.rederived]))
 
     async def whole(org: str, key: Any, got: Any, cause: str, *, head: Any) -> None:
-        noted.append(("whole", key, dict(got.sources), dict(got.purged), cause))
+        noted.append(("whole", key, dict(got.sources), dict(got.purged), cause, head))
 
     monkeypatch.setattr(acts.decision_rederive, "rederivable", rederivable)
     monkeypatch.setattr(acts.decision_rederive, "queue", queue)
@@ -498,7 +498,7 @@ async def test_a_decision_left_with_no_version_notes_its_restatable_ones_purged(
     assert noted == [] and batch.gone_whole == {KEY: q}
     assert world.named("holding") == [0] and world.named("settle_versions") == []
     await acts.note_gone_whole(batch, [(KEY, verdict)])
-    assert noted == [("whole", MKEY, {}, {"v1": reason}, "retention")]
+    assert noted == [("whole", MKEY, {}, {"v1": reason}, "retention", head)]
 
 
 async def test_a_queued_version_whose_row_cannot_move_goes_whole_noted_gone(
@@ -520,7 +520,7 @@ async def test_a_queued_version_whose_row_cannot_move_goes_whole_noted_gone(
     assert noted == [("queue", ["v2"])] and batch.gone_whole == {KEY: q}
     assert world.named("purge_versions") == []
     await acts.note_gone_whole(batch, [(KEY, verdict)])
-    assert noted[1:] == [("whole", MKEY, {"v2": left}, {}, "retention")]
+    assert noted[1:] == [("whole", MKEY, {"v2": left}, {}, "retention", head)]
 
 
 async def test_a_delete_notes_its_restatable_versions_only_once_out_of_every_read(
@@ -552,7 +552,7 @@ async def test_a_delete_notes_its_restatable_versions_only_once_out_of_every_rea
     await dc._delete_batch(batch, [(r, verdict) for r in rows], T0, dc.SweepResult())
     assert noted == [
         ("retire", [KEY, other]),
-        ("whole", MKEY, {"v2": ()}, {}, "retention"),
+        ("whole", MKEY, {"v2": ()}, {}, "retention", head),
         ("purge",),
     ]
 

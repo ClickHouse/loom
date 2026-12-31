@@ -4996,22 +4996,20 @@ decision's row as the pass or the placement read it, beside the entries the requ
 it is mined from ([mined decisions](#mined-decisions)), so only a reader of the decision
 is served the row, also where the act writes no row a note reaches (a keep, a retire over
 a tombstone already in, the second phase of a privacy delete) and under
-`loom decisions extract`, which notes nothing. The `decision.version` rows of a said time
-a placement stores, of a settle the extractor writes when a document stops stating a
+`loom decisions extract`, which notes nothing. The `decision.version` rows of a said time a
+placement stores, of a settle the extractor writes when a document stops stating a
 decision, of a settle of the cascade's version leg, of a narrowing or of a re-derivation's
 expiry, of the re-derivation receipts of the versions the cascade's version leg or a
 narrowing purges, and of a decision a narrowing or a widening moves (`moved`, filed under
 the store it moved to: a move copies the decision's label), and the `decision.record` and
-`memory.delete_version` rows
-`loom decisions extract` writes, carry the entry of the decision's row the same way: the
-one each read, or for a `decision.record` row the one the write stored. A settle whose row
-does not move notes nothing, nor does the cascade's or a narrowing's read of the head. So a
-`decision.record` row carries the label derived from the document joined, for a decision
-recorded again, with the entry of the row it wrote over, since a revision keeps what the row
-carries. A cascade row about a key whose
-head the pass did not read leaves the document's namespace and address hash out and
-carries no label: the record of a purge stays listed to every reader of its namespace and
-names no document. A subject whose rows carry no label stores no `row_labels`.
+`memory.delete_version` rows `loom decisions extract` writes, carry the entry of the
+decision's row the same way, the one each read. A settle whose row does not move notes
+nothing, nor does the cascade's or a narrowing's read of the head. A `decision.record` row
+carries the label of the row the write stored: the label derived from the document joined
+with what a row it wrote over carries. A cascade row about a key whose head the pass did
+not read leaves the document's namespace and address hash out and carries no label: the
+record of a purge stays listed to every reader of its namespace and names no document. A
+subject whose rows carry no label stores no `row_labels`.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it

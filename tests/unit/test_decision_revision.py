@@ -144,7 +144,7 @@ async def test_a_settle_reads_the_ordinal_inside_the_scope_and_stamps_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=2)
-    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"]) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"], row=None) == "v1"
     assert reads.ordinal_scopes == [True]
     (changes,) = reads.restamps
     assert changes["v1"].record_json["revision"] == 3 and changes["v1"].status == "active"
@@ -164,7 +164,7 @@ async def test_a_settle_that_changes_nothing_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=2)
-    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v2"
+    assert await decision_current.retire_versions("o", "ns", KEY, [], row=None) == "v2"
     assert reads.restamps == [] and reads.ordinal_scopes == [True] and reads.audits == []
     assert reads.moves == ["v2"]
 
@@ -175,7 +175,10 @@ async def test_a_settle_under_a_row_a_person_stands_behind_leaves_the_row(
     """Fails when a settle told the row keeps its text (`move_row` False) writes the
     current version's text over it."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=2)
-    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"], move_row=False) == "v1"
+    assert (
+        await decision_current.retire_versions("o", "ns", KEY, ["v2"], move_row=False, row=None)
+        == "v1"
+    )
     assert reads.moves == [] and len(reads.restamps) == 1
 
 
@@ -188,7 +191,7 @@ async def test_a_version_with_no_said_time_takes_the_one_its_author_edge_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads = _Reads(monkeypatch, [_unsaid(_held("v1", 9, "active"))], ordinal=2)
-    assert await decision_current.stamp_said("o", "ns", KEY, "v1", _at(1)) == _at(1)
+    assert await decision_current.stamp_said("o", "ns", KEY, "v1", _at(1), row=None) == _at(1)
     (changes,) = reads.restamps
     assert changes["v1"].valid_at == _at(1).replace(tzinfo=None)
     assert changes["v1"].read_version == 109
@@ -205,7 +208,7 @@ async def test_a_said_time_never_orders_the_active_version_before_another(
     The intervals are re-tiled with it."""
     held = [_unsaid(_held("v1", 3, to=9)), _unsaid(_held("v2", 9, "active"))]
     reads = _Reads(monkeypatch, held, ordinal=2)
-    assert await decision_current.stamp_said("o", "ns", KEY, "v2", _at(1)) == _at(3)
+    assert await decision_current.stamp_said("o", "ns", KEY, "v2", _at(1), row=None) == _at(3)
     (changes,) = reads.restamps
     assert changes["v2"].valid_at == _at(3).replace(tzinfo=None)
     assert changes["v1"].valid_to == _at(3).replace(tzinfo=None)
@@ -259,7 +262,7 @@ async def test_a_version_that_stores_a_said_time_is_not_stamped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 9, "active")], ordinal=2)
-    assert await decision_current.stamp_said("o", "ns", KEY, "v1", _at(1)) is None
+    assert await decision_current.stamp_said("o", "ns", KEY, "v1", _at(1), row=None) is None
     assert reads.restamps == [] and reads.audits == []
 
 
@@ -747,7 +750,7 @@ async def test_a_settle_moves_the_row_only_while_it_states_another_version(
     _Reads(monkeypatch, [_held("v1", 1, "active")], ordinal=2)
     v1 = memory_value(json.loads(reads_record("v1")))
     writes = _row_writes(monkeypatch, _row("Hash join memory. v2" if stale else v1, ["acme"]))
-    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, [], row=None) == "v1"
     assert [(w["payload"]["outcome"], w["entities"]) for w in writes] == (
         [("v1", ["acme"])] if stale else []
     )
@@ -764,7 +767,7 @@ async def test_a_moved_row_keeps_the_names_its_new_text_keeps(
     _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=2)
     v2 = memory_value(json.loads(reads_record("v2")))
     writes = _row_writes(monkeypatch, _row(v2, ["hash join memory", "v2", "acme"]))
-    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"]) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"], row=None) == "v1"
     (w,) = writes
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
 
@@ -808,7 +811,7 @@ async def test_a_moved_row_stores_the_copied_class_of_the_version_it_states(
     _Reads(monkeypatch, held, ordinal=2)
     v2 = memory_value(json.loads(reads_record("v2")))
     writes = _row_writes(monkeypatch, _row(v2, ["acme"], source_class=row))
-    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"]) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"], row=None) == "v1"
     (w,) = writes
     assert (w["payload"]["outcome"], w["source_class"]) == ("v1", written)
 
@@ -825,7 +828,7 @@ async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
     _Reads(monkeypatch, [_held("v1", 1, "active")], ordinal=2)
     v2 = memory_value(json.loads(reads_record("v2")))
     writes = _row_writes(monkeypatch, _row(v2, ["hash join memory", "v2", "acme"]))
-    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, [], row=None) == "v1"
     (w,) = writes
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
 
@@ -864,7 +867,7 @@ async def test_a_stripped_current_version_takes_an_empty_row_never_a_statement(
     monkeypatch.setattr(decision_current, "insert_versions_over_heads", insert)
     monkeypatch.setattr(decision_current, "build_revision_row", revision)
     monkeypatch.setattr(decision_current, "_retire_emptied", AsyncMock())
-    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, [], row=None) == "v1"
     assert writes == []
     ((empty,), read) = inserted[0]
     assert read == [row]
@@ -872,7 +875,7 @@ async def test_a_stripped_current_version_takes_an_empty_row_never_a_statement(
     # A row stating nothing already is left as it is.
     row.value = ""
     inserted.clear()
-    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, [], row=None) == "v1"
     assert inserted == []
 
 
@@ -913,12 +916,12 @@ async def test_an_emptied_rows_vectors_are_retired_again_after_a_failure(
     monkeypatch.setattr(decision_current, "audit_version", audit)
     monkeypatch.setattr(decision_current, "retire_vectors_for_keys", retire)
     with pytest.raises(RuntimeError):
-        await decision_current.retire_versions("o", "ns", KEY, ["v2"])
+        await decision_current.retire_versions("o", "ns", KEY, ["v2"], row=None)
     assert len(audited) == 1  # written before the retirement that failed
     # The next settle finds the records settled and the row empty: it changes nothing else.
     held[:] = [stripped]
     reads.restamps.clear()
-    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert await decision_current.retire_versions("o", "ns", KEY, [], row=None) == "v1"
     assert reads.restamps == [] and len(audited) == 1
     assert retired == [([(KEY, 9)], True, True, 1)] * 2
 

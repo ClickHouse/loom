@@ -911,7 +911,7 @@ async def note_gone_whole(batch: Batch, deleted: Sequence[tuple[str, Verdict]]) 
                 batch.key(memory_key),
                 q,
                 verdict.cause,
-                head=batch.heads.get(memory_key),
+                head=batch.heads[memory_key],
             )
         except Exception as e:  # noqa: BLE001 — one key's rows must not stop the batch's purge
             log.warning("decision_cascade: re-derivation rows of %s not ended: %s", memory_key, e)

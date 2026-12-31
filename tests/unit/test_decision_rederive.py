@@ -708,7 +708,9 @@ async def test_a_version_is_stated_again_in_place_and_the_empty_row_moved_to_it(
     # Every field a scalar, as a record stores it: the alternatives one a line.
     assert restated["alternatives"] == "Monthly plan\nQuarterly plan"
     ((_ns, _key, retired, kw),) = tried["retires"]
-    assert retired == () and kw == {"move_row": True, "label": None}
+    # The settle's audit row carries the label of the head the worker read.
+    head = await app._head(ORG, _row().key)
+    assert retired == () and kw == {"move_row": True, "label": None, "row": head}
     (row,) = tried["rows"]
     assert (row.state, row.reason) == ("done", "")
     ((_ns, audit),) = tried["audits"]
