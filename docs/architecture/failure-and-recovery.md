@@ -968,6 +968,32 @@ reconcile --restored postgres --allow-live` also lets two processes run the work
 to T/6 plus the drain, but the old holder's fenced writes match nothing: its row is gone,
 and the next take draws a token above every earlier one.
 
+A workers pod runs its passes on the serving loop the renewals wait for. There a thread
+posts a beat to the loop every T/48 and finds the loop held when a beat has not run within
+T/16, three quarters of a renewal call's T/12: the first beat posted during a hold of T/12
+waits at least that long (`server/workers/loop_hold.py`). The thread writes the hold to the
+pass whose task held the loop and logs one WARNING with the task, its pass and the loop
+thread's stack ([a pass holds the workers' event
+loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
+stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
+
+A stop with the renewals current (a shutdown, a hand-over) is not a lapse, and its cut
+passes run again at once after a restart, reruns included. A workers child reads no lapse
+either: its passes run in a process of their own and cannot hold the loop or the GIL its
+parent renews on. When a lapse cuts a pass:
+
+- a pass whose own hold ended within T/2 before the cut is recorded `failed` with `LoopHeld`
+  and waits at least its interval, so it lapses the lease once a run while the passes cut
+  with it run again at once;
+- a rerun records its interval when any hold came within T/2, or under ClickHouse-only,
+  where nothing watches the loop and a step that keeps the GIL starves the Keeper renewal
+  thread unseen. So a holder that no cut pass is named for (a request, a sharded worker,
+  which a lapse does not stop) cuts each other pass at most twice a run;
+- any other cut pass runs again at once.
+
+A sharded pass on a workers pod stops only when the pod stands aside, so its cut is never
+`LoopHeld`.
+
 A process stands aside (the holder stops its workers and gives the key up; a contender
 does not ask) while:
 

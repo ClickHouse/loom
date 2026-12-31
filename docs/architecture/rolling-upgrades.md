@@ -30218,10 +30218,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.clean_up`, `memory.instructions_plan`, `namespace.restore`, `question.ask`,
       `decision.precedents`, `knowledge.inspect` and `ops.projection_failures.retry` among
       them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
-      them, so while both builds serve, the figures N-1 reports for such a request still
-      grow with a row at an asked key that the caller is not served. Both builds answer the
-      same body and write the same rows. A rollback needs no step.
+      `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      counts them, so while both builds serve, the figures N-1 reports for such a request
+      still grow with a row at an asked key that the caller is not served. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
@@ -31644,6 +31645,110 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stored compares equal on the other. A digest N stores for such a record is 32 hex
       like any other; N-1 reads the edge and fails the same way where it would compute the
       digest to compare. `tests/unit/test_decision_digest.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1205. **A write held as a draft over a document its writer is not served is decided as at
+      an address that holds nothing and removes a live one before the draft is written**
+      (no migration, no setting, no stored form, no wire field;
+      `writes._draft_under_claim`, `writes._refuse_draft_held`,
+      `writes._store_bulk_under_claim`, `drafts.DraftBatch`, `drafts._dry_run`). Over such
+      a document, removed or deleted before, N judges only the author's own drafts there,
+      so it stores none of another author's outdated, and its dry run plans over no parse
+      record or open mark there. Under a draft it answers stored, N removes a live such
+      document under the address's name before it writes the draft, as a write that stores
+      its row removes it: as private work for a single write, in the batch's counted
+      removal for a `knowledge.bulk_add` entry. While an unfinished erasure holds back a
+      document write of the target, N refuses a draft over no head its writer is served,
+      whether the address holds a hidden document or nothing, under a label scope that may
+      leave out the target's documents; a draft over a served head reads no hold. N-1
+      stores the draft while the document stays live, so the draft, of a new address,
+      reads outdated on both builds and its publish is refused; it stores that document's
+      open drafts outdated, with the read of their text, as counted work; it keeps that
+      document's open marks in the draft's `keeps_open` and counts the read of its anchor
+      rows; and it stores such a draft during an unfinished erasure. Where N's removal is
+      refused (422 `row_key_held` for a hold placed since the claim, 409 for a head moved
+      since, 503 for an unfinished erasure) or an unfinished erasure holds the target, N
+      refuses, or answers a guarded write's `conflict`, where N-1 stores a draft;
+      otherwise both builds answer it alike. Each reads the rows the other writes. A
+      rollback needs no step. `tests/unit/test_hidden_head_draft_work.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1206. **`memory.statuses` answers one entry for a memory that a namespace and its derived
+      shadow both hold** (no migration, setting or wire field; the answer differs by
+      build). One id has a row under each name after a labelled `memory.set` stores a
+      key's row under the other name, which keeps the memory's id and tombstones the row
+      it replaces, and while a person's kept version stands beside the shared row. N
+      answers one entry for such an id, of the entries the request's label condition
+      keeps: an undeleted one, then the newer, then the namespace's own, the order in
+      which a read by id that serves no deleted row picks between the two names' rows. N-1
+      answers an entry for each name. The curator status reads the same statement, and
+      under the ClickHouse memory authority so does the search's walk from a replaced fact
+      to the fact that replaced it: N judges such a memory by that one entry, N-1 by
+      either. An id held under one name answers the same on both builds, and a client that
+      maps the entries by id reads either answer. Nothing is stored: no fleet gate, and a
+      rollback leaves nothing behind.
+      `tests/unit/test_reads_by_id_version_tie_local_ch.py` and
+      `tests/unit/test_memory_keyed_label_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1207. **An `insights.query` report reads under its caller's labels, and the analyst holds
+      the label column** (no migration, no setting, no wire field; `Table.labels` in
+      `server/insights/domain/analysis.py`): N's grants for `insights.query` add
+      `reach_removed` of `loom.memory` and of `loom.documents`, and the analyst entity
+      version is 16. N reads a report over either under the caller's label scope over the
+      namespace's own rows, so a row a removal hides from the caller counts and names
+      nothing and a key whose newest version it hides is absent; N refuses a report over
+      `memory_usage_totals` or `memory_record_conflicts` to a caller whose scope leaves rows
+      of the namespace out, with 422 `VALIDATION_FAILED` and reason `labels_leave_rows_out`,
+      before any statement; and N decides the store figures of a report over any of the four
+      under that scope and the org before its statement, so such a request carries no `ch`
+      part in `Server-Timing` and no `out_ch_*` in its ledger row where they could follow a
+      hidden row. N-1 counts and names such a row, reads both tables for every caller and
+      reports the figures. While both builds serve, a report N-1 answers can still count or
+      name a row the caller is not served. N builds the caller's scope before the statement,
+      so while the label state cannot be read N answers 503 `BACKEND_UNAVAILABLE` with
+      reason `label_state_unavailable`, which a client retries, where N-1 answers the
+      report. A build writes the entities only when its version is at least the stored one,
+      so N-1 (version 15) never puts its narrower grants back over N's (rule 108). The first
+      N process writes the entities at its start, and N's probe requires the two grants:
+      where the server's ClickHouse user cannot manage access, N answers `insights.query`
+      with 503 `ANALYSIS_UNAVAILABLE`, its probe naming the table that lacks its grants,
+      until `loom ch-setup --apply-analyst-sql` runs from N's build. N-1 sends no statement
+      that reads the column, so it serves on N's entities. After a rollback the entities
+      stay at version 16: N-1's probe checks its key canary and leaves the grants to the
+      newer version, and `loom ch-setup` from N-1 refuses to write over them.
+      `tests/unit/test_analysis_label_scope.py` checks N's answers and figures,
+      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the grants,
+      `tests/unit/test_analysis_app.py` checks that N's probe finds a missing label column
+      and `tests/integration/test_analysis_isolation.py` runs the label term as the analyst;
+      the mixed-version gate checks that the stored entities are at N's version while both
+      builds answer `insights.query`.
+
+1208. **The change read and the reads of where a namespace's history starts hold the
+      request's store figures back under a scope whose condition reads a label column, and
+      under the plain filter where the org may hold a labelled row** (no migration, no
+      setting, no stored form, no wire field; `past_time.changed_keys`, `change_counts`,
+      `knowledge.store.past_time.retained_from` and `skills.first_acts` call
+      `request_work.withhold_store_parts_under` before their statements). N holds back the
+      statement count, rows and bytes read of such a request: `memory.changes`,
+      `namespace.history_coverage` at an instant and for a period, and a `knowledge.get` or
+      `knowledge.search` at a past time, whose coverage reads where the namespace's
+      documents start. Its `Server-Timing` carries no `ch` or `pg` part, its ledger row no
+      `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` and
+      holds `store_parts_withheld = "true"`, so `cost.summary` counts its compute for an
+      org admin alone (rule 1146). N-1 holds them back for a `memory.changes` page only
+      once the page names a key, whose heads it then reads; for a `knowledge.get` at a past
+      time once it reads the document's head, which it does not at a withheld copy's
+      address; for a `knowledge.search` at a past time once it reads the heads of the
+      documents it judges, which it does not when it ranks no hit and finds no ingestion
+      under another embedding model, or when every copy it ranked is withheld; and never
+      for `namespace.history_coverage`. So while both builds serve, the figures N-1 reports
+      for such a request still grow with the rows the caller cannot read in the namespace's
+      versions, skill acts and chunks: another person's kept versions, the rows of a
+      shadow's set the caller does not read and the rows that carry a removal it does not
+      hold. Both builds answer the same body and write the same rows. A rollback needs no
+      step. `tests/unit/test_change_read_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

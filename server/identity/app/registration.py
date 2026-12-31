@@ -119,7 +119,7 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     admin; and a row of another kind keeps its data under that kind's rules, which only
     `namespace.register` changes."""
     from server.auth.authz import Role, grant_role_for, row_reach
-    from server.auth.context import current_auth, current_caller
+    from server.auth.context import caller_in, current_auth
     from server.auth.default_namespace import auth_off_subject
     from server.auth.fail_closed import note_answered_unverified
     from server.identity.app.namespace_classification import note_restricted
@@ -127,7 +127,7 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     row = await namespace_row(org, namespace)
     if row is None:
         return not await refused_as_in_use(org, namespace)
-    subject = current_caller()[0] or auth_off_subject()
+    subject = caller_in(org) or auth_off_subject()
     if row.get("active") is not False or not subject or str(row.get("kind")) not in kinds:
         return False
     if current_auth() is None:

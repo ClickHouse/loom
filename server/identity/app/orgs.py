@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import authz, local_orgs, org_claims
-from server.auth.context import caller_in, current_auth, current_caller
+from server.auth.context import caller_in, current_auth
 from server.auth.self_signup import valid_signup_email
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
@@ -217,8 +217,8 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
     if inp.owner_email.strip() and not inp.reissue_owner_claim:
         raise ValidationError("owner_email goes with reissue_owner_claim")
     if inp.state is not None:
-        _, token_org = current_caller()
-        if inp.state == "suspended" and token_org == inp.name:
+        auth = current_auth()
+        if inp.state == "suspended" and auth is not None and auth.org == inp.name:
             raise ValidationError(
                 f"this token acts in org {quoted_name(inp.name)}, so it could not reactivate it: "
                 "suspend it with a token of another org"
@@ -293,7 +293,7 @@ async def _deleter(inp: OrgDeleteInput) -> tuple[str, dict[str, Any], int]:
     own = auth is not None and authz.org_reach(auth, inp.name)
     if authz.is_platform_admin(auth) and not own:
         actor = _admin()
-        if current_caller()[1] == inp.name:
+        if auth is not None and auth.org == inp.name:
             raise ValidationError(
                 f"this token acts in org {quoted_name(inp.name)}, so it could not cancel the "
                 "deletion: delete it with a token of another org"

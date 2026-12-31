@@ -18,8 +18,9 @@ that only names keys or versions, or reads a fact of a key's whole history (its 
 version, whether any version is `high`), reads the names alone. Where the namespace's
 history starts, which a read reports, is read under the whole condition on each version
 (`oldest_version`, `before_retained_history`). The statements that read a key's versions
-or heads at the keys or id a read asks for read the ones the condition leaves out too, so
-a request holds its store figures back by its scope
+or heads at the keys or id a read asks for read the ones the condition leaves out too, and
+so do the change read's, which scan the namespace's version range (`changed_keys`,
+`change_counts`), so a request holds its store figures back by its scope
 (`request_work.withhold_store_parts_under`), in `Server-Timing` and its ledger row alike.
 
 A person's kept version of a key lies in the shadow beside the shared version, under the
@@ -1820,6 +1821,14 @@ async def _change_details(
     return {(_key_id(r), int(r["version"])): r for r in rows}
 
 
+async def _change_scope(query: ChangeQuery) -> LabelScope:
+    """The scope a change read reads under, the request's figures held back by it
+    (`request_work.withhold_store_parts_under`)."""
+    label = await label_scope.scope(query.org, [query.namespace])
+    await request_work.withhold_store_parts_under(query.org, label)
+    return label
+
+
 async def changed_keys(
     query: ChangeQuery,
     *,
@@ -1843,7 +1852,7 @@ async def changed_keys(
     (some did not change, or are not of `kinds`), the next statement reads on from
     there, `_SPAN_GROWTH` times as far, and the last one to the end of the scope."""
     ch = ch or _default_client()
-    label = await label_scope.scope(query.org, [query.namespace])
+    label = await _change_scope(query)
     reach = int(limit) + 1
     named: list[Any] = []
     span = max(reach, _SPAN_FLOOR)
@@ -1901,7 +1910,7 @@ async def change_counts(
     """How many keys changed in the window of `query`, by kind; a kind with none is
     absent."""
     ch = ch or _default_client()
-    label = await label_scope.scope(query.org, [query.namespace])
+    label = await _change_scope(query)
     sql, params = _changes(query, scope=scope, label=label, after=None)
     rows = await ch.query_all(
         f"SELECT kind, count() AS n FROM ({sql}\n        ) GROUP BY kind{_KEYS_CAP}", params
