@@ -495,14 +495,11 @@ async def test_on_the_production_table_a_hidden_head_leaves_the_figures_as_no_he
 
 # A repository the caller may not read, beside CODE_NS, which it reads.
 CODE_UNREAD = "code-vault"
-OTHER_MID = "00000000-0000-0000-0000-000000000003"
 # The link of the served memory of NS at the identity the hits name that the answer leaves
 # out: its link into a repository the caller may not read.
-HIT_LINKS = {
-    "a link into a repository the caller may not read": code_links.link_row(
-        namespace=NS, agent="a", memory_key="k", memory_id=MID, code_namespace=CODE_UNREAD
-    ),
-}
+UNREAD_REPO_LINK = code_links.link_row(
+    namespace=NS, agent="a", memory_key="k", memory_id=MID, code_namespace=CODE_UNREAD
+)
 
 
 class _HitLinksCH:
@@ -606,7 +603,6 @@ def _hit_world(monkeypatch: pytest.MonkeyPatch, link: code_links.LinkRow | None)
     return ch
 
 
-@pytest.mark.parametrize("link", sorted(HIT_LINKS))
 @pytest.mark.parametrize("name", sorted(HIT_READERS))
 @pytest.mark.parametrize(
     ("scope", "possible"),
@@ -614,7 +610,6 @@ def _hit_world(monkeypatch: pytest.MonkeyPatch, link: code_links.LinkRow | None)
     ids=["a scope that reads a set", "the plain filter where labels may be"],
 )
 async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
-    link: str,
     name: str,
     scope: LabelScope,
     possible: bool,
@@ -631,7 +626,7 @@ async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
     scope_of(scope, targets)
     org_labels(possible)
     figures = {}
-    for found in (None, HIT_LINKS[link]):
+    for found in (None, UNREAD_REPO_LINK):
         ch = _hit_world(monkeypatch, found)
         figures[found is not None] = await _figures(make())
         assert ch.statements == (statements if found else 1)
@@ -651,7 +646,7 @@ async def test_in_an_org_that_holds_no_labelled_row_the_hit_annotation_keeps_its
     make, statements, targets = HIT_READERS[name]
     scope_of(PLAIN, targets)
     asked = org_labels(False)
-    _hit_world(monkeypatch, HIT_LINKS["a link into a repository the caller may not read"])
+    _hit_world(monkeypatch, UNREAD_REPO_LINK)
     _, timing, ledger = await _figures(make())
     assert "ch;" in timing and ledger["out_ch_statements"] == str(statements)
     assert set(asked) == {ORG}
@@ -746,9 +741,10 @@ _SEARCHED = [
     "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES "
     + ", ".join(f"('{ORG}', '{ns}', 'ana@example.com')" for ns in (NS, NS_OTHER, NS_UNREAD)),
 ]
-# The world beside it: a memory of NS_UNREAD stored under the hits' key, linked to code in
-# a file of its own, which sorts after every other link and memory, so no granule a read
-# takes for the served memory holds it.
+# The world beside it: a memory of NS_UNREAD of another id stored under the hits' key,
+# linked to code in a file of its own, which sorts after every other link and memory, so
+# no granule a read takes for the served memory holds it.
+OTHER_MID = "00000000-0000-0000-0000-000000000003"
 _UNREAD_AT_THE_KEY = [
     f"{_MEMORY_COLUMNS} VALUES ('{ORG}', '{NS_UNREAD}', 'a', '-', '-', 'k', '{OTHER_MID}', "
     "'vault', 1, 'active', 'human:vi')",
@@ -767,10 +763,11 @@ async def test_another_namespaces_link_at_a_hit_key_leaves_the_figures_as_none(
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """In an org that holds no labelled row the request holds nothing back, so the link
-    read must not read the link of another namespace's memory stored under a hit's key:
-    each statement run on clickhouse-local over the production tables, its real rows and
-    bytes read folded into the request, both worlds answer the same body with the same
-    statement count, `Server-Timing` and ledger row, and those carry the figures."""
+    read must not read the link of another namespace's memory of another id stored under a
+    hit's key, linked to code in a file of its own: each statement run on clickhouse-local
+    over the production tables, its real rows and bytes read folded into the request, both
+    worlds answer the same body with the same statement count, `Server-Timing` and ledger
+    row, and those carry the figures."""
     from server.code.app import memory_links
 
     make, statements, targets = HIT_READERS[name]

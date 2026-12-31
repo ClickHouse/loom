@@ -1261,13 +1261,13 @@ async def live_links(
     another namespace's memory stored under the same key only when that memory shares the
     id or links code beside a link it reads, and its rows and bytes grow with such rows:
     a shadow's kept version and a copy restored into another namespace keep the memory
-    id, so the index finds their links before the identities narrow them; the link table
-    sorts by repository and path before the namespace, so a granule it reads for a link
-    holds the links of every namespace to the code beside it; and a granule at the edge
-    of a target's memory rows can hold a neighbouring namespace's or a derived shadow's.
-    So the request holds its store figures back by that scope and the org first
-    (`_held_heads_condition`), whatever the read finds; in an org that holds no labelled
-    row that keeps nothing back."""
+    id, so the index finds their links before the identities narrow them; and the link
+    table sorts by repository and path before the namespace, so a granule it reads for a
+    link holds the links of every namespace to the code beside it. The ids read can also
+    take a neighbouring namespace's or a derived shadow's memory rows in a granule at the
+    edge of a target's rows. So the request holds its store figures back by that scope
+    and the org first (`_held_heads_condition`), whatever the read finds; in an org that
+    holds no labelled row that keeps nothing back."""
     if not idents:
         return []
     params: dict[str, Any] = {"org": org, "ids": sorted(set(idents))}
