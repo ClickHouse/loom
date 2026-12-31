@@ -33029,7 +33029,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1253. **A read at a past time ends a key only at a delete no other name's version
+1256. **A read at a past time ends a key only at a delete no other name's version
       outlasted, and places a judged retirement at the time it took effect** (no
       migration, no setting, no wire field, no stored form;
       `domain.past_time.counts_from`, `domain.past_time.overtaken`,
