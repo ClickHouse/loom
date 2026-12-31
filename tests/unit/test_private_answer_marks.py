@@ -40,6 +40,10 @@ _PLAIN_PRIVATE: dict[tuple[str, str], tuple[int, str]] = {
     ),
     ("server/knowledge/app/facet_reads.py", "count_documents"): (1, "one statement, as above"),
     ("server/knowledge/app/facet_reads.py", "query"): (1, "two statements, as above"),
+    ("server/knowledge/app/link_graph.py", "expand"): (
+        1,
+        "no check: the block holds only the note that the link graph could not be read",
+    ),
     ("server/knowledge/app/source_locate.py", "_heads"): (
         1,
         "store reads of a mirror namespace's heads (`document_state.head_facts`), with no "
@@ -48,6 +52,11 @@ _PLAIN_PRIVATE: dict[tuple[str, str], tuple[int, str]] = {
     ("server/knowledge/app/source_locate.py", "_read_shown"): (
         1,
         "store reads of a mirror namespace's removal records (`_causes`), with no label condition",
+    ),
+    ("server/memory/app/decision_evidence.py", "check"): (
+        1,
+        "no check: the model call over turns already read (`_quotes`), whose endpoint "
+        "posture read notes a failed read, never the request's mark",
     ),
     ("server/memory/app/read_receipts.py", "holding.release"): (
         1,

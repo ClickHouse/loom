@@ -16,7 +16,7 @@ from typing import Any
 
 from server.core import request_work
 from server.core.background import bounded_gather, close_unstarted
-from server.core.diagnostics import private_work
+from server.core.diagnostics import codes_only, private_work
 
 # `note_unreadable` and its flag live in `request_work`, so a read below the auth layer notes a
 # failure too (`public_grants.serves`); the flag is read there at each call, never by a second name.
@@ -78,6 +78,17 @@ async def noting_unverified[T](read: Awaitable[T], *, apart: bool = False) -> tu
     request's rows (a count), whose caller refuses its answer for itself."""
     with _hearing(apart=apart) as own:
         return await read, own.noted
+
+
+async def unkept_in_private_work[T](read: Awaitable[T]) -> T:
+    """`read`'s answer, for a check whose mark private work drops by design: under private
+    work, which hides the request's bag, a check it could not verify marks nothing, inside
+    a block that keeps its checks' marks too (`private_answer`); outside private work it
+    marks the request as any check does."""
+    if not codes_only():
+        return await read
+    answer, _ = await noting_unverified(read, apart=True)
+    return answer
 
 
 async def noting_unverified_private[T](

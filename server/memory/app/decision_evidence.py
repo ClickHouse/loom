@@ -45,6 +45,7 @@ from server.auth.gateway import personal_namespace
 from server.core import naming, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc_second
+from server.core.diagnostics import private_work
 from server.knowledge.app import (
     copy_freshness,
     discussion_reads,
@@ -128,7 +129,7 @@ async def check(
     windows = [w for _head, w in found]
     asked = {name: v.isoformat() if isinstance(v, date) else v for name, v in fields.items()}
     try:
-        with fail_closed.private_answer(request_work.mirror_marked()):
+        with private_work() if request_work.mirror_marked() else nullcontext():
             quotes = await _quotes(asked, [w.text for w in windows])
     except customer.ModelCallsDisabled:
         return _unread("the org's model calls are switched off", calls_off=True)

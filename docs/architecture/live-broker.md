@@ -725,7 +725,8 @@ gate's label step still marks such a check, like any gate check (`authz.row_reac
 the caller's reach of a namespace the label names could not be read
 (`namespace_labels.filter_reach`); under private work that mark reaches the request only
 where the check keeps it, as source access's plan preparation does, or where the check runs
-in a request's answer block (`fail_closed.private_answer`, below).
+in a request's answer block and does not keep it to itself (`fail_closed.private_answer`,
+below).
 
 A check keeps the marks noted inside it, the label step's among them, through the private
 work a request with a mirror runs its page reads in when its namespace is one the caller
@@ -755,22 +756,26 @@ keeps its checks' notes off the request, and a vocabulary's admin check, whose s
 hides nothing.
 
 A request whose read plan binds a mirror runs its answer as private work through one
-block, `fail_closed.private_answer`, which keeps the marks of every check inside it, as
-the same checks mark a request that reads no mirror: one that does not keep its own, such
-as a label condition that rests on a grant that could not be read
-(`namespace_labels._scope`), counts as the server's failure too. `knowledge.list`,
-`knowledge.search` and its pages, `knowledge.synthesize`, `knowledge.inspect`, parked
-pages, and the sections of `context.pack`, `memory.stack` and `search.query` run in it. So
-do a connected source's add, check and update, the read of a per-item decision's row or
+block, `fail_closed.private_answer`, which keeps the marks of the checks inside it, as the
+same checks mark a request that reads no mirror: one that does not keep its own, such as a
+label condition that rests on a grant that could not be read (`namespace_labels._scope`),
+counts as the server's failure too. A check whose mark private work drops by design keeps
+it to itself inside the block too (`fail_closed.unkept_in_private_work`), and marks a
+request only outside private work: a person's home, the mentor's code listing and a
+vocabulary's admin check run in such a block. `knowledge.list`, `knowledge.search` and its
+pages, `knowledge.synthesize`, `knowledge.inspect`, `knowledge.source.inspect`, parked
+pages, `memory.ask`'s knowledge scope, `insights.query`'s doc sets and the sections of
+`context.pack`, `memory.stack` and `search.query` run in it. So do a connected source's
+add, check and update, the read of a per-item decision's row or
 key by id (`memory.get_by_id`, a point read in the past, a review), a consolidation's
 reads of mirrored copies (`consolidate._mirror_reads`), a decision evidence check's read
 of a mirrored copy's turns and an assigned source's switch preview over its mirror. The
 MCP source worker's setup, approval and authorization handlers keep the mark of their
 caller check (`mcp_worker_approval._require_caller`): a caller whose grant could not be
 read is refused as the server's failure. The owner and administrator checks of
-`knowledge.source.list` and `knowledge.source.inspect` and the source check of a guidance
-row's change marker note no mark of their own (`authz.row_in_scope` with `hides_answer`
-False): what they decide is shown beside the answer, not what the caller asked for. Inside
+`knowledge.source.list` and `knowledge.source.inspect` note no mark of their own
+(`authz.row_in_scope` with `hides_answer` False): what they decide is shown beside the
+answer, not what the caller asked for. Inside
 the block, a read over rows the caller is not served keeps its mark to itself only when it
 hears its checks apart (`fail_closed.noting_unverified` with `apart`): private work nested
 in the block does not hold a mark back. Ending what a deleted document left at an address
