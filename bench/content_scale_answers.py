@@ -233,9 +233,10 @@ class Placed:
 async def stack(st: load.Stack) -> list[int]:
     """The stack's shards, the exhaustive way's first, each its database with a suffix:
     registered with the content migrations applied on the first run, and taken again by a
-    later run that names the same services and target size. Not `load.register`, which
-    registers on a fresh directory or resumes one shard: this stack sits beside a ladder's
-    and is resumed whole."""
+    later run that names the same services and target size. Every stack shares the
+    warehouse's services, but a stack of another database has a target size of its own.
+    Not `load.register`, which registers on a fresh directory or resumes one shard: this
+    stack sits beside a ladder's and is resumed whole."""
     await load.refuse_shared()
     databases = [f"{st.database}_{i}" for i in range(SLICES + 1)]
     registry = await content_directory.registry()
@@ -245,11 +246,14 @@ async def stack(st: load.Stack) -> list[int]:
             f"warehouse {WAREHOUSE!r} is registered on {warehouse.writer} and "
             f"{warehouse.search}, not {st.writer} and {st.search}"
         )
-    found = [r for r in registry.shards.values() if r.warehouse == WAREHOUSE]
+    found = [
+        r for r in registry.shards.values() if r.warehouse == WAREHOUSE and r.database in databases
+    ]
     sizes = sorted({r.target_bytes for r in found} - {st.target_bytes})
     if sizes:
         raise SystemExit(
-            f"the {WAREHOUSE!r} shards are registered at {sizes} bytes, not {st.target_bytes}"
+            f"the {st.database!r} stack's shards are registered at {sizes} bytes, "
+            f"not {st.target_bytes}"
         )
     have = {r.database: r.shard for r in found}
     new = [d for d in databases if d not in have]
@@ -449,6 +453,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     """The answers section of every `--set`, on the ClickHouse and Postgres the settings
     name: the cell that holds today's namespaces, and a content directory that holds the
     ladder's orgs alone."""
+    twice = [name for name, n in Counter(name for name, _ in args.set).items() if n > 1]
+    if twice:
+        raise SystemExit(f"--set names each set once: {', '.join(twice)}")
     if not pg.enabled():
         raise SystemExit("content shards need the Postgres authority: set LOOM_PG_DSN")
     sets = [read_set(name, report, args.data_dir) for name, report in args.set]
