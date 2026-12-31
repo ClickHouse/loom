@@ -30251,7 +30251,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_filter_candidates_sql.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1153. **The generic reads at exact identity keys hold the request's store figures back where
+1157. **The generic reads at exact identity keys hold the request's store figures back where
       a row at a key may be one its caller is not served** (no migration, no setting, no
       stored form, no wire field; `request_work.withhold_store_parts_in` and
       `withhold_store_parts_under`). N holds back the statement count, rows and bytes read
