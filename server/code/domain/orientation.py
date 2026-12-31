@@ -654,10 +654,12 @@ _IMPORT = re.compile(rf"import\s+(?:[\w$*,{{}} \t]+?\s+from\s+)?{_QUOTED}\s*;?")
 
 def _test_prefix(line: str) -> bool:
     """Accept only an unbroken preamble of imports, comments and plain suites."""
+    if len(line.splitlines()) > 1:
+        return False
     if not line or line.startswith("//"):
         return True
     if line.startswith("/*"):
-        return line.endswith("*/") and "*/" not in line[2:-2]
+        return line.find("*/", 2) == len(line) - 2
     return bool(
         _IMPORT.fullmatch(line) or (line.startswith("describe") and _CALLBACK.fullmatch(line))
     )
@@ -668,7 +670,7 @@ def _same_test(example: list[str], source: dict[int, str]) -> bool:
     # explain a gap that could hide the end of the test or a second callback.
     first, _, header = example[0].partition(" ")
     callback = _CALLBACK.fullmatch(header)
-    if not callback or callback[1] == "describe":
+    if not callback or callback[1] == "describe" or len(header.splitlines()) > 1:
         return False
     # A test inside a skipped suite or a string can have an intact title and
     # assertions. Skip the example if the enclosing lines are missing or unclear.
@@ -681,7 +683,9 @@ def _same_test(example: list[str], source: dict[int, str]) -> bool:
             return False
     for number, line in enumerate(example[1:], start + 1):
         label, _, text = line.partition(" ")
-        if label != str(number) or "}" in text or "{" in text:
+        if label != str(number) or len(text.splitlines()) > 1:
+            return False
+        if re.search(r"[{}`]|/\*|\\$", text):
             return False
         if re.match(
             r"^(?:it|test|describe|before|after|beforeEach|afterEach|beforeAll|afterAll)\b", text

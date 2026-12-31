@@ -1062,6 +1062,10 @@ async def test_document_pointers_cannot_force_ranked_files_out_of_the_map(
         {19: "describe.skip('disabled', () => {", 22: "expect(log).toEqual([item]);"},
         {19: "const sample = `", 22: "expect(log).toEqual([item]);", 23: "`;"},
         {18: "/*", 19: " * */ /*", 22: "expect(log).toEqual([item]);"},
+        {19: "/*/", 22: "expect(log).toEqual([item]);", 23: "});", 24: "//*/"},
+        {19: "// channel\u2028/*", 22: "expect(log).toEqual([item]);", 23: "*/"},
+        {21: "channel.send(item); /*", 22: "expect(log).toEqual([item]);", 23: "*/"},
+        {21: "const sample = `", 22: "expect(log).toEqual([item]);", 23: "`;"},
         {22: "expect(log).toEqual([item]);", 1: None},
     ],
 )
