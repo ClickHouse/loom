@@ -306,26 +306,26 @@ def _floor(org: str, namespace: str) -> str:
     )
 
 
-def _dropped_through(alias: str, memory_key: str, ids: str) -> str:
+def _dropped_through(alias: str, memory_key: str, ids: str, *, namespace: str = "$2") -> str:
     """The newest version under the key of row `alias` (its agent, user_id and session_id,
-    and `memory_key`; SQL) that the journal of namespace $1, $2 may lack, because a drop
-    took it or it was written before the namespace's authority migration, which wrote no
-    journal row: at or below the key's head, and below every revision of the key the journal
-    holds above the namespace's floor. A key's versions rise one commit at a time under its
-    head's lock, a write over a deleted memory's included, which takes a new id, so the
-    journal holds every version above such a revision. A version above this one that the
-    journal lacks is a commit a failover lost. The journal is read by memory id, which its
-    index leads with: only the revisions of `ids` (SQL, a uuid[]) count."""
+    and `memory_key`; SQL) that the journal of namespace $1, `namespace` (SQL) may lack,
+    because a drop took it or it was written before the namespace's authority migration,
+    which wrote no journal row: at or below the key's head, and below every revision of the
+    key the journal holds above the namespace's floor. A key's versions rise one commit at a
+    time under its head's lock, a write over a deleted memory's included, which takes a new
+    id, so the journal holds every version above such a revision. A version above this one
+    that the journal lacks is a commit a failover lost. The journal is read by memory id,
+    which its index leads with: only the revisions of `ids` (SQL, a uuid[]) count."""
     return (
         "least(coalesce((SELECT c.version FROM loom.memory_current c "
-        "WHERE c.org = $1 AND c.namespace = $2 "
+        f"WHERE c.org = $1 AND c.namespace = {namespace} "
         "AND (c.agent, c.user_id, c.session_id, c.memory_key) = "
         f"({alias}.agent, {alias}.user_id, {alias}.session_id, {memory_key})), 0), "
         f"(SELECT min(j.version) FROM loom.memory_journal j WHERE j.org = $1 "
-        f"AND j.memory_id = ANY({ids}) AND j.namespace = $2 "
+        f"AND j.memory_id = ANY({ids}) AND j.namespace = {namespace} "
         "AND (j.agent, j.user_id, j.session_id, j.memory_key) = "
         f"({alias}.agent, {alias}.user_id, {alias}.session_id, {memory_key}) "
-        f"AND j.seq > {_floor('$1', '$2')}))"
+        f"AND j.seq > {_floor('$1', namespace)}))"
     )
 
 
@@ -4134,13 +4134,15 @@ async def _newest_in_scope(
     *,
     scope: Any,
     where: str = "",
+    deleted: bool = False,
 ) -> list[Any]:
     """`columns` of the newest live head of each id in each namespace of `namespaces`'
     targets inside `scope` and the request's label scope (and `where`), the caller's own
     heads of a set read on those heads alone by `actor`: a namespace is scoped by its
     target (`naming.target_of`), as a read by id scopes its row. The filters run before the
     pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id under another key
-    that fails them hides no older one."""
+    that fails them hides no older one. `deleted` reads a deleted head too, picked only
+    when the id has no live head there."""
     nss = {target_of(n) for n in namespaces if not pg.unstorable(n)}
     if not memory_ids or not nss or pg.unstorable(org):
         return []
@@ -4149,27 +4151,34 @@ async def _newest_in_scope(
         "memory_id = ANY($1::uuid[]) AND org = $2 AND "
         + await label_scope.where_pg(args, org=org, targets=nss, table="loom.memory")
         + pg_scope_and(scope, args)
-        + _live_sql(include_tombstoned=False, include_expired=True)
+        + _live_sql(include_tombstoned=deleted, include_expired=True)
         + where
     )
+    live_first = "row->>'tombstoned_at' IS NOT NULL, " if deleted else ""
     return await pg.fetch(
         f"SELECT DISTINCT ON (namespace, memory_id) {columns} FROM loom.memory_current c "
-        f"WHERE {filters} ORDER BY namespace, memory_id, version DESC",
+        f"WHERE {filters} ORDER BY namespace, memory_id, {live_first}version DESC",
         *args,
     )
 
 
-async def keys_by_ids(
+async def successor_heads(
     org: str, namespaces: Sequence[str], memory_ids: Sequence[str], *, scope: Any
-) -> dict[tuple[str, str], str]:
-    """The key of the newest live head of each id under each of `namespaces`' targets
-    inside `scope` (`_newest_in_scope`), whatever its status, keyed by (namespace, id): the
-    ids a scoped read may name and a superseded row's successor
-    (`dedup.live_ids_in_scope`, `superseded_successors`)."""
+) -> dict[tuple[str, str], tuple[str, bool]]:
+    """The key of the newest head of each id under each of `namespaces`' targets inside
+    `scope` (`_newest_in_scope`), a deleted one too, and whether it is live, keyed by
+    (namespace, id): a superseded row's successor, whose id a reply names only to a caller
+    who may read it (`dedup.superseded_successors`, `dedup.read_ids_in_scope`). Of an id
+    held under two keys, the live head is picked before a deleted one."""
     rows = await _newest_in_scope(
-        "namespace, memory_id, memory_key", org, namespaces, memory_ids, scope=scope
+        "namespace, memory_id, memory_key, row->>'tombstoned_at' IS NULL AS live",
+        org,
+        namespaces,
+        memory_ids,
+        scope=scope,
+        deleted=True,
     )
-    return {(r["namespace"], str(r["memory_id"])): r["memory_key"] for r in rows}
+    return {(r["namespace"], str(r["memory_id"])): (r["memory_key"], bool(r["live"])) for r in rows}
 
 
 async def successor_ids(
@@ -6376,46 +6385,51 @@ async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Vers
 
 async def held_revisions(
     org: str,
-    namespace: str,
     memory_key: str,
-    versions: Sequence[tuple[str, str, str, str, int]],
+    versions: Sequence[tuple[str, str, str, str, str, int]],
 ) -> set[tuple[str, int]]:
-    """Of these (memory_id, agent, user_id, session_id, version) of `memory_key`, read
-    from ClickHouse's history, the (memory_id, version) the authority holds or may have
-    dropped from its journal: a commit a failover lost is a version ClickHouse alone holds.
-    A version is lost when the journal lacks it and no drop can have taken it
-    (`_dropped_through`, over every memory of the page). An id that is no UUID and a name
-    Postgres cannot store name no revision."""
-    wanted: list[tuple[UUID, str, str, str, int]] = []
-    for memory_id, agent, user_id, session_id, version in versions:
+    """Of these (namespace, memory_id, agent, user_id, session_id, version) of
+    `memory_key`, read from ClickHouse's history, each under the namespace it is stored in
+    (a labelled version's is its target's derived shadow, whose journal holds its commit),
+    the (memory_id, version) the authority holds or may have dropped from its journal: a
+    commit a failover lost is a version ClickHouse alone holds. A version is lost when the
+    journal of its namespace lacks it and no drop can have taken it (`_dropped_through`,
+    over every memory of the page). An id that is no UUID and a name Postgres cannot store
+    name no revision."""
+    wanted: list[tuple[str, UUID, str, str, str, int]] = []
+    for namespace, memory_id, agent, user_id, session_id, version in versions:
         try:
             mid = UUID(memory_id)
         except ValueError:
             continue
-        if not pg.unstorable((agent, user_id, session_id)):
-            wanted.append((mid, agent, user_id, session_id, int(version)))
-    if not wanted or pg.unstorable((org, namespace, memory_key)):
+        if not pg.unstorable((namespace, agent, user_id, session_id)):
+            wanted.append((namespace, mid, agent, user_id, session_id, int(version)))
+    if not wanted or pg.unstorable((org, memory_key)):
         return set()
     # Whether the journal holds each version is one read of the memories' rows, and the
-    # version a drop may have taken one read for each identity over every memory of the
-    # page, not one for each version. The id may sit under another key too (a namespace
-    # restored into itself).
-    dropped = _dropped_through("k", "$3", "$4::uuid[]")
+    # version a drop may have taken one read for each identity in each name over every
+    # memory of the page, not one for each version. The id may sit under another key too
+    # (a namespace restored into itself).
+    dropped = _dropped_through("k", "$2", "$4::uuid[]", namespace="k.namespace")
     rows = await pg.fetch(
-        "WITH w AS (SELECT * FROM unnest($4::uuid[], $5::text[], $6::text[], $7::text[], "
-        "$8::bigint[]) AS w(memory_id, agent, user_id, session_id, version)), "
-        "held AS MATERIALIZED (SELECT j.memory_id, j.version, j.agent, j.user_id, j.session_id "
-        "FROM loom.memory_journal j WHERE j.org = $1 AND j.memory_id = ANY($4::uuid[]) "
-        "AND j.namespace = $2 AND j.memory_key = $3), "
-        f"keys AS MATERIALIZED (SELECT k.agent, k.user_id, k.session_id, {dropped} AS dropped "
-        "FROM (SELECT DISTINCT agent, user_id, session_id FROM w) k) "
+        "WITH w AS (SELECT * FROM unnest($3::text[], $4::uuid[], $5::text[], $6::text[], "
+        "$7::text[], $8::bigint[]) AS w(namespace, memory_id, agent, user_id, session_id, "
+        "version)), "
+        "held AS MATERIALIZED (SELECT j.namespace, j.memory_id, j.version, j.agent, "
+        "j.user_id, j.session_id FROM loom.memory_journal j WHERE j.org = $1 "
+        "AND j.memory_id = ANY($4::uuid[]) AND j.namespace = ANY($3::text[]) "
+        "AND j.memory_key = $2), "
+        "keys AS MATERIALIZED (SELECT k.namespace, k.agent, k.user_id, k.session_id, "
+        f"{dropped} AS dropped "
+        "FROM (SELECT DISTINCT namespace, agent, user_id, session_id FROM w) k) "
         "SELECT w.memory_id::text AS memory_id, w.version FROM w "
-        "JOIN keys USING (agent, user_id, session_id) WHERE w.version <= keys.dropped "
-        "OR (w.memory_id, w.version, w.agent, w.user_id, w.session_id) IN (SELECT * FROM held)",
+        "JOIN keys USING (namespace, agent, user_id, session_id) "
+        "WHERE w.version <= keys.dropped "
+        "OR (w.namespace, w.memory_id, w.version, w.agent, w.user_id, w.session_id) "
+        "IN (SELECT * FROM held)",
         org,
-        namespace,
         memory_key,
-        *[[w[k] for w in wanted] for k in range(5)],
+        *[[w[k] for w in wanted] for k in range(6)],
     )
     return {(str(r["memory_id"]), int(r["version"])) for r in rows}
 

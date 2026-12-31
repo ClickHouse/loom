@@ -685,12 +685,13 @@ erasure step that retries, an erasure that writes heads with no count correction
 namespace with a `pass_marks` row of pass `recount`
 (`server/knowledge/store/content_postings.py`, `mark_recount`).
 
-The `content_recount` worker runs under the Postgres authority, at start and then every
-`knowledge_content_recount_interval_seconds`, a pass running up to
-`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`), on
-each shard's writer service ([warehouse services](content-directory.md#warehouse-services)),
-since it writes the corrections its reads decide. It reads the marks of `active` namespaces
-whose org takes work and recounts each in steps, but leaves the mark of a namespace a
+The `content_recount` worker runs under the Postgres authority, every
+`knowledge_content_recount_interval_seconds` and at start when a serving shard holds a mark
+of an org that takes work, a pass running up to `knowledge_content_recount_pass_seconds`
+(`server/knowledge/app/content_recount.py`), on each shard's writer service
+([warehouse services](content-directory.md#warehouse-services)), since it writes the
+corrections its reads decide. It reads the marks of `active` namespaces whose org takes work
+and recounts each in steps, but leaves the mark of a namespace a
 [split](#a-namespace-larger-than-a-shard) moved buckets off the shard until its drop, since
 the split took those buckets out of the counts at its flip and their rows wait there for the
 drop. What `term_df` should hold of a term is counted from the postings of the namespace's
@@ -1256,9 +1257,13 @@ serves again (`org_lists.after_shard_restore`): their sums may count members the
 rows lack, and the restored org list rows lack the chunks the replay brings back. As when a
 check drops a generation, the sets' own and complete rows go first and the rest once every
 writer and search has read the state again, so a writer that read it before still finds
-its lists. A cell move refuses an org whose documents live in content shards, so a set
-never moves. The deletes of sets and org rows run under the housekeeping path
-`knowledge.org_lists` of the governance journal.
+its lists. The restored shard's `vector_codes_org` rows of those orgs then go, whether or
+not they held a set, and so do the restored namespaces' rows on their other shards: no set
+holds them, and a training that reuses a dropped set's generation number deletes other
+generations' rows only on the shards where a namespace of the org serves, which the restored
+ones do not until the run ends. A move of an org between cells carries its sets as a
+`fenced` table ([moving an org](cells.md#content-shards)). The deletes of sets and org rows
+run under the housekeeping path `knowledge.org_lists` of the governance journal.
 
 ## A content search
 
@@ -1682,8 +1687,8 @@ on the writer service, the sample (`recall_samples:<model>`), those rows
 probes it read (`recall_probes:<model>`), under the slice's model, and nothing else. A
 sample that should have held none is not counted.
 
-The `content_recall` worker runs once a day under the Postgres authority, and at start. On
-each shard's writer service it reads each active slice's counts under each model of the last
+The `content_recall` worker runs once a day under the Postgres authority. On each shard's
+writer service it reads each active slice's counts under each model of the last
 `content_recall_window_days`, those since that model's newest complete row and probes mark
 were last written (`vector_codes.recall_windows`), and judges only the window of the model
 the content directory names as the namespace's serving one. A slice with at least
@@ -2385,8 +2390,10 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    chunk as done in the new space rather than queue it again ([a change of
    model](#a-change-of-model));
 4. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
-   chunk's vectors under both models of a switch land in one insert; the writer drops a
-   vector whose version is no longer `live` or whose model a switch retired ([content
+   chunk's vectors under both models of a switch land in one insert, except where an org's
+   embedding route carries one of the two calls, whose vectors land on their own ([route
+   lanes](embedding-routes.md#route-lanes)); the writer drops a vector whose version is no
+   longer `live` or whose model a switch retired ([content
    writers](content-writers.md#embedding)). It then deletes that namespace's settled queue
    rows, landed or dropped, and takes back the count of each dropped vector, before the next
    namespace's call. The delete goes first, so a count is never taken back for a row a
@@ -2795,17 +2802,19 @@ namespaces are set `restoring` and fenced, and the run waits out the directory c
 staleness bound (`acl_watermark_max_stale_seconds`) and the read timeout, so no reader that
 still sees them `active` reaches a row the copy deletes. It restores the shard's backup into
 a scratch database of the run's own on the shard's service, so two orgs of a shard restore
-at once, deletes the org's rows from every table but `writer_epochs`, `metering` and
-`placement`, copies them back from the scratch database (`vectors` in `content_version`
-order, so the parts stay in write order), and drops it. The org's `metering` rows stay: they
-count the usage that happened, and its running counts are moved to exact reads (below). A
-ClickHouse Cloud backup restores only into a new service, so one org of a shard on
-ClickHouse Cloud is refused: such a shard restores whole.
+at once, deletes the org's rows from every table but `writer_epochs`, `metering`,
+`placement` and `vector_codes_org`, copies them back from the scratch database (`vectors` in
+`content_version` order, so the parts stay in write order), and drops it. The org's
+`metering` rows stay: they count the usage that happened, and its running counts are moved
+to exact reads (below). Its `vector_codes_org` rows are not copied, since they go once its
+sets do (below). A ClickHouse Cloud backup restores only into a new service, so one org of a
+shard on ClickHouse Cloud is refused: such a shard restores whole.
 
 Either way, once the rows are back and before any namespace serves, the sets of [org
-lists](#org-lists) of this cell's orgs with rows in the backup are dropped, and each org
-trains again. A whole shard's run drops them before any `placement` row changes, while
-each row still names its org.
+lists](#org-lists) of this cell's orgs with rows in the backup are dropped, then those orgs'
+org list rows on the restored shard and the restored namespaces' on their other shards, and
+each org trains again. A whole shard's run drops them before any `placement` row changes,
+while each row still names its org.
 
 Each namespace, under its writer leases:
 

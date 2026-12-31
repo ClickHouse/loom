@@ -1538,15 +1538,21 @@ out where the version's record is composed, before a tag is built from it
 (`decisions.restated`): a value of the record an outcome or a correction replaces, of the
 proposal an accept writes, of the record a narrowing copies (`copy_version`) and of the
 current record a version a source states takes its scope from, as the current version, a
-history one or a proposal. The version stores that field `absent` and the record it
-supersedes keeps the value, so the write answers no refusal for a field its caller did not
-send, and a row whose write builds a success, failure or category tag (`decision.record`,
-`decision.outcome`, a version a source states) carries none of a value its record leaves
-out; a correction, an accept and a narrowing's copy keep those tags of the row they read.
-A value the write sets itself is judged as a record write's, before the row is written
-(`decisions.check_values`), so one a field refuses stores neither row nor record. A
-history version's record is checked before the version said before it is closed, so a
-refused one closes none.
+history one or a proposal. A kept value is told from a sent one by its field's name, never by
+comparing it with the stored one: each write names the fields its caller set, so a value it
+keeps in another form than the stored one (a text stripped, a person read back, the
+alternatives cleaned) is left out all the same, and a sent value equal to the stored one is
+judged. The version stores that field `absent` and the record it supersedes keeps the value,
+so the write answers no refusal for a field its caller did not send, and a row whose write
+builds a success, failure or category tag (`decision.record`, `decision.outcome`, a version a
+source states) carries none of a value its record leaves out; a correction, an accept and a
+narrowing's copy keep those tags of the row they read. A value the write sets itself is judged
+as a record write's, before the row is written (`decisions.check_values`), so one a field
+refuses stores neither row nor record. `decision.record` judges the values its people step
+does not set before that step, which can call a model, so a call refused for one of them pays
+for no model call. A success or failure tag is built only for a `success` that is a boolean,
+as every read of a decision takes its verdict. A history version's record is checked before
+the version said before it is closed, so a refused one closes none.
 
 The extractor calls `handle_decision_record` with an internal `people` keyword, never a
 wire field: it stores the people its quotes passed as given, with no evidence check or

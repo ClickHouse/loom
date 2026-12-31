@@ -4,7 +4,7 @@ empty selection; a review is the target's admins' or declassify-role holders'.""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -16,13 +16,15 @@ from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify
 from server.memory.store import declassify as store
 from server.operations.base import Role
+from tests.unit.principals import acting_as, principal
 
 HANDLE = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Reach by (namespace, role), roles by namespace, groups of the caller."""
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """Reach by (namespace, role), roles by namespace, groups of the caller, a person `ana`
+    of acme."""
     state: dict[str, Any] = {"reach": {}, "roles": {}, "groups": [], "rule": "person"}
 
     async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
@@ -43,14 +45,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(declassify.namespace_labels, "facts", facts)
     monkeypatch.setattr(declassify.namespace_labels, "settings_of", facts)
     monkeypatch.setattr(sharing, "groups_of", groups_of)
-    monkeypatch.setattr(declassify, "current_auth", lambda: SimpleNamespace(subject="ana"))
-    monkeypatch.setattr(declassify, "caller_in", lambda _org: "ana")
     monkeypatch.setattr(declassify.run_reads, "claims_of", lambda auth: None)
     monkeypatch.setattr(
         declassify.label_rules, "writer_of", lambda claims: (state["rule"], "person")
     )
     monkeypatch.setattr(store, "select", select)
-    return state
+    with acting_as(principal(subject="ana", service_account=False)):
+        yield state
 
 
 def _body(**fields: Any) -> GovernanceDeclassifyInput:

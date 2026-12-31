@@ -5,8 +5,8 @@ path from the store, and a file deleted inside a round takes its rows with it. E
 file that can state a contract fact is key-diffed on ingest whatever the facet ride
 rule says, a round prefetches those files' rows only (none in an edges-only round),
 `--contract-facets` selects every file whose ingest states contract facts, and its
-orphan sweep retires the rows of paths the index no longer holds, a failed read or
-batch counted as an error."""
+orphan sweep retires the test facet and contract rows of paths the index no longer holds,
+a failed read or batch counted as an error that ends the sweep."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from server.code.app.index.round_reads import RoundReads
 from server.code.domain.contracts import CONTRACT_FACET_KINDS, TS_LANGS, is_contract_path
 from server.code.domain.extract import lang_sql_dialect as ld
 from server.code.domain.extract.lang_sql_model import Facet
+from server.code.store.index import CodeRepo
 
 SHA = "b" * 40
 
@@ -407,111 +408,178 @@ async def test_a_round_with_no_contract_path_reads_no_contract_row() -> None:
 
 
 class _Orphans(_Store):
-    def __init__(self, orphans: list[str]) -> None:
-        super().__init__(contracts={p: [_live(p, "http_call", f"GET /v1/{p}")] for p in orphans})
-        self.orphans = orphans
-        self.graces: list[int] = []
-        self.batches: list[int] = []
+    """Paths whose contract facts, and test facets (`tests`), outlived their file."""
 
-    async def orphan_contract_paths(self, org: str, ns: str, grace_s: int) -> list[str]:
-        self.graces.append(grace_s)
-        return list(self.orphans)
+    tombstone_of = staticmethod(CodeRepo.tombstone_of)
+
+    def __init__(self, orphans: list[str], tests: tuple[str, ...] = ()) -> None:
+        super().__init__(
+            contracts={p: [_live(p, "http_call", f"GET /v1/{p}")] for p in orphans},
+            facets={p: [_live(p, "env_var", "ALPHA_MODE")] for p in tests},
+        )
+        self.asked: list[tuple[str, int, int]] = []
+        self.batches: list[tuple[str, int]] = []
+
+    def _held(self, table: str) -> dict[str, list[dict[str, Any]]]:
+        return self.facets if table == "code_test_facets" else self.contracts
+
+    async def orphan_paths(
+        self, org: str, ns: str, table: str, grace_s: int, limit: int
+    ) -> list[str]:
+        self.asked.append((table, grace_s, limit))
+        return sorted(p for p, rows in self._held(table).items() if rows)[:limit]
 
     async def live_contracts_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, list[dict[str, Any]]]:
-        self.batches.append(len(paths))
+        self.batches.append(("code_contract_facets", len(paths)))
         return {p: list(self.contracts.get(p, [])) for p in paths}
+
+    async def live_facets_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        self.batches.append(("code_test_facets", len(paths)))
+        return {p: list(self.facets.get(p, [])) for p in paths}
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        await super().insert_rows(table, rows)
+        for r in rows:
+            self._held(table)[r["path"]] = []
+
+
+def _tombstoned(store: _Orphans, table: str) -> list[dict[str, Any]]:
+    return [r for t, batch in store.inserted if t == table for r in batch]
 
 
 async def test_the_orphan_sweep_retires_the_rows_of_paths_the_index_no_longer_holds(
-    capsys: Any,
+    capsys: Any, monkeypatch: Any
 ) -> None:
-    from server.cli.code_backfill import _retire_orphan_contracts
+    from server.cli import code_backfill
     from server.settings import settings
 
+    monkeypatch.setattr(code_backfill, "_ORPHANS_PER_READ", 100)
     store = _Orphans([f"src/gone{i:03}.ts" for i in range(250)])
     counters: dict[str, int] = {}
-    await _retire_orphan_contracts(SimpleNamespace(repo=store, org="o", ns="n"), counters)
+    await code_backfill._retire_orphan_facets(
+        SimpleNamespace(repo=store, org="o", ns="n"), counters
+    )
 
-    assert store.graces == [2 * int(settings.code_ingest_max_pass_seconds)]
-    assert store.batches == [100, 100, 50]
-    rows = [r for t, batch in store.inserted if t == "code_contract_facets" for r in batch]
+    grace = 2 * int(settings.code_ingest_max_pass_seconds)
+    # a read that came back full is read again, until both come back short
+    tables = ("code_test_facets", "code_contract_facets")
+    assert store.asked == [(table, grace, 100) for _ in range(3) for table in tables]
+    assert store.batches == [("code_contract_facets", n) for n in (100, 100, 50)]
+    rows = _tombstoned(store, "code_contract_facets")
     assert len(rows) == 250 and all(r["tombstoned_at"] is not None for r in rows)
-    assert {r["path"] for r in rows} == set(store.orphans)
-    assert counters["contracts_retired"] == 250
+    assert {r["path"] for r in rows} == {f"src/gone{i:03}.ts" for i in range(250)}
+    assert counters["orphans_retired"] == 250
     assert (
-        "retired the contract facts of 250 files the index no longer holds"
+        "retired the test facets and contract facts of 250 files the index no longer holds"
+        in capsys.readouterr().out
+    )
+
+
+async def test_contract_facets_retires_an_orphan_test_facet_too(capsys: Any) -> None:
+    from server.cli import code_backfill
+
+    store = _Orphans(["src/gone.ts"], tests=("tests/gone_test.py", "src/gone.ts"))
+    counters: dict[str, int] = {}
+    await code_backfill._retire_orphan_facets(
+        SimpleNamespace(repo=store, org="o", ns="n"), counters
+    )
+
+    facets = _tombstoned(store, "code_test_facets")
+    assert {(r["path"], r["name"]) for r in facets} == {
+        ("tests/gone_test.py", "ALPHA_MODE"),
+        ("src/gone.ts", "ALPHA_MODE"),
+    }
+    assert [r["path"] for r in _tombstoned(store, "code_contract_facets")] == ["src/gone.ts"]
+    assert all(r["tombstoned_at"] is not None for r in facets)
+    assert counters["orphans_retired"] == 2  # files, each counted once
+    assert (
+        "retired the test facets and contract facts of 2 files the index no longer holds"
         in capsys.readouterr().out
     )
 
 
 class _FailingBatch(_Orphans):
-    """The second batch's read fails."""
+    """The second read of contract rows fails."""
 
     async def live_contracts_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, list[dict[str, Any]]]:
         if len(self.batches) == 1:
-            self.batches.append(len(paths))
+            self.batches.append(("code_contract_facets", len(paths)))
             raise TimeoutError("read timed out")
         return await super().live_contracts_for_paths(org, ns, paths)
 
 
-async def test_a_failed_orphan_batch_is_an_error_and_the_sweep_goes_on(capsys: Any) -> None:
-    from server.cli.code_backfill import _retire_orphan_contracts
+async def test_a_failed_orphan_batch_is_an_error_and_ends_the_sweep(
+    capsys: Any, monkeypatch: Any
+) -> None:
+    from server.cli import code_backfill
 
+    monkeypatch.setattr(code_backfill, "_ORPHANS_PER_READ", 100)
     store = _FailingBatch([f"src/gone{i:03}.ts" for i in range(250)])
     counters = {"errors": 0}
-    await _retire_orphan_contracts(SimpleNamespace(repo=store, org="o", ns="n"), counters)
+    await code_backfill._retire_orphan_facets(
+        SimpleNamespace(repo=store, org="o", ns="n"), counters
+    )
 
-    assert store.batches == [100, 100, 50]
-    rows = [r for t, batch in store.inserted if t == "code_contract_facets" for r in batch]
-    assert {r["path"] for r in rows} == set(store.orphans[:100] + store.orphans[200:])
-    assert counters == {"errors": 1, "contracts_retired": 150}
+    assert store.batches == [("code_contract_facets", 100)] * 2
+    paths = {r["path"] for r in _tombstoned(store, "code_contract_facets")}
+    assert paths == {f"src/gone{i:03}.ts" for i in range(100)}
+    assert counters == {"errors": 1, "orphans_retired": 100}
     out = capsys.readouterr()
-    assert "! retire the contract facts of 100 paths from src/gone100.ts: TimeoutError" in out.err
-    assert "retired the contract facts of 150 files the index no longer holds" in out.out
+    assert "! retire the orphan facet rows: TimeoutError: read timed out" in out.err
+    assert "retired the test facets and contract facts of 100 files" in out.out
 
 
 async def test_a_failed_orphan_read_is_an_error_and_retires_nothing(capsys: Any) -> None:
-    from server.cli.code_backfill import _retire_orphan_contracts
+    from server.cli import code_backfill
 
     store = _Orphans(["src/gone.ts"])
 
-    async def fails(org: str, ns: str, grace_s: int) -> list[str]:
+    async def fails(org: str, ns: str, table: str, grace_s: int, limit: int) -> list[str]:
         raise TimeoutError("read timed out")
 
-    store.orphan_contract_paths = fails  # type: ignore[method-assign]
+    store.orphan_paths = fails  # type: ignore[method-assign]
     counters = {"errors": 0}
-    await _retire_orphan_contracts(SimpleNamespace(repo=store, org="o", ns="n"), counters)
+    await code_backfill._retire_orphan_facets(
+        SimpleNamespace(repo=store, org="o", ns="n"), counters
+    )
 
-    assert counters == {"errors": 1} and store.inserted == []
-    assert "! read the orphan contract paths: TimeoutError" in capsys.readouterr().err
+    assert counters == {"errors": 1, "orphans_retired": 0} and store.inserted == []
+    assert "! retire the orphan facet rows: TimeoutError" in capsys.readouterr().err
 
 
 async def test_the_orphan_read_binds_the_grace_and_the_live_file_set(monkeypatch: Any) -> None:
-    from server.cli.code_backfill import _retire_orphan_contracts
-    from server.code.store.index import CodeRepo
+    from server.cli.code_backfill import _ORPHANS_PER_READ, _retire_orphan_facets
     from server.settings import settings
     from tests.unit.ch_fake import RecordingCH
 
     monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 600)
     ch = RecordingCH().on("SELECT path", [{"path": "src/gone.ts"}]).on("path IN", [])
-    await _retire_orphan_contracts(
-        SimpleNamespace(repo=CodeRepo(ch), org="o", ns="n"), counters := {}
-    )
-    (orphans,) = ch.statements("GROUP BY path")
-    sql = " ".join(orphans.sql.split())
-    assert orphans.params == {"org": "o", "ns": "n", "grace_s": 1200}
-    assert "FROM loom.code_contract_facets FINAL" in sql
-    assert (
-        "path NOT IN ( SELECT path FROM loom.code_files FINAL WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND tombstoned_at IS NULL )"
-    ) in sql
-    assert "HAVING max(created_at) < now() - toIntervalSecond({grace_s:UInt32})" in sql
+    await _retire_orphan_facets(SimpleNamespace(repo=CodeRepo(ch), org="o", ns="n"), counters := {})
+    reads = ch.statements("GROUP BY path")
+    assert len(reads) == 2
+    for read, table in zip(reads, ("code_test_facets", "code_contract_facets"), strict=True):
+        sql = " ".join(read.sql.split())
+        assert read.params == {"org": "o", "ns": "n", "grace_s": 1200, "limit": _ORPHANS_PER_READ}
+        assert f"FROM loom.{table} FINAL" in sql
+        assert (
+            "path NOT IN ( SELECT path FROM loom.code_files FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND tombstoned_at IS NULL )"
+        ) in sql
+        assert (
+            "HAVING max(version) < toUnixTimestamp64Nano(now64(9)) - {grace_s:UInt32} * 1000000000"
+        ) in sql
+        assert sql.endswith(
+            "LIMIT {limit:UInt32} SETTINGS use_skip_indexes_if_final_exact_mode = 0"
+        )
     # a path whose rows went meanwhile is not counted
-    assert counters["contracts_retired"] == 0 and ch.inserted("code_contract_facets") == []
+    assert counters["orphans_retired"] == 0
+    assert ch.inserted("code_contract_facets") == ch.inserted("code_test_facets") == []
 
 
 # ---------------------------------------------------------------- the backfill flag
