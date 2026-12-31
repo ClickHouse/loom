@@ -2844,13 +2844,14 @@ async def test_a_redaction_of_an_expirys_version_keeps_the_marker_in_the_journal
     own_pg: Any, org: str, stamped: str
 ) -> None:
     """A version an `anonymize` expiry wrote, below the key's live head, is scrubbed with
-    the redaction's time and keeps the expiry's marker alone as its reason in the journal's
-    row, and its `memory_redactions` row holds the call's reason. A version without the
-    marker takes the call's reason in both."""
+    the redaction's time and keeps its stored reason whole in the journal's row, as does
+    the tombstone a delete wrote over it, which carries its stamp; the `memory_redactions`
+    row of each holds the call's reason. A version without the marker takes the call's
+    reason in both."""
     from server.core import pg
     from server.core.datetimes import to_naive_utc_second
-    from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_VALUE
-    from server.memory.store import pg_memory
+    from server.memory.domain.expire_reasons import ANONYMIZED_VALUE
+    from server.memory.store import pg_memory, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     old = _written(org, ns, "k", "a private note")
@@ -2862,8 +2863,13 @@ async def test_a_redaction_of_an_expirys_version_keeps_the_marker_in_the_journal
         redacted_at=to_naive_utc_second(datetime.now(UTC) - timedelta(hours=1)),
         redaction_reason=stamped,
     )
+    tombstone = rows.build_memory_version_row(
+        rows.MemoryRow.from_snapshot(expired),
+        version=rows.next_version(),
+        tombstoned_at=datetime.now(UTC),
+    )
     head = _written(org, ns, "k", "the note was written again")
-    await _committed(own_pg, old, expired, head)
+    await _committed(own_pg, old, expired, tombstone, head)
     when = datetime.now(UTC)
 
     async def redact(row: dict[str, Any]) -> None:
@@ -2884,7 +2890,7 @@ async def test_a_redaction_of_an_expirys_version_keeps_the_marker_in_the_journal
     finally:
         await pg.close_pool()
     stamps = await own_pg.fetch(
-        "SELECT j.memory_id::text, j.payload->'row'->>'redaction_reason' AS reason, "
+        "SELECT j.memory_id::text, j.version, j.payload->'row'->>'redaction_reason' AS reason, "
         "j.payload->'row'->>'redacted_at' AS at, x.reason AS recorded "
         "FROM loom.memory_journal j JOIN loom.memory_redactions x "
         "ON (x.org, x.memory_id, x.version) = (j.org, j.memory_id, j.version) "
@@ -2895,8 +2901,9 @@ async def test_a_redaction_of_an_expirys_version_keeps_the_marker_in_the_journal
     at = to_naive_utc_second(when).isoformat()
     assert sorted(tuple(r.values()) for r in stamps) == sorted(
         [
-            (expired["memory_id"], ANONYMIZED_REASON, at, "pii|admin"),
-            (old["memory_id"], "pii|admin", at, "pii|admin"),
+            (expired["memory_id"], int(expired["version"]), stamped, at, "pii|admin"),
+            (expired["memory_id"], int(tombstone["version"]), stamped, at, "pii|admin"),
+            (old["memory_id"], int(old["version"]), "pii|admin", at, "pii|admin"),
         ]
     )
 

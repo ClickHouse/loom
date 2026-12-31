@@ -36,11 +36,11 @@ def is_anonymized(content_sha256: str, redaction_reason: str) -> bool:
 
 def redacted_reason(stored: str, reason: str) -> str:
     """The `redaction_reason` a redaction leaves on a version whose stored reason is
-    `stored`: the sweep's marker alone on a version the sweep stamped, which stays the
-    sweep's (the text after the marker is the write's `expire_reason`, which may be copied
-    text), and `reason`, the redaction's own, on any other. The statements that stamp a
-    redacted row apply the same rule (`redaction._REASON`, `pg_memory._scrubbed_row`)."""
-    return ANONYMIZED_REASON if stored.startswith(ANONYMIZED_REASON) else reason
+    `stored`: `stored` itself, whole, on a version the sweep stamped or a copy of one,
+    whose reason starts with the sweep's marker, and `reason`, the redaction's own, on any
+    other. The statements that stamp a redacted row apply the same rule
+    (`redaction._STAMPED_REASON`, `pg_memory._scrubbed_row`)."""
+    return stored if stored.startswith(ANONYMIZED_REASON) else reason
 
 
 class _Deletable(Protocol):

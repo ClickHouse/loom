@@ -13,7 +13,7 @@ Covered:
   - a redact scrubs the shared copy of its text, unless the live head holds it again
   - a redact deletes the operands stated beside its version's text, unless the live head
     holds that text, and the aggregate counts the rest
-  - a redact of a version an expiry anonymized keeps the expiry's marker as its reason
+  - a redact of a version an expiry anonymized keeps the reason the expiry stamped
 """
 
 from __future__ import annotations
@@ -247,13 +247,13 @@ async def _stamp(ns: str, memory_id: str, version: int) -> tuple[str, str] | Non
 
 
 @pytest.mark.asyncio
-async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_marker(
+async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_reason(
     control_plane_url,
     mint_test_token,
 ) -> None:
     """An expiry anonymizes a key, and the key is written again. A redaction of the
-    anonymized version scrubs it, and the reason the history's row holds is
-    `expired:anonymize` alone, without the expiry reason its write gave."""
+    anonymized version scrubs it, and the history's row keeps the reason the expiry
+    stamped, whole: `expired:anonymize` and the expiry reason its write gave."""
     from loom import Agent
 
     ns = f"redact-expired-{uuid.uuid4().hex[:6]}"
@@ -299,7 +299,7 @@ async def test_a_redact_of_a_version_an_expiry_anonymized_keeps_the_expirys_mark
             return held if held and held[0] == '"[REDACTED]"' else None
 
         _, reason = await eventually(_scrubbed, description="the scrub visible in the history")
-        assert reason == "expired:anonymize"
+        assert reason == "expired:anonymize|retention"
 
 
 async def _shared_value(ns: str, key: str) -> str:

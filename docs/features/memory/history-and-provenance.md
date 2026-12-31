@@ -354,9 +354,9 @@ its redaction marker, with no text or hash. The anonymized revision's `redaction
 is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
 earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
 text copied from outside Loom, and only the anonymized revision names the class it was
-written under. Once `memory.redact` scrubs the anonymized revision, its reason is
-`expired:anonymize` alone too ([scrubbing history](#scrubbing-history-memoryredact)). A
-revision whose text matches a deletion is listed with `withheld: "refused"` and no text.
+written under. A `memory.redact` of the anonymized revision leaves that reason as stored
+([scrubbing history](#scrubbing-history-memoryredact)). A revision whose text matches a
+deletion is listed with `withheld: "refused"` and no text.
 
 The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
 lists the decision's versions by said time, each with its sources, in `decision_versions`,
@@ -1232,12 +1232,16 @@ personal detail that leaked into an earlier version.
 
 The reason it stamps is the call's `reason` and `redacted_by`, joined by `|`. Where the
 call names a version an expiry anonymized, that version is scrubbed like any other and
-keeps the expiry's marker: its `redaction_reason` is `expired:anonymize` alone, without
-the `|<expire_reason>` its write gave, and its `redacted_at` takes the call's time. An
-earlier version that the marker alone redacts is answered with the `redacted_at` of the
-key's newest version an expiry anonymized, so with the call's time once that version is
-scrubbed. A `reason` that starts with `expired:anonymize` is refused: the marker is the
-expiry's alone.
+keeps the reason the expiry stamped, which starts with the expiry's marker,
+`expired:anonymize`: its `redaction_reason` stays as stored, the `|<expire_reason>` its
+write gave included, and its `redacted_at` takes the call's time. A later copy of that
+version (a delete's tombstone, for one) and a profile version built from the memory whose
+reason starts with the marker are scrubbed with it the same way, at each call that reaches
+them. `memory.history` and `run.reliance` answer an earlier version that the marker alone
+redacts with the `redacted_at` of the key's newest version whose reason starts with it, so
+with the call's time once that version is scrubbed; `memory.get`, `memory.bulk_get` and
+`memory.list` at another time answer each version with its own `redacted_at`. A `reason`
+that starts with `expired:anonymize` is refused: the marker is the expiry's alone.
 
 | Where                                                                 | What happens                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
