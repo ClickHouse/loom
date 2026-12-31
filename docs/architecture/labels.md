@@ -159,8 +159,13 @@ it moves labels the row with their entry and leaves it under their user, which
 row it points to as stored: the new row, or on a merge the row the write merged into. Where
 that row's label is narrower than the moved row's, the redirect takes its label columns
 and is stored where that row is (`move._redirect_source`), so it is never written under a
-label set no row was stored with. Under the moved row's name, its vectors take that label
-too, or are retired where that fails. Where they can be neither relabelled nor retired,
+label set no row was stored with. The redirect states the moved row's text and names the
+other row, so it carries the removal entries of both (`move._joined_removals`): a reader
+that a lapsed removal of either leaves out reads neither the redirect nor the row it
+names. A row of the moved row's label set that carries a removal entry the moved row
+does not, such as a value written from a read of a namespace granted to the public, gives
+the redirect that entry under the moved row's name and label. Under the moved row's name,
+its vectors take those columns too, or are retired where that fails. Where they can be neither relabelled nor retired,
 the move fails with its writes standing: the new row, the redirect, the moved row's chunks
 retired and its edges moved, so a retry answers 409 `ALREADY_REDIRECTED`. The moved row's
 version under the target is tombstoned in the same insert, as `memory.set` tombstones a
@@ -2098,15 +2103,14 @@ it, so the write stores only what such a record can carry:
   curated document's import, `memory.move`, each setting `MemorySetInput._kind_row`,
   judged by the type a classify hook gives) is refused 422 `label_too_wide` with
   `cause: record` and `limit: 0`, naming the label's namespaces
-  (`write._set_fetch_existing`). So is one a
-  held restatement makes a kind's row by keeping the held head's type (`_as_held`),
-  judged again by its final type and tags, and a revision or a restore of one stored in
-  the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. This
-  change leaves writers that set no flag and still store one there, until they refuse it
-  too: the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) and the
-  server's rewrites (a correction plan's `revise`, a curator's rewrite), which write
-  under the row's type and the served version's label. Such a row pairs with no record,
-  and the key's records stay paired with its versions under the target, so a
+  (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by
+  keeping the held head's type (`_as_held`), judged again by its final type and tags, and
+  a revision or a restore of one stored in the shadow, naming none
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. Writers that set no flag still
+  store one there: the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's
+  run) and the server's rewrites (a correction plan's `revise`, a curator's rewrite),
+  which write under the row's type and the served version's label. Such a row pairs with
+  no record, and the key's records stay paired with its versions under the target, so a
   redaction of the target version a record was written with purges the record even while
   the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its

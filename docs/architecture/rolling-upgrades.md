@@ -29711,7 +29711,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`move._redirect_source`): in the shadow, over the identity's version there, a
       deleted one included, with the source's version under the target tombstoned with
       `labels.SUPERSEDED_TRACE` in the same insert and no webhook, so a reader of the
-      source who does not read that row finds the old key missing. Over a kept version of
+      source who does not read that row finds the old key missing. The redirect carries
+      the removal entries of both rows, and where that row carries one the source does
+      not, the redirect carries it under the source's name and label, so a reader a lapsed
+      removal leaves out reads no redirect naming the row it hides. Over a kept version of
       the old key in the shadow, a move whose own label narrows the source is refused 422
       `kept_beside_shared` or `row_key_held` before its write; one that the version of the
       new key the caller is served narrows deletes the source as a move without a redirect
