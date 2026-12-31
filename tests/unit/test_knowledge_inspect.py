@@ -462,13 +462,16 @@ class Stubs:
         self.answers |= {"document_ingestions": INGESTIONS, "retirements": RETIREMENTS}
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
-        # The reads behind a listed document's links: it names none and none names it.
+        # The reads behind a listed document's links: it names none and none names it,
+        # and its open marks, read for its sources whatever edges were found.
         self.answers |= {
             "page_links": ki.links_read.PageLinks({}),
             "serve": ki.links_read.NO_LINKS,
+            "open_reads": {},
         }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
+        monkeypatch.setattr(ki.links_read.document_marks, "open_reads", self._stub("open_reads"))
         self.answers["head_notes"] = {("ns", "docs/b.md", 3): ("Says the new limit", "human:dana")}
         monkeypatch.setattr(store, "head_notes", self._stub("head_notes"))
         self.answers["published_notes"] = {("docs/b.md", 0): ("never numbered", "human:bo")}
@@ -661,6 +664,7 @@ async def test_a_report_of_one_document_reads_no_other_section(
         "marks_for",
         "page_links",
         "serve",
+        "open_reads",
         "run_checks",
         "head_notes",
         "published_notes",
