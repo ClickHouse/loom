@@ -22,7 +22,16 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from server.auth import fail_closed, reach
 from server.auth.context import request_memos_apart
 from server.code.domain import units
-from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg, request_work
+from server.core import (
+    audit_label,
+    ifc,
+    invisible_chars,
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+)
 from server.core.background import gather_pair_or_cancel
 from server.core.cursors import (
     decode_bound_cursor,
@@ -93,6 +102,7 @@ from server.knowledge.app import (
     links_read,
     list_living,
     marks_read,
+    permission_recheck,
     pg_serving,
     source_publication,
     source_windows,
@@ -1337,8 +1347,8 @@ async def _current_answer(
     back by the target's scope and the org before any of them starts
     (`documents.judged_scope`). Until the row at the address is the one served, the marks
     read keeps its unverified checks, its `degraded` entries, its platform grants'
-    admissions, its audience cuts and its mark of a read of a mirror off the request
-    (`_marks_apart`)."""
+    admissions, its audience cuts and its mark of a read of a mirror off the request, and
+    asks no source live (`_marks_apart`)."""
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
@@ -2035,6 +2045,7 @@ class _MarksApart:
     admissions: set[tuple[str, str]]  # the (org, namespace) pairs a platform grant admitted
     cuts: dict[str, WithheldReason]  # the namespaces the request's audience cut
     mirrored: bool  # it read a mirror
+    rechecks_due: bool  # a check left a copy unasked that it would have asked its source about
 
     def note(self) -> None:
         """Give the request what the read kept off it: its `degraded` entries, the mark of
@@ -2069,19 +2080,24 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
     (`context.request_memos_apart`): a build notes an unverified check only when it runs,
     and one inside the read keeps its audience cuts off the scope, so a later read of the
     request that took a scope it built would note neither. It reads login handles in a
-    copy of the request's (`reach.login_handles_apart`), so a read of one that fails in it
-    fails no later read of the request. Its statements count in the request, as the
-    answer's own reads do."""
+    copy of the request's (`reach.login_handles_apart`), and collection limits in a copy
+    of the request's reads of them (`per_item_scope.limits_apart`), so a read of either
+    that fails in it fails no later read of the request. Its checks ask no source whether
+    the caller may still read a copy past its recheck age (`permission_recheck.deferring`):
+    the ask would run a leg, file its `live.leg` audit row and keep its outcome for the
+    request. Its statements count in the request, as the answer's own reads do."""
     with (
         request_memos_apart(),
         reach.login_handles_apart(),
+        per_item_scope.limits_apart(),
         degradations.scoped() as notes,
         request_work.platform_access_held() as admissions,
         reach.withheld_held() as cuts,
         request_work.mirror_marks_held() as mirrors,
+        permission_recheck.deferring() as rechecks,
     ):
         page, unverified = await fail_closed.noting_unverified(_read_marks(org, stored), apart=True)
-    return _MarksApart(page, unverified, notes, admissions, cuts, mirrors.marked)
+    return _MarksApart(page, unverified, notes, admissions, cuts, mirrors.marked, rechecks.due)
 
 
 async def _page_marks(
@@ -2089,11 +2105,14 @@ async def _page_marks(
 ) -> PageMarks | None:
     """The marks of the document stored at `stored`, which the answer serves: from the read
     `started` beside the row's, noting now what it kept off the request
-    (`_MarksApart.note`), else read now; None when the read failed, after a degradation
-    note."""
+    (`_MarksApart.note`), else read now, as also when that read left a source it would
+    have asked about a copy unasked, and so served none of that copy's items; None when
+    the read failed, after a degradation note."""
     if started is None:
         return await _read_marks(org, stored)
     held = await started
+    if held.rechecks_due:
+        return await _read_marks(org, stored)
     held.note()
     return held.page
 

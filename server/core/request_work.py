@@ -424,8 +424,15 @@ def http_owner_bag() -> RequestWork | None:
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
+    """Whether the HTTP request this context runs in, or the one `scope` names, read a
+    mirror (`mark_mirrored`). With no `scope`, inside `mirror_marks_held`, a mark that
+    block keeps counts too, so the block's logs, metrics and spans are dropped as they
+    would be unheld (`diagnostics.public_diagnostics`)."""
     owner = _http_owner.get() if scope is None else scope.get(_HTTP_OWNER_KEY)
-    return isinstance(owner, RequestWork) and owner.mirror_marked
+    if not isinstance(owner, RequestWork):
+        return False
+    held = _mirror_held.get() if scope is None else None
+    return owner.mirror_marked or (held is not None and held.marked)
 
 
 def begin() -> RequestWork:
@@ -866,8 +873,10 @@ _mirror_held: contextvars.ContextVar[MirrorMarkHeld | None] = contextvars.Contex
 def mirror_marks_held() -> Iterator[MirrorMarkHeld]:
     """Keep a mark of a read of a mirror made inside (`mark_mirrored`) in what it yields
     rather than on the call and its HTTP request, in this task and the tasks it starts,
-    where `mirror_marked` reads it as made: for a read whose answer the call may not
-    serve, which marks the call (`mark_mirrored` again) only where it serves it
+    where `mirror_marked` and `http_mirror_marked` read it as made, so the block's reads
+    turn private and its diagnostics are dropped as they would be unheld: for a read
+    whose answer the call may not serve, which marks the call (`mark_mirrored` again)
+    only where it serves it
     (`document_reads._marks_apart`). A `mirror_marks_unnoted` block inside keeps its
     marks off the record too."""
     held = MirrorMarkHeld()
@@ -1573,7 +1582,8 @@ async def decided_terms(
 
 def mirror_marked() -> bool:
     """Whether the call read a mirror (`mark_mirrored`); inside `mirror_marks_held`, a
-    mark that block keeps counts too, so a read there turns private on it as before."""
+    mark that block keeps counts too, so a read there that asks it turns private on it as
+    it would unheld (`http_mirror_marked` drops the block's diagnostics)."""
     bag = _current.get()
     if bag is None:
         return False

@@ -95,6 +95,34 @@ def one_page() -> Iterator[None]:
         _asked.reset(token)
 
 
+@dataclasses.dataclass
+class Deferred:
+    """Whether a recheck inside `deferring` left a copy unasked that it would have asked
+    its source about (`recheck`)."""
+
+    due: bool = False
+
+
+_deferred: ContextVar[Deferred | None] = ContextVar("loom_recheck_deferred", default=None)
+
+
+@contextmanager
+def deferring() -> Iterator[Deferred]:
+    """Inside the block, in this task and the tasks it starts, a recheck asks no source
+    and keeps nothing for the request: each copy the request holds no outcome for is
+    `unavailable`, as when the deadline is too close to ask, and the record the block
+    yields notes that a source was due to be asked. For a read whose answer the request
+    may not serve (`document_reads._marks_apart`): asking would run a leg, file its
+    `live.leg` audit row and keep its outcome for the request whatever the answer serves,
+    so a read whose answer is served and that left a source unasked is read again."""
+    held = Deferred()
+    token = _deferred.set(held)
+    try:
+        yield held
+    finally:
+        _deferred.reset(token)
+
+
 def _take_ask(most: int) -> bool:
     """Whether the page served inside `one_page` may ask its source about one more item,
     which is then counted: not once it asked about `most`. True outside a page, where
@@ -170,7 +198,9 @@ async def recheck(
     items its renders asked about is `unavailable` with no call, and is not kept, so
     another page of the request asks. At most `RECHECK_CEILING` rechecks are in flight at
     once, the most a round of one search's `recheck_permissions` asks about, so a read
-    that asks about many copies holds no more upstream calls open."""
+    that asks about many copies holds no more upstream calls open. Inside `deferring` it
+    asks nothing and keeps nothing, and notes there when a copy it would ask about is
+    due."""
     reach = broker.request_reach(auth)
     if reach.audience:
         return ["unavailable"] * len(targets)
@@ -202,11 +232,23 @@ async def recheck(
     # A leg cut before its upstream call would still file a failed row under the mirror,
     # which the alert counts against the source.
     if todo and broker.reaches_upstream(deadline):
+        if (deferred := _deferred.get()) is not None:
+            deferred.due |= any(
+                _asks_source(org, namespace, row) for namespace, row in todo.values()
+            )
+            return [done.get(at(row), "unavailable") for _, row in targets]
         got = await asyncio.gather(*(one(namespace, row) for namespace, row in todo.values()))
         done.update(
             (key, outcome) for key, outcome in zip(todo, got, strict=True) if outcome is not None
         )
     return [done.get(at(row), "unavailable") for _, row in targets]
+
+
+def _asks_source(org: str, namespace: str, row: PageDocument) -> bool:
+    """Whether `recheck` asks a source about the copy `row`: one a reader re-reads in a
+    mirror."""
+    item = fresh.item_of(org, namespace, row)
+    return item is not None and item.mirrored
 
 
 def revoked(auth: AuthInfo | None) -> set[Key]:
