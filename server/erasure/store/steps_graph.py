@@ -26,6 +26,7 @@ from server.erasure.store.predicates import (
     CONFLICT_RECORD_IDS_IN,
     CONSOLIDATED_IN,
     MEMORY_KEYS_IN,
+    NO_WINDOW_KEYS,
     NS_EQ,
     NS_IN,
     PARENT_KEYS_IN,
@@ -835,7 +836,8 @@ async def delete_llm_response_cache_by_user(
 ) -> int:
     """Cached answers whose rendered window held any of the user's memory keys, the key
     of a summary built from them, or a current-state observation of either
-    (`observation:<key>`)."""
+    (`observation:<key>`); then every cached response of the org that lists no key, which
+    names no user."""
     ch = ch or _default_client()
     total = 0
     for part in chunks(await user_listed_keys(org, user_id, ch=ch)):
@@ -846,7 +848,9 @@ async def delete_llm_response_cache_by_user(
             params={"keys": part},
             ch=ch,
         )
-    return total
+    return total + await delete_scoped(
+        "loom.llm_response_cache", org=org, scope_where=NO_WINDOW_KEYS, params={}, ch=ch
+    )
 
 
 async def delete_ask_precedents_by_user(

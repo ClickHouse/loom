@@ -687,9 +687,10 @@ async def _private_hits(
     started_s: int,
 ) -> tuple[RankedRead, list[_Served]]:
     """The namespace's own rows of `ranked` the guards serve (`past_time.read_ranked`), as
-    hits in rank order. The legs rank rows of the history, so a key whose head the
-    history holds no row of is no candidate: the read counts each such key of the
-    search's scope among those left out (`past_time.heads_behind`)."""
+    hits in rank order. The legs rank rows of the history the request may read, so a key
+    whose history holds none of those is no candidate: the read counts each key of the
+    search's scope with a head it may read whose name's history holds none of those
+    among those left out (`past_time.heads_behind`)."""
     scores = {c.key: c.score for c in ranked.judged}
     # The cap of a search with no time field: none for a query that reads every row of
     # a key. It runs on the candidates the rule kept, before any text is read.

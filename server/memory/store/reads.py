@@ -879,6 +879,10 @@ async def get_by_id(
     The target's label scope still applies. A newer copy under the target or its
     derived name cannot take the selected row's place.
 
+    With no `at_key` the answer is the newest row of the id under the namespace and its
+    derived shadow that the label scope admits; at one version of the two, the namespace's
+    own, as `served_heads_by_ids` answers that tie.
+
     `fresh`: the row may have been written moments ago — on a miss, read once more
     with sequential consistency (see `_point_lookup`).
 
@@ -970,13 +974,15 @@ async def _row_by_id(
     ]
     if not include_tombstoned:
         where.append("tombstoned_at IS NULL")
+    # At one version of a namespace's row and its shadow's, the namespace's own: its name
+    # sorts first, the shadow's extending it, as `served_heads_by_ids` gives that tie.
     row = await _point_lookup(
         ch,
         f"""{_MEMORY_FINAL_PROJECTION}
         PREWHERE {keys}
           AND {held}
         WHERE {" AND ".join(where)}
-        ORDER BY version DESC
+        ORDER BY version DESC, namespace
         LIMIT 1
         """,
         params,
@@ -1463,26 +1469,6 @@ _GUIDANCE_COLUMNS = (
     "reach_removed",
     "input_namespaces",
 )
-
-
-async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, str]]) -> int:
-    """Count live belief sources for the given namespace and memory key pairs."""
-    rows = await ch.query_all(
-        """
-        SELECT count() AS n
-        FROM (
-            SELECT namespace, memory_key, evidence_id,
-                   argMax(tombstoned_at, created_at) AS tomb_latest
-            FROM loom.memory_belief_sources
-            WHERE org = {org:String}
-              AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}
-            GROUP BY namespace, memory_key, evidence_id
-            HAVING tomb_latest IS NULL
-        )
-        """,
-        params={"org": org, "keys": keys},
-    )
-    return int(rows[0]["n"]) if rows else 0
 
 
 async def evidence_turn_rows(

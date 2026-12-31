@@ -3,14 +3,15 @@
 reads it (`content_directory.loads`), and each org whose chunks pass a tenth of a shard's
 (`content_shard_chunks`) while it holds chunks on pooled shards. Such an org takes dedicated
 shards (`loom content shard add --dedicated --org <org>`), where its new namespaces then
-start. It also names each set placement draws from, the pooled shards or one org's
-dedicated ones, when no shard of it that placement reads is under its target size:
-placement then takes one past it, so the set needs another shard. And it names each active
-shard whose totals trail the newest in its set by more than an hour, which placement
-leaves out until the metering worker records it again. `loom content status` prints it
-all, and `loom doctor` warns of those orgs that have no dedicated shard yet, of those sets
-and of those shards. Loads and chunks are what the metering worker last wrote, once an
-hour, so a status is as old as each shard's newest metered hour. Postgres authority only.
+start. It also names each set placement draws from, the pooled shards or one org's dedicated
+ones, when no shard of it that placement reads is under its target size: placement then
+takes one past it, so the set needs another shard. And it names each active shard whose
+totals trail the newest in its set by more than an hour, which placement leaves out until
+the metering worker records it again. It lists each shard that did not answer, whose chunks
+are in no org's count. `loom content status` prints it all, and `loom doctor` warns of those
+orgs that have no dedicated shard yet, of those sets and of both kinds of shard. Loads and
+chunks are what the metering worker last wrote, once an hour, so a status is as old as each
+shard's newest metered hour. Postgres authority only.
 """
 
 from __future__ import annotations
