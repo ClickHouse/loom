@@ -149,9 +149,10 @@ async def release_claim(
         raise
     if released is None:
         return None
-    out, cutoff, email = released
-    # Outside the claim: the router call is no part of the account's change.
-    await identity_index.account_gone(email, org)
+    out, cutoff, emails = released
+    # Outside the claim: the router calls are no part of the account's change.
+    for email in emails:
+        await identity_index.account_gone(email, org)
     if cutoff is not None:
         # Waited out like a bot replace or disable, so an exchange right after
         # is not refused as revoked; outside the claim, which is not held for it.
@@ -161,9 +162,9 @@ async def release_claim(
 
 async def _release(
     org: str, namespace: str, reason: str, actor_subject: str, ch: CHClient, rewritten: list[bool]
-) -> tuple[ClaimReleaseOutput, datetime | None, str] | None:
-    """The release under the account's claim: its answer, its bots' cutoff and the contact
-    email it cleared."""
+) -> tuple[ClaimReleaseOutput, datetime | None, list[str]] | None:
+    """The release under the account's claim: its answer, its bots' cutoff and the
+    addresses it took off the account."""
     # SELECT * so the release row mirrors EVERY column forward: loom.namespaces is
     # ReplacingMergeTree(updated_at), and an omitted column would reset to its schema
     # default under FINAL (a restricted namespace would read back as standard).
@@ -174,6 +175,11 @@ async def _release(
         return None
 
     previous_owner = existing.get("owner_email", "") or ""
+    # A retry of a release cut off after its rewrite reads that row, whose contact is
+    # blank: the addresses the first pass cleared are kept in released_aliases.
+    contact = str(existing.get("contact_email") or "")
+    kept = existing.get("released_aliases") or []
+    emails = [contact] if contact else [a for a in kept if "@" in a]
 
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
@@ -263,7 +269,7 @@ async def _release(
     if not pg.enabled():
         # The claim cap reads which accounts tie a person's spellings from this table.
         await grant_cache.changed(org)
-    aliases.invalidate(org, [previous_owner, str(existing.get("contact_email") or "")])
+    aliases.invalidate(org, [previous_owner, *emails])
 
     log.info(
         "claim_release: %s released by %s (was owned by %s, %d grants revoked)",
@@ -279,7 +285,7 @@ async def _release(
         previous_owner=previous_owner,
         grants_revoked=grants_count,
     )
-    return out, cutoff, str(existing.get("contact_email") or "")
+    return out, cutoff, emails
 
 
 def _agent_owner(row: dict[str, Any]) -> str:

@@ -640,7 +640,9 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   `loom.namespaces` holds no row, so one whose account was released or deleted goes within a
   day. One of a personal org that never got an account goes at the first reconcile a week
   after the org was made, or once a newer key is set; the org stays, empty, for a platform
-  admin to delete, and the person's next sign-in makes a new one.
+  admin to delete, and the person's next sign-in makes a new one. The retry of a claim
+  release cut off after it cleared the account's address removes the rows of the addresses
+  the cleared account keeps in `released_aliases`.
 - **The reconcile.** `loom identity reindex` and the `identity_index_reconcile` worker write
   every org's rows from its accounts and email grants, in posts within the router's body
   limit, and delete the rows the pass did not see, within a grace of ten times the
