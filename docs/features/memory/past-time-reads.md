@@ -351,8 +351,8 @@ version of it the caller may read, whenever that row was first written; a
 `retention_window` gap counts it instead when the retention window removes that row, a
 deleted one too, since the window is judged before the delete. That row is, of the rows
 the caller reads in the namespace and its derived shadow, a live one in a served status
-before any other, then the newest, so a row the window removes beside a live one it keeps
-adds no gap. A read of the key by its key answers the same, and so
+before any other, then the newest, so a delete the window removes beside the live row a
+read of the key judges adds no gap. A read of the key by its key answers the same, and so
 does a namespace without the hidden versions, except while a user erasure is unfinished
 and a consolidation wrote a hidden version of the key at or below the time asked: a read
 by key then drops the key, and so does the list when a hidden version decides, where

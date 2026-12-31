@@ -1333,9 +1333,9 @@ The other labelled tables follow the same placement:
   (`past_time._WINDOW_DUE`), a deleted head too, whenever that head was first written,
   since that namespace names the key for its life at the bound. The head check answers
   before the label check, and judges the window before the delete, so a read by key
-  answers so, and that namespace counts the key so. A due head beside a live one the
-  window keeps counts in no gap, as the read by key judges the live one. Under a user
-  erasure
+  answers so, and that namespace counts the key so. A delete the window removes beside
+  the live head a read by key judges adds no gap, as the read by key judges the live one.
+  Under a user erasure
   the fence drops such a key when a consolidation wrote a version of it, hidden or not,
   judging every version at or below the bound, where a read by key judges its 256 newest
   (`past_time.Head.consolidated`); that namespace drops it only for a readable one, so the

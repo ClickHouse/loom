@@ -29101,8 +29101,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       sentence of a list page can differ between builds, and a page that counts such a
       key reads the erasure ledger on one build and not on the other. A read by key and a
       search answer the same on both builds. The statement binds the same parameters,
-      reads the same rows and bytes, and sorts the range's heads once more to keep one a
-      key (measured in the change). A cursor holds the same key position on both builds.
+      reads the same rows and about 0.5 MB more of about 300 MB (the heads' `status`
+      column), and sorts the range's heads once more to keep one a key (measured in the
+      change). A cursor holds the same key position on both builds.
       The change stores nothing, so a rollback needs no step.
       `tests/unit/test_past_time_search_hidden_versions.py` checks N's side; the
       mixed-version gate does not check this rule.

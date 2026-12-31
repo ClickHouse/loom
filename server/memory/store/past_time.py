@@ -1059,8 +1059,9 @@ async def heads_behind(
     the retention window removes (`_WINDOW_DUE`), a delete too, as the head check judges
     the window before the delete, whenever that head was first written. Of a key's heads
     in the namespace and the shadows the request reads, that form judges the one a read
-    by key serves (`_HEAD_BY_KEY`), on either side, so a due head beside a live one the
-    window keeps counts no gap, as a read by key answers none. The page counts
+    by key serves (`_HEAD_BY_KEY`), on either side, so a delete the window removes beside
+    the live head a read by key judges counts no gap, as a read by key answers none. The
+    page counts
     each of those as a read by key answers it and, but for the erasure fence, as that
     namespace counts it, and no such key is on the page. Each carries whether a
     consolidation wrote a version of it, hidden or not (`Head.consolidated`): every
