@@ -23,6 +23,7 @@ from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, run
 from tests.unit.clock_fake import ManualClock
 from tests.unit.memory_search_fakes import install_search_fakes
+from tests.unit.principals import acting_as, principal
 
 
 @pytest.fixture(autouse=True)
@@ -1229,6 +1230,19 @@ async def test_a_code_asks_memory_enrichment_takes_the_asking_orgs_slot(
         assert any("ask_context_dropped" in d for d in degradations.current())
         assert not degradations.keepable()
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("caller", "charged"),
+    [(None, "target"), (principal(org="*"), "target"), (principal(org="asker"), "asker")],
+    ids=["auth off", "a token of every org", "a token of one org"],
+)
+def test_a_code_asks_enrichment_is_charged_to_the_tokens_own_org(caller: Any, charged: str) -> None:
+    """The verified caller's org, or the org the ask reads when the token has no one org."""
+    from server.code.app import answers
+
+    with acting_as(caller):
+        assert answers._asking_org("target") == charged
 
 
 async def test_a_writes_read_of_the_rows_it_may_restate_is_not_counted(

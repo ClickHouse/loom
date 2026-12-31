@@ -351,7 +351,13 @@ async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
     with load.generator_embeds(source.queries):
         for text in run.query_texts:
             got = await content_search.search(
-                neighbour, list(load.NAMESPACES), text, run.caller, limit=50, whole_org=True
+                neighbour,
+                list(load.NAMESPACES),
+                text,
+                run.caller,
+                limit=50,
+                lexical_weight=rig.LEXICAL_WEIGHT,
+                whole_org=True,
             )
             assert (got.shards, got.answered, got.coverage) == (2, 2, [])
             assert got.hits

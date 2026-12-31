@@ -1246,7 +1246,19 @@ the links can be stored in: `memory.search`'s evidence support count and source 
 (`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
 deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
 filter of the names it decides on has the figures held back where labels may be, as a read
-does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+does. The change read of `memory.changes`, and of the counts of a period that
+`namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
+namespace's version range and tests the condition on the rows its granules hold, so the rows
+and bytes it reads grow with another person's kept versions, the rows of a shadow's set its
+caller does not read and the rows that carry a removal its caller does not hold. So do the
+reads of where the namespace's history starts: over its chunks
+(`knowledge.store.past_time.retained_from`), which a document read at a past time and
+`namespace.history_coverage` report, and over its skill acts, which
+`namespace.history_coverage` reads at an instant and for a period (`skills.first_acts`).
+Each decides by the same rule before its first statement, whatever it finds: a
+scope whose condition reads a label column holds the figures back, and the plain
+filter holds them back where the org may hold a labelled row. The namespaces
+a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
@@ -2027,31 +2039,31 @@ The other labelled tables follow the same placement:
   form field of sets, how many parameters bind them; a request that reads no set of the
   shadow reads none of its rows and sends no term. The rows a statement reads still
   include the shadow's kept rows, which the term drops after their granules are read.
-  The reads at keys hold the request's store figures back
+  The reads at keys and the change read hold the request's store figures back
   (`request_work.withhold_store_parts_under`), so those bytes grow in the `ch` part of
-  `Server-Timing` only for a statement whose request keeps its figures, such as the
-  change read. On a shadow read whole, and on one read short (`capped`) under the
-  Postgres memory authority, which keeps the sets in Postgres, the term binds the loaded
-  kept sets the request does not read in as many parameters as they take, tested with
-  `has` (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is
-  empty or not, and the query condition cache can hold the statement's filter, which it
-  never does for a filter that holds a subquery: a change read that touches few keys
-  reads its range's granules once, not at every run. On a capped shadow whose sets are
-  stored in ClickHouse, a subquery of `loom.label_sets` replaces the bound list, so a
-  kept set the loader did not reach is left out too: it reads the shadow's sets that
-  hold a kept entry and that the shadow's term does not read (removed, carrying items,
-  or holding an entry the request does not hold), less the checked per-item sets that
-  term binds, and binds no other person's set. The condition cache then holds the filter
-  of none of the statements the term is in, so for such a reader a change read reads its
-  whole range at every run. A kept set the term does not name stays among the versions
-  under its name and is judged as any hidden version is, so it still hides the key under
-  that name where it decides: one past a capped shadow's cut under the Postgres memory
-  authority; on a shadow read whole, one stored since the request's copy of the shadow's
-  sets was loaded, until the org's label-set watermark moves or the copy's TTL passes;
-  and on a shadow read whole or a capped one under the Postgres memory authority, a
-  removed kept set, which the loader does not load, where the subquery of a capped
-  shadow under ClickHouse leaves it out. Nothing caches the answers of these reads, so
-  `kept` is no part of `cache_key`.
+  `Server-Timing` only for a statement whose request keeps its figures, such as the as-of
+  set of a search at a past time whose legs rank no key. On a shadow read whole, and on
+  one read short (`capped`) under the Postgres memory authority, which keeps the sets in
+  Postgres, the term binds the loaded kept sets the request does not read in as many
+  parameters as they take, tested with `has` (`ch_params.one_of_unfolded`), so
+  `label_set_id` is read whether the list is empty or not, and the query condition cache
+  can hold the statement's filter, which it never does for a filter that holds a subquery:
+  a change read that touches few keys reads its range's granules once, not at every run.
+  On a capped shadow whose sets are stored in ClickHouse, a subquery of `loom.label_sets`
+  replaces the bound list, so a kept set the loader did not reach is left out too: it
+  reads the shadow's sets that hold a kept entry and that the shadow's term does not read
+  (removed, carrying items, or holding an entry the request does not hold), less the
+  checked per-item sets that term binds, and binds no other person's set. The condition
+  cache then holds the filter of none of the statements the term is in, so for such a
+  reader a change read reads its whole range at every run. A kept set the term does not
+  name stays among the versions under its name and is judged as any hidden version is, so
+  it still hides the key under that name where it decides: one past a capped shadow's cut
+  under the Postgres memory authority; on a shadow read whole, one stored since the
+  request's copy of the shadow's sets was loaded, until the org's label-set watermark
+  moves or the copy's TTL passes; and on a shadow read whole or a capped one under the
+  Postgres memory authority, a removed kept set, which the loader does not load, where the
+  subquery of a capped shadow under ClickHouse leaves it out. Nothing caches the answers
+  of these reads, so `kept` is no part of `cache_key`.
 - A document read at a past record time (`knowledge.get` with `known_as_of` or `revision`,
   and the ingestions `knowledge.search` with `known_as_of` judges its hits by) finds a
   document's newest ingestion live then, or the newest that records the revision asked,
