@@ -10,8 +10,8 @@ handler derives the refusal outcome once from the raised `HTTPException` or Loom
 so this is where a newly-added refusal branch either gets counted or silently
 does not.
 
-A batch write counts each entry once, under the outcome `memory.set` counts for the
-same verdict or refusal.
+A batch write counts each entry once, under the outcome a `memory.set` that waits for
+its verdict counts for the same verdict or refusal.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import functools
 import inspect
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -392,9 +392,10 @@ async def _batch(monkeypatch: pytest.MonkeyPatch, *, mark: str) -> Any:
 async def test_a_batch_counts_each_entry_once_under_the_outcome_of_its_answer(
     monkeypatch: pytest.MonkeyPatch, counted: list[str], mark: str, disputed: str
 ) -> None:
-    """Each entry of a batch ticks the outcome `memory.set` counts for the same answer:
-    one that stored no row (a merge, a pinned peer's rejection) is no `created`, and a
-    conflict counts `conflicted` only once its mark landed."""
+    """Each entry of a batch ticks the outcome a `memory.set` that waits for its verdict
+    counts for the same answer: one that stored no row (a merge, a pinned peer's
+    rejection) is no `created`, and a conflict counts `conflicted` only once its mark
+    landed."""
     out = await _batch(monkeypatch, mark=mark)
     assert {r.memory_key: (bool(r.version), r.conflict_verdict) for r in out.written} == {
         "fresh": (True, ""),
@@ -451,13 +452,13 @@ async def test_a_row_a_refused_retirement_flags_counts_under_its_verdict(
 
 
 # The text of the second entry of each batch of two below, and its hash.
-_LEFT_OUT = "The standup is at ten."
-_LEFT_OUT_SHA = sha256_value(_LEFT_OUT)
+_STANDUP = "The standup is at ten."
+_STANDUP_SHA = sha256_value(_STANDUP)
 
 
 class _KeeperCH(StubCH):
     """A store where another key of the writer, from an earlier session, holds the bytes
-    of `_LEFT_OUT`."""
+    of `_STANDUP`."""
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
@@ -465,9 +466,7 @@ class _KeeperCH(StubCH):
         if "content_sha256 IN" not in sql:
             return await super().query_all(sql, params)
         keeper = {"memory_key": "keeper", "memory_id": _row_id(8), "head_tags": []}
-        return [
-            keeper | {"namespace": "personal", "session_id": "s-old", "head_sha": _LEFT_OUT_SHA}
-        ]
+        return [keeper | {"namespace": "personal", "session_id": "s-old", "head_sha": _STANDUP_SHA}]
 
 
 # What sets up one case of a batch of two: the store it meets and the stand-ins it runs
@@ -490,7 +489,7 @@ def _blacklisted(monkeypatch: pytest.MonkeyPatch, _batch: MemoryBulkSetInput) ->
     """A pattern of the namespace matches the entry's text."""
 
     async def find_match(*, org: str, namespace: str, value: str, **_k: Any) -> Any:
-        if _LEFT_OUT not in value:
+        if _STANDUP not in value:
             return None
         return blacklist_guard.BlacklistPattern(
             "p1", org, namespace, "standup", "substring", "namespace", ""
@@ -502,7 +501,7 @@ def _blacklisted(monkeypatch: pytest.MonkeyPatch, _batch: MemoryBulkSetInput) ->
 
 def _protected(monkeypatch: pytest.MonkeyPatch, _batch: MemoryBulkSetInput) -> None:
     """A person's pin holds the entry's key, in a namespace where only people change one."""
-    pinned = {"memory_key": "left_out", "memory_id": _row_id(9), "pinned": 1}
+    pinned = {"memory_key": "standup", "memory_id": _row_id(9), "pinned": 1}
     held = [pinned | {"content_sha256": sha256_value("The standup is at nine.")}]
 
     async def people_only(_ch: Any, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
@@ -521,7 +520,7 @@ def _held_by_a_suite(monkeypatch: pytest.MonkeyPatch, _batch: MemoryBulkSetInput
         asked = [(org, namespace, key, sha) for key, sha in pairs]
         failed = Check("standups", 3, "failed", passed=1, failed=2)
         return SuiteAnswer(
-            answered=frozenset(asked), checks={k: failed for k in asked if k[2] == "left_out"}
+            answered=frozenset(asked), checks={k: failed for k in asked if k[2] == "standup"}
         )
 
     _stubbed(monkeypatch)
@@ -532,7 +531,7 @@ def _dropped_in_review_before(monkeypatch: pytest.MonkeyPatch, batch: MemoryBulk
     """The batch is a capture its writer reviews, who dropped the entry's text before."""
 
     async def dropped_before(_ch: Any, _input: Any, shas: list[str]) -> set[str]:
-        return {_LEFT_OUT_SHA} & set(shas)
+        return {_STANDUP_SHA} & set(shas)
 
     async def no_facts(*_a: Any, **_k: Any) -> set[str]:
         return set()
@@ -544,7 +543,7 @@ def _dropped_in_review_before(monkeypatch: pytest.MonkeyPatch, batch: MemoryBulk
 
 
 async def _batch_of_two(monkeypatch: pytest.MonkeyPatch, arrange: _Arrange) -> Any:
-    """Write a new key and `_LEFT_OUT` as one batch, over the store and the stand-ins
+    """Write a new key and `_STANDUP` as one batch, over the store and the stand-ins
     `arrange` sets for it."""
     batch = MemoryBulkSetInput(
         org="test",
@@ -554,7 +553,7 @@ async def _batch_of_two(monkeypatch: pytest.MonkeyPatch, arrange: _Arrange) -> A
         session_id="s",
         entries=[
             _BulkSetEntry(memory_key="fresh", value="The office is in Lisbon."),
-            _BulkSetEntry(memory_key="left_out", value=_LEFT_OUT),
+            _BulkSetEntry(memory_key="standup", value=_STANDUP),
         ],
     )
     arrange(monkeypatch, batch)
@@ -587,18 +586,18 @@ async def test_an_entry_a_batch_leaves_out_counts_the_outcome_of_its_answer(
     fresh, left_out = out.written
     assert (fresh.memory_key, bool(fresh.version)) == ("fresh", True)
     assert (left_out.memory_key, left_out.version, left_out.conflict_verdict) == (
-        "left_out",
+        "standup",
         0,
         verdict,
     )
-    assert out.identity_duplicates == ({"left_out": "keeper"} if verdict == "" else {})
+    assert out.identity_duplicates == ({"standup": "keeper"} if verdict == "" else {})
     assert counted == ["created", outcome]
 
 
 def _over_its_char_limit(monkeypatch: pytest.MonkeyPatch, batch: MemoryBulkSetInput) -> None:
     """The second entry's value is longer than the `char_limit` it carries."""
     _stubbed(monkeypatch)
-    batch.entries[1].char_limit = len(_LEFT_OUT) - 1
+    batch.entries[1].char_limit = len(_STANDUP) - 1
 
 
 def _over_the_orgs_quota(monkeypatch: pytest.MonkeyPatch, _batch: MemoryBulkSetInput) -> None:
@@ -808,16 +807,25 @@ def _counted_outcomes() -> set[str]:
 
 # The two functions an outcome is handed to: the counter and the wrapper the handlers call.
 _COUNTERS = ("record_memory_write", "count_write")
-# The two functions that pick the outcome a caller counts from a variable.
+# Two of the functions that pick the outcome a caller counts from a variable: the ones the
+# scan reads (`_literal_outcomes` says which outcomes are out of its reach).
 _DECIDERS = (set_commit._set_write_outcome, bulk_rows.entry_outcomes)
 # What binds or returns a value: the statements of a function that can name an outcome.
 _BINDS = ast.Return | ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr
 
 
 def _strings(*nodes: ast.AST | None) -> set[str]:
-    """The string literals under `nodes`."""
-    under = (n for node in nodes if node is not None for n in ast.walk(node))
-    return {n.value for n in under if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    """The string literals under `nodes`, the fixed parts of an f-string included, except
+    those under a comparison."""
+    found: set[str] = set()
+    todo = [node for node in nodes if node is not None]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        elif not isinstance(node, ast.Compare):
+            todo.extend(ast.iter_child_nodes(node))
+    return found
 
 
 def _handed(call: ast.Call) -> list[ast.expr]:
@@ -825,64 +833,103 @@ def _handed(call: ast.Call) -> list[ast.expr]:
     return [*call.args, *(k.value for k in call.keywords)]
 
 
-def _decided(decides: Any) -> set[str]:
-    """The literals the function `decides` returns, binds to a name or hands to a call
-    (a list's `append`, a map's default). A literal it compares a verdict with is none."""
-    found: set[str] = set()
-    for node in ast.walk(ast.parse(inspect.getsource(decides))):
-        if isinstance(node, _BINDS):
-            found |= _strings(node.value)
-        elif isinstance(node, ast.Call):
-            found |= _strings(*_handed(node))
+def _calls(tree: ast.AST) -> list[ast.Call]:
+    """Every call under `tree`."""
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+
+
+def _parsed(function: Any) -> ast.AST:
+    """The source of `function`, parsed."""
+    return ast.parse(inspect.getsource(function))
+
+
+def _decided(function: ast.AST) -> set[str]:
+    """The literals (`_strings`) the function parsed as `function` names where it picks an
+    outcome. Read: every literal under the value of a node of `_BINDS`, and every literal
+    under what is handed to a method of a bare name that stands under a value the function
+    returns (the list an `append` fills); under either, a call's arguments and a
+    subscript's key are read too. Nothing else is read: no literal handed to a call that
+    stands outside both (a log line, an error's text, the name a `getattr` takes there),
+    none a `for` statement runs over, no parameter's default, and none a `yield` statement
+    gives. A literal handed to a counter is read by `_counted`, the module's walk."""
+    nodes = list(ast.walk(function))
+    values = [n.value for n in nodes if isinstance(n, ast.Return) and n.value is not None]
+    returned = {n.id for value in values for n in ast.walk(value) if isinstance(n, ast.Name)}
+    found = _strings(*(n.value for n in nodes if isinstance(n, _BINDS)))
+    for call in _calls(function):
+        on = call.func.value if isinstance(call.func, ast.Attribute) else None
+        if isinstance(on, ast.Name) and on.id in returned:
+            found |= _strings(*_handed(call))
     return found
 
 
-def _counts(called: ast.expr, wrappers: set[str]) -> bool:
-    """Whether a call of `called` counts what it is handed: one of `_COUNTERS`, or one of
-    its module's `wrappers` under its bare name."""
+def _counts(called: ast.expr, names: Collection[str]) -> bool:
+    """Whether a call of `called` counts what it is handed: a bare name of `names`, or an
+    attribute named as one of `_COUNTERS` (`metrics.record_memory_write`). A wrapper or an
+    alias called as an attribute or a method is none."""
     if isinstance(called, ast.Name):
-        return called.id in _COUNTERS or called.id in wrappers
+        return called.id in names
     return isinstance(called, ast.Attribute) and called.attr in _COUNTERS
 
 
-def _wrappers(module: ast.Module) -> set[str]:
-    """The functions of `module` that hand one of their own parameters to a counter, as
-    the handler's `count` does: a call of one counts what it is handed, whatever its
-    name."""
+def _wrappers(module: ast.Module, counters: Collection[str]) -> set[str]:
+    """The names of the functions of `module`, methods and nested functions included,
+    under which a counter (`_counts` of `counters`) is handed the bare name of one of the
+    function's own parameters, as the handler's `count` does: a call of such a name counts
+    every argument it is handed, a second string parameter's too. Not found: a wrapper
+    that hands its parameter on inside an expression or to another wrapper, a `lambda`, a
+    `partial`, and a wrapper another module defines. Found in error: a function whose
+    nested function hands a counter a parameter named as one of its own."""
     found = set()
     for node in ast.walk(module):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             own = {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
-            calls = [n for n in ast.walk(node) if isinstance(n, ast.Call)]
-            handed = [v for c in calls if _counts(c.func, set()) for v in _handed(c)]
+            handed = [v for c in _calls(node) if _counts(c.func, counters) for v in _handed(c)]
             if any(isinstance(v, ast.Name) and v.id in own for v in handed):
                 found.add(node.name)
     return found
 
 
+def _counter_names(module: ast.Module) -> set[str]:
+    """The bare names a call of which counts in `module`: `_COUNTERS`, each name the
+    module imports one of them under (`from … import count_write as tick`) and its
+    wrappers (`_wrappers`). A name bound to a counter any other way (`tick = count_write`)
+    is none."""
+    imports = [n for n in ast.walk(module) if isinstance(n, ast.ImportFrom)]
+    aliases = {a.asname for i in imports for a in i.names if a.name in _COUNTERS and a.asname}
+    names = {*_COUNTERS, *aliases}
+    return names | _wrappers(module, names)
+
+
+def _counted(module: ast.Module) -> set[str]:
+    """The literals (`_strings`) `module` hands to a call that counts (`_counts` of its
+    `_counter_names`)."""
+    names = _counter_names(module)
+    return _strings(*(v for c in _calls(module) if _counts(c.func, names) for v in _handed(c)))
+
+
 @functools.cache
 def _handed_to_a_counter() -> dict[str, frozenset[str]]:
-    """By module of `server/` that git tracks and that names a counter: the literals it
-    hands to one, or to a wrapper of one (`_wrappers`)."""
+    """By module of `server/` that git tracks and whose text names one of `_COUNTERS`: the
+    literals it counts (`_counted`). A module that calls only a wrapper another module
+    defines names none of them, and is not read."""
     found: dict[str, frozenset[str]] = {}
     for rel in tracked("server"):
         source = (_ROOT / rel).read_text(encoding="utf-8") if rel.endswith(".py") else ""
         if any(name in source for name in _COUNTERS):
-            module = ast.parse(source)
-            wrappers = _wrappers(module)
-            calls = [n for n in ast.walk(module) if isinstance(n, ast.Call)]
-            handed = [v for c in calls if _counts(c.func, wrappers) for v in _handed(c)]
-            found[rel] = frozenset(_strings(*handed))
+            found[rel] = frozenset(_counted(ast.parse(source)))
     return found
 
 
 def _literal_outcomes() -> set[str]:
     """Every outcome the server names as a literal where one is counted: handed to a
     counter (`_handed_to_a_counter`), named by a function that picks one (`_decided` of
-    `_DECIDERS`), or a value of the batch path's two maps. An outcome a variable carries
-    to a counter from any other function is out of its reach."""
+    `_DECIDERS`), or a value of the batch path's two maps. Out of its reach: an outcome a
+    variable carries to a counter from any other function, and the sites the docstrings of
+    `_strings`, `_decided`, `_counts`, `_wrappers` and `_counter_names` say are not read."""
     maps = {*bulk_rows._VERDICT_OUTCOMES.values(), *bulk_rows._REFUSAL_OUTCOMES.values()}
-    return maps.union(*_handed_to_a_counter().values(), *map(_decided, _DECIDERS))
+    decided = [_decided(_parsed(decides)) for decides in _DECIDERS]
+    return maps.union(*_handed_to_a_counter().values(), *decided)
 
 
 def _instrument_description(name: str) -> str:
@@ -937,13 +984,66 @@ def test_each_list_of_the_outcomes_names_what_the_code_counts(where: str) -> Non
 def test_the_outcome_scan_reads_the_sites_it_is_known_to_hold() -> None:
     """A scan that reads nothing names no literal outside the lists. Each of its walks,
     apart from the maps' values, finds an outcome known to stand at a site of its kind:
-    one handed to the handler's wrapper, one handed to `count_write`, and one each of the
-    functions that pick an outcome names."""
+    one handed to the handler's wrapper, one handed to `count_write`, and one each of
+    `_DECIDERS` names."""
     handed = _handed_to_a_counter()
     assert "protected" in handed.get("server/memory/app/write.py", ())
     assert "error" in handed.get("server/memory/app/kind_records.py", ())
-    assert "conflicted" in _decided(set_commit._set_write_outcome)
-    assert {"rejected", "deduplicated"} <= _decided(bulk_rows.entry_outcomes)
+    assert "conflicted" in _decided(_parsed(set_commit._set_write_outcome))
+    assert {"rejected", "deduplicated"} <= _decided(_parsed(bulk_rows.entry_outcomes))
+
+
+# A module as the scan reads one. Each literal says where it stands; none is an outcome.
+_SAMPLE = """
+from server.memory.app.set_commit import count_write as tick
+
+
+def tally(outcome):
+    tick(outcome)
+
+
+def handler(log, metrics):
+    tally("to a wrapper of a counter imported under another name")
+    tick("to a counter imported under another name")
+    tick(outcome="by name")
+    metrics.record_memory_write("to a counter called as an attribute")
+    log.warning("a log line")
+
+
+def picks(log, state, verdict):
+    outcomes = []
+    outcome: str = "bound with an annotation"
+    outcome += "bound in place"
+    if verdict == "compared":
+        raise ValueError("an error's text")
+    if kept := "bound in an expression":
+        outcomes.append(kept)
+    log.info("a log line", getattr(state, "an attribute's name", None))
+    outcomes.append("appended" if verdict == "compared in an argument" else outcome)
+    return outcomes
+"""
+
+
+def test_the_outcome_scan_reads_each_kind_of_site_of_a_sample_module() -> None:
+    """Fails when the scan stops reading a kind of site that names an outcome (a wrapper
+    of a counter imported under another name, such a counter, an argument handed by name,
+    a counter called as an attribute, a bind with an annotation, in place and in an
+    expression, an `append` to the list returned), or reads a literal that names none (a
+    log line, an error's text, the name an unbound `getattr` takes, a compared value)."""
+    module = ast.parse(_SAMPLE)
+    (picks,) = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "picks"]
+    assert _counted(module) == {
+        "to a wrapper of a counter imported under another name",
+        "to a counter imported under another name",
+        "by name",
+        "to a counter called as an attribute",
+    }
+    assert _decided(picks) == {
+        "bound with an annotation",
+        "bound in place",
+        "bound in an expression",
+        "appended",
+    }
 
 
 def test_the_page_names_each_refusal_code_the_write_paths_map() -> None:

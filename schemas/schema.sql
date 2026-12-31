@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 375 tables + 8 views + 29 materialized views.
+-- Counts: 376 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (375)
+-- Tables (376)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -6450,6 +6450,23 @@ PARTITION BY toYYYYMM(enqueued_at)
 ORDER BY (org, namespace, agent, user_id, session_id, queue_id)
 TTL enqueued_at + toIntervalDay(30)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_folds
+CREATE TABLE IF NOT EXISTS loom.memory_folds
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `memory_key` String,
+    `memory_id` UUID,
+    `reinforcement_count` UInt32 DEFAULT 1,
+    `last_reinforced_at` DateTime DEFAULT now(),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, agent, user_id, memory_key, memory_id)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_instruction_refs
 CREATE TABLE IF NOT EXISTS loom.memory_instruction_refs
