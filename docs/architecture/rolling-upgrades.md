@@ -32112,7 +32112,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1220. **A read addressed by a report's id counts the report's read only for a maintainer,
+1221. **A read addressed by a report's id counts the report's read only for a maintainer,
       and asks the caller's role before it** (no migration, no setting, no stored form, no
       wire field; `reports.report_for_reader`, `reports._own_report`, `reports._linked`,
       `reports.readable_by_caller`, `report_refs.served_report`,
@@ -32132,7 +32132,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       same rows. A rollback needs no step. `tests/unit/test_report_reads_work.py` checks
       N's side; the mixed-version gate does not check this rule.
 
-1221. **A call addressed by a correction's id counts the correction's first read only
+1222. **A call addressed by a correction's id counts the correction's first read only
       for an admin** (no migration, no setting, no stored form, no wire field;
       `corrections._readable`). N reads the correction for `knowledge.corrections.get`,
       `cancel`, `checkpoint` and `close` as private work for a caller who is no admin of
