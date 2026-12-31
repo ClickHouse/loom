@@ -4,30 +4,29 @@ requires a token (`per_item_world`).
 The shadow row `roadmap` of `eng~derived` carries the copy `P`, whose list names x and l,
 and quotes Ana's words in a planning call of `eng` that a `derived_from` edge names as its
 source. x and r administer `eng` and `r1`, the label's namespace; `P`'s list leaves r out.
-Previewing Ana, x sees the row listed with its basis and path. r, an org admin and a
-platform admin see it in no field of a block, and r's block reads the same as before the
-edge existed; the platform admin alone reads it on `P`'s mirror line, and a viewer gets no
-preview. r's person export serves the same derived sections with and without the row,
-x's serves it once. r's confirmation erases it and its census finds nothing left: the
-receipt counts it in no derived figure for r or the org admin and on `P`'s mirror
-line for the platform admin. The viewer l reads the row before erasure but gets no
-receipt from `erasure.status` or `erasure.list`.
+Previewing Ana, x sees the row listed with its basis and path. r and an org admin, one who
+also holds the platform role included, see it in no field of a block, `P`'s mirror line has
+no figure for them, and r's block reads the same as before the edge existed; a viewer and a
+platform admin, who holds no role in the org, get no preview. r's person export serves the
+same derived sections with and without the row, x's serves it once. r's confirmation erases
+it and its census finds nothing left: the receipt counts it in no derived figure and gives
+`P`'s mirror line no figure. The viewer l reads the row before erasure but gets no receipt
+from `erasure.status` or `erasure.list`.
 
 A row can also be built only from one of Ana's copies behind the mirror line: a planning
 call a mirrored recording source of `eng` keeps in `P`'s mirror, its list naming x, which
 the row's label carries in place of `P` and no `derived_from` edge names. The preview
-judges it on the copy as on a listed item: x sees it listed, r, the org admin and the
-platform admin in no field of a block, the platform admin on `P`'s line, and r's block
-reads as before. x's person export serves it once, as the copy's list admits x, and
-none when x asks for no per-item row; r's serves the same derived sections as before. r's
-confirmation that leaves the line keeps the row; one that includes it erases the row,
-counted on the line for the platform admin alone. While a replica runs a build before the
-one that erases such copies, a confirmation of a preview that recorded one is refused
-503 `rollout_incomplete`, with or without a row built from it.
+judges it on the copy as on a listed item: x sees it listed, r and the org admin in no
+field of a block, and r's block reads as before. x's person export serves it once, as the
+copy's list admits x, and none when x asks for no per-item row; r's serves the same
+derived sections as before. r's confirmation that leaves the line keeps the row; one that
+includes it erases the row, and the receipt gives the line no figure. While a replica runs
+a build before the one that erases such copies, a confirmation of a preview that recorded
+one is refused 503 `rollout_incomplete`, with or without a row built from it.
 
 A defect these fail on: a per-item row the requester's lists do not admit listed or
 counted in a preview block, an export or a receipt figure, a mirror line's figure
-answered to anyone but a platform admin, a hidden row the confirmation leaves, a row built
+answered to any caller with a token, a hidden row the confirmation leaves, a row built
 only from one of the person's copies kept by a confirmation that includes its line or
 erased by one that leaves it, served to a requester the copy's list does not admit or
 who asks for no per-item row, or a confirmation accepted while a replica would keep it.
@@ -76,11 +75,12 @@ REQUESTER = "ops@example.com"
 DERIVED_SECTIONS = ("derived_rows", "decisions", "added_rows")
 NO_ROWS = {"document": 0, "memory": 0, "shadow": 0}
 # Who probes each surface, beside x, who administers `eng` and is on `P`'s list.
-HIDDEN_FROM = ("r-admin", "org-admin", "platform")
+HIDDEN_FROM = ("r-admin", "org-admin", "both-roles")
 
 
 async def _admins(w: PerItemWorld, mint: Callable[..., str]) -> None:
-    """x and r as admins of `eng` and `r1`, an org admin and a platform admin."""
+    """x and r as admins of `eng` and `r1`, an org admin, a platform admin and a caller with
+    both roles."""
     person = {"roles": ["admin"], "is_service_account": False, "first_party": True}
     admins = ("x", "r")
     await grant_people(w.store, w.org, admins, role="admin", version=2)
@@ -93,6 +93,9 @@ async def _admins(w: PerItemWorld, mint: Callable[..., str]) -> None:
             **person,
         )
     w.tokens["org-admin"] = mint(org=w.org, namespaces=["*"], roles=["org_admin"], subject="sa:org")
+    w.tokens["both-roles"] = mint(
+        org=w.org, namespaces=["*"], roles=["org_admin", "platform_admin"], subject="sa:both"
+    )
     w.tokens["platform"] = mint(
         org=w.org, namespaces=["*"], roles=["platform_admin"], subject="sa:platform"
     )
@@ -187,7 +190,7 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
     link = {"namespace": ENG, "from_key": KEY, "to_key": planning, "relation": "derived_from"}
     await w.ok("w", "memory.link", link)
 
-    # The preview: listed for x alone, the line's figure for the platform admin alone.
+    # The preview: listed for x alone, the line with no figure.
     answers = {who: await _preview(w, who) for who in ("x-admin", *HIDDEN_FROM)}
     listed = _block(answers["x-admin"])["derived_rows"]
     assert [(r["kind"], r["namespace"], r["key"], r["basis"], r["path"]) for r in listed] == [
@@ -197,14 +200,14 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
     for who in HIDDEN_FROM:
         derived_rows, more, outside, mirrors = _shown(answers[who])
         assert (derived_rows, more, outside) == ([], 0, 0), who
-        figure = 1 if who == "platform" else None
-        assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, figure)], who
-    viewer = await w.http.post(
-        "/v1/erasure.speaker_preview",
-        json={"org": w.org, **PREVIEW, "include_per_item": True},
-        headers={"Authorization": f"Bearer {w.tokens['l']}"},
-    )
-    assert viewer.status_code == 403 and KEY not in viewer.text, viewer.text[:500]
+        assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, None)], who
+    for who in ("l", "platform"):  # a viewer, and an operator with no role in the org
+        refused = await w.http.post(
+            "/v1/erasure.speaker_preview",
+            json={"org": w.org, **PREVIEW, "include_per_item": True},
+            headers={"Authorization": f"Bearer {w.tokens[who]}"},
+        )
+        assert refused.status_code == 403 and KEY not in refused.text, (who, refused.text[:500])
 
     # The export: the same derived sections for r with and without the row, the row once
     # for x.
@@ -228,14 +231,12 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
     assert status["status"] == "completed" and status["residue_count"] == 0, status
     assert not (await w.ok("x", "memory.get", body))["found"]
 
-    # The receipt: the line the request included, its figure for the platform admin
-    # alone, and no derived figure. A list row answers the line to the platform admin only.
+    # The receipt: the line the request included with no figure, and no derived figure. A
+    # list row answers no line.
     assert await _receipts(w, "l", erasure_id) == (None, None)
-    for who in ("r-admin", "org-admin", "platform"):
+    for who in HIDDEN_FROM:
         status, row = await _receipts(w, who, erasure_id)
-        platform = who == "platform"
-        line = (w.p.mirror, "include", 1 if platform else None)
-        for answered, lines in ((status, [line]), (row, [line] if platform else None)):
+        for answered, lines in ((status, [(w.p.mirror, "include", None)]), (row, None)):
             assert answered is not None, (who, "an admin reads the receipt")
             got = answered.get("mirror_lines")
             shown = got and [(m["code"], m["choice"], m.get("derived")) for m in got]
@@ -270,7 +271,7 @@ async def test_a_row_built_only_from_a_persons_copy_goes_with_its_line(
     await w.carry([copy])
 
     # The preview: listed for x, whom the copy's list admits; hidden from everyone else,
-    # on the line's figure for the platform admin alone.
+    # the line with no figure.
     answers = {who: await _preview(w, who) for who in ("x-admin", *HIDDEN_FROM)}
     listed = _block(answers["x-admin"])["derived_rows"]
     assert [(r["kind"], r["namespace"], r["key"], r["basis"], r["path"]) for r in listed] == [
@@ -280,8 +281,7 @@ async def test_a_row_built_only_from_a_persons_copy_goes_with_its_line(
     for who in HIDDEN_FROM:
         derived_rows, more, outside, mirrors = _shown(answers[who])
         assert (derived_rows, more, outside) == ([], 0, 0), who
-        figure = 1 if who == "platform" else None
-        assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, figure)], who
+        assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, None)], who
 
     # The export: the row once for x, none when x asks for no per-item row, and nothing
     # new for r.
@@ -303,14 +303,14 @@ async def test_a_row_built_only_from_a_persons_copy_goes_with_its_line(
     await _confirmed(w, "r-admin", left)
     assert (await w.ok("x", "memory.get", body))["found"]
 
-    # One that includes it erases the copy and the row, counted on the line alone.
+    # One that includes it erases the copy and the row, and the line has no figure.
     erasure_id = await _confirmed(w, "r-admin", _request(await _preview(w, "r-admin")))
     assert not (await w.ok("x", "memory.get", body))["found"]
-    for who in ("r-admin", "platform"):
+    for who in HIDDEN_FROM:
         status, _row = await _receipts(w, who, erasure_id)
         assert status is not None, who
         lines = [(m["code"], m["choice"], m.get("derived")) for m in status["mirror_lines"]]
-        assert lines == [(w.p.mirror, "include", 1 if who == "platform" else None)], who
+        assert lines == [(w.p.mirror, "include", None)], who
         assert status["derived_erased"] == NO_ROWS, (who, status)
 
 

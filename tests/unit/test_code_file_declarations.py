@@ -469,6 +469,168 @@ def connected(listing):
     return repo, edge
 
 
+@pytest.fixture
+def nested_caller(connected):
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    outer = rows[ROOT][0]
+    outer.update(qualified_name="/entry.py::start", end_line=9)
+    child = {
+        **outer,
+        "name": "invoke",
+        "qualified_name": "/entry.py::start::invoke",
+        "symbol_id": "invoke",
+        "start_line": 3,
+        "end_line": 6,
+    }
+    rows[ROOT].append(child)
+    edge.update(from_symbol_id="invoke", from_qualified_name=child["qualified_name"], line=4)
+    tag = repo.chunk_tag_owners.return_value[1]
+    tag["function_chunk"] = (outer["qualified_name"], 1, 9)
+    return repo, edge, outer, child, tag
+
+
+async def test_a_nested_caller_keeps_its_own_position_and_cannot_serve_as_a_target(nested_caller):
+    repo, edge, _, child, _ = nested_caller
+    repo.edges_for_symbols.return_value.append(
+        {
+            **edge,
+            "path": MODULE,
+            "indexed_commit": REV,
+            "from_symbol_id": "run",
+            "from_qualified_name": edge["to_qualified_name"],
+            "to_symbol_id": child["symbol_id"],
+            "to_qualified_name": child["qualified_name"],
+        }
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[[1, 1, 0, "calls"]], []]
+    repo.chunk_tag_owners.assert_awaited_once()
+    assert repo.chunk_tag_owners.await_args.args[2] == ["invoke", "run", "start"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing_parent",
+        "stale_parent",
+        "other_scope",
+        "partial_chunk",
+        "split_chunk",
+        "other_path",
+        "duplicate_tag",
+        "conflicting_child",
+        "missing_target",
+        "disputed_child",
+        "disputed_parent",
+        "duplicate_parent",
+        "duplicate_child",
+        "not_enclosed",
+        "wrong_module",
+        "other_language",
+    ],
+)
+async def test_a_nested_call_needs_one_current_enclosing_function(nested_caller, change):
+    repo, edge, outer, child, tag = nested_caller
+    rows, _ = repo.outline_rows_for_paths.return_value
+    tags = repo.chunk_tag_owners.return_value
+    if change == "missing_parent":
+        tags.pop()
+    elif change == "stale_parent":
+        tag["indexed_commit"] = REV
+    elif change == "other_scope":
+        tag["function_chunk"] = ("/entry.py::other", 1, 9)
+    elif change == "partial_chunk":
+        tag["function_chunk"] = (outer["qualified_name"], 1, 6)
+    elif change == "split_chunk":
+        tag["function_chunk"] = ("", 0, 0)
+    elif change == "other_path":
+        tag["path"] = "elsewhere.py"
+    elif change == "duplicate_tag":
+        tags.append({**tag, "path": "elsewhere.py"})
+    elif change == "conflicting_child":
+        tags.append({**tag, "symbol_id": child["symbol_id"], "path": "elsewhere.py"})
+    elif change == "missing_target":
+        tags.pop(0)
+    elif change == "disputed_child":
+        repo.edges_for_symbols.return_value.append({**edge, "line": 7})
+    elif change == "disputed_parent":
+        outer["start_line"] = 2
+        tag["function_chunk"] = (outer["qualified_name"], 2, 9)
+        repo.edges_for_symbols.return_value.append(
+            {
+                **edge,
+                "line": 1,
+                "from_symbol_id": "start",
+                "from_qualified_name": outer["qualified_name"],
+            }
+        )
+    elif change in ("duplicate_parent", "duplicate_child"):
+        other = outer if change == "duplicate_parent" else child
+        rows[ROOT].append({**other, "symbol_id": "twin", "start_line": 7, "end_line": 8})
+    elif change == "not_enclosed":
+        outer["end_line"] = 5
+        tag["function_chunk"] = (outer["qualified_name"], 1, 5)
+    elif change == "wrong_module":
+        outer["qualified_name"] = "/other.py::start"
+        child["qualified_name"] = edge["from_qualified_name"] = "/other.py::start::invoke"
+        tag["function_chunk"] = (outer["qualified_name"], 1, 9)
+    elif change == "other_language":
+        repo.list_files.return_value[0][0]["lang"] = "javascript"
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in f and f["declarations"] for f in out.files)
+
+
+async def test_an_outer_tag_cannot_spend_an_extra_owner_read(nested_caller, monkeypatch):
+    repo, _, _, _, _ = nested_caller
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 2)
+    repo.chunk_tag_owners.return_value.pop()
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in f and f["declarations"] for f in out.files)
+    repo.chunk_tag_owners.assert_awaited_once()
+    assert repo.chunk_tag_owners.await_args.args[2] == ["invoke", "run"]
+
+
+async def test_a_disputed_sibling_cannot_borrow_the_same_chunk(nested_caller):
+    repo, edge, _, child, _ = nested_caller
+    rows, _ = repo.outline_rows_for_paths.return_value
+    sibling = {
+        **child,
+        "symbol_id": "sibling",
+        "name": "sibling",
+        "qualified_name": "/entry.py::start::sibling",
+        "start_line": 7,
+        "end_line": 8,
+    }
+    rows[ROOT].append(sibling)
+    repo.edges_for_symbols.return_value.extend(
+        {
+            **edge,
+            "from_symbol_id": "sibling",
+            "from_qualified_name": sibling["qualified_name"],
+            "line": line,
+        }
+        for line in (8, 9)
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[[1, 1, 0, "calls"]], []]
+    assert repo.chunk_tag_owners.await_args.args[2] == ["invoke", "run", "start"]
+
+
+@pytest.mark.parametrize("conflict", ["stale", "two_owners"])
+async def test_an_optional_outer_tag_cannot_discard_a_direct_link(nested_caller, conflict):
+    repo, _, _, _, tag = nested_caller
+    if conflict == "stale":
+        tag["indexed_commit"] = REV
+    else:
+        repo.chunk_tag_owners.return_value.append({**tag, "path": "other.py"})
+    repo.chunk_tag_owners.return_value.append(
+        {"symbol_id": "invoke", "path": ROOT, "indexed_commit": HEAD}
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[[1, 1, 0, "calls"]], []]
+
+
 @pytest.mark.parametrize("retained", [ROOT, MODULE])
 async def test_verified_metadata_cannot_supply_an_older_link_endpoint(connected, retained):
     from server.code.app.index import declaration_digest
@@ -886,7 +1048,7 @@ async def test_file_link_reads_reserve_owners_and_charge_retries(
         await client.query_all("SELECT 1")
         return [edge] if ids == ["start"] else []
 
-    async def owners(org, ns, ids, model):
+    async def owners(org, ns, ids, model, *, with_function):
         await client.query_all("SELECT 2")
         return [r for r in repo.chunk_tag_owners.return_value if r["symbol_id"] in ids]
 
@@ -936,20 +1098,25 @@ async def test_a_compiler_row_cannot_hide_a_second_owner_of_a_parser_id(connecte
 
 
 @pytest.mark.parametrize(
-    ("listed", "age", "budget_ms", "edge_ms", "owner_ms", "keep"),
+    ("listed", "age", "budget_ms", "edge_ms", "owner_ms", "keep", "scale", "limit_ms"),
     [
-        (20, 0, 400, 65, 65, True),
-        (150, 0, 400, 75, 70, True),
-        (150, 0, 400, 75, 80, False),
-        (0, 150, 400, 75, 80, False),
-        (20, 0, 240, 65, 65, False),
-        (20, 0, 0, 45, 45, True),
-        (20, 0, 0, 55, 55, False),
-        (0, 0, 4000, 95, 110, False),
+        (20, 0, 400, 65, 65, True, 1, 100),
+        (150, 0, 400, 75, 70, True, 1, 100),
+        (150, 0, 400, 75, 80, False, 1, 100),
+        (0, 150, 400, 75, 80, False, 1, 100),
+        (20, 0, 240, 65, 65, False, 1, 100),
+        (20, 0, 0, 45, 45, True, 1, 100),
+        (20, 0, 0, 55, 55, False, 1, 100),
+        (0, 0, 4000, 95, 110, False, 1, 100),
+        (20, 0, 600, 120, 130, True, 1.5, 150),
+        (20, 0, 800, 190, 190, True, 2, 200),
+        (20, 0, 8000, 190, 211, False, 20, 200),
+        (0, 560, 800, 60, 85, False, 2, 140),
+        (0, 710, 800, 55, 55, False, 2, 100),
     ],
 )
 async def test_file_links_share_spare_listing_time(
-    connected, monkeypatch, listed, age, budget_ms, edge_ms, owner_ms, keep
+    connected, monkeypatch, listed, age, budget_ms, edge_ms, owner_ms, keep, scale, limit_ms
 ):
     from server.core import ch, request_work
     from server.observability import budgets
@@ -961,6 +1128,7 @@ async def test_file_links_share_spare_listing_time(
     monkeypatch.setattr(file_links, "time", clock)
     monkeypatch.setattr(request_work, "age_s", lambda: age / 1000)
     monkeypatch.setattr(budgets, "effective_budget_ms", lambda *_: budget_ms)
+    monkeypatch.setattr(settings, "latency_budget_multiplier", scale)
 
     async def paths(*args, **kwargs):
         clock.advance(listed / 1000)
@@ -981,7 +1149,7 @@ async def test_file_links_share_spare_listing_time(
     repo.edges_for_symbols.side_effect = edges
     repo.chunk_tag_owners.side_effect = owners
     out = await _call(include_declarations=True, include_links=True)
-    assert limits == [0.1]
+    assert limits == pytest.approx([limit_ms / 1000])
     if keep:
         assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
     else:

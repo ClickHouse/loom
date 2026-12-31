@@ -12,9 +12,10 @@ No mutation, no new storage. A check that fails to run is reported in `skipped` 
 rest still return — the report closes a task, it must never fail one. A `keys` list too
 long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
 every check but `event_stale` binds the list whole. Under Postgres the checks start once
-ClickHouse holds what the namespace committed (`pg_validation.published_reads`; as for a
-search, the wait may publish another writer's lapsed deliveries); a wait that runs out, or
-a Postgres that does not answer, is reported as `projection` in `skipped` and `coverage`.
+ClickHouse holds what the namespace and the derived shadows the caller reads committed
+(`pg_validation.published_reads`; as for a search, the wait may publish another writer's
+lapsed deliveries); a wait that runs out, or a Postgres that does not answer, is reported
+as `projection` in `skipped` and `coverage`.
 
 Severity is fixed per check, not per row:
 
@@ -36,7 +37,7 @@ import asyncio
 import functools
 import logging
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from typing import Any
 
 from server.core import ch_params, label_scope
@@ -788,13 +789,37 @@ def meaning(check: str) -> str:
     }.get(check, "")
 
 
+def _severity(check: str) -> str:
+    """The severity a check reports at; '' for a rule that is not a check."""
+    if check in _CHECKS:
+        return _CHECKS[check][0]
+    if check in _CODE_UNLINKED:
+        return "info"
+    return {
+        "code_links_stale": _CODE_LINKS_STALE[0],
+        "code_rename_edits": _CODE_RENAME_EDITS[0],
+        "event_stale": _EVENT_STALE[0],
+        "ontology_warnings": _ONTOLOGY_WARNINGS[0],
+        "types_over_offer": _TYPES_OVER_OFFER[0],
+    }.get(check, "")
+
+
+def _judged(skipped: Iterable[str], strict: bool) -> bool:
+    """Whether every rule the verdict rests on ran: the checks whose findings can fail it
+    (errors; warnings too under `strict`) and the wait for the projection."""
+    counted = ("error", "warning") if strict else ("error",)
+    return not any(
+        name == pg_validation.PROJECTION or _severity(name) in counted for name in skipped
+    )
+
+
 _KEYS_TOO_LONG = "keys is too long for one read; send fewer or shorter keys"
 
 
 def _require_one_parameter(keys: list[str]) -> None:
     """Refuse `keys` that one bound parameter cannot carry. Every check but `event_stale`
-    binds the list whole, and a check whose parameter is refused lands in `skipped` while
-    the report still reads `healthy`."""
+    binds the list whole, and a check whose parameter is refused lands in `skipped`: a
+    report whose checks all refused the list judges nothing."""
     # The rendering is never shorter than the characters it renders, so a list whose
     # characters alone pass the bound is refused unrendered: a list as long as a request
     # may be takes seconds to render.
@@ -814,14 +839,21 @@ def _require_one_parameter(keys: list[str]) -> None:
 async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceValidateOutput:
     _require_one_parameter(input.keys)
     rules = RuleLog()
+    # The checks over the memory tables read what the request's label scope admits, in the
+    # target and its readable shadows: the reads wait for publication in each name the
+    # checks read, as `_filled` renders them, on loom.memory, which names its writer.
+    label = await label_scope.scope(input.org, [input.namespace])
+    names = label_scope.read_names(label_scope.without_requested(label), table="loom.memory")
     published = pg_validation.published_reads(
-        input.org, [input.namespace], lambda reason: rules.skip(pg_validation.PROJECTION, reason)
+        input.org, names, lambda reason: rules.skip(pg_validation.PROJECTION, reason)
     )
     async with published:
-        return await _validate(input, rules)
+        return await _validate(input, rules, label)
 
 
-async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceValidateOutput:
+async def _validate(
+    input: NamespaceValidateInput, rules: RuleLog, label: label_scope.LabelScope
+) -> NamespaceValidateOutput:
     # Taken before the reads, to the second as updated_at is: a cited row updated at or
     # after it may have been revised mid-report.
     checked_at = naive_utc_now_seconds()
@@ -875,8 +907,6 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
             )
         )
 
-    # The checks over the memory tables read what the request's label scope admits.
-    label = await label_scope.scope(input.org, [input.namespace])
     # CH client is per-call; checks run sequentially like namespace.summary.
     for check in _sql_checks(ch, label, params):
         await run(*check)
@@ -918,7 +948,11 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     errors = sum(f.count for f in findings if f.severity == "error")
     warnings = sum(f.count for f in findings if f.severity == "warning")
     infos = sum(f.count for f in findings if f.severity == "info")
-    healthy = errors == 0 and (not input.strict or warnings == 0)
+    healthy = (
+        errors == 0
+        and (not input.strict or warnings == 0)
+        and _judged(rules.coverage.rules_skipped, input.strict)
+    )
 
     return NamespaceValidateOutput(
         org=input.org,

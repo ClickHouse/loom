@@ -399,6 +399,7 @@ async def test_a_users_erasure_of_the_cited_memory_blocks_the_draft_and_leaves_t
             "memory_key": "k",
             "memory_type": "semantic",
             "value": "this user prefers the east gate",
+            "labels": [],
         },
     )
     assert r.status_code == 200, r.text

@@ -32,7 +32,11 @@ async function settle(): Promise<void> {
 beforeEach(() => {
   invalidateShared();
   vi.mocked(listMine).mockReset();
-  useStore.setState({ identity: { org: "dev", namespace: "alerts", agent: "loom-ui" } });
+  useStore.setState({
+    identity: { org: "dev", namespace: "alerts", agent: "loom-ui" },
+    myNamespaces: null,
+    whoami: null,
+  });
 });
 afterEach(() => cleanup());
 
@@ -44,6 +48,70 @@ describe("PendingRequestBanner", () => {
     await settle();
     expect(withdraw()).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(withdraw()).toBeNull();
+  });
+
+  it.each([true, false])("uses a newer shared answer when switching after a request change (%s)", async (waiting) => {
+    const viewer = { ...pending, pending_role: null };
+    const here = { org: "dev", namespace: "other", agent: "loom-ui" };
+    vi.mocked(listMine).mockResolvedValue([waiting ? viewer : pending]);
+    useStore.setState({ identity: here, myNamespaces: await sharedMine(here.org) });
+    render(<PendingRequestBanner />);
+    await settle();
+    // Browse refreshed its list after requesting or withdrawing writer access.
+    invalidateShared("mine:dev");
+    vi.mocked(listMine).mockResolvedValue([waiting ? pending : viewer]);
+    await sharedMine(here.org);
+    act(() => useStore.getState().setIdentity({ ...here, namespace: pending.namespace }));
+    await settle();
+    expect(!!withdraw()).toBe(waiting);
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["same", "older", "same second"])(
+    "withdraws the same request after a switch with a %s stored copy and still shows its successor",
+    async (stored) => {
+      const here = { org: "dev", namespace: "other", agent: "loom-ui" };
+      const first = { ...pending, pending_since: "2021-01-01T00:00:00Z" };
+      const next = { ...first, pending_since: stored === "same second" ? first.pending_since : "2021-01-02T00:00:00Z" };
+      vi.mocked(confirmAction).mockResolvedValue(true);
+      vi.mocked(cancelNamespaceRequest).mockResolvedValue({ cancelled: true } as never);
+      vi.mocked(listMine).mockResolvedValue([{ ...first }]);
+      const snapshot = stored === "older" ? { ...first, pending_since: "2020-12-31T00:00:00Z" } : first;
+      useStore.setState({ identity: here, myNamespaces: [snapshot] });
+      render(<PendingRequestBanner />);
+      await settle();
+      invalidateShared("mine:dev");
+      act(() => useStore.getState().setIdentity({ ...here, namespace: "alerts" }));
+      await settle();
+      await userEvent.click(screen.getByRole("button", { name: "Withdraw request" }));
+      await settle();
+      expect(withdraw()).toBeNull();
+      expect(useStore.getState().myNamespaces?.[0]).toMatchObject({ role: "viewer", pending_role: null });
+      act(() => useStore.getState().setMyNamespaces([next]));
+      expect(await screen.findByRole("button", { name: "Withdraw request" })).toBeVisible();
+    },
+  );
+
+  it("drops the old request after a membership refresh", async () => {
+    vi.mocked(listMine).mockResolvedValue([pending]);
+    render(<PendingRequestBanner />);
+    await settle();
+    expect(withdraw()).toBeVisible();
+    act(() => useStore.getState().setMyNamespaces([{ ...pending, role: "writer", pending_role: null }]));
+    expect(withdraw()).toBeNull();
+  });
+
+  it("uses the membership answer when another sign-in has a pending request", async () => {
+    vi.mocked(listMine).mockResolvedValue([]);
+    render(<PendingRequestBanner />);
+    await settle();
+    expect(withdraw()).toBeNull();
+    act(() => useStore.getState().setMyNamespaces([pending]));
+    expect(await screen.findByRole("button", { name: "Withdraw request" })).toBeVisible();
+    act(() => useStore.getState().setMyNamespaces(null));
+    expect(withdraw()).toBeNull();
+    await settle();
     expect(withdraw()).toBeNull();
   });
 

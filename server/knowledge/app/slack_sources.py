@@ -1596,7 +1596,8 @@ async def mining_turned_on(src: KnowledgeSource) -> dict[str, Any]:
     source's switch), every read channel whose members were not told that a model reads
     it, as an update that turns a source's mining on does (`_write`), under the sources
     lease the caller holds; and what that update answers of it: its channels, the notice
-    that names mining and, while a channel waits for it, the hint to post it."""
+    that names mining and, while a channel waits for it, the hint to post it; on a
+    request narrowed to an audience, only while a channel its view shows waits."""
     state = await state_of(src)
     detail = domain.json_object(state.get("detail", ""))
     keys = {
@@ -1620,8 +1621,9 @@ async def mining_turned_on(src: KnowledgeSource) -> dict[str, Any]:
     channels = channels_answer(
         src, detail, mines=True, backfill_days=backfill, retention_days=retention, notice=notice
     )
-    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in channels)
     view = await source_items_view.update_view(src, channels)
+    counted = source_items_view.audience_channels(channels, view)
+    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in counted)
     return {
         "channels": source_items_view.apply_channels(channels, view),
         "backfill_days": backfill,
@@ -1651,7 +1653,9 @@ async def _confirm(
     (`expected_notice_sha256`), without the attestation (with the notice to post), and
     when a channel no longer waits: another admin confirmed it, a pattern no longer
     matches it or the app left it. A source that holds a propose item waits for its gate
-    too: an older build's turn would clear an offer's confirmation."""
+    too: an older build's turn would clear an offer's confirmation. The answer of a request
+    narrowed to an audience names in `confirmed` and `proposed_channels` the channels its
+    view shows."""
     proposing = propose_item(src.items) is not None
     await source_gates.require_fleet(
         SLACK_NAME_RULES_MIGRATION if proposing else SLACK_FOLLOW_MIGRATION
@@ -1744,8 +1748,9 @@ async def _confirm(
         config={},
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
-        confirmed=ids,
-        proposed_channels=proposed,
+        # A request narrowed to an audience is told of the channels its view shows.
+        confirmed=source_items_view.audience_ids(ids, view),
+        proposed_channels=source_items_view.audience_ids(proposed, view),
         channels=source_items_view.apply_channels(stored, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
@@ -1864,7 +1869,9 @@ async def update(
     `members_notified` true, an update naming channels to add or read again, or widening
     the window, answers the notice and writes nothing. Turning mining on waits for every
     live process to hold unmined the read channels whose members were not told of it; its
-    answer lists them with the notice to post, and says so (`hint`)."""
+    answer lists them with the notice to post, and says so (`hint`). On a request narrowed
+    to an audience the probe names and counts, a confirmation names, and the hint is
+    decided over, the channels its view shows."""
     if input.confirm_channels:
         return await _confirm(src, input)
     require_private_unchanged(input)
@@ -1930,10 +1937,14 @@ async def update(
         retention_days=retention,
         notice=notice,
     )
-    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in channels)
     # The channels the call removed are judged as their items were, by id.
     judged = [*channels, *source_items_view.item_channels(change.removed)]
     view = await source_items_view.update_view(updated, judged)
+    # A request narrowed to an audience is told of the channels its view shows.
+    probed = source_items_view.audience_channels(change.probe.channels, view)
+    unshown = len(change.probe.channels) - len(probed)
+    counted = source_items_view.audience_channels(channels, view)
+    unmined = any(c.status == slack_domain.MINING_PENDING_NOTICE for c in counted)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=source_items_view.apply_items(updated.items, view),
@@ -1941,7 +1952,9 @@ async def update(
         config={},
         added=source_items_view.apply_items(shown, view),
         removed=source_items_view.apply_items(change.removed, view),
-        probe=change.probe,
+        probe=change.probe.model_copy(
+            update={"channels": probed, "checked": change.probe.checked - unshown}
+        ),
         repo=updated.repo,
         **source_ops.options_shown(updated),
         channels=source_items_view.apply_channels(channels, view),

@@ -1,18 +1,26 @@
 """`hypothesis.record`, `requirement.record` and `experiment.record` over stubbed planes:
 the row, then the writer's own record, then the watched edges, in that order; the record
 carries the removals of the writer's row; a re-record that states no status names no
-stated field, which the record write keeps; reserved caller
-tags dropped; the gate and a key of another type refused before any write; and a
-hypothesis's status recomputed when it was stated, or when the writer's row was not live
-and assessed before. An experiment's evidence edges: one insert for every change, a
-planned experiment refused an outcome, a tested key the caller cannot read reported
-missing, a restated edge a hypothesis does not read (a recompute failed) set again, a
-writer's rerun restating its outcomes, any other call telling a new assessment by what
-the record holding the live edge's assessment held, so a resend after a failed insert
-restates it, another writer's same result does not and a record the caller cannot read
-tells nothing, and a status the row's own write set answered.
-The memory.set stub stores the tags `carry_state` gives over the head, so the
-state a write carries is what is checked."""
+stated field, which the record write keeps; reserved caller tags dropped; the gate and a
+key of another type refused before any write; and a hypothesis's status recomputed when it
+was stated, or when the writer's row was not live and assessed before.
+
+An experiment's evidence edges: one insert for every change, a planned experiment refused
+an outcome, a tested key the caller cannot read reported missing, a restated edge a
+hypothesis does not read (a recompute failed) set again, and a status the row's own write
+set answered. Each author's row of an edge is that author's: a changed outcome removes the
+caller's row of the outcome it replaces and keeps every other author's, and an outcome
+another author holds alone is written as a row of the caller's that keeps the edge's
+declaration. A writer's rerun restates its outcomes; any other call tells a new assessment
+by what the record holding the edge's assessment held, read from the caller's own row of
+the edge, else from its newest row. So a resend after a failed insert restates it, another
+writer's same result and two authors resending their own results do not, and an
+assessment no record the caller can read holds is restated. On clickhouse-local, an
+assessment's fields are read from any record of the namespace that holds it and that the
+caller's read scope admits, from that record's latest live rows.
+
+The memory.set stub stores the tags `carry_state` gives over the head, so the state a
+write carries is what is checked."""
 
 from __future__ import annotations
 

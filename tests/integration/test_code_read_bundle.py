@@ -563,6 +563,55 @@ async def test_an_edit_retains_declarations_at_a_verified_revision() -> None:
         assert "declaration_digest" not in result.plain[0]
 
 
+@pytest.mark.parametrize("redefinition", [b"", b"42", b"Store.make()"])
+async def test_file_links_keep_a_nested_python_caller_in_its_enclosing_chunk(
+    monkeypatch, redefinition: bytes
+) -> None:
+    from server.code.app import file_declarations, file_links
+    from server.code.app.index.ingest import ingest_file
+    from server.embedding.embedder import served_model_label
+    from server.settings import settings
+
+    org, ns = unique_org("nested-caller"), "code-nested"
+    model = served_model_label(settings.embedding_model)
+    monkeypatch.setattr(file_links, "_SECONDS", 10)
+    again = b"    def invoke():\n        return " + redefinition + b"\n" if redefinition else b""
+    sources = {
+        "pkg/store.py": b"class Store:\n    @classmethod\n    def make(cls):\n        return cls()\n",
+        "pkg/factory.py": (
+            b"from .store import Store\n"
+            b"def factory():\n"
+            b"    def invoke():\n"
+            b"        return Store.make()\n" + again + b"    return invoke\n"
+        ),
+    }
+    async with _repo() as repo:
+        for path, source in sources.items():
+            stats = await ingest_file(
+                repo, org, ns, path=path, source=source, commit_sha=HEAD, embedding_model=model
+            )
+            assert not stats.error
+        await repo.set_state(org, ns, "git_head", HEAD)
+        before = await file_declarations.generation(repo, org, ns)
+        paths, _ = await repo.list_files(org, ns, glob_re="^.*$", limit=10)
+        out = await file_declarations.listing(repo, org, ns, paths, before, include_links=True)
+        assert out is not None
+        # Identical signatures share a storage key. Only the first span
+        # survives. A second call under that key contradicts the first span.
+        declarations = out.plain[0]["declarations"]
+        assert len(declarations) == 2
+        assert (declarations[1]["start_line"], declarations[1]["end_line"]) == (3, 4)
+        if redefinition == b"Store.make()":
+            assert out.linked is None
+            return
+        assert out.linked is not None
+        caller, target = out.linked
+        assert caller["declarations"][1]["qualified_name"] == "pkg.factory::factory::invoke"
+        assert target["declarations"][1]["qualified_name"] == "pkg.store::Store::make"
+        assert caller["links"] == [[1, 1, 1, "calls"]]
+        assert target["links"] == []
+
+
 async def test_file_links_check_chunk_paths_when_symbol_keys_collapse(monkeypatch) -> None:
     import uuid
 
@@ -626,3 +675,13 @@ async def test_file_links_check_chunk_paths_when_symbol_keys_collapse(monkeypatc
         assert len(rows) == 3
         assert sum(len(f["declarations"]) for f in rows) == 2
         assert all("links" not in f for f in rows)
+
+        # A disputed optional parent must leave space for the direct owner.
+        await repo.insert_rows(
+            "code_chunks", [chunk({**target, "path": f"extra/{i}.py"}) for i in range(4)]
+        )
+        tags = await repo.chunk_tag_owners(
+            org, ns, [target["symbol_id"], caller["symbol_id"]], model, with_function=True
+        )
+        assert sum(r["symbol_id"] == target["symbol_id"] for r in tags) == 2
+        assert sum(r["symbol_id"] == caller["symbol_id"] for r in tags) == 1

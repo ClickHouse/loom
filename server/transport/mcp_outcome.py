@@ -18,7 +18,7 @@ from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import named, present
-from server.core.read_envelope import lists_at, value_at, with_values
+from server.core.read_envelope import continues, current_budget, lists_at, value_at, with_values
 from server.memory.app import read_receipts, served_reads
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
@@ -183,10 +183,11 @@ class _SentText:
     """The blocks of an MCP reply, rendered once per payload a fit measures: the structured
     content a payload is sent as (`shape`, `reply_shaping.shaped`) and its text (`render`,
     from the payload and that content). The reply sent reuses what the last measure
-    rendered, which is the fitted payload's. `lead` is the length of the text blocks the
-    reply sends before the text, `seed` a payload and the text already rendered of it,
-    shaped only when it is measured or sent, and `fenced` says the structured content is
-    sent fenced (`_AdmittedCall.fenced_structured`)."""
+    rendered where that measure was of the fitted payload, and is rendered once more where
+    the fit settled on a payload it measured earlier. `lead` is the length of the text
+    blocks the reply sends before the text, `seed` a payload and the text already rendered
+    of it, shaped only when it is measured or sent, and `fenced` says the structured
+    content is sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
         self,
@@ -530,6 +531,7 @@ async def _success_response(
         arguments,
         mentor_hint,
         toolset=call.toolset,
+        schema_profile=call.schema_profile,
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
     )
@@ -556,11 +558,16 @@ async def _success_response(
         lean_dict,
         input_obj=input_obj,
         auth=auth,
+        # The text block is the structured content fenced (`tool_text`), for every client,
+        # so an item is measured fenced whatever `sent.fenced` says of that content. Sent
+        # unfenced, the content is the longer block where its escapes outgrow the fence's
+        # markers: an item is then measured as the longer of the two.
         measure=Measure(
             whole=sent.measure,
             ascii=True,
             form=list_form(op.name, input_obj),
-            fenced=sent.fenced,
+            fenced=True,
+            also_unfenced=not sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
         shape=ReplyShape(kind="whole") if whole_pack else None,
@@ -570,6 +577,8 @@ async def _success_response(
     await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     # A cut can page the definitions independently of the hits that quote them.
     shown = fitted.payload
+    if op.name == "code.context_pack" and not fitted.cut and not continues(input_obj):
+        shown = _complete_tour(shown, arguments, sent)
     if op.name == "code.grep" and call.fenced_structured and not fitted.cut:
         shown = structured_grep(shown, result, arguments)
     text, lean_dict = sent.blocks(shown)
@@ -590,6 +599,22 @@ async def _success_response(
             ),
         )
     )
+
+
+def _complete_tour(
+    shown: dict[str, Any], arguments: dict[str, Any], sent: _SentText
+) -> dict[str, Any]:
+    """Add optional guidance only when the entire tour and the guidance fit."""
+    from server.observability.assistant_call import assistant_call
+    from server.transport.code_lean import tour_evidence
+
+    if arguments.get("explain") or assistant_call():
+        return shown
+    enriched = tour_evidence(shown, arguments)
+    chars = current_budget().chars
+    if enriched is not shown and chars is not None and sent.measure(enriched) > chars:
+        return shown
+    return enriched
 
 
 def _handler_failed(

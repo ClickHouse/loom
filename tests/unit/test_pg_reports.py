@@ -3,7 +3,9 @@ and its row codec (server/knowledge/store/pg_reports.py): the table holds the Cl
 columns with `person_keys` and `copied_at`, its constraints and partial indexes are the
 domain's lists, no trigger is created, and a row written and read back is the row
 ClickHouse answers, words with a NUL included. What the statements do to rows is in
-tests/integration/test_pg_reports_erasure.py."""
+tests/integration/test_pg_reports_erasure.py. The troubleshooting entry for a user
+erasure that fails on `person_keys` lists the names a row's keys hold, for this table
+and the corrections table."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import asyncio
 import inspect
 import json
 import re
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, get_args
@@ -24,14 +27,19 @@ from server.erasure.domain.person_keys import person_keys
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import predicates
 from server.knowledge.app import reports_boot
+from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as rules
 from server.knowledge.domain.reports import ReportPage
 from server.knowledge.store import pg_reports, reports
 from server.settings import settings
+from tests.unit._docs_tables import section
 
 MIGRATION = Path(__file__).resolve().parents[2] / "schemas/pg_migrations/131_knowledge_reports.sql"
 SQL = MIGRATION.read_text()
 NOW = datetime(2026, 1, 2, 3, 4, 5, 678_901)
+# The entry an operator reads for a row whose keys name a user while none of its names does.
+REPAIR_PAGE = "docs/operations/troubleshooting.md"
+REPAIR_ENTRY = 'A user erasure fails with "person_keys that name the user"'
 
 
 def _row(**cols: Any) -> dict[str, Any]:
@@ -138,6 +146,57 @@ def test_a_rows_keys_are_its_names_folded_under_its_org() -> None:
     row = _row(user_id="Üser", reporter="Ann", assignee="", reason_by="-", written_by="ann")
     assert rules.row_person_keys(row) == ["o/ann", "o/üser"]
     assert person_keys("o", ["", "-", "B", "b"]) == ["o/b"]
+
+
+class _ColumnsRead(Mapping[str, Any]):
+    """A row that answers every column and notes each one read."""
+
+    def __init__(self) -> None:
+        self.read: list[str] = []
+
+    def __getitem__(self, column: str) -> str:
+        self.read.append(column)
+        return "n"
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("table", "row_person_keys"),
+    [
+        ("knowledge_reports", rules.row_person_keys),
+        ("corrections", correction_rules.row_person_keys),
+    ],
+)
+def test_the_repair_entry_lists_the_names_a_tables_keys_hold(
+    table: str, row_person_keys: Callable[[Mapping[str, Any]], list[str]]
+) -> None:
+    """An operator who sets a row's keys by hand takes its names from the entry's statement
+    on the row's table, so each statement lists the columns `row_person_keys` of its table
+    reads, beside `person_keys`. A list in any other form fails: it is never read as fewer
+    names."""
+    row = _ColumnsRead()
+    row_person_keys(row)
+    keyed = sorted(set(row.read) - {"org"})
+    where = f"{REPAIR_PAGE}, {REPAIR_ENTRY}"
+    entry = section(Path(__file__).resolve().parents[2] / REPAIR_PAGE, f"### {REPAIR_ENTRY}")
+    blocks = "\n".join(re.findall(r"```sql\n(.*?)```", entry, re.S))
+    lists = re.findall(rf"\bSELECT\s+([^;]*?)\s+FROM\s+loom\.{table}\b", blocks)
+    assert len(lists) == 1, f"{where}: {len(lists)} statements read loom.{table}, not one"
+    listed = [column.strip() for column in lists[0].split(",")]
+    assert all(column.isidentifier() for column in listed), (
+        f"{where}: the statement on loom.{table} lists {listed}, not column names alone"
+    )
+    assert "person_keys" in listed, f"{where}: the statement on loom.{table} prints no keys"
+    names = sorted(set(listed) - {"person_keys"})
+    assert names == keyed, (
+        f"{where}: the statement on loom.{table} lists the names {names}, and "
+        f"`row_person_keys` of that table reads {keyed}; an operator keys what the entry lists"
+    )
 
 
 def test_a_row_round_trips_as_clickhouse_answers_it() -> None:

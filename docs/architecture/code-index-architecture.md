@@ -590,6 +590,19 @@ local digest. A writer that omits the column leaves it empty, so a reader
 requires matching revisions. A reader that ignores the column can withhold
 the optional declarations on a revision mismatch.
 
+`code.files` can link a nested Python caller whose body shares its enclosing
+function's chunk. The call site identifies the nested declaration by path,
+revision, qualified name, symbol ID and line. Both qualified names must be
+unique among the file's listed declarations. Definitions with the same
+signature can share a stored ID. A link records a call inside the listed
+span. It cannot tell which definition the module uses later. A call site
+outside that span with the same caller ID can disqualify the link.
+
+A single chunk tagged with the enclosing function must match its path,
+revision, scope and full span. The lookup checks both tags for conflicts
+within the same read budget. A call site gives no target path, so the target
+always needs its own tag.
+
 A call edge keeps its line key for adjacency. For ordinary calls the parser records
 one `site_ranges` entry per distinct call expression in that row, including nested
 calls. The same holds for a call the resolver declined. Each entry is a half-open

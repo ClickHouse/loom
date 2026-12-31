@@ -149,7 +149,7 @@ from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.app.check_flag_inputs import entity_names, glossary_terms
 from server.memory.app.decision_people_resolve import from_display_name, from_turn
-from server.memory.app.decision_scope_keys import other_stores, revised_keys
+from server.memory.app.decision_scope_keys import may_be_disambiguated, revised_keys
 from server.memory.domain import decision_attribution as attribution
 from server.memory.domain import decision_extract as dx
 from server.memory.domain import decision_versions
@@ -2475,14 +2475,14 @@ class _Kept:
     recorded: set[str] = field(default_factory=set)
     # The keys of the document's own rows, of the run's new decisions and of the store's
     # decisions of the run's scope a candidate restates (`_take_revised`): one recorded
-    # beside a decision of the collection's other store holds its key's disambiguated
-    # form (`key_of`).
+    # at its key's disambiguated form holds that form (`key_of`).
     taken: set[str] = field(default_factory=set)
     # The candidate keys `_take_revised` read, which a later window does not read again,
-    # and whether the run's collection has another store, read at its first such window
-    # (`decision_scope_keys.other_stores`): with none, no key is disambiguated.
+    # and whether a decision of the run's scope may stand at a disambiguated key, read at
+    # its first such window (`decision_scope_keys.may_be_disambiguated`): with none, no
+    # key is read there.
     revisions_read: set[str] = field(default_factory=set)
-    beside_other_store: bool | None = None
+    disambiguated_here: bool | None = None
     # Candidate keys that write nothing (`_held`): a candidate the support check names as
     # a line of the PR's unedited block, as a team decision a run linked to the PR
     # recorded, or as a decision a person deleted; `deleted` starts with the deleted keys.
@@ -2555,8 +2555,8 @@ class _Kept:
 
     def key_of(self, t: Target, category: str, scenario: str) -> str:
         """The key of the run's decision with `category` and `scenario`: `t`'s, or its
-        disambiguated form when the decision holds that one (`taken`), recorded beside a
-        decision of the collection's other store under it."""
+        disambiguated form when the decision holds that one (`taken`), recorded there while
+        another store of the collection held the key."""
         key = t.key_of(category, scenario)
         moved = disambiguated(key, t.scope)
         return moved if moved in self.taken else key
@@ -2785,7 +2785,10 @@ async def _take_revised(org: str, t: Target, kept: list[dx.Candidate], state: _K
     stands there (`revised_keys`), before any of their keys is read, so the run places and
     reconciles it at the key its record revises. A key the run already holds or read, or
     that names nothing, is not read: one read for the window's keys, none without one or
-    in a collection with no other store, which the run's first window with a key reads."""
+    while no decision of the run's scope may stand at a disambiguated key, which the run's
+    first window with a key reads (`may_be_disambiguated`): a per-item decision may, and
+    a decision of a collection that has had a mirror, which an earlier build recorded at
+    its disambiguated key while that mirror held the plain one."""
     keys: set[str] = set()
     for cand in kept:
         try:
@@ -2796,9 +2799,9 @@ async def _take_revised(org: str, t: Target, kept: list[dx.Candidate], state: _K
             keys.add(key)
     if not keys:
         return
-    if state.beside_other_store is None:
-        state.beside_other_store = bool(await other_stores(org, t.scope))
-    if state.beside_other_store:
+    if state.disambiguated_here is None:
+        state.disambiguated_here = await may_be_disambiguated(org, t.scope)
+    if state.disambiguated_here:
         state.taken |= await revised_keys(org, keys, t.scope)
     state.revisions_read |= keys
 
@@ -4283,6 +4286,7 @@ async def _set_tags(row: MemoryRow, tags: list[str], *, sets_window: bool = Fals
     it. By its memory_id: memory.update reads a `-` user or session as any, so a key two
     identities hold would be ambiguous there. In the row's own namespace: a namespace
     restored from it holds the id and the same value, which the hash would match. Its
+    key and writer also stay fixed because a restore can reuse an id in one namespace. Its
     reserved window tag is written as `tags` holds it when `sets_window`, else kept."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import handle_memory_update_by_id
@@ -4301,6 +4305,7 @@ async def _set_tags(row: MemoryRow, tags: list[str], *, sets_window: bool = Fals
                     if_match_sha256=served_sha256(row),
                 ),
                 in_namespace=row.namespace,
+                at_key=(row.agent, row.user_id, row.session_id, row.memory_key),
             )
     except HTTPException as e:
         # A hash mismatch carries the live hash; a busy key's refusal does not.

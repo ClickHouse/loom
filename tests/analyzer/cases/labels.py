@@ -144,7 +144,8 @@ def _narrowed(form: str) -> Iterator[None]:
 
 async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of the found rows beside the legs: their tags, the entities the mention
-    boost weighs, and their usage counters."""
+    boost weighs, and their usage counters, the last two for a read of every user and
+    session and for one bounded to a user, a session and a session set."""
     from types import SimpleNamespace
 
     from server.memory.api.models_search import MemorySearchInput
@@ -152,11 +153,15 @@ async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search_tag_filter import read_row_tags
 
     await read_row_tags(ORG, [NS], ["k"])
-    input = MemorySearchInput(org=ORG, namespace=NS, query="deploy window", mention_boost=0.5)
-    hit = SimpleNamespace(memory_key="k", entities=None)
-    ctx = SimpleNamespace(input=input, all_hits=[hit], namespaces=[NS], actual_work={})
-    await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
-    await payload._usage_rows(ch, ORG, [NS], ["k"], {})  # type: ignore[arg-type]
+    bounded = {"user_id": "alice", "session_id": "s1", "session_ids": ["s1", "s2"]}
+    for bound in ({}, bounded):
+        input = MemorySearchInput(
+            org=ORG, namespace=NS, query="deploy window", mention_boost=0.5, **bound
+        )
+        hit = SimpleNamespace(memory_key="k", entities=None)
+        ctx = SimpleNamespace(input=input, all_hits=[hit], namespaces=[NS], actual_work={})
+        await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
+        await payload._usage_rows(ch, ORG, [NS], ["k"], **payload._usage_scope(input))  # type: ignore[arg-type]
 
 
 async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -167,9 +172,10 @@ async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import lookups
 
     chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": "a", "user_id": "-"}
-    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+    every: dict[str, Any] = {"session_id": None, "session_ids": []}
+    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **every)
     with probation.holding_out(True):
-        await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+        await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **every)
 
 
 async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -255,13 +261,16 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The writer and key of each active record a record read asks, whose memory row it
     judges the record by, then that row's label columns: read only under a scope that
     leaves rows out, which no handler case drives the record reads under. A read by id
-    alone, and one keyed by the records' schema and keys."""
+    alone, and one keyed by the records' schema and keys. Then where the record history
+    starts, which leaves out the versions of the active records those rows hide."""
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
     await record_query.hidden_records(
         ORG, NS, [_RECORD_ID], schema_name="vendor", memory_keys=["k1"], ch=ch
     )
+    label = await label_scope.scope(ORG, [NS])
+    await record_query.record_history_start(ORG, NS, label, ch=ch)
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"
@@ -321,10 +330,6 @@ _REQUEST_ROWS = rows_by_substring(
     {
         # The org's open requests by holder, so the holder's count is above 0.
         "ARRAY JOIN holders": [{"holder": "h@acme.example", "ids": ["r1"]}],
-        # A read by id's first phase: the row's key, which the second reads under FINAL.
-        "SELECT created_at, memory_key": [
-            {"created_at": datetime(2026, 1, 1, tzinfo=UTC), "memory_key": "k1"}
-        ],
     }
 )
 

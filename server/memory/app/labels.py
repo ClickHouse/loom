@@ -56,6 +56,7 @@ import contextvars
 import dataclasses
 import logging
 import math
+import re
 import secrets
 from collections.abc import (
     Awaitable,
@@ -132,6 +133,7 @@ from server.memory.api.models_labels import (
 )
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.labels import (
     SUPERSEDED_TRACE,
     Evidence,
@@ -149,6 +151,7 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.run_reads import (
     READS_MAX,
     WRITER_KEY_PREFIX,
@@ -1972,6 +1975,42 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
     )
 
 
+# Why a kind's or a decision's row is never stored apart, the first sentence of each
+# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`).
+KIND_ROW_STORED: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key."
+)
+# A revision or a restore of a kind's or a decision's row stored in a derived shadow
+# (`refuse_kind_row_in_shadow`); a write that would store one there is refused in
+# `write._set_fetch_existing`.
+KIND_ROW_SHADOW_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
+    "content again from a call that reads none of the label and is served no labelled "
+    "version of the key, or save it with memory.set under another type."
+)
+
+
+def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
+    """A row whose typed record its kind's or decision's ops write beside it: of a kind's
+    type (`KIND_TYPES`), or tagged a decision."""
+    return memory_type in KIND_TYPES or is_decision(memory_type, tags)
+
+
+def refuse_kind_row_in_shadow(
+    op: str, namespace: str, memory_type: str, tags: Collection[str]
+) -> None:
+    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
+    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
+    stored there, or memory.move or a copy (memory.copy_to, memory.cross_promote, a copy
+    rule's run), which set no `MemorySetInput._kind_row`. The refusal names none of its
+    label, which the caller may not read."""
+    if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
+        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
+
+
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:
     """The 422 `label_too_wide` (limit 0) of a write whose row is stored where no label
     naming `names` can ride it, such as a typed record in its namespace: `text` formatted
@@ -2822,6 +2861,21 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     return pair
 
 
+async def document_pairs[K, D](
+    org: str, groups: Mapping[K, Sequence[D]], scope: LabelScope
+) -> dict[K, Pair[D]]:
+    """`document_pair` for many addresses at once (`groups`: each address's live documents
+    under a target and its derived shadow), split by `scope`, the request's label scope of
+    that target, from one read of the kept sets among them all (`_split_all`): a capped
+    shadow's unknown sets are read by their ids once. Each served one is noted for the
+    request's audit rows that name it."""
+    pairs = await _split_all(org, groups, scope)
+    for pair in pairs.values():
+        if pair.served is not None:
+            audit_label.note(pair.served)
+    return pairs
+
+
 async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
     """Tombstone `rows`, a key's live versions under the other name than the row a keyed
     write or a copy by `op` stored, with their vectors and chunks
@@ -3340,9 +3394,9 @@ def refusal_text(e: LoomServerError) -> str:
 
 def refused_detail(e: HTTPException | LoomServerError) -> dict[str, Any]:
     """The wire detail of the 4xx `e` that refused a bulk entry, for its label or its write
-    alone, with a code and a message: a Loom error's message as the request's transport
-    words it (`refusal_text`), a detail that is text as the message, and the status as the
-    code of a detail that names none."""
+    alone, or of the 5xx that left it unwritten, with a code and a message: a Loom error's
+    message as the request's transport words it (`refusal_text`), a detail that is text as
+    the message, and the status as the code of a detail that names none."""
     if isinstance(e, LoomServerError):
         detail = {**e.to_detail(), "message": refusal_text(e)}
     elif isinstance(e.detail, Mapping):
@@ -3350,6 +3404,20 @@ def refused_detail(e: HTTPException | LoomServerError) -> dict[str, Any]:
     else:
         detail = {"message": str(e.detail or "")}
     return {**detail, "code": str(detail.get("code", "")) or str(e.status_code)}
+
+
+# The codes whose `reason` is a word the server chose. Any other's can be text a person
+# wrote, as a lock's and a blacklist entry's are.
+_REASONED: Final = frozenset(
+    {"AUTH_INSUFFICIENT", "DRAFT_LIMIT", "OVERLOADED", "PRECONDITION_FAILED", "VALIDATION_FAILED"}
+)
+_WORD: Final = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def refusal_word(code: str, reason: str) -> str:
+    """The one word that says why a bulk entry was refused: the refusal's `reason` where it
+    is a word of the server's own, else its `code`."""
+    return reason if code in _REASONED and _WORD.fullmatch(reason) else code
 
 
 def reply_fields(label: LabelSet, *, stored: bool) -> dict[str, Any]:

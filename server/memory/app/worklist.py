@@ -165,7 +165,7 @@ from server.memory.store import worklist as store
 from server.memory.store.curator import SCAN_CAP
 from server.memory.store.lifecycle import served_rows
 from server.memory.store.reads import kind_heads
-from server.memory.store.rows import version_time
+from server.memory.store.rows import key_in_namespace, version_time
 from server.observability import degradations
 from server.settings import settings
 from server.tasks.app.questions import open_questions_for
@@ -620,15 +620,23 @@ def _unavailable(kind: Kind, error: Exception) -> NotListed:
 
 async def _changed_evidence(
     kind: Kind, org: str, namespace: str
-) -> tuple[dict[str, str], bool] | NotListed:
-    """The served facts whose cited document changed or is gone, each id with the citing
+) -> tuple[dict[store.EvidenceRow, str], bool] | NotListed:
+    """The served facts whose cited document changed or is gone, each row with the citing
     rule's code, and whether the rule's scan stopped at its cap; or the kind as
     unavailable when that read fails. Which fact is stale is the citing rule's alone."""
     try:
         findings, cut = await stale_citing(org, namespace, SCAN_CAP)
     except Exception as e:  # noqa: BLE001 — a failed citing read must not hide the other kinds
         return _unavailable(kind, e)
-    return {f.memory_id: f.code for f in findings}, cut
+    # Restoring a copy can give a second key the same id. Keep the stored
+    # namespace too, since a labelled row can live in a shadow.
+    evidence: dict[store.EvidenceRow, str] = {}
+    for finding in findings:
+        if finding.at_key is None or finding.stored_namespace is None:
+            cut = True
+            continue
+        evidence[(finding.memory_id, finding.stored_namespace, *finding.at_key)] = finding.code
+    return evidence, cut
 
 
 async def _rows(
@@ -638,13 +646,13 @@ async def _rows(
     limit: int,
     scope: ReadFilters,
     listed: frozenset[str],
-    evidence: dict[str, str],
+    evidence: dict[store.EvidenceRow, str],
     count_conflicts: bool,
 ) -> tuple[dict[str, int], list[Listed], int]:
     """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
     under the limit and, when `count_conflicts` asks while a conflicted row waits, the open
     conflicts as `conflicts.list` counts them (else 0). `evidence` holds the rows of the
-    changed-evidence kind by id, each with the state its item carries. The proposals are
+    changed-evidence kind by id and key, each with the state its item carries. The proposals are
     those `memory.proposals` lists the caller (`capture_review.visible_to`)."""
     # Whose captures the caller is shown among the proposals, read once for both
     # statements.
@@ -657,7 +665,7 @@ async def _rows(
         since,
         limit if listed else 1,
         scope=scope,
-        evidence_ids=list(evidence),
+        evidence_rows=list(evidence),
         visible_to=visible_to,
     )
     totals = {str(r["kind"]): int(r["total"]) for r in ranked}
@@ -671,13 +679,12 @@ async def _rows(
     # version leaves the list and stays in its kind's count. Each row is checked under the
     # namespace it is stored in, a labelled row's derived shadow.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
-    # The target's ledger: an outcome addressed to the namespace (`memory.outcome`,
-    # `run.complete`) records its `used` and `harm` there under the row's id, a row of the
-    # derived shadow too.
-    totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
+    # Each row's `used` and `harm`: the credits recorded under its id and the name it is
+    # stored in.
+    credited = await usage.usage_totals_of(org, [(str(r["namespace"]), str(r["id"])) for r in kept])
     items: list[Listed] = []
     for r in kept:
-        used, harm, _ = totals_by_id.get(str(r["id"]), (0, 0, 0))
+        used, harm, _ = credited.get((str(r["namespace"]), str(r["id"])), (0, 0, 0))
         items.append(
             Listed(
                 kind=str(r["kind"]),
@@ -697,7 +704,11 @@ async def _rows(
                 last_served_at=r["last_served_at"],
                 used_count=used,
                 harm_count=harm,
-                state=evidence.get(str(r["id"]), "") if r["kind"] == EVIDENCE_CHANGED else "",
+                state=(
+                    evidence.get((str(r["id"]), str(r["namespace"]), *key_in_namespace(r)), "")
+                    if r["kind"] == EVIDENCE_CHANGED
+                    else ""
+                ),
                 memory_type=str(r.get("memory_type") or ""),
             )
         )
@@ -895,7 +906,7 @@ async def waiting(
     # at a time. The citing read runs whenever its kind is counted: the kind's total
     # needs it. A failed row statement fails the call before any lister reads.
     read: dict[str, _Read | NotListed] = {}
-    evidence: dict[str, str] = {}
+    evidence: dict[store.EvidenceRow, str] = {}
     # Whether the citing rule's scan stopped at its cap.
     cut = False
     citing = next((k for k in readable if k.kind == EVIDENCE_CHANGED), None)

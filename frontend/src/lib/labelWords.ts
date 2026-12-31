@@ -19,9 +19,7 @@ export const LAPSE_WORDS: Record<string, string> = {
 
 export const lapseWords = (reason: string): string => LAPSE_WORDS[reason] ?? reason.replaceAll("_", " ");
 
-/** "Hidden from readers without: R, N (removal lapsed: everyone grant revoked)"; "Hidden
- *  from readers other than its person" for a person's row; null for a label that hides the
- *  row from nobody the reader could name. */
+/** Show which access is needed when a reader can name the restriction. */
 export function labelLine(label: LabelView | null | undefined): string | null {
   if (!label) return null;
   const lapsed = new Map(label.lapsed.map((l) => [l.namespace, l.reason] as const));
@@ -30,7 +28,7 @@ export function labelLine(label: LabelView | null | undefined): string | null {
     return reason ? `${ns} (removal lapsed: ${lapseWords(reason)})` : ns;
   });
   if (names.length > 0) return `Hidden from readers without: ${names.join(", ")}`;
-  return label.person_only ? "Hidden from readers other than its person" : null;
+  return label.person_only ? "Personal access only" : null;
 }
 
 /** "{n} label namespaces you cannot read", in place of a title the caller does not read. */
@@ -91,8 +89,8 @@ export const REQUEST_PUBLICATION = "Request publication…";
  *  collection has no target of its own, so its line names none. */
 export const keptRowLine = (namespace: string): string =>
   isPersonalCollection(namespace)
-    ? "Kept in your own scope: it draws on items that not everyone may open."
-    : `Kept in your own scope: not every reader of ${namespace} may open the items it draws on.`;
+    ? "Saved privately because some readers cannot open its sources."
+    : `Saved privately because some readers in ${namespace} cannot open its sources.`;
 
 /** What a stored write's own answer says of where it went, once it is drawn from restricted
  *  items: kept in the writer's own scope, stored for the readers its items admit, and how
@@ -106,7 +104,7 @@ export function savedOutcomeLine(answer: Partial<OutcomeAnswer>, namespace: stri
 }
 
 /** The drawer's share of a row kept in the caller's own scope (`label.can_share`). */
-export const SHARE_KEPT = "Share with readers its items admit";
+export const SHARE_KEPT = "Share with eligible readers";
 
 /** What a share would do, from its dry run: how many readers of the target the items' lists
  *  leave out; the readers the lists admit when they cannot be counted (`withheld` in place
@@ -114,7 +112,7 @@ export const SHARE_KEPT = "Share with readers its items admit";
 export function shareCountLine(answer: OutcomeAnswer, namespace: string): string {
   const n = answer.withheld_from_readers;
   if (n) return `${fmtCount(n, "reader")} of ${namespace} will not see it; the others will.`;
-  if (answer.withheld) return `Shares with the readers of ${namespace} that every item's list admits.`;
+  if (answer.withheld) return `Only readers in ${namespace} who can open every source will see this memory.`;
   return `Every reader of ${namespace} will see it.`;
 }
 

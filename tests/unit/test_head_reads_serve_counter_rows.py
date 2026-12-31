@@ -50,7 +50,8 @@ HEAD = {
 }
 # More usage than the counter row holds.
 TOTALS = {
-    "memory_id": MID,
+    "namespace": "n",
+    "mid": MID,
     "evidence_count": 8,
     "recall_count": 9,
     "last_recalled_at": datetime(2026, 4, 1),
@@ -74,8 +75,6 @@ class _CH:
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self.sql.append(sql)
-        if "SELECT created_at, memory_key" in sql:
-            return {"created_at": HEAD["created_at"], "memory_key": "k"}
         if "value AS value_text" in sql:
             return dict(HEAD)
         return None
@@ -258,7 +257,7 @@ async def test_a_clickhouse_followed_duplicate_reads_only_the_canonicals_totals(
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         rows = await read(sql, params, **kw)
         if "memory_usage_totals" in sql:  # the fake's totals, keyed by the canonical's id
-            return [{**r, "memory_id": CANONICAL_ID} for r in rows]
+            return [{**r, "mid": CANONICAL_ID} for r in rows]
         return rows
 
     monkeypatch.setattr(memory_repo, "get_by_id", by_id)
