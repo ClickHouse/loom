@@ -107,6 +107,7 @@ from server.erasure.store.predicates import (
     SUGGESTION_PERSON,
     UID,
     UID_OR_KEPT_RUN_LINE,
+    USER_CACHE_ROWS,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
@@ -125,7 +126,6 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_TARGET_KEYS_SUBQ,
-    USER_WINDOW_KEYS,
     WINDOW_NS_HAS,
     chunk_source_user,
     table_session_pred,
@@ -571,7 +571,8 @@ _CENSUS: tuple[Substrate, ...] = (
     # `memory.retire` has deleted the memory rows the predicates read 0, as
     # `USER_CHUNKS` does. The answers that list a row of another step under the row's own
     # key are deleted with the row, by the step the row's census entry reopens
-    # (`memory.retire` for a copy).
+    # (`memory.retire` for a copy). The cache also counts its rows that list no key,
+    # stored up to the recorded second.
     Substrate(
         "loom.entity_communities",
         USER_COMMUNITY_ROWS,
@@ -589,7 +590,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.llm_response_cache",
-        USER_WINDOW_KEYS,
+        USER_CACHE_ROWS,
         "llm_response_cache.delete",
         "llm_response_cache.delete",
     ),

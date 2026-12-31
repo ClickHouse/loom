@@ -29840,7 +29840,71 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1143. **Each remote under one `repo` name hosts its own documents and decision memories**
+1143. **`memory.search`'s evidence support counts the links of the memories its hits name**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `evidence_support._evidence_support_count`). N counts the live links of each memory
+      a hit names whose newest version the caller's label condition and read scope admit,
+      stored under the name the hit's row is stored in and, for a derived shadow, the
+      target; a shared hit names the row its copy was promoted from and counts the memory
+      of that row's newest version while that version in the namespace is live, which
+      after the key is set again is the new memory alone; and a link is judged by the
+      latest row of its key and turn, a tombstone there or not, or by its tombstone where
+      a live row and a tombstone share a second. N-1 counts every live link stored at a
+      hit's namespace and key: those of another writer's row of the key, of another
+      person's kept version, of a labelled row under a set the caller does not read and of
+      a row that carries a removal the caller does not hold, and for a shared hit those
+      stored at the copy's own key, a deleted source's included. While both serve, a
+      search whose hits share a key with such a row reads a larger `evidence_support` in
+      `calibration_explanation` from N-1, and can read a higher `retrieval_confidence` and
+      `route_agreement`, a lower `retrieval_risk` or no abstain where N abstains. N-1 also
+      counts no link of a labelled revision's earlier versions in the target, which N
+      counts for a reader of the revision, nor of a shared hit's source stored under
+      another key than the copy's, which N counts where the caller reads the source, and
+      counts a link written again in a later second than its tombstone only once a merge
+      drops the tombstone, which N counts before. Both count nothing for a conversation
+      chunk or an observation. The count writes nothing, so a rollback needs no step, and
+      no operator step is needed.
+      `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1144. **A read of a document by address holds the request's store figures back under a scope
+      whose condition reads a label column, and under the plain filter where the org may hold
+      a labelled row** (no migration, no setting, no stored form, no wire field;
+      `source_claims.served_document`, `served_heads` and `served_documents` call
+      `request_work.withhold_store_parts_under`). N holds back the statement count, rows and
+      bytes read of a request whose `served_document`, `served_heads` or `served_documents`
+      reads under such a scope: `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`,
+      `knowledge.bulk_add`, `knowledge.citations.check`, `memory.proposals`, `run.reliance`,
+      and `knowledge.search` at a past time among them. Its `Server-Timing` carries no `ch` or
+      `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1 reports
+      for such a request still grow with a document at the address that carries a removal the
+      caller does not hold, or with rows of a derived shadow that sorts beside the target in a
+      granule the target's read takes. Both builds answer the same body and write the same
+      rows. A rollback needs no step. `tests/unit/test_shadow_document_reads_work.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
+1145. **A `user_id` erasure deletes the cached model responses of the org that list no
+      key, after those it deletes by key** (no migration, no wire field, no stored form;
+      the statements of `llm_response_cache.delete` and `memory.retire`): both builds
+      delete from `loom.llm_response_cache` with their own statements over columns of the
+      baseline schema (`org`, `window_keys`), and N's census reads one more of them
+      (`created_at`). On N `llm_response_cache.delete` deletes, after the rows that list
+      one of the user's keys, every row of the org whose `window_keys` is empty
+      (`predicates.NO_WINDOW_KEYS`), and `memory.retire` sends both again. N's census
+      counts the table by key, or by an empty `window_keys` stored up to the second the
+      erasure was recorded in (`predicates.NO_WINDOW_KEYS_UP_TO`). A row either build
+      stored with no list holds an empty `window_keys`, which N's statement matches.
+      `llm_response_cache.delete`, once either build recorded it as completed, is run
+      again only when the saga's last census counted a row of the table in the user scope,
+      so an erasure whose step ran on N-1 and whose census runs on N completes once a
+      replica on N runs the step, and one whose census runs on N-1 completes as on N-1. No
+      operator step is needed. A rollback restores N-1's statements, and nothing is left
+      behind. `tests/unit/test_erasure_cache_key_axis.py`,
+      `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1146. **Each remote under one `repo` name hosts its own documents and decision memories**
       (`538_repo_host_per_remote_gate.sql`, a gate with no statement;
       `HOST_PER_REMOTE_MIGRATION` in `server/code/domain/index/repo_documents.py`): N takes
       the host of an entry from the entries of its own remote (`repos.repo_host`), where

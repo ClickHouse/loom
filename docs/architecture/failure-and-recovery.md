@@ -1178,12 +1178,42 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
-document bucket and the auth check slots the org of its tenant slot, and `-` for a request
-that holds none and outside a request, where the evidence pack and the read of one org's
-namespace classifications count against their org. A code index status counts against the
-org of its namespace, whichever call started it; a `curator.status` call against the org of
-its tenant slot; and the auth check of a token exchange against the org of its trust, once
-its bot or workload is proved.
+document bucket and the auth check slots the org of its tenant slot. For those, a request
+that holds none, and work outside a request, count against `-`. Two kinds of work are the
+exception and count against their org: the evidence pack route, and these reads and tasks
+of one org's data that no request holds, each named by its query tag:
+
+- the read of one org's namespace classifications (`namespace_classification.refresh`);
+- a `memory.clean_up` group (`memory.clean_up`);
+- a namespace's list of replaced decisions (`memory.names_replaced`);
+- the mentor's read of an agent (`insights.mentor_read`);
+- the history policy's live-row count (`policy.namespace_rows`);
+- the review brief's conventions call (`code.review_brief.conventions`);
+- a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
+- the coverage sources read (`knowledge.coverage_sources`);
+- the copy stamps read (`knowledge.copy_stamps`) and the withhold read
+  (`copy_withheld_sources`), which decide the source copies a read leaves out;
+- a bot's spend read for its daily cost bound (`budget.bot_spend`);
+- the catalogue index refresh a card or source write starts (`catalog.index.refresh`);
+- the card probe a card write starts (`knowledge.catalog.probe`);
+- a live source's cards run (`live.cards`);
+- the settle of the single-valued relations a namespace's retired memory rows link
+  (`graph_settle`);
+- the content writer's read of an org's usage for its quotas (`content_quotas`);
+- a content slice's training check (`content_training`);
+- an org's content lists check (`content_org_lists`).
+
+Under the Postgres authority each of these sends the org's quota key too, so the cost
+rollup charges it to the org, except the last three: they run their statements on content
+shards and, as a writer's batch, send none, since a shard meters a select with a quota key
+as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
+refresh, the card probe, the cards run and the graph settle name their org as a job does
+(`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
+them send it under either authority.
+
+A code index status counts against the org of its namespace, whichever call started it; a
+`curator.status` call against the org of its tenant slot; and the auth check of a token
+exchange against the org of its trust, once its bot or workload is proved.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
