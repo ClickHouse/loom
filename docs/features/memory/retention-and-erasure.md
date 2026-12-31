@@ -2619,6 +2619,13 @@ time (`loom audit document --source board-calls --day 2026-11-04 --namespace leg
 **Meeting date** in the dashboard's dialog). A transcript excluded with a restorable copy
 leaves no removal row; Source details lists it under **Excluded** with its title.
 
+The rows that name one document by its keyed hash (removed, deferred, purged, rewritten,
+and an erasure's wait on a hold) carry no label, though the document may carry a removal
+entry the caller does not hold. So `audit.list`, an export and a snapshot answer them only
+to a caller whose labels leave no row of the namespace out: for any other, a check by
+address finds none of them and a check by day finds no transcript
+([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)).
+
 ## Legal holds
 
 A legal hold keeps a namespace's documents from being deleted or moved while a matter is
