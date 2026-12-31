@@ -4,8 +4,8 @@ the test's own. A `repo:`-tagged head committed and published is linked on a pas
 rewrite relinks it and a delete drops its links; a link made from a committed head whose
 row is not yet published stays through the sweep's check, which reads Postgres; the writes
 of three orgs are linked in one pass; and `memory.for_file` in the code namespace itself
-serves the state of a link; and the links read at an identity are those of the head
-Postgres holds there. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
+serves the state of a link; and the links and the head read at an identity are those of
+the head Postgres holds there. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
 
 from __future__ import annotations
 
@@ -217,8 +217,10 @@ async def test_the_sweep_keeps_a_link_made_from_a_head_not_yet_published(world: 
 
 
 async def test_the_links_at_an_identity_follow_the_head_postgres_holds(world: World) -> None:
-    # Fails when the read takes the served memories' ids from ClickHouse: the head has no
-    # `loom.memory` row while it is linked, and none that says it was deleted afterwards.
+    # Fails when a read takes the served memories' ids or heads from ClickHouse: the head
+    # has no `loom.memory` row while it is linked, and none that says it was deleted
+    # afterwards.
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.app import code_link_pass, code_links
     from server.memory.store import code_links as link_store
 
@@ -230,11 +232,18 @@ async def test_the_links_at_an_identity_follow_the_head_postgres_holds(world: Wo
     await code_links.link_memories(heads, code_link_pass.PassResult(), refused=[])
     served = await link_store.live_links(org, [here, (MEM, "a", "-", "-", "notes/none")])
     assert [(a["memory_id"], a["qualified_name"]) for a in served] == [(mid, READ_ROWS)]
+    (head,) = await link_store.served_heads(org, [here], scope=WHOLE_NAMESPACE)
+    assert (head["mid"], head["memory_key"], head["files"]) == (mid, here[4], [PATH])
+    # another user's read scope holds no head at the identity
+    narrowed = ReadFilters(scope="own_user", user_id="someone", session_id=None)
+    assert await link_store.served_heads(org, [here], scope=narrowed) == []
     # the same identity in an org that holds no head there
     assert await link_store.live_links(world.orgs[1], [here]) == []
+    assert await link_store.served_heads(world.orgs[1], [here], scope=WHOLE_NAMESPACE) == []
     await _commit(world, org, mid, text, version=2, published=False, deleted=True)
     assert await _links(org, mid) == [(PATH, READ_ROWS, "fresh")]  # the link row is still there
     assert await link_store.live_links(org, [here]) == []
+    assert await link_store.served_heads(org, [here], scope=WHOLE_NAMESPACE) == []
 
 
 async def test_the_writes_of_three_orgs_are_linked_in_one_pass(world: World) -> None:

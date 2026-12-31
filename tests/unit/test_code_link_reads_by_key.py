@@ -213,6 +213,57 @@ async def test_under_postgres_the_links_are_those_of_the_heads_the_authority_ser
     assert len(reads) == 1
 
 
+async def test_under_postgres_the_served_heads_are_the_authority_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the heads of the linked hits under the Postgres authority are read from
+    loom.memory in ClickHouse (the client here refuses every statement), outside the read
+    scope or the scope of their targets, before the request's store figures are held back,
+    or in other columns than the ClickHouse read answers."""
+    asked: list[tuple[object, ...]] = []
+    order: list[str] = []
+    head = {c: None for c in code_links._HEAD_FIELDS} | {
+        "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k",
+        "memory_id": ID["a"], "content_sha256": "ab", "status": "active", "value": "text",
+        "tags": ["repo:x"], "files": ["src/a.py"],
+    }  # fmt: skip
+
+    async def served_heads_at(
+        org: str, idents: list[tuple[str, ...]], *, label: object, scope: ReadFilters
+    ) -> list[dict[str, object]]:
+        asked.append((org, list(idents), label.targets, scope))  # type: ignore[attr-defined]
+        order.append("heads")
+        return [head]
+
+    async def withhold(org: str, label: object) -> None:
+        order.append("figures held")
+
+    class _Unread:
+        async def query_all(self, sql: str, params: object = None) -> list:
+            raise AssertionError(sql)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "served_heads_at", served_heads_at)
+    monkeypatch.setattr(request_work, "withhold_store_parts_under", withhold)
+    scope = ReadFilters(scope="own_user", user_id="-", session_id=None)
+    idents = [("n", "a", "-", "-", "k"), ("n", "a", "-", "-", "k")]
+    (got,) = await code_links.served_heads("o", idents, scope=scope, ch=_Unread())  # type: ignore[arg-type]
+    assert tuple(got) == code_links._SERVED_FIELDS
+    assert (got["mid"], got["sha"], got["tags"], got["files"]) == (
+        ID["a"], "ab", ["repo:x"], ["src/a.py"],
+    )  # fmt: skip
+    assert asked == [("o", [idents[0]], ("n",), scope)]
+    assert order == ["figures held", "heads"]
+
+
+def test_the_postgres_served_fields_are_the_columns_the_clickhouse_read_selects() -> None:
+    """Fails when the ClickHouse statement gains or loses a column the Postgres head is
+    not cut to: the two modes then answer different heads to the same hit."""
+    select = code_links._SERVED_HEADS.split("FROM")[0].replace("SELECT", "")
+    columns = [c.split(" AS ")[-1].strip() for c in select.split(",")]
+    assert tuple(columns) == code_links._SERVED_FIELDS
+
+
 async def test_under_postgres_a_long_identity_list_is_read_in_slices_that_fit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

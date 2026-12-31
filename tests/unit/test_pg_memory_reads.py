@@ -205,12 +205,98 @@ async def test_served_ids_at_reads_the_served_heads_at_exact_identities(fake: _P
 
 
 @pytest.mark.asyncio
-async def test_served_ids_at_reads_nothing_for_unstorable_text(fake: _PG) -> None:
+async def test_served_ids_at_reads_a_shadow_on_the_label_columns_the_scope_names(
+    fake: _PG,
+) -> None:
+    """Each scope's condition on a head of the target's derived shadow is in the statement:
+    the sets it reads, the reader as the writer of a set it reads on its own rows alone, and
+    no head with a removal for a scope that holds none. Fails when the read names the
+    targets alone, which serves another reader's labelled head."""
+    ident, shadow = [("n", "a", "-", "-", "k")], shadow_of("n")
+    own = LabelScope(targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x")
+    for scope, bound, condition in (
+        (
+            LabelScope(targets=("n",), shadows={shadow: (7,)}),
+            (shadow, [7]),
+            "(namespace = ANY($8::text[]) OR (namespace = $9::text AND "
+            "(row->>'label_set_id')::numeric = ANY($10::numeric[])))",
+        ),
+        (
+            own,
+            (shadow, [13], "sa:x"),
+            "(namespace = ANY($8::text[]) OR (namespace = $9::text AND "
+            "(row->>'label_set_id')::numeric = ANY($10::numeric[]) "
+            "AND row->>'actor' = $11::text))",
+        ),
+        (
+            LabelScope(targets=("n",), summary_unread=True),
+            (),
+            "((namespace = ANY($8::text[])) AND "
+            "coalesce(jsonb_array_length((row->'reach_removed')), 0) = 0)",
+        ),
+    ):
+        fake.calls.clear()
+        await pg_memory.served_ids_at("o", ident, scope)
+        sql, args = fake.only()
+        assert args[7:] == (["n"], *bound)
+        assert f"WHERE c.org = $1 AND {condition} AND row->>'tombstoned_at' IS NULL" in sql
+
+
+@pytest.mark.asyncio
+async def test_served_heads_at_reads_the_served_heads_inside_the_read_scope(fake: _PG) -> None:
+    """The heads served at exact identities, decoded: the statement of `served_ids_at` with
+    the head's columns, narrowed to the read scope's user and session. Fails when a
+    narrowed reader is served a head of another user or session at an identity it names."""
+    mid = str(uuid.uuid4())
+    fake.rows = [_record({**_whole_head(mid), "tags": ["repo:x"]})]
+    idents = [("n", "a", "u", "s", "k"), (NUL, "a", "-", "-", "k")]
+    label = LabelScope(targets=("n",))
+    (head,) = await pg_memory.served_heads_at("o", idents, label=label, scope=OWN_SESSION)
+    assert (str(head["memory_id"]), head["tags"]) == (mid, ["repo:x"])
+    sql, args = fake.only()
+    assert args == (
+        "o",
+        ["n"],
+        ["a"],
+        ["u"],
+        ["s"],
+        ["k"],
+        ["active", "conflicted"],
+        ["n"],
+        "u",
+        "s",
+    )
+    assert sql.startswith(
+        f"SELECT {pg_memory.HEAD_COLUMNS} FROM loom.memory_current c JOIN unnest("
+    )
+    assert sql.endswith(
+        "WHERE c.org = $1 AND (namespace = ANY($8::text[])) AND row->>'tombstoned_at' IS NULL "
+        "AND coalesce(row->>'status', 'active') = ANY($7::text[]) "
+        "AND user_id = $9 AND session_id = $10"
+    )
+    fake.calls.clear()
+    await pg_memory.served_heads_at("o", idents, label=label, scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert len(args) == 8 and sql.endswith("= ANY($7::text[])")
+
+
+@pytest.mark.asyncio
+async def test_the_reads_at_identities_send_nothing_they_cannot_store_or_name(fake: _PG) -> None:
+    """An identity, an org or a target Postgres cannot store holds no head, and a scope
+    that names no target serves none: neither read sends a statement."""
     ident = ("n", "a", "-", "-", "k")
-    assert await pg_memory.served_ids_at("o", [(NUL, *ident[1:])], LabelScope(targets=("n",))) == []
-    assert await pg_memory.served_ids_at(NUL, [ident], LabelScope(targets=("n",))) == []
-    assert await pg_memory.served_ids_at("o", [ident], LabelScope(targets=(NUL,))) == []
-    assert await pg_memory.served_ids_at("o", [], LabelScope(targets=("n",))) == []
+    named = LabelScope(targets=("n",))
+    for org, idents, label in (
+        ("o", [(NUL, *ident[1:])], named),
+        (NUL, [ident], named),
+        ("o", [ident], LabelScope(targets=(NUL,))),
+        ("o", [], named),
+        ("o", [ident], _ORG_WIDE),
+    ):
+        assert await pg_memory.served_ids_at(org, idents, label) == []
+        assert (
+            await pg_memory.served_heads_at(org, idents, label=label, scope=WHOLE_NAMESPACE) == []
+        )
     assert fake.calls == []
 
 

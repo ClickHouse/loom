@@ -741,6 +741,12 @@ SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS
        pinned, lock_mode, lock_until, verified_by, verified_sha256, verified_at, confirmed_at
 FROM loom.memory FINAL
 """
+# The `_SERVED_HEADS` columns, as a Postgres head holds them (`_pg_head`).
+_SERVED_FIELDS = (
+    "namespace", "agent", "user_id", "session_id", "memory_key", "mid", "tags", "files", "sha",
+    "pinned", "lock_mode", "lock_until", "verified_by", "verified_sha256", "verified_at",
+    "confirmed_at",
+)  # fmt: skip
 
 
 async def served_heads(
@@ -756,11 +762,17 @@ async def served_heads(
     label scope of the targets of the names they are stored under, the caller's own rows
     of a set it reads on its own rows alone included and no version an open publication
     request lets in, holding the request's store figures back by that scope first
-    (`_held_heads_condition`)."""
+    (`_held_heads_condition`). Under Postgres they are the authority's heads under the same
+    two scopes (`pg_memory.served_heads_at`), held back the same way."""
     if not idents:
         return []
-    params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
-    names = await _held_heads_condition(params, org, [i[0] for i in idents])
+    wanted = sorted(set(idents))
+    if pg.enabled():
+        label = await _held_heads_scope(org, [i[0] for i in wanted])
+        heads = await pg_memory.served_heads_at(org, wanted, label=label, scope=scope)
+        return [{c: h[c] for c in _SERVED_FIELDS} for h in map(_pg_head, heads)]
+    params: dict[str, Any] = {"org": org, "idents": wanted}
+    names = await _held_heads_condition(params, org, [i[0] for i in wanted])
     return await query_all_sliced(
         ch or _default_client(),
         _SERVED_HEADS + f"WHERE org = {{org:String}} AND {names} "

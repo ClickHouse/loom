@@ -3703,31 +3703,62 @@ async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str
     return {identity_key(r): str(r["mid"]) for r in rows}
 
 
-async def served_ids_at(
+def _served_at(
     org: str, idents: Sequence[tuple[str, str, str, str, str]], label: LabelScope
-) -> list[str]:
-    """The memory ids of the heads `label` serves at these (namespace, agent, user_id,
-    session_id, memory_key) of `org`, each namespace the name its head is stored under:
-    not deleted, of a served status (`SERVED_STATUSES`), expired ones included, inside
-    `label` (`label_scope.pg_namespaces`). A name Postgres cannot store holds no head."""
+) -> tuple[str, list[Any]] | None:
+    """The FROM and WHERE of a read of the heads `label` serves at these (namespace, agent,
+    user_id, session_id, memory_key) of `org`, each namespace the name its head is stored
+    under, beside the arguments they bind: not deleted, of a served status
+    (`SERVED_STATUSES`), expired ones included, inside `label` (`label_scope.pg_namespaces`).
+    None where no head is served: a name Postgres cannot store holds no head, and a scope
+    that names no target serves none here."""
     idents = [i for i in idents if not pg.unstorable((org, *i))]
     storable = tuple(ns for ns in label.targets or () if not pg.unstorable(ns))
     if not idents or not storable:
-        return []
+        return None
     args: list[Any] = [org, *([i[n] for i in idents] for n in range(5)), list(SERVED_STATUSES)]
     names = label_scope.pg_namespaces(
         replace(label, targets=storable), label_scope.binder(args), table="loom.memory"
     )
-    rows = await pg.fetch(
-        "SELECT DISTINCT c.memory_id::text AS mid FROM loom.memory_current c "
+    return (
+        "FROM loom.memory_current c "
         "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) "
         "AS k(namespace, agent, user_id, session_id, memory_key) "
         "USING (namespace, agent, user_id, session_id, memory_key) "
         f"WHERE c.org = $1 AND {names} AND row->>'tombstoned_at' IS NULL "
         "AND coalesce(row->>'status', 'active') = ANY($7::text[])",
-        *args,
+        args,
     )
+
+
+async def served_ids_at(
+    org: str, idents: Sequence[tuple[str, str, str, str, str]], label: LabelScope
+) -> list[str]:
+    """The memory ids of the heads `label` serves at these identities of `org`
+    (`_served_at`)."""
+    at = _served_at(org, idents, label)
+    if at is None:
+        return []
+    tail, args = at
+    rows = await pg.fetch(f"SELECT DISTINCT c.memory_id::text AS mid {tail}", *args)
     return sorted(str(r["mid"]) for r in rows)
+
+
+async def served_heads_at(
+    org: str,
+    idents: Sequence[tuple[str, str, str, str, str]],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+) -> list[dict[str, Any]]:
+    """The heads `label` serves at these identities of `org` (`_served_at`) that lie inside
+    the read scope `scope`, decoded (`decode_head`)."""
+    at = _served_at(org, idents, label)
+    if at is None:
+        return []
+    tail, args = at
+    rows = await pg.fetch(f"SELECT {HEAD_COLUMNS} {tail}{pg_scope_and(scope, args)}", *args)
+    return [decode_head(r) for r in rows]
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
