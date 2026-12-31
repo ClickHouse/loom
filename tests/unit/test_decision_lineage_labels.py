@@ -10,7 +10,8 @@ answer, the degradation notes, every store read and write with what it was asked
 scope loads included) and whether the request holds its store figures back must be the
 same in both: the reads at keys and addresses read a hidden row before it is judged, so
 they hold the figures back by the scope and the org, decided before the read
-(`request_work.withhold_store_parts_under`)."""
+(`request_work.withhold_store_parts_under`). Each fake of those reads records whether the
+figures were held when it was asked."""
 
 from __future__ import annotations
 
@@ -105,10 +106,11 @@ class _World:
     """The stores one request reads and writes: the edges `edges`, the decision heads
     `heads` (as the memory authority `arm` answers them), the live documents of `docs`
     other than the ones the call names (address -> whether it carries `REMOVED`), a
-    caller who may read every namespace and holds no removal entry unless `holds`, and an
-    org that may hold a labelled row unless `labelled_org` is False. memory.restore
-    restores a head as it reads it, under the caller's scope. `calls` lists every read and
-    write with what it was asked."""
+    caller who may read every namespace but those of `unreadable` and holds no removal
+    entry unless `holds`, and an org that may hold a labelled row unless `labelled_org` is
+    False. memory.restore restores a head as it reads it, under the caller's scope.
+    `calls` lists every read and write with what it was asked, and each read at keys or
+    addresses whether the request held its store figures back when it was asked."""
 
     def __init__(
         self,
@@ -120,6 +122,7 @@ class _World:
         docs: dict[str, bool] | None = None,
         holds: bool = False,
         labelled_org: bool = True,
+        unreadable: frozenset[str] = frozenset(),
     ) -> None:
         self.calls: list[tuple[Any, ...]] = []
         stored = {identity_key(h): h.model_dump() for h in heads}
@@ -138,7 +141,8 @@ class _World:
             return {k: "worker:knowledge-source-sync" for k, _ in pairs}
 
         async def head_facts(org: str, ns: str, uris: Any) -> dict[str, HeadFacts]:
-            self.calls.append(("head_facts", ns, sorted(uris)))
+            held = request_work.store_parts_withheld()
+            self.calls.append(("head_facts", ns, sorted(uris), held))
             head = HeadFacts(1, False, None, "-", "d", 1, {}, ())
             return {u: head for u in uris if u in live}
 
@@ -148,7 +152,7 @@ class _World:
 
         async def in_scope(org: str, ns: str, role: Any, **kw: Any) -> bool:
             self.calls.append(("row_in_scope", ns))
-            return True
+            return ns not in unreadable
 
         async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
             self.calls.append(("label_scope", targets))
@@ -166,11 +170,13 @@ class _World:
             }
 
         async def sliced(ch: Any, sql: str, params: dict[str, Any], key: str, **kw: Any) -> Any:
-            self.calls.append(("clickhouse heads", sorted(params[key])))
+            held = request_work.store_parts_withheld()
+            self.calls.append(("clickhouse heads", sorted(params[key]), held))
             return list(found(params[key], "tombstoned_at IS NULL" not in sql).values())
 
         async def heads_by_keys(keys: Any, *, include_tombstoned: bool = False, **kw: Any) -> Any:
-            self.calls.append(("postgres heads", sorted(keys)))
+            held = request_work.store_parts_withheld()
+            self.calls.append(("postgres heads", sorted(keys), held))
             return found(keys, include_tombstoned)
 
         async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> Any:
@@ -225,6 +231,15 @@ async def _seen(world: _World, call: Any) -> Seen:
         return got, degradations.current(), world.calls, work.store_parts_withheld
 
 
+_KEYED_READS = ("clickhouse heads", "postgres heads", "head_facts")
+
+
+def _held_at_reads(seen: Seen) -> set[bool]:
+    """Whether the figures were held when each read at keys or addresses was asked: {True}
+    when every one of them read under the hold."""
+    return {c[-1] for c in seen[2] if c[0] in _KEYED_READS}
+
+
 async def _effects(world: _World) -> Seen:
     return await _seen(world, decision_lineage.removal_effects("o", "docs", ["a.md"]))
 
@@ -244,7 +259,7 @@ async def test_a_removal_preview_counts_no_decision_its_caller_is_not_served(
     edges = [_edge(seen), _edge(hidden)]
     there = await _effects(_World(monkeypatch, arm, edges, [seen, hidden]))
     gone = await _effects(_World(monkeypatch, arm, edges, [seen]))
-    assert (there[0], there[3]) == ({"a.md": (1, 0)}, True)
+    assert (there[0], there[3], _held_at_reads(there)) == ({"a.md": (1, 0)}, True, {True})
     assert there == gone
 
 
@@ -258,7 +273,7 @@ async def test_a_removal_preview_counts_a_labelled_decision_for_a_reader_of_its_
     seen, held = _row("decision:seen", SEEN), _labelled("decision:held", HIDDEN)
     world = _World(monkeypatch, arm, [_edge(seen), _edge(held)], [seen, held], holds=True)
     got = await _effects(world)
-    assert (got[0], got[3]) == ({"a.md": (2, 0)}, True)
+    assert (got[0], got[3], _held_at_reads(got)) == ({"a.md": (2, 0)}, True, {True})
 
 
 @pytest.mark.parametrize("arm", ARMS)
@@ -273,12 +288,15 @@ async def test_a_count_in_an_org_that_holds_no_labelled_row_keeps_its_store_figu
     plain = _World(
         monkeypatch, arm, edges, [seen], docs={"b.md": False}, holds=True, labelled_org=False
     )
-    assert (await _effects(plain))[3] is False
+    got = await _effects(plain)
+    assert (got[3], _held_at_reads(got)) == (False, {False})
     gone = _row("decision:seen", SEEN, **GONE)
     plain = _World(monkeypatch, arm, [_retired(gone, 1)], [gone], holds=True, labelled_org=False)
-    assert (await _restorable(plain))[3] is False
+    got = await _restorable(plain)
+    assert (got[3], _held_at_reads(got)) == (False, {False})
     plain = _World(monkeypatch, arm, [_retired(gone, 1)], [gone], holds=True, labelled_org=False)
-    assert (await _restored(plain))[3] is False
+    got = await _restored(plain)
+    assert (got[3], _held_at_reads(got)) == (False, {False})
 
 
 @pytest.mark.parametrize("arm", ARMS)
@@ -294,10 +312,25 @@ async def test_a_removal_preview_reads_the_other_documents_as_its_caller_is_serv
     edges = [_edge(seen), _edge(seen, source_uri="b.md")]
     there = await _effects(_World(monkeypatch, arm, edges, [seen], docs={"b.md": True}))
     gone = await _effects(_World(monkeypatch, arm, edges, [seen]))
-    assert (there[0], there[3]) == ({"a.md": (1, 0)}, True)
+    assert (there[0], there[3], _held_at_reads(there)) == ({"a.md": (1, 0)}, True, {True})
     assert there == gone
     held = _World(monkeypatch, arm, edges, [seen], docs={"b.md": True}, holds=True)
     assert (await _effects(held))[0] == {"a.md": (0, 0)}
+
+
+async def test_the_other_documents_read_holds_the_store_figures_before_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`document_state.admitted_head_facts` alone, with no heads read before it to hold
+    the figures: a live `b.md` that carries a removal entry the caller does not hold
+    reads as an address with no row, and the figures are held before the heads of the
+    documents are read. Fails when the hold comes after that read (`{False}`)."""
+    call = document_state.admitted_head_facts("o", "docs", ["b.md"])
+    there = await _seen(_World(monkeypatch, "clickhouse", [], [], docs={"b.md": True}), call)
+    call = document_state.admitted_head_facts("o", "docs", ["b.md"])
+    gone = await _seen(_World(monkeypatch, "clickhouse", [], []), call)
+    assert (there[0], there[3], _held_at_reads(there)) == ({}, True, {True})
+    assert there == gone
 
 
 async def _restorable(world: _World) -> Seen:
@@ -321,7 +354,7 @@ async def test_the_deleted_list_counts_and_names_no_decision_its_caller_is_not_s
     (counts,) = there[0].values()
     until = NOW - timedelta(days=1) + decision_lineage.MEMORY_RESTORE_WINDOW
     assert (counts.retired, counts.restorable, counts.ids) == (1, 1, (SEEN,))
-    assert (counts.until, there[3]) == (until, True)
+    assert (counts.until, there[3], _held_at_reads(there)) == (until, True, {True})
     assert there == away
     held = _World(monkeypatch, arm, edges, [seen, hidden], holds=True)
     (counts,) = (await _restorable(held))[0].values()
@@ -347,7 +380,32 @@ async def test_a_restore_reads_and_writes_nothing_of_a_decision_its_caller_is_no
     edges = [_retired(seen, 1), _retired(hidden, 1)]
     there = await _restored(_World(monkeypatch, arm, edges, [seen, hidden]))
     gone = await _restored(_World(monkeypatch, arm, edges, [seen]))
-    assert (there[0], there[3]) == ((1, 1, 0), True)
+    assert (there[0], there[3], _held_at_reads(there)) == ((1, 1, 0), True, {True})
     assert there == gone
     held = _World(monkeypatch, arm, edges, [seen, hidden], holds=True)
     assert (await _restored(held))[0] == (2, 0, 0)
+
+
+@pytest.mark.parametrize("arm", ARMS)
+async def test_a_restore_reads_nothing_of_a_hidden_decision_in_a_namespace_its_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, arm: str
+) -> None:
+    """As above, with the hidden decision in a namespace the caller may not read, which a
+    restore covers on purpose: a decision there that the caller's label scope admits is
+    restored and counted in nothing. Hidden by its label or with no row, it is neither
+    counted nor read: both answer the decision of `ns` restored alone, with the same reads
+    and writes and the figures held from the heads read on. Fails when the hidden one's
+    writer record is read or memory.restore is asked for it. A caller who holds the entry
+    has it restored, still counted in nothing."""
+    seen = _row("decision:seen", SEEN, **GONE)
+    hidden = _labelled("decision:hidden", HIDDEN, **GONE)
+    edges = [_retired(seen, 1), _retired(hidden, 1)]
+    walled = frozenset({LABELLED_NS})
+    there = await _restored(_World(monkeypatch, arm, edges, [seen, hidden], unreadable=walled))
+    gone = await _restored(_World(monkeypatch, arm, edges, [seen], unreadable=walled))
+    assert (there[0], there[3], _held_at_reads(there)) == ((1, 0, 0), True, {True})
+    assert there == gone
+    held = _World(monkeypatch, arm, edges, [seen, hidden], holds=True, unreadable=walled)
+    got = await _restored(held)
+    assert got[0] == (1, 0, 0)
+    assert ("memory.restore", LABELLED_NS, "decision:hidden") in got[2]

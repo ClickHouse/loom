@@ -29853,17 +29853,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or a document that carries a removal entry the caller does not hold counts as one
       with no row, and no read after the heads asks for it. `knowledge.restore` on N
       counts such a decision `replaced` without reading its writer record or asking
-      memory.restore for it. N holds the store figures of these calls back
-      (`Server-Timing` has no `ch` and no `pg` part, and the ledger row carries no
-      statement count, rows or bytes read) where the caller's scope reads a label column or
-      the org may hold a labelled row. N-1 judges the namespace alone: it counts such a
-      decision, names its id, lets a document the caller is not served keep a decision
-      live, asks memory.restore for the decision, which restores none of it and answers
-      `replaced` too, and sends the figures. While both serve, one preview can count differently by the replica
-      that answers it. Both builds restore the same decisions and write the same rows, so
-      a rollback needs no step, and no operator step is needed.
-      `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      memory.restore for it. N holds back the store figures of each of these calls that
+      reads decision heads (`Server-Timing` has no `ch` and no `pg` part, and the ledger
+      row carries no statement count, rows or bytes read) where the caller's scope reads
+      a label column or the org may hold a labelled row; a preview whose addresses lead
+      to no decision in a namespace the caller reads, and a restore with no retired
+      decision, keep theirs. N-1 judges the namespace alone: it counts such a decision,
+      names its id, lets a document the caller is not served keep a decision live, and
+      asks memory.restore for the decision, which restores none of it and answers
+      `replaced` too. N-1 sends the figures of the previews and the deleted list, and of
+      a restore that asks memory.restore for no decision; memory.restore's own head read
+      holds them by its scope. While both serve, one preview can count differently by
+      the replica that answers it. Both builds restore the same decisions and write the
+      same rows, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

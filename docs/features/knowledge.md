@@ -12872,7 +12872,7 @@ no other section. Both count only decisions you can read: one in a namespace you
 read, or whose row carries a
 [removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, counts
 in neither, as a decision with no row does. Another document that keeps a decision live
-counts only when you are served it: one you are not served counts as no document.
+counts as no document when it carries a removal entry you do not hold.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
