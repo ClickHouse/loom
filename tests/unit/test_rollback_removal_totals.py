@@ -34,6 +34,7 @@ from server.settings import settings
 from tests.unit._rollback_world import (
     ENTRY,
     GONE,
+    HIDES,
     MINE,
     NS,
     PLAIN,
@@ -63,8 +64,6 @@ pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 _ENFORCE_ROWS = blacklist_guard.enforce_rows
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-_HIDES = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, unheld={NS: (ENTRY,)})
-
 _CALLS = [
     pytest.param({}, id="every-key"),
     pytest.param({"memory_keys": [REMOVED]}, id="the-hidden-key-named"),
@@ -85,7 +84,7 @@ async def test_a_row_of_the_namespace_a_removal_hides_changes_nothing_the_call_r
     and changed."""
     seen = []
     for hidden in (False, True):
-        world = seeded_world(monkeypatch, hidden=False, scope=_HIDES)
+        world = seeded_world(monkeypatch, hidden=False, scope=HIDES)
         if hidden:
             removal_changed(world)
         out = await rollback(dry_run=dry_run, **over)
@@ -104,7 +103,7 @@ async def test_a_held_row_a_removal_hides_holds_nothing_it_is_told(
     when the reads the request counts differ with it, or when the row is written."""
     seen = []
     for hidden in (False, True):
-        world = seeded_world(monkeypatch, hidden=False, scope=_HIDES)
+        world = seeded_world(monkeypatch, hidden=False, scope=HIDES)
         if hidden:
             removal_changed(world)
         world.required = True
@@ -129,7 +128,7 @@ async def test_a_row_a_removal_hides_that_a_pattern_refuses_is_left_and_tells_no
     written, or when the pattern counts a hit, which whoever reads the blacklist reads."""
     seen = []
     for hidden in (False, True):
-        world = seeded_world(monkeypatch, hidden=False, scope=_HIDES)
+        world = seeded_world(monkeypatch, hidden=False, scope=HIDES)
         if hidden:
             removal_changed(world)
         text = f"{REMOVED} then"
@@ -173,7 +172,7 @@ async def test_the_row_a_removal_hides_is_rolled_back_after_the_answer(
     """An applied rollback returns the row to its version as of the instant, by the
     namespace's own history, once it answered, as work the request does not count. Fails
     when it is written with the caller's keys, left, or written by a dry run."""
-    world = seeded_world(monkeypatch, hidden=False, scope=_HIDES)
+    world = seeded_world(monkeypatch, hidden=False, scope=HIDES)
     removal_changed(world)
     await rollback(dry_run=True)
     assert world.applied == []
@@ -199,7 +198,7 @@ async def test_the_earliest_version_of_the_namespace_is_read_from_the_rows_the_c
     namespace's own read takes every row stored under its name."""
     seen = []
     for hidden in (False, True):
-        world = World(monkeypatch, _HIDES)
+        world = World(monkeypatch, HIDES)
         if hidden:
             removal_changed(world)
         with pytest.raises(ValidationError) as refused:
@@ -211,7 +210,7 @@ async def test_the_earliest_version_of_the_namespace_is_read_from_the_rows_the_c
     seen.clear()
     as_of = datetime.now(UTC) - timedelta(days=1)
     for hidden in (False, True):
-        world = World(monkeypatch, _HIDES)
+        world = World(monkeypatch, HIDES)
         # Every version of the caller's key is after the instant; the hidden key's first
         # is before it.
         later = record_bound_ns(as_of) + 1_000
@@ -254,7 +253,7 @@ async def test_a_key_of_the_namespace_that_goes_out_of_the_callers_reads_answers
     over: dict[str, Any] = {"memory_keys": keys} | ({"max_keys": max_keys} if max_keys else {})
     seen = []
     for one_row in (False, True):
-        world = World(monkeypatch, _HIDES)
+        world = World(monkeypatch, HIDES)
         if one_row:
             removal_changed(world, "a/x", now=False)
         else:
@@ -306,7 +305,7 @@ async def test_a_version_hidden_under_a_readable_head_is_the_calls_in_both_names
     keys = [(NS, "a/x"), (SHADOW, "b/y")]
     seen = []
     for hidden in (False, True):
-        world = World(monkeypatch, _HIDES)
+        world = World(monkeypatch, HIDES)
         if hidden:
             removal_changed(world, "a/x", now=False)
             world.changed(SHADOW, "b/y", THEIRS, now=MINE)
@@ -320,7 +319,7 @@ async def test_a_version_hidden_under_a_readable_head_is_the_calls_in_both_names
         ]
         shown = [None if h.tombstoned_at or not world._reads(h) else h.value for h in heads]
         audited = audit(await served(world.audited))
-        revisions = await world.revisions(_HIDES)
+        revisions = await world.revisions(HIDES)
         seen.append((answer(out), audited, world.applied, stored, shown, revisions))
     assert seen[0] == seen[1]
     told, _, applied, stored, _, revisions = seen[1]
@@ -336,9 +335,9 @@ async def test_a_version_hidden_under_a_readable_head_is_the_calls_in_both_names
 @pytest.mark.parametrize(
     ("scope", "apart", "left"),
     [
-        (_HIDES, False, True),
+        (HIDES, False, True),
         (READS_MINE, False, False),
-        (_HIDES, True, True),
+        (HIDES, True, True),
         (READS_MINE, True, True),
     ],
     ids=["unheld", "held", "unheld-in-the-pass", "held-in-the-pass"],
@@ -437,7 +436,7 @@ async def _apply_and_count(world: Any, plan: Any) -> Any:
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["written-since-the-plan", "unpublished"])
 @pytest.mark.parametrize(
-    ("scope", "exact"), [(_HIDES, True), (READS_MINE, False)], ids=["unheld", "held"]
+    ("scope", "exact"), [(HIDES, True), (READS_MINE, False)], ids=["unheld", "held"]
 )
 async def test_the_calls_moves_of_the_namespace_leave_a_head_they_did_not_plan_from(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, exact: bool, postgres: bool
@@ -502,7 +501,7 @@ async def test_the_calls_moves_of_the_namespace_leave_a_head_they_did_not_plan_f
 
 
 @pytest.mark.parametrize(
-    ("scope", "exact"), [(_HIDES, True), (READS_MINE, False)], ids=["unheld", "held"]
+    ("scope", "exact"), [(HIDES, True), (READS_MINE, False)], ids=["unheld", "held"]
 )
 async def test_a_head_written_after_the_apply_read_it_is_left_by_the_calls_exact_write(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, exact: bool
@@ -534,7 +533,7 @@ async def test_a_head_written_after_the_apply_read_it_is_left_by_the_calls_exact
 
 
 @pytest.mark.parametrize(
-    ("scope", "exact"), [(_HIDES, True), (READS_MINE, False)], ids=["unheld", "held"]
+    ("scope", "exact"), [(HIDES, True), (READS_MINE, False)], ids=["unheld", "held"]
 )
 async def test_a_head_deleted_after_the_apply_read_it_has_the_batch_written_again(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, exact: bool
@@ -573,7 +572,7 @@ async def test_a_head_deleted_after_the_apply_read_it_has_the_batch_written_agai
 @pytest.mark.parametrize("check", ["pattern", "suite-over-the-text-then", "suite-over-a-delete"])
 @pytest.mark.parametrize(
     ("scope", "checked"),
-    [(_HIDES, ["kept_back"]), (READS_MINE, ["back", "kept_back"])],
+    [(HIDES, ["kept_back"]), (READS_MINE, ["back", "kept_back"])],
     ids=["unheld", "held"],
 )
 async def test_the_checks_before_writes_leave_out_a_key_the_apply_leaves(
@@ -635,7 +634,7 @@ async def test_the_checks_before_writes_leave_out_a_key_the_apply_leaves(
     assert [h.identity[-1] for h in held] == (["back", "kept_back"] if whole else ["kept_back"])
 
 
-@pytest.mark.parametrize("scope", [_HIDES, READS_MINE], ids=["unheld", "held"])
+@pytest.mark.parametrize("scope", [HIDES, READS_MINE], ids=["unheld", "held"])
 async def test_a_shadow_key_is_held_over_a_namespace_row_of_its_key_the_caller_does_not_read(
     monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
 ) -> None:
@@ -663,10 +662,10 @@ async def test_a_shadow_key_is_held_over_a_namespace_row_of_its_key_the_caller_d
         except ChecksRequiredError as e:
             refused = (e.message, e.extra)
         seen.append((answer(out), refused, world.counted(), world.applied))
-    if scope is _HIDES:
+    if scope is HIDES:
         assert seen[0] == seen[1]
     told, refused, _, applied = seen[1]
-    if scope is _HIDES:
+    if scope is HIDES:
         assert ([h["memory_key"] for h in told["held"]], told["held_total"]) == ([key], 1)
         assert refused is not None
         assert applied == []
@@ -717,7 +716,7 @@ async def test_the_suite_hold_of_a_dry_run_counts_no_read_by_a_head_the_caller_d
         monkeypatch.setattr(pg_memory, "revisions_at", _authority_holds)
     seen = []
     for moved in (False, True):
-        world = World(monkeypatch, _HIDES)
+        world = World(monkeypatch, HIDES)
         world.required = True
         world.changed(NS, key)
         if moved:
@@ -742,7 +741,7 @@ async def test_a_key_of_the_namespace_that_comes_into_the_callers_reads_is_count
     """`a/x` holds a head that carries the removal over a version then the caller reads.
     Fails when the dry run does not count and name it as reinstated with no version it
     replaces, or when the pass does not write it back."""
-    world = World(monkeypatch, _HIDES)
+    world = World(monkeypatch, HIDES)
     removal_changed(world, "a/x", then=False)
     planned = await rollback(dry_run=True)
     assert (planned.reinstate, planned.remove) == (1, 0)
@@ -771,7 +770,7 @@ async def test_a_named_key_of_the_namespace_the_pass_writes_labels_the_calls_aud
     held = "src#2:everyone"
     labels = []
     for head_hidden in (True, False):
-        world = World(monkeypatch, _HIDES)
+        world = World(monkeypatch, HIDES)
         world.changed(NS, "a/x")
         world.at[NS, "a/x"] = world.at[NS, "a/x"].model_copy(update={"reach_removed": [held]})
         if head_hidden:
@@ -802,7 +801,7 @@ async def test_the_pass_waits_for_the_publication_of_the_names_it_writes(
     logged, or leaves no audit row that says the pass wrote nothing and did not complete."""
     seen = []
     for fails in (False, True):
-        world = seeded_world(monkeypatch, hidden=True, scope=_HIDES)
+        world = seeded_world(monkeypatch, hidden=True, scope=HIDES)
         removal_changed(world)
         waits: list[tuple[list[str], bool, float]] = []
 
@@ -850,7 +849,7 @@ async def test_the_pass_waits_for_the_publication_of_the_names_it_writes(
 @pytest.mark.parametrize(
     "scope",
     [
-        pytest.param(_HIDES, id="a-removal-it-does-not-hold"),
+        pytest.param(HIDES, id="a-removal-it-does-not-hold"),
         pytest.param(READS_MINE, id="the-namespace-read-whole"),
         pytest.param(
             label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1, 2, 3)}),
@@ -917,7 +916,7 @@ async def test_a_pass_that_fails_before_it_writes_is_audited_as_not_completed(
     served."""
     seen = []
     for failing in (False, True):
-        world = seeded_world(monkeypatch, hidden=True, scope=_HIDES)
+        world = seeded_world(monkeypatch, hidden=True, scope=HIDES)
         removal_changed(world)
         if failing:
             fails(monkeypatch)
@@ -969,7 +968,7 @@ async def test_a_pass_that_only_keeps_protected_keys_audits_them_under_their_lab
     row is missing, does not count the kept keys in `skipped_protected`, or carries the
     entry no label scope admits in place of the labels of the rows it kept, so that a row
     under that entry counts a key, or a reader who reads every kept row is not served it."""
-    world = seeded_world(monkeypatch, hidden=True, scope=_HIDES)
+    world = seeded_world(monkeypatch, hidden=True, scope=HIDES)
     removal_changed(world)
     _keeps_every_key_protected(monkeypatch, world)
     kept = [(NS, REMOVED)] if stopped else [(NS, REMOVED), (SHADOW, f"{PREFIX}k")]
@@ -1139,7 +1138,7 @@ _UNREAD = [
                 _revision(SHADOW, _label(SHADOW, THEIRS)),
                 "the-shadow-another-persons-row",
             ),
-            (_HIDES, _revision(NS, _label(NS, removed=(ENTRY,))), "the-namespace-a-removed-row"),
+            (HIDES, _revision(NS, _label(NS, removed=(ENTRY,))), "the-namespace-a-removed-row"),
         )
         for marker, how in ((False, "owed"), (True, "on-a-replica"))
     ),
@@ -1186,9 +1185,9 @@ async def test_a_wait_that_finds_more_revisions_than_it_reads_refuses(
     ("scope", "name", "row"),
     [
         pytest.param(READS_MINE, NS, _label(NS), id="the-namespace-read-whole"),
-        pytest.param(_HIDES, NS, _label(NS), id="a-namespace-row-the-caller-reads"),
+        pytest.param(HIDES, NS, _label(NS), id="a-namespace-row-the-caller-reads"),
         pytest.param(READS_MINE, SHADOW, _label(SHADOW, MINE), id="the-callers-shadow-row"),
-        pytest.param(_HIDES, NS, None, id="a-revision-whose-row-is-not-found"),
+        pytest.param(HIDES, NS, None, id="a-revision-whose-row-is-not-found"),
         pytest.param(READS_MINE, SHADOW, None, id="a-shadow-revision-whose-row-is-not-found"),
     ],
 )
@@ -1282,7 +1281,7 @@ async def test_the_change_read_of_the_namespace_leaves_out_the_rows_a_removal_hi
         memory_rows("memory_versions", history + heads),
         memory_rows("memory", heads),
     )
-    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HIDES))
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=HIDES))
     terms = await memory_rollback.label_terms("o", NS)
 
     async def read(**kw: Any) -> list[tuple[Any, ...]]:
@@ -1319,7 +1318,7 @@ async def test_the_earliest_version_of_the_namespace_judges_each_version_by_its_
     rows = [(NS, "b/removed", 5, PLAIN, {"reach_removed": [ENTRY]}), (NS, "a/plain", 9, PLAIN)]
     ch = LocalCH(ddl("memory_versions"), memory_rows("memory_versions", rows))
     now = datetime.now(UTC)
-    for scope, oldest in ((_HIDES, 9), (READS_MINE, 5)):
+    for scope, oldest in ((HIDES, 9), (READS_MINE, 5)):
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
         found = await memory_rollback.earliest_version("o", NS, retention_days=None, now=now, ch=ch)
         assert found == oldest

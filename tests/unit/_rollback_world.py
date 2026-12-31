@@ -43,6 +43,8 @@ GONE = datetime(2026, 1, 2)
 # A removal entry that lapsed: a row that carries it is hidden from a caller who does not
 # hold it, though the row is stored in the namespace itself.
 ENTRY = "src#1:everyone"
+# The scope of a caller who does not hold it.
+HIDES = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, unheld={NS: (ENTRY,)})
 # The key of the namespace whose rows carry the removal.
 REMOVED = f"{PREFIX}removed"
 # The label of a row of the namespace: no label set, no entries.

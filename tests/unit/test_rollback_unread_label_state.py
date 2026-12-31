@@ -6,19 +6,23 @@ clear left the scope short (`removals_unverified`, `shadows_unread`, `items_unch
 org holds less (`summary_unread` past `label_removals_max`, a `capped` shadow,
 `items_past_bound`: `LabelSetsPastBound`), for a caller a removal hides rows from and for
 one who reads the namespace whole. The refusal is decided from the label state alone, so
-in two namespaces whose label state is the same it is the same whatever rows they hold."""
+in two namespaces whose label state is the same it is the same whatever rows they hold.
+Over HTTP it answers `retryable` true, as nothing ran, though the op is not idempotent."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
 from server.core import label_scope
+from server.core.errors import register_exception_handler
+from server.memory.app import namespace_rollback as memory_rollback
 from tests.unit._rollback_world import (
-    ENTRY,
+    HIDES,
     NS,
     READS_MINE,
     REMOVED,
@@ -30,13 +34,14 @@ from tests.unit._rollback_world import (
     rollback,
     seeded_world,
 )
+from tests.unit.mcp_probe import FLAT_PATH, serve_probe
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
 
 def _short(**flags: Any) -> label_scope.LabelScope:
     """The scope of a caller who does not hold the removal, read short as `flags` say."""
-    return replace(READS_MINE, unheld={NS: (ENTRY,)}, **flags)
+    return replace(HIDES, **flags)
 
 
 # More removals than one read takes (`label_removals_max`): every row that carries one is
@@ -156,3 +161,44 @@ async def test_past_a_bound_a_key_whose_version_then_alone_is_hidden_is_not_plan
     removal_changed(past, now=False)
     told, _ = await _both_refused(past)
     assert told[0] is LabelSetsPastBound
+
+
+@pytest.mark.parametrize(
+    ("scope", "remedy"),
+    [
+        pytest.param(_short(removals_unverified=True), False, id="read-short"),
+        pytest.param(_PAST_REMOVALS, True, id="past-a-bound"),
+    ],
+)
+def test_the_refusal_answers_over_http_as_safe_to_resend(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, remedy: bool
+) -> None:
+    """The refusal as HTTP answers it for an op that is not idempotent, as
+    namespace.rollback is, whose handler's 5xx otherwise answers `retryable` false. Fails
+    when the body is not 503 `BACKEND_UNAVAILABLE` with `reason` `label_state_unavailable`,
+    `retry_after_s` 5 (and `Retry-After` 5) and `retryable` true, as it is raised before the
+    rollback ran, so a client would read it as a write that may have landed; or when the
+    message of a refusal past a bound does not name its remedy, or that of a failed read
+    names it."""
+
+    async def _rollback(_inp: Any) -> Any:
+        await memory_rollback.refuse_short_scope("acme", "team")
+
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+    client = serve_probe(monkeypatch, _rollback)["http"]
+    register_exception_handler(client.app)  # type: ignore[arg-type]
+    r = client.post(
+        FLAT_PATH,
+        json={"org": "acme", "namespace": "team"},
+        headers={"Authorization": "Bearer alice"},
+    )
+    detail = r.json()["detail"]
+    assert (r.status_code, r.headers["retry-after"], detail["code"], detail["reason"]) == (
+        503,
+        "5",
+        "BACKEND_UNAVAILABLE",
+        "label_state_unavailable",
+    )
+    assert (detail["retry_after_s"], detail["retryable"]) == (5, True)
+    assert ("is refused again" in detail["message"]) is remedy
+    assert ("LOOM_LABEL_REMOVALS_MAX" in detail["message"]) is remedy

@@ -115,14 +115,19 @@ async def refuse_short_scope(org: str, namespace: str) -> None:
     from the label state alone: rows the caller does not read move it only by the label
     sets they add to a bound's count."""
     scope = await reads_scope(org, namespace)
+    # Both are raised before the rollback ran, so a resend is safe though it is not idempotent.
     if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(
-            "The label state of the namespace could not be read whole; nothing was rolled back."
+            "The label state of the namespace could not be read whole; nothing was planned or"
+            " written.",
+            retryable=True,
         )
     if scope.summary_unread or scope.capped or scope.items_past_bound:
         raise namespace_labels.LabelSetsPastBound(
             "The label state of the namespace holds more than one read takes; nothing was"
-            " rolled back."
+            " planned or written. It is refused again until the organization holds less, or"
+            " an operator raises LOOM_LABEL_REMOVALS_MAX.",
+            retryable=True,
         )
 
 
