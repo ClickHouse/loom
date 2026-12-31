@@ -33,7 +33,7 @@ from server.memory.store import key_write_lock as kl
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from tests.unit.claims_fake import fake_key_locks
 from tests.unit.clock_fake import ManualClock
-from tests.unit.memory_store import stub_status_before
+from tests.unit.memory_store import stub_key_heads, stub_status_before
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -56,6 +56,12 @@ def _key_locks(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_earlier_status(monkeypatch: pytest.MonkeyPatch) -> None:
     # The key held no other status before its retirement.
     stub_status_before(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def key_heads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    # The key holds no version under its other name for a restore to supersede.
+    return stub_key_heads(monkeypatch)
 
 
 def _row(memory_type: str, **over: Any) -> MemoryRow:
@@ -528,7 +534,6 @@ async def test_a_live_rows_search_repair_runs_on_clickhouse_for_an_unredacted_he
     monkeypatch.setattr("server.core.pg.enabled", lambda: authority)
     monkeypatch.setattr(restore_mod, "_undelete_left_unmirrored", _unmirrored)
     monkeypatch.setattr(restore_mod, "_restore_embedding_mirror", _mirror)
-    row = {"memory_id": str(existing.memory_id), "version": 100, "memory_type": "semantic"}
-    out = await restore_mod._restore_live(_restore_input(), row, ch=ch)
+    out = await restore_mod._restore_live(_restore_input(), existing, ch=ch)
     assert out.restored is mirrored
     assert calls == ([100] if mirrored else [])

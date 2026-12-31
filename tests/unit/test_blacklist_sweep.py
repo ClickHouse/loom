@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
+from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
-from server.core import label_scope
+from server.core import audit_label, diagnostics, label_scope, request_work
 from server.core.ch import sequential_reads_active
 from server.core.lease_writes import FenceUnavailableError
 from server.memory.app import blacklist_sweep as bs
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.observability import degradations, ledger
+from server.transport.http import server_timing_header
 
 
 def test_sweep_where_mirrors_the_in_process_matcher() -> None:
@@ -30,6 +32,9 @@ def test_sweep_where_mirrors_the_in_process_matcher() -> None:
 
 
 class _CH:
+    """The match query's rows, its statement counted on the request bound with bytes read
+    by the rows it returns."""
+
     def __init__(self, rows: list[dict[str, Any]], fail: bool = False) -> None:
         self.rows, self.fail = rows, fail
         self.queries: list[tuple[str, dict[str, Any]]] = []
@@ -38,6 +43,7 @@ class _CH:
         self.queries.append((" ".join(sql.split()), dict(params or {})))
         if self.fail:
             raise RuntimeError("Regexp (?<=x) — lookbehind not supported")
+        _statement(len(self.rows))
         return list(self.rows)
 
 
@@ -560,7 +566,9 @@ class _Heads:
     """The rows of a store and the cascade over them: each call reads its rows' heads and
     judges them, and lands on all it kept or, when one moved since, on none. `moves` names
     how often a row's head moves under a call; `then` changes the row as it moves. Holds
-    what the sweep announced and recorded, and the ids of every call."""
+    what the sweep announced and recorded, and the ids of every call. Each call is a
+    statement on the request bound, and notes the label of each row it builds a version of
+    for the request's audit rows, as `build_memory_version_row` does."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, texts: dict[str, str]) -> None:
         self.heads = {mid: SimpleNamespace(memory_id=mid, value_text=t) for mid, t in texts.items()}
@@ -581,9 +589,12 @@ class _Heads:
         self, org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
     ):
         self.calls.append(list(ids))
+        _statement(len(ids), postgres=bs.pg.enabled())
         if self.busy & set(ids):
             raise FenceUnavailableError("the key's fence is held")
         kept = [mid for mid in ids if mid in self.heads and not skip(self.heads[mid])]
+        for mid in kept:
+            audit_label.note({"org": org, "namespace": namespace, "memory_id": mid})
         moved = [mid for mid in kept if self.moves.get(mid, 0) > 0]
         for mid in moved:
             self.moves[mid] -= 1
@@ -637,7 +648,7 @@ async def test_a_row_that_keeps_moving_is_answered_in_error_after_the_others_lan
     store = _Heads(monkeypatch, dict.fromkeys(("m0", "m1", "m2", "h1", "p1"), "a secret"))
     store.moves = {"m0": 10**6}
     if authority:
-        _parked_page(monkeypatch, pg_memory.ParkedHead("a", 1, "p1", "a secret"))
+        _sweep_stores(monkeypatch, pg_memory.ParkedHead("a", 1, "p1", "a secret"))
     res = await _sweep([*_matched("m0", "m1", "m2"), *_matched("h1", ns="a~derived", served=0)])
     assert set(store.heads) == ({"m0"} if authority else {"m0", "p1"})
     assert store.calls.count(["m0"]) == CONTENDED_TRIES
@@ -647,33 +658,50 @@ async def test_a_row_that_keeps_moving_is_answered_in_error_after_the_others_lan
     assert res.error.startswith("ADMISSION_CONTENDED")
 
 
-def _parked_page(monkeypatch: pytest.MonkeyPatch, *parked: Any) -> None:
-    """The Postgres authority, with ClickHouse level with it and `parked` its parked heads."""
+def _sweep_stores(
+    monkeypatch: pytest.MonkeyPatch, *parked: Any, postgres: bool = True
+) -> list[tuple[Any, ...]]:
+    """The stores a sweep reads beside its match query: the Postgres authority (with
+    `postgres` False, ClickHouse alone), level with ClickHouse and holding `parked` as its
+    parked heads, a label scope that reads the namespace alone, a protection gate that
+    protects nothing, and a governance journal that keeps what it records. Each read of
+    Postgres or of the protection rules, and each record, is a statement on the request
+    bound, as its store client counts it; the label scope is read from no store here.
+    Returns the governance records the sweep writes, as (kind, org, namespace, filed_on,
+    body)."""
     from server.core import pg
     from server.memory.app.search import pg_validation
 
+    records: list[tuple[Any, ...]] = []
+
     async def level(*_a: Any, **_k: Any) -> bool:
+        _statement(postgres=True)
         return False
 
     async def page(*_a: Any, **_k: Any) -> list[Any]:
+        _statement(postgres=True)
         return list(parked)
 
     async def reads_all(*_a: Any, **_k: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=("a",))
 
     async def deletes_all(*_a: Any, **_k: Any) -> Any:
+        _statement(1)
         return lambda _head: False
 
-    @contextlib.asynccontextmanager
-    async def recorded(*_a: Any, **_k: Any) -> Any:
-        yield
+    async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+        batch = [changes] if isinstance(changes, bs.governance_journal.Change) else changes
+        records.extend((c.kind, c.org, c.namespace, c.filed_on, c.body) for c in batch)
+        _statement(1, postgres=postgres)
+        return [c.record_id for c in batch]
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(pg_validation, "admit", level)
     monkeypatch.setattr(pg_memory, "parked_heads", page)
     monkeypatch.setattr(bs.label_scope, "scope", reads_all)
     monkeypatch.setattr(bs.protection_gate, "skipper", deletes_all)
-    monkeypatch.setattr(bs.governance_journal, "removal", recorded)
+    monkeypatch.setattr(bs.governance_journal, "record", record)
+    return records
 
 
 async def test_a_sweep_whose_every_row_keeps_moving_answers_503(monkeypatch) -> None:
@@ -750,3 +778,191 @@ async def test_a_busy_fence_stops_the_sweep_without_a_split(monkeypatch) -> None
     assert store.calls == [["m0", "m1"], ["m2", "m3"]]
     assert (res.matched, res.tombstoned) == (6, 2) and res.error
     assert store.announced == ["m0", "m1"] and store.drops == [("a", 2)]
+
+
+def _statement(rows: int = 0, *, postgres: bool = False) -> None:
+    """One statement of the request bound, counted as its store client counts it."""
+    if postgres:
+        request_work.note_pg_statement(1.0)
+    else:
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+        )
+
+
+_IDENTITY = {"org": "o", "namespace": "a", "agent": "-", "user_id": "-", "session_id": "-"}
+
+
+class _Observed(NamedTuple):
+    """What the caller of a sweep observes of it, or what follows from it."""
+
+    answer: dict[str, Any]
+    # The `Server-Timing` header.
+    timing: str
+    # The ledger row's arguments.
+    args: dict[str, str]
+    # The ClickHouse and Postgres statements the request counted.
+    statements: tuple[int, int]
+    # Whether the ledger row withholds the call's arguments (`request_work.args_withheld`).
+    withheld: bool
+    # The labels the request noted for its audit rows.
+    labels: dict[tuple[str, str, str], list[dict[str, Any]]]
+    # Whether the idempotency row reads it as one that touched a labelled row.
+    touched: bool
+    # The notes the response lists as `degraded` (`degradations.current`).
+    degraded: list[str]
+
+
+async def _requested(
+    monkeypatch: pytest.MonkeyPatch, entry: str, matched: list[dict[str, Any]]
+) -> _Observed:
+    """`entry` (`blacklist.sweep` with pattern `p`, or `blacklist.add` of it with `sweep`)
+    in an HTTP request of its own, over a store whose match query returns `matched`: what
+    its caller observes of it."""
+    import server.memory.app.blacklist as h
+    from server.auth import authz
+    from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistSweepInput
+
+    pattern = {
+        "pattern_id": "p",
+        "org": "o",
+        "namespace": "a",
+        "pattern": "secret",
+        "pattern_type": "substring",
+        "scope": "namespace",
+    }
+
+    async def found(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return dict(pattern)
+
+    async def admitted(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    rows: list[Any] = []
+    monkeypatch.setattr("server.core.repo_base._default_client", lambda: _CH(matched))
+    monkeypatch.setattr(h.blacklist_repo, "find_active_pattern", found)
+    monkeypatch.setattr(h.blacklist_repo, "insert_row", nothing)
+    monkeypatch.setattr(h, "_bump_version", nothing)
+    monkeypatch.setattr(h, "invalidate_cache", lambda _org: None)
+    monkeypatch.setattr(h, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
+    monkeypatch.setattr(authz, "row_in_scope", admitted)
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    monkeypatch.setattr(ledger, "_record_write_trace", lambda _event: None)
+    if entry == "sweep":
+        op, call = "blacklist.sweep", BlacklistSweepInput(org="o", namespace="a", pattern_id="p")
+    else:
+        op, call = (
+            "blacklist.add",
+            BlacklistAddInput(org="o", namespace="a", pattern="secret", sweep=True),
+        )
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        degradations.begin()
+        if entry == "sweep":
+            out = await h.handle_blacklist_sweep(call)  # type: ignore[arg-type]
+        else:
+            out = await h.add(call, "p")  # type: ignore[arg-type]
+        timing = server_timing_header(5, narrowed=False)
+        withheld = request_work.args_withheld("o")
+        touched = request_work.touched_labelled()
+        degraded = degradations.current()
+        ledger.emit_agent_event(
+            op_name=op,
+            identity=_IDENTITY,
+            request_id="r-1",
+            latency_ms=5,
+            success=True,
+            error_code="",
+            raw_args=call.model_dump(),
+            result=out,
+        )
+    (row,) = rows
+    return _Observed(
+        answer=out.model_dump(),
+        timing=timing,
+        args=row.args,
+        statements=(bag.ch_statements, bag.pg_statements),
+        withheld=withheld,
+        labels=bag.row_labels,
+        touched=touched,
+        degraded=degraded,
+    )
+
+
+@pytest.mark.parametrize("entry", ["sweep", "add"])
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("reads", [False, True], ids=["none-read", "one-read"])
+async def test_matches_the_caller_cannot_read_leave_nothing_it_observes(
+    monkeypatch: pytest.MonkeyPatch, entry: str, postgres: bool, reads: bool
+) -> None:
+    """Fails when a sweep with matches its caller cannot read, labelled rows of the
+    namespace's derived shadow, shows them anywhere the caller looks. Those places are the
+    statements and bytes its `Server-Timing` and ledger row name (the match query reads
+    them, and their tombstones are statements of their own), the statements its request
+    counts, which `cost.summary` joins by request id, and whether its removal is recorded at
+    all. They are also the labels their tombstones note on the request, which would drop
+    the call's arguments from its ledger row and mark its idempotency row as one that
+    touched a labelled row. They are also the `degraded` notes of its response. Each
+    entry point and authority is compared with the same sweep in a store without them,
+    and the matches are tombstoned all the same."""
+    read = [_SERVED] if reads else []
+    parked = [pg_memory.ParkedHead("a", 1, "p1", "a secret")] if postgres and reads else []
+    hidden = _matched("h1", "h2", ns="a~derived", served=0)
+    hidden_parked = [pg_memory.ParkedHead("a~derived", 2, "ph", "the secret")] if postgres else []
+    seen: list[tuple[Any, ...]] = []
+    for matched, heads in ((read, parked), ([*read, *hidden], [*parked, *hidden_parked])):
+        records = _sweep_stores(monkeypatch, *heads, postgres=postgres)
+        ids = [str(r["memory_id"]) for r in matched] + [head.memory_id for head in heads]
+        store = _Heads(monkeypatch, dict.fromkeys(ids, "a secret"))
+        logged = _logged(monkeypatch)
+        observed = await _requested(monkeypatch, entry, matched)
+        seen.append((observed, records, store.announced, store.drops, list(logged)))
+        assert not store.heads  # every match is tombstoned, those the caller cannot read too
+    without, beside_hidden = seen
+    assert beside_hidden == without
+    observed, records, *_ = without
+    swept = observed.answer["matched" if entry == "sweep" else "swept"]
+    assert swept == (1 + postgres if reads else 0)
+    assert "ch;" not in observed.timing and "pg;" not in observed.timing
+    assert not any(k.startswith(("out_ch_", "out_pg_")) for k in observed.args)
+    assert (observed.withheld, observed.labels, observed.touched) == (False, {}, False)
+    assert observed.degraded == []
+    assert [record[0] for record in records] == ["blacklist.sweep"]
+
+
+def _logged(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """The records the process logs at the root, each with whether it was handled outside
+    private work, where a held record is handled once its block ends."""
+    import logging
+
+    logged: list[tuple[str, bool]] = []
+
+    class _Kept(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logged.append((record.getMessage(), diagnostics.public_diagnostics()))
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [*root.handlers, _Kept(logging.WARNING)])
+    return logged
+
+
+async def test_a_failure_among_the_hidden_tombstones_is_logged_once_its_work_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the failure of a tombstone of a match the caller cannot read, which runs
+    as private work inside the request, is dropped, logged while that work runs, or logged
+    twice: the operator reads it from the log once the work ends, and the answer is that of
+    a sweep without the match."""
+    store = _Heads(monkeypatch, dict.fromkeys(("m1", "h1"), "a secret"))
+    store.busy = {"h1"}
+    logged = _logged(monkeypatch)
+    with request_work.http_owner({}):
+        request_work.begin()
+        res = await _sweep([_SERVED, *_matched("h1", ns="a~derived", served=0)])
+    assert res == bs.SweepResult("p", 1, 1, False)
+    unread = [entry for entry in logged if "the caller does not read stay" in entry[0]]
+    assert len(unread) == 1 and unread[0][1] is True
+    assert set(store.heads) == {"h1"}
