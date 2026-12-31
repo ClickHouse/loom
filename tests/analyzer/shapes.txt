@@ -2987,6 +2987,7 @@
 5297b87b27c2	INSERT INTO loom.tracker_hnsw_staging (org, namespace, embedding_model, base, scope, item_key, version, agent, user_id, session_id, embedding) SELECT org, namespace, embedding_model, ?, ?, arrayString
 52a16d82dd69	DELETE FROM loom.knowledge_ingestions WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {full:Array(String)} AND created_at < transform(source_uri, {full:Array(String)}, {removed_
 52a1b36919af	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
+52a6dd657a6e	SELECT arrayJoin(arrayIntersect(tags, {ids:Array(String)})) AS symbol_id, groupUniqArray(path) AS paths FROM ( SELECT path, argMax(symbol_ids, version) AS tags FROM loom.code_chunks WHERE org = {org:S
 52af2d125280	DELETE FROM loom.vector_centroids WHERE (org = {org:String} AND (namespace IN {ns:Array(String)} OR scope = ? AND namespace IN arrayMap(n -> replaceRegexpOne(n, ?, ?), {ns:Array(String)}))) AND ({eras
 52afe3bc4ab4	SELECT (agent, user_id, session_id, memory_key) IN (SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String} GROUP BY agent, user_id
 52bb4a1a1c70	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
@@ -7661,6 +7662,7 @@ d4dd3946e929	SELECT id, org, scope_type, scope_value, requester, actor, urgency,
 d4eabf5bef4d	SELECT namespace, facet_kind, name, any(path) AS path, any(line) AS line FROM loom.code_test_facets FINAL WHERE org = {org:String} AND namespace IN {members:Array(String)} AND facet_kind = ? AND tombs
 d4f0b0d55b8d	SELECT ? FROM `loom`.`memory_user_corrections` WHERE org = {org:String} AND (?) LIMIT ?
 d4ffdf685ef0	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, value, ? AS value_truncated, confidence, version, pinned, pinned_by, char_limit, created_at, updated_at, expires_
+d507f4449293	SELECT symbol_id, max(version) AS newest, argMax(tombstoned_at IS NULL, version) AS live FROM loom.code_symbols WHERE org = {org:String} AND namespace = {ns:String} AND tier = ? AND (qualified_name, s
 d50883e018f6	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 d5093c4ebf31	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
 d509fb2fbc70	SELECT c.namespace AS namespace, c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding,

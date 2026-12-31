@@ -1493,6 +1493,32 @@ class SymbolsMixin(CodeRepoBase):
         )
         return rows if source_only or not collapse else _prefer_scip(rows)
 
+    async def symbol_versions(
+        self, org: str, ns: str, symbol_ids: list[str]
+    ) -> dict[str, tuple[int, bool]]:
+        """{symbol_id: (the version of its newest parser-tier row, whether that row is live)},
+        a retired id too. The keys come from `code_symbol_ids`, as in `symbols_by_ids`; the
+        rows are read without FINAL, whose filter on a tombstone would hide its version."""
+        out: dict[str, tuple[int, bool]] = {}
+        for batch in _batched(symbol_ids, 500):
+            rows = await self._ch.query_all(
+                """
+                SELECT symbol_id, max(version) AS newest,
+                       argMax(tombstoned_at IS NULL, version) AS live
+                FROM loom.code_symbols
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
+                  AND (qualified_name, symbol_id) IN (
+                      SELECT qualified_name, symbol_id FROM loom.code_symbol_ids
+                      WHERE org = {org:String} AND namespace = {ns:String}
+                        AND symbol_id IN {ids:Array(String)} AND tier = 'treesitter'
+                  )
+                GROUP BY symbol_id
+                """,
+                {"org": org, "ns": ns, "ids": batch},
+            )
+            out.update({str(r["symbol_id"]): (int(r["newest"]), bool(r["live"])) for r in rows})
+        return out
+
     async def symbol_paths_for_ids(
         self, org: str, ns: str, symbol_ids: list[str]
     ) -> dict[str, str]:

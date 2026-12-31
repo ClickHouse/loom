@@ -13,6 +13,7 @@ from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest import record_oversize
 from server.code.app.index.newer_content import newer_paths
 from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult, git_text_source
+from server.code.domain.index.repos import WHOLE_TREE
 from server.core.ch import own_write_reads, stops_when_cut
 from server.core.errors import caller_text
 from server.settings import settings
@@ -114,6 +115,7 @@ async def _ingest_commit(
                 git_dir,
                 revision or base_sha,
                 owed,
+                prefixes=prefixes,
                 embedding_model=embedder.model_name,
                 gitrepo=gitrepo,
                 ingest_file=ingest_file,
@@ -154,6 +156,7 @@ async def _ingest_commit(
             git_dir,
             sha,
             owed,
+            prefixes=prefixes,
             embedding_model=embedder.model_name,
             gitrepo=gitrepo,
             ingest_file=ingest_file,
@@ -627,6 +630,7 @@ async def _resolve_owed(
     sha: str,
     owed: dict[str, Any],
     fail: bool = False,
+    prefixes: tuple[str, ...] = WHOLE_TREE,
     **step: Any,
 ) -> DependentsResult | None:
     """The commit's dependents step from `owed`, the `dependents.OWED_KEY` record its
@@ -637,7 +641,10 @@ async def _resolve_owed(
     cleared once the step has run. Returns the step's result, None when nothing ran. A
     failure is recorded; with `fail` it is raised too."""
     from server.code.app.index.dependents import settle_owed
-    from server.code.app.index.reconcile import changes_since, symbol_keys
+    from server.code.app.index.shared_definitions import Scope, settled_changes
+
+    async def scope() -> Scope:
+        return Scope(step["embedding_model"], prefixes, step["denylist"] or default_denylist())
 
     result = step["result"]
     recorded = len(result.errors)
@@ -647,14 +654,23 @@ async def _resolve_owed(
         # and the record would be cleared with the step owed. Sibling texts come from
         # `sha` too, the revision the step re-extracts at, not the pass's commit.
         with own_write_reads(), git_text_source(git_dir, sha):
-            now = await symbol_keys(repo, org, ns, list(owed))
+            changes = await settled_changes(
+                repo,
+                org,
+                ns,
+                git_dir,
+                sha,
+                owed,
+                gitrepo=step["gitrepo"],
+                load_scope=scope,
+            )
             deps = await resolve_dependents(
                 repo,
                 org,
                 ns,
                 git_dir,
                 sha,
-                changes_since(owed, now),
+                changes,
                 set(owed),
                 **step,
                 reraise=True,

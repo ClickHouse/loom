@@ -129,6 +129,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.symbol_spans_by_ids(ORG, NS, ["sym-1", "sym-2"])
     await repo.chunk_tag_owners(ORG, NS, ["sym-1", "sym-2"], MODEL)
     await repo.chunk_tag_owners(ORG, NS, ["sym-1", "sym-2"], MODEL, with_function=True)
+    await repo.paths_tagging_symbols(ORG, NS, ["sym-1", "sym-2"], MODEL)
+    await repo.symbol_versions(ORG, NS, ["sym-1", "sym-2"])
     # The coverage claim's test-tree greps, one statement per round
     await repo.grep_files_many(
         ORG,

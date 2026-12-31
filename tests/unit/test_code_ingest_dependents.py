@@ -163,6 +163,12 @@ class _Repo:
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: list(self.symbols.get(p, [])) for p in paths}
 
+    async def symbol_versions(self, org, ns, ids):
+        return {}
+
+    async def paths_tagging_symbols(self, org, ns, ids, model):
+        return {}
+
     async def ingest_refusals(self, org, ns):
         return dict(self.refused)
 
