@@ -187,6 +187,12 @@ class ScriptCalls:
         if nodes is None:
             return False
         for n in nodes:
+            if n.type == "string_fragment" and n.parent.parent.type == "subscript_expression":
+                # A global can also be replaced through globalThis['name'].
+                if n.parent.parent.parent.type in {
+                    "assignment_expression", "augmented_assignment_expression",
+                }:
+                    return False
             if n.type == "property_identifier" and n.parent.type == "member_expression":
                 # A write through an alias such as globalThis.Object also shadows Object.
                 outer = n.parent.parent
@@ -325,16 +331,20 @@ class ScriptCalls:
     def symbol_calls(self, pf: ParsedFile) -> list[Edge]:
         """A module const initialized by Symbol() gives a computed method its identity."""
         if (
-            self._root is None or self._dynamic or b"Symbol" not in self._source
+            self._root is None or b"Symbol" not in self._source
             or b"this" not in self._source or b"[" not in self._source
             or not self._ambient("Symbol")
         ):
             return []
-        methods: dict[tuple[str, int, int], Symbol | None] = {}
+        from server.code.domain.anchor import unnumbered
+
+        # Distinct methods can share a spelling and even a line. The index
+        # numbers repeated ids. Neither occurrence can stand in for the other.
+        symbols: dict[str, Symbol | None] = {}
         for symbol in pf.symbols:
-            if symbol.kind == "function" and symbol.has_body:
-                key = symbol.name, symbol.start_line, symbol.end_line
-                methods[key] = symbol if key not in methods else None
+            if symbol.kind in {"function", "class"} and symbol.has_body:
+                key = unnumbered(symbol.qualified_name)
+                symbols[key] = symbol if key not in symbols else None
         calls: list[Edge] = []
         # Each key takes a bounded spelling search. A large generated table
         # cannot turn a file's edge pass into a scan for every constant.
@@ -343,7 +353,7 @@ class ScriptCalls:
                 break
             uses = self._occurrences(self._source[name.start_byte:name.end_byte])
             if uses:
-                calls.extend(_key_calls(pf, name, uses, methods))
+                calls.extend(_key_calls(pf, name, uses, symbols))
         return calls
 
 
@@ -367,8 +377,10 @@ def _symbol_keys(root: Any, source: bytes) -> Iterator[Any]:
 
 
 def _instance_method(
-    node: Any, methods: dict[tuple[str, int, int], Symbol | None], source: bytes,
+    node: Any, symbols: dict[str, Symbol | None], pf: ParsedFile,
 ) -> Symbol | None:
+    from server.code.domain.extract.lang_python import module_scope
+    from server.code.domain.extract.lang_typescript import _with_decorators
     from server.code.domain.extract.lang_typescript_nodes import _key_text
 
     if (
@@ -376,13 +388,34 @@ def _instance_method(
         or any(c.type in {"static", "get", "set"} for c in node.children)
     ):
         return None
-    name = _key_text(node.child_by_field_name("name"), source)
-    return methods.get((name, node.start_point[0] + 1, node.end_point[0] + 1))
+    cls = node.parent.parent
+    outer = cls.parent
+    if outer.type == "export_statement":
+        outer = outer.parent
+    if (
+        cls.type not in {"class_declaration", "abstract_class_declaration"}
+        or outer.type != "program"
+    ):
+        return None
+    owner_name = _key_text(cls.child_by_field_name("name"), pf.source)
+    owner = symbols.get(f"{module_scope(pf.path)}::{owner_name}")
+    if owner is None or owner.kind != "class" or owner.name != owner_name:
+        return None
+    name = _key_text(node.child_by_field_name("name"), pf.source)
+    method = symbols.get(f"{owner.qualified_name}::{name}")
+    span = _with_decorators(node)
+    if (
+        method is None or method.kind != "function" or method.name != name
+        or method.start_line != span.start_point[0] + 1 or method.end_line != span.end_point[0] + 1
+        or not owner.start_line <= method.start_line <= method.end_line <= owner.end_line
+    ):
+        return None
+    return method
 
 
 def _key_calls(
     pf: ParsedFile, declaration: Any, uses: list[Any],
-    methods: dict[tuple[str, int, int], Symbol | None],
+    symbols: dict[str, Symbol | None],
 ) -> list[Edge]:
     """Require one declaration, one method and only direct calls through this key."""
     from server.code.domain.extract.edges_treesitter import TYPED_RECEIVER_CONFIDENCE, Edge
@@ -416,19 +449,19 @@ def _key_calls(
         if call.type != "call_expression" or call.child_by_field_name("function") != prop:
             return []
         calls.append(call)
-    if target is None or (callee := _instance_method(target, methods, pf.source)) is None:
+    if target is None or (callee := _instance_method(target, symbols, pf)) is None:
         return []
     found = []
     for site in calls:
         node = site.parent
         # An arrow closes over this. A nested function has its own receiver.
-        while node is not None and node.type != "class_body":
+        while node is not None and node.type not in {"class_body", "with_statement"}:
             if node.type in _FUNCTIONS and node.type != "arrow_function":
                 break
             node = node.parent
         if node is None or node.parent != target.parent:
             continue
-        caller = _instance_method(node, methods, pf.source)
+        caller = _instance_method(node, symbols, pf)
         body = node.child_by_field_name("body")
         if caller is None or body is None or site.start_byte < body.start_byte:
             continue

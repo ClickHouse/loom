@@ -196,6 +196,67 @@ def test_a_bound_reference_is_separate_from_an_arrow_call_on_the_same_instance()
 
 
 @pytest.mark.parametrize(
+    ("suffix", "source", "linked"),
+    [
+        (
+            "ts",
+            "const key = Symbol()\nclass Queue {\n [key]() {}\n @log()\n"
+            " run(){ this[key]() } } class Other { run(){} }",
+            True,
+        ),
+        (
+            "js",
+            "// with a local key\nconst key = Symbol(); class Queue { [key](){} run(){ this[key]() } }",
+            True,
+        ),
+        (
+            "js",
+            "const key = Symbol(); class Queue { 'key'(){} [key](){} run(){ this[key]() } }",
+            False,
+        ),
+        (
+            "js",
+            "const key = Symbol(); class Queue { [key](){} static run(){} run(){ this[key]() } }",
+            False,
+        ),
+        (
+            "js",
+            "const key = Symbol(); class Other { 'key'(){} run(){} } "
+            "function factory(){ return class { [key](){} run(){ this[key]() } } }",
+            False,
+        ),
+        (
+            "js",
+            "globalThis['Symbol'] = () => 'send'; const key = Symbol(); "
+            "class Queue { [key](){} send(){} run(){ this[key]() } }",
+            False,
+        ),
+        (
+            "js",
+            "const key = Symbol(); with (other) { class Queue { [key](){} run(){this[key]()} } }",
+            False,
+        ),
+    ],
+)
+async def test_symbol_call_keeps_the_declaring_class_and_the_method_identity(
+    suffix: str, source: str, linked: bool
+) -> None:
+    pf = parse_typescript("src/task." + suffix, source.encode())
+    assert not pf.tree.root_node.has_error
+    repo: Any = NameRepo({})
+    stats = FileIngestStats(path=pf.path)
+    edges, _ = await ingest_edges._derive_edges(repo, "o", "n", pf, pf.path, stats)
+    assert not stats.error, stats.error
+    overlay = pr_overlay._file_edges(pf, pr_overlay._Names({}))
+    assert not overlay.failed
+    expected = [("src.task::Queue::run", "src.task::Queue::key")] if linked else []
+    for actual in (edges, overlay.found):
+        assert [
+            (e.from_qualified_name, e.to_qualified_name) for e in actual if e.edge_kind == "calls"
+        ] == expected
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "let key = Symbol(); class Box { [key]() {} run() { this[key]() } }",
