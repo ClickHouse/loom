@@ -1468,6 +1468,14 @@ def _token_attribute(node: ast.AST) -> bool:
     )
 
 
+def _called(call: ast.Call) -> str:
+    """The name a call calls: `f` of `f(...)` and of `x.f(...)`."""
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return func.id if isinstance(func, ast.Name) else ""
+
+
 @functools.cache
 def _census() -> tuple[list[str], dict[str, int], dict[str, int], dict[str, int]]:
     """(the grant reads and `actor_for` calls fed a token's subject, as `file::function:
@@ -1490,14 +1498,7 @@ def _census() -> tuple[list[str], dict[str, int], dict[str, int], dict[str, int]
                 key = f"{rel}::{where}"
                 reads[key] = reads.get(key, 0) + 1
             if isinstance(node, ast.Call):
-                func = node.func
-                name = (
-                    func.attr
-                    if isinstance(func, ast.Attribute)
-                    else func.id
-                    if isinstance(func, ast.Name)
-                    else ""
-                )
+                name = _called(node)
                 sent = [*node.args, *(k.value for k in node.keywords)]
                 fed = any(_token_subject(a) for a in sent)
                 if fed and (
@@ -1581,30 +1582,32 @@ def _assert_listed(found: dict[str, int], listing: dict[str, tuple[int, str]]) -
     )
 
 
-def _called(call: ast.Call) -> str:
-    func = call.func
-    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+def _request_tokens(fn: ast.AST) -> set[str]:
+    """The names `fn` binds the request's token to: `auth = current_auth()`, annotated or
+    not, or `(auth := current_auth())`."""
+    tokens: set[str] = set()
+    for node in ast.walk(fn):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            continue
+        if isinstance(node.value, ast.Call) and _called(node.value) == "current_auth":
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            tokens.update(t.id for t in targets if isinstance(t, ast.Name))
+    return tokens
 
 
 def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
     """`file::function:line` of each `subject_in(<token>, org)` of the request's token
-    (`current_auth()`) that is `context.caller_in(org)` written out: in a function that
-    reads the token for nothing but whether it names a subject, or as
-    `subject_in(<token>, org) if ... else <fallback>`."""
+    (`current_auth()`) that is `context.caller_in(org)` written out: as a branch of a
+    conditional whose test reads the token, or in a function that reads the token for
+    nothing but whether it names a subject."""
     found = []
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name == "caller_in":
             continue
+        tokens = _request_tokens(fn)
+        if not tokens:
+            continue
         parent = {child: node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
-        tokens = {
-            target.id
-            for node in ast.walk(fn)
-            if isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and _called(node.value) == "current_auth"
-            for target in node.targets
-            if isinstance(target, ast.Name)
-        }
         for token in tokens:
             uses = [
                 n
@@ -1619,11 +1622,20 @@ def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
                 and call.args[0] is u
             ]
             if spelled and (
-                all(_names_only(u, parent[u]) for u in uses)
-                or any(isinstance(parent[c], ast.IfExp) and parent[c].body is c for c in spelled)
+                any(_branch_on(call, token, parent[call]) for call in spelled)
+                or all(_names_only(u, parent[u]) for u in uses)
             ):
                 found.append(f"{rel}::{fn.name}:{spelled[0].lineno}")
     return found
+
+
+def _branch_on(call: ast.Call, token: str, parent: ast.AST) -> bool:
+    """Whether `call` is a branch of `... if <test> else ...` whose test reads `token`."""
+    return (
+        isinstance(parent, ast.IfExp)
+        and call is not parent.test
+        and any(isinstance(n, ast.Name) and n.id == token for n in ast.walk(parent.test))
+    )
 
 
 def _names_only(use: ast.Name, parent: ast.AST) -> bool:
@@ -1645,6 +1657,10 @@ def _names_only(use: ast.Name, parent: ast.AST) -> bool:
     [
         ('auth = current_auth()\nreturn subject_in(auth, org) if auth is not None else ""', True),
         (
+            'auth = current_auth()\nx = auth.roles\nreturn "" if auth is None else subject_in(auth, org)',
+            True,
+        ),
+        (
             "auth = current_auth()\nif auth is None:\n    return ''\nreturn subject_in(auth, org)",
             True,
         ),
@@ -1652,20 +1668,33 @@ def _names_only(use: ast.Name, parent: ast.AST) -> bool:
             'auth = context.current_auth()\nreturn auth.roles, subject_in(auth, org) if auth else ""',
             True,
         ),
+        (
+            'auth: AuthInfo | None = current_auth()\nreturn subject_in(auth, org) if auth else ""',
+            True,
+        ),
+        ("if (auth := current_auth()) is None:\n    return ''\nreturn subject_in(auth, org)", True),
         ("auth = current_auth()\nreturn auth.roles, subject_in(auth, org)", False),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            "return subject_in(auth, org) if wants else auth.creator",
+            False,
+        ),
         ('return subject_in(auth, org) if auth is not None else ""', False),
     ],
 )
 def test_the_census_sees_the_request_caller_spelled_by_hand(body: str, by_hand: bool) -> None:
-    source = "def f(org, auth=None):\n" + "".join(f"    {line}\n" for line in body.splitlines())
-    assert bool(_hand_spelled_callers(ast.parse(source), "m.py")) is by_hand
+    lines = "".join(f"    {line}\n" for line in body.splitlines())
+    tree = ast.parse(f"def f(org, wants, auth=None):\n{lines}")
+    assert bool(_hand_spelled_callers(tree, "m.py")) is by_hand
 
 
 def test_the_request_caller_in_an_org_is_spelled_by_caller_in_alone() -> None:
-    """Fails on `context.caller_in(org)` written out by hand (`_hand_spelled_callers`):
-    call it, with `or <fallback>` where there is one, so how an operator is named in
-    another org is decided in one place. A function that holds the token for more (its
-    roles, aliases, creator or kind) spells it from the token it holds."""
+    """Fails on `context.caller_in(org)` written out by hand (`_hand_spelled_callers`), so
+    how an operator is named in another org is decided in one place. A conditional on the
+    request's token with `subject_in(<token>, org)` in a branch is always
+    `caller_in(org) or <fallback>`, and so is the caller of a function that reads the token
+    only to check it is there. Any other function spells the caller from the token it
+    holds."""
     found = [
         site
         for path in sorted((ROOT / "server").rglob("*.py"))
