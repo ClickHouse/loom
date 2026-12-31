@@ -1537,3 +1537,21 @@ async def test_a_run_revision_below_more_hidden_versions_than_a_page_is_dated_as
     revisions, sent = await run(HIDDEN_PAGE)
     assert [at for version, _, at in revisions if version == V1] == [_aware(version_time(V2))]
     assert sent == (await run(READ_BELOW_HIDDEN))[1]
+
+
+async def test_two_versions_named_of_one_key_are_each_read_at_itself(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two versions a name to a page, two versions of one key named whole, V3 and V1:
+    V3's list is its own page, V3 with its text and V2 with none, and V1's list is V1 with
+    its text, though V1 lies below V3's page. Fails when the key is paged once at the
+    highest version named, which leaves V1's list empty, or when a version named keeps
+    its text in another version's list."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 2)
+    served_by(_store((SHARED, _row(NS, V2, "B"), _row(NS, V3, "C"))), PLAIN)
+    named = [(KEY_ID, V3), (KEY_ID, V1)]
+    listed = await store.versions_naming(ORG, NS, named, whole=named, scope=WHOLE_NAMESPACE)
+    assert {target: [(r.version, r.value) for r in rows] for target, rows in listed.items()} == {
+        (KEY_ID, V3): [(V3, "C"), (V2, None)],
+        (KEY_ID, V1): [(V1, "A")],
+    }

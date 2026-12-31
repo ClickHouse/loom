@@ -3505,6 +3505,7 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     ) in sql
     assert sql.count("version <= {k:UInt64}") == 2
     assert sql.count("WHERE version <= bound ORDER BY version DESC") == 2
+    assert sql.count("ORDER BY version DESC") == 2
     assert sql.count(f"LIMIT {{per_key:UInt32}} BY bound, namespace, {keys}") == 2
     assert call.params["ids"] == [KEY, other]
     assert call.params["asked"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]

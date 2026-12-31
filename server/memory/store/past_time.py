@@ -138,6 +138,22 @@ _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
 ).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
 
+# The read of each key's range at the bound, which a caller that names versions also
+# narrows by a term of its own between its two parts (`_VERSIONS_NAMED_READ`).
+_RANGE_HEAD = """
+        PREWHERE org = {org:String} AND /*key*/
+          AND (agent, user_id, session_id, memory_key)
+              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
+          AND version <= {k:UInt64}"""
+_RANGE_TAIL = """/*unkept_where*/
+        """
+_RANGE = _RANGE_HEAD + _RANGE_TAIL
+# Each name's page of a key's versions, newest first, and the same page for each version
+# asked apart, where the rows carry the version asked (`bound`).
+_PAGE_HEAD = "ORDER BY version DESC\n        LIMIT {per_key:UInt32} BY "
+_PAGE_KEY = f"namespace, {_KEY_COLS}\n        "
+_PAGE = _PAGE_HEAD + _PAGE_KEY
+_EACH_PAGE = _PAGE_HEAD + "bound, " + _PAGE_KEY
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
 # matching rows only. The namespace is read by its names alone, so a version the
@@ -147,17 +163,7 @@ _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
 # is no version of the key for the request: left out after `FINAL`, since the label set
 # is no column of the sort key, and before the `LIMIT`. The `LIMIT` is each name's, so a
 # page of one name's versions leaves the other name's read (`app.past_time.judge`).
-_VERSIONS_SQL = (
-    _VERSION_PROJECTION
-    + """
-        PREWHERE org = {org:String} AND /*key*/
-          AND (agent, user_id, session_id, memory_key)
-              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
-          AND version <= {k:UInt64}/*unkept_where*/
-        ORDER BY version DESC
-        LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key
-        """
-)
+_VERSIONS_SQL = _VERSION_PROJECTION + _RANGE + _PAGE
 
 # The same versions with the three value columns empty: the rule, the fence and the
 # item fields read no text, so a walk of many keys leaves every version's text unread.
@@ -168,23 +174,14 @@ _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
 )
 
-# The versions asked of a caller that names versions of keys (`versions_naming`), one row
-# each: a key and the version asked of it (`bound`), joined to the rows of its key by a
-# hash of the key, so each row meets the versions asked of its own key alone and never a
-# pass over every version asked.
+# The versions asked, one row each: a key and the version asked of it (`bound`), which the
+# versions statement (`versions_naming`) and the bounds leg (`_each_version_legs`) take
+# joined to the rows of its key by a hash of the key.
 _ASKED = "{asked:Array(Tuple(String, String, String, String, UInt64))}"
 _ASKED_JOIN = (
     "INNER JOIN (SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS memory_key,"
     f" t.5 AS bound FROM (SELECT arrayJoin({_ASKED}) AS t)) AS asked USING ({_KEY_COLS})"
 )
-# Each name's page of a key's versions, newest first: `_VERSIONS_SQL`'s at one bound, and
-# for each version asked apart where the rows carry the version asked (`bound`).
-_PAGE = """ORDER BY version DESC
-        LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key
-        """
-_EACH_PAGE = _PAGE.replace("BY namespace,", "BY bound, namespace,")
-# `_VERSIONS_SQL`'s read of each key's range, at the highest version asked, with no page.
-_RANGE = _VERSIONS_SQL.removeprefix(_VERSION_PROJECTION).replace(_PAGE, "")
 # The rows of each version asked's page, by the sort key alone: the key's versions at or
 # below it, as `_VERSIONS_SQL` at that bound reads them, so what one version asked holds
 # depends on no other version asked or held.
@@ -204,16 +201,17 @@ _NAMED = (
     "(agent, user_id, session_id, memory_key, version)"
     " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
 )
-_VERSIONS_NAMED_READ = _VERSION_PROJECTION.replace(
-    _TEXT_COLUMNS,
-    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+_VERSIONS_NAMED_READ = (
+    _VERSION_PROJECTION.replace(
+        _TEXT_COLUMNS,
+        f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
             if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,
-) + _RANGE.replace(
-    "AND version <= {k:UInt64}",
-    "AND version <= {k:UInt64}\n"
-    f"          AND (namespace, {_KEY_COLS}, version) IN ({_PAGE_ROWS})",
+    )
+    + _RANGE_HEAD
+    + f"\n          AND (namespace, {_KEY_COLS}, version) IN ({_PAGE_ROWS})"
+    + _RANGE_TAIL
 )
 _VERSIONS_NAMED_TEXT_SQL = f"""
         SELECT * REPLACE (if(bound = version, value, '') AS value,
