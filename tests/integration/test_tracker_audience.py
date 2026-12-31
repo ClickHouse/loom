@@ -67,6 +67,43 @@ async def test_disjoint_audiences_read_disjoint_rows(tracker_contract_db) -> Non
     assert refused.value.lacking == [f"audience:{INSTANCES}"]
 
 
+async def test_build_rows_and_base_counts_belong_to_one_repository(
+    tracker_contract_db, ch_client, monkeypatch
+) -> None:
+    from server.settings import settings
+    from server.tracker.store.source import contract_reports
+
+    db = tracker_contract_db
+    repos = ["acme/widgets", "acme/billing"]
+    raw = json.loads(settings.tracker_sources_json)
+    raw["namespaces"][db.public]["repos"] = repos
+    monkeypatch.setattr(settings, "tracker_sources_json", json.dumps(raw))
+    for table in ("version_history", "version_history_private"):
+        ch_client.command(
+            f"CREATE TABLE {db.database}.{table} (repo String, commit_sha String, "
+            "version String, check_start_time DateTime, pull_request_number UInt32, "
+            "parent_commits_sha Array(String)) ENGINE = Memory"
+        )
+        ch_client.insert(
+            f"{db.database}.{table}",
+            [
+                [repo, "abc1234", f"{table}-{i}", db.snapshot_at, 7, ["base", "head"]]
+                for i, repo in enumerate(repos)
+            ],
+        )
+    contract_reports.reset_for_tests()
+    for ns, table, allowed in (
+        (db.public, "version_history", repos),
+        (db.widgets, "version_history_private", repos[:1]),
+    ):
+        source = _source(db, ns)
+        for i, repo in enumerate(allowed):
+            named = await source.builds_naming(db.org, ns, "abc1234", 7, repo=repo)
+            assert [r["version"] for r in named] == [f"{table}-{i}"]
+            bases = await source.builds_after(db.org, ns, db.snapshot_at, repo=repo)
+            assert [(r["first_version"], r["builds"]) for r in bases] == [(f"{table}-{i}", 1)]
+
+
 async def test_a_namespace_without_an_audience_serves_nothing_and_fails_its_check(
     tracker_contract_db,
 ) -> None:

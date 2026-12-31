@@ -818,16 +818,21 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
     if rows:
         words = _query_words(arguments.get("query"))
         places = []
-        for rank, (row, lean_row) in enumerate(zip(rows, out["results"], strict=True)):
+        for row, lean_row in zip(rows, out["results"], strict=True):
             place = {key: lean_row[key] for key in _PLACE_KEYS if key in lean_row}
             if reason := _place_reason(row):
                 place["reason"] = reason
-            if rank == 0 and _top_source(rows):
-                place["body"] = row["body"]
-            elif lines := _matching_lines(row, words):
-                place["lines"] = lines
             places.append(place)
         budget = _places_budget(arguments)
+        # Keep every place ahead of the first definition, and the definition ahead
+        # of matching lines. Numbering a single match can cost more than its body.
+        if _top_source(rows):
+            places[0]["body"] = rows[0]["body"]
+            if budget and estimate_json_tokens(places) > budget:
+                del places[0]["body"]
+        for row, place in zip(rows, places, strict=True):
+            if "body" not in place and (lines := _matching_lines(row, words)):
+                place["lines"] = lines
         for place in reversed(places):
             if not budget or estimate_json_tokens(places) <= budget:
                 break

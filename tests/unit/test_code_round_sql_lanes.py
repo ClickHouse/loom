@@ -76,11 +76,23 @@ class _Store:
         self.reads: list[list[str]] = []
         self.fail_first = fail_first  # the first read fails, as one that times out
 
-    async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+    async def name_candidate_views(
+        self,
+        org: str,
+        ns: str,
+        names: list[str],
+        *,
+        pending: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> Any:
         self.reads.append(sorted(names))
         if self.fail_first and len(self.reads) == 1:
             raise TimeoutError("read timed out")
         found = {n: list(self.names[n]) for n in names if n in self.names}
+        for name in names:
+            for row in (pending or {}).get(name, ()):
+                found.setdefault(name, []).append(
+                    (row["symbol_id"], row["qualified_name"], row["kind"])
+                )
         return found, found
 
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> Any:

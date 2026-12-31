@@ -45,7 +45,7 @@ def run(
     published: bool,
     fail: frozenset[str] = frozenset(),
     prerelease: bool = False,
-    pillow: str = "true",
+    smoke: str = "success",
 ) -> set[str]:
     """The jobs that run, every one that runs succeeding unless named in `fail`. A push
     passes `dry_run=None`, where GitHub's inputs read as null."""
@@ -53,8 +53,7 @@ def run(
     outputs = {
         ("preflight", "outputs.images_published"): "true" if published and not dry_run else "",
         ("version", "outputs.prerelease"): "true" if prerelease else "false",
-        # lite.yml's: whether the Pillow release Lite pins is on PyPI.
-        ("lite", "outputs.pillow_published"): pillow,
+        ("lite", "outputs.smoke_result"): smoke,
     }
     plain = {"inputs.dry_run": dry_run, "github.event_name": event}
 
@@ -77,7 +76,16 @@ def run(
 
 
 BUILD = {"version", "preflight", "clickhouse", "build", "verify", "rust-package", "lite"}
-REGISTRIES = {"pypi", "pypi-lite", "npm", "npm-lite", "mcp-registry", "crates-io"}
+REGISTRIES = {
+    "pypi",
+    "pypi-server",
+    "pypi-lite",
+    "npm",
+    "npm-lite",
+    "npm-n8n",
+    "mcp-registry",
+    "crates-io",
+}
 RELEASE = {"github-release", "sign-files", "attach-signatures"}
 OUTSIDE = {"release-check", "sdk-check"}
 PUBLISH = RELEASE | REGISTRIES | OUTSIDE
@@ -165,44 +173,70 @@ def test_a_failed_file_signature_attaches_nothing_and_skips_the_release_check(fa
     assert not ran & (({"attach-signatures"} | OUTSIDE | REGISTRIES) - {failed})
 
 
-@pytest.mark.parametrize("failed", ["lite", "pypi-lite"])
-def test_a_failed_lite_holds_a_finals_sdk_that_runs_it(failed: str) -> None:
-    held = {"pypi", "sdk-check", "npm-lite"} | ({"pypi-lite"} if failed == "lite" else set())
+@pytest.mark.parametrize("published", [False, True])
+@pytest.mark.parametrize(
+    ("smoke", "failed"),
+    [
+        ("skipped", frozenset()),
+        ("", frozenset()),
+        ("failure", frozenset()),
+        ("success", frozenset({"lite"})),
+    ],
+)
+def test_a_final_requires_a_tested_lite_before_publication(
+    published: bool, smoke: str, failed: frozenset[str]
+) -> None:
+    ran = run(
+        event="workflow_dispatch", dry_run=False, published=published, smoke=smoke, fail=failed
+    )
+    assert not ran & (PUBLISH | {"docker-tag"})
+
+
+@pytest.mark.parametrize("failed", ["pypi-server", "pypi-lite"])
+def test_a_failed_lite_upload_holds_both_clients_that_install_it(failed: str) -> None:
     ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
-    assert not ran & held and PUBLISH - held - {failed} <= ran
+    assert "pypi-server" in ran
+    assert ("pypi-lite" in ran) == (failed == "pypi-lite")
+    assert not ran & {"pypi", "sdk-check", "npm-lite"}
 
 
-def test_before_lites_pillow_is_published_a_final_publishes_no_lite_and_holds_nothing() -> None:
-    ran = run(event="push", dry_run=None, published=False, pillow="false")
-    assert "pypi-lite" not in ran
-    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH - {
-        "pypi-lite",
-        "npm-lite",
-    }
+def test_n8n_waits_for_the_checked_final_and_keeps_its_own_tag() -> None:
+    job = JOBS["npm-n8n"]
+    assert job["uses"] == "./.github/workflows/n8n-publish.yml"
+    called = yaml.safe_load((ROOT / job["uses"]).read_text())
+    triggers = called[True]
+    assert "workflow_call" in triggers
+    assert triggers["push"]["tags"] == ["n8n-v*"]
+    assert called["jobs"]["publish"]["environment"] == "npm-n8n"
+    assert called["concurrency"]["group"] != "${{ github.workflow }}-${{ github.ref }}"
 
 
-def test_a_failed_lite_before_its_pillow_is_published_holds_only_lite() -> None:
-    # lite's Pillow check answered false, so the SDK does not wait on a Lite that no
-    # final publishes yet, whichever later lite.yml job failed.
-    ran = run(event="push", dry_run=None, published=False, pillow="false", fail=frozenset({"lite"}))
-    assert ran == BUILD | {"docker", "docker-tag", "sign", "docker-smoke"} | PUBLISH - {
-        "pypi-lite",
-        "npm-lite",
-    }
-
-
-def test_when_pypi_did_not_say_whether_lites_pillow_is_out_a_final_holds_its_sdk() -> None:
-    # A final's SDK pins its own Lite: shipping it while that Lite went unpublished
-    # would hand out an SDK whose Lite does not install.
-    ran = run(event="push", dry_run=None, published=False, pillow="unknown")
-    assert not ran & {"pypi-lite", "npm-lite", "pypi", "sdk-check"}
+def test_a_final_publishes_the_tested_pipecat_artifact_after_its_sdk() -> None:
+    verify = JOBS["verify"]["steps"]
+    publish = JOBS["pypi"]["steps"]
+    test = next(s for s in verify if "pipecat-clickhouse-loom/tests" in s.get("run", ""))
+    upload, download = [
+        next(s for s in steps if s.get("with", {}).get("name") == "pipecat-dist")
+        for steps in (verify, publish)
+    ]
+    sdk, pipecat = [
+        s for s in publish if s.get("uses", "").startswith("pypa/gh-action-pypi-publish@")
+    ]
+    assert verify.index(test) < verify.index(upload)
+    assert publish.index(sdk) < publish.index(download) < publish.index(pipecat)
+    assert "release/python/*.whl pipecat-dist/*.whl" in test["run"]
+    assert upload["with"]["path"] == pipecat["with"]["packages-dir"] == "pipecat-dist/"
+    assert download["with"]["path"] == "pipecat-dist"
+    assert pipecat["with"]["skip-existing"] is True
+    for step in (test, upload, download, pipecat):
+        assert step["if"] == "needs.version.outputs.prerelease != 'true'"
 
 
 def test_a_candidates_sdk_does_not_wait_on_lite() -> None:
     ran = run(
         event="push", dry_run=None, published=False, prerelease=True, fail=frozenset({"lite"})
     )
-    assert "pypi" in ran and not ran & {"pypi-lite", "npm-lite"}
+    assert "pypi" in ran and not ran & {"pypi-server", "pypi-lite", "npm-lite"}
 
 
 def test_a_failed_outside_check_blocks_registry_publication() -> None:
@@ -214,6 +248,19 @@ def test_a_failed_outside_check_blocks_registry_publication() -> None:
 def test_a_failed_sdk_publish_blocks_the_outside_sdk_check(failed: str) -> None:
     ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
     assert "sdk-check" not in ran
+
+
+def test_a_final_publishes_the_verified_crate_through_its_trusted_publisher() -> None:
+    job = JOBS["crates-io"]
+    assert job["environment"]["name"] == "crates-io"
+    assert job["permissions"]["id-token"] == "write"
+    assert job["env"]["CRATE_VERSION"] == "${{ needs.rust-package.outputs.version }}"
+    auth = next(s for s in job["steps"] if s.get("id") == "crates-auth")
+    assert auth["uses"].startswith("rust-lang/crates-io-auth-action@")
+    publish = next(s for s in job["steps"] if "cargo publish" in s.get("run", ""))
+    assert publish["env"]["CARGO_REGISTRY_TOKEN"] == "${{ steps.crates-auth.outputs.token }}"
+    assert publish["if"] == auth["if"] == "steps.existing.outputs.published == 'false'"
+    assert "cargo publish --locked --all-features" in publish["run"]
 
 
 def test_a_failed_crate_publish_still_checks_pypi_and_npm_from_outside() -> None:

@@ -504,7 +504,7 @@ class Stubs:
             tracking: bool = True,
             history: bool = False,
             replaced_by: bool = False,
-            open_only: Any = (),
+            lent: Any = (),
         ) -> PageMarks:
             call = (org, keys, tracking, history, replaced_by)
             self.calls.setdefault("marks_for", []).append(call)

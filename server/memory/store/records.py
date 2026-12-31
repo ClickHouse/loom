@@ -1522,7 +1522,9 @@ async def namespaces_holding(
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit}
     # Every namespace of the org the request's label scope admits a record in.
     sql = await label_scope.filled(_NAMESPACES_HOLDING, params, org=org, targets=None)
-    rows = await (ch or _default_client()).query_all(sql, params=params)
+    rows = await (ch or _default_client()).query_all(
+        sql, params=params, settings=naming.FINAL_SKIPS_RESERVED
+    )
     return [str(r["namespace"]) for r in rows]
 
 

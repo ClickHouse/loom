@@ -464,13 +464,10 @@ async def test_a_chain_s_heads_read_carry_a_stored_row_s_class(
     (head,) = await reads.kind_heads("o", "n", ["note:a"], scope=WHOLE_NAMESPACE, ch=ch)
     assert (head.source_class, head.text) == ("imported", _SAID)
 
-    async def live_key_heads(org: str, namespace: str, keys: list[str], **_: Any) -> list[Any]:
-        return [
-            _stored(value=json.dumps(_SAID), status="active", expires_at=None, valid_to=None)
-            | {"on_expire": ""}
-        ]
+    async def readable_key_heads(org: str, keys: list[str], **_: Any) -> list[Any]:
+        return [_stored(value=json.dumps(_SAID))]
 
     monkeypatch.setattr(reads.pg, "enabled", lambda: True)
-    monkeypatch.setattr(reads.pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(reads.pg_memory, "readable_key_heads", readable_key_heads)
     (head,) = await reads.kind_heads("o", "n", ["note:a"], scope=WHOLE_NAMESPACE)
     assert (head.source_class, head.text) == ("imported", _SAID)

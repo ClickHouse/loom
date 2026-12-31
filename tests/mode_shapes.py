@@ -253,6 +253,8 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.curation._kept_set_chunks", "memory_chunks"),
             *_seq("memory.app.curation._scrub_shared_copies", "shared", "shared_versions"),
             *_seq("memory.store.redaction.delete_code_answers_by_key", "code_answers"),
+            # The operands stated beside the redacted text, which it counts and deletes.
+            *_seq("memory.store.redaction.purge_derived_facts", "derived_facts"),
             # The suggestions bound to the redacted text, which it drops and then purges.
             *_seq("memory.app.link_suggestions.scrub_redacted", "memory_suggestions"),
             *_seq("memory.store.link_suggestions.purge_redacted_text", "memory_suggestions"),
@@ -389,9 +391,10 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
     ),
     # The namespace's active legal holds, which ClickHouse holds in both modes: a delete's
-    # check and its funnel's backstop, and an admin's read of a document's hold fields.
+    # check and its funnel's backstop, an add's read before its claim and under it, which
+    # it sends whatever its address holds, and an admin's read of a document's hold fields.
     *_kept(
-        ("knowledge.delete",),
+        ("knowledge.delete", "knowledge.add"),
         _seq("knowledge.app.legal_holds._active_holds", "legal_holds"),
         _CH_ROWS,
     ),
@@ -568,16 +571,6 @@ P_KEPT: tuple[Kept, ...] = (
     # A record query's scan of the projection, and the records it found of a schema with
     # no key: they have no head and live in ClickHouse alone.
     *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
-    *_kept(
-        _GET,
-        _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
-    *_kept(
-        ("memory.list",),
-        _seq("memory.app.query.handle_memory_list", "memory_instruction_refs"),
-        _CH_ROWS,
-    ),
     *_kept(
         ("memory.list",),
         _seq("memory.app.query.handle_memory_list", "memory", "memory_usage_totals"),

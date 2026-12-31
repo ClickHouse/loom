@@ -160,6 +160,11 @@ class Close:
     format_only: bool = False
 
 
+# An episode's key, as `loom.document_marks` keys its versions: (org, namespace,
+# source_uri, cause, mark_id).
+EpisodeKey = tuple[str, str, str, str, str]
+
+
 @dataclass(frozen=True)
 class Mark:
     """One episode version, decoded from either mark table."""
