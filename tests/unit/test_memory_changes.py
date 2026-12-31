@@ -843,7 +843,7 @@ async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> 
         # The oldest stamp, a version by the bound, and any version at all.
         assert len(ch.calls) == 3
         for sent in ch.calls:
-            assert ("lower(user_id) NOT IN {fenced:Array(String)}" in sent.sql) is bool(fenced)
+            assert ("lowerUTF8(user_id) NOT IN {fenced:Array(String)}" in sent.sql) is bool(fenced)
             assert ("has(tags, 'consolidated')" in sent.sql) is bool(fenced)
             assert sent.params.get("fenced") == (fenced or None)
             # The versions under the label condition; the fence's keys by the names alone.
@@ -1009,14 +1009,16 @@ async def test_the_page_and_the_counts_cap_the_touched_keys_they_look_up() -> No
         assert sent.sql.rstrip().endswith(INDEX_SET_CAP)
 
 
-def _stored(name: str, at: datetime, text: str, *, table: str = "memory_versions") -> str:
+def _stored(
+    name: str, at: datetime, text: str, *, table: str = "memory_versions", user: str = "-"
+) -> str:
     """One active version of key `name` that holds `text`, stamped at `at`, in a life
-    begun before the window, written to `table`."""
+    begun before the window, written to `table` for `user`."""
     born = SINCE - timedelta(days=1)
     return (
         f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, value, content_sha256, version, created_at, actor) VALUES"
-        f" ('o', 'ns', 'a', '-', '-', '{name}', 'semantic', '{text}',"
+        f" ('o', 'ns', 'a', '{user}', '-', '{name}', 'semantic', '{text}',"
         f" '{hashlib.sha256(text.encode()).hexdigest()}', {record_bound_ns(at)},"
         f" '{born:%Y-%m-%d %H:%M:%S}', 'svc')"
     )
@@ -1062,6 +1064,31 @@ async def test_a_key_stored_again_as_it_was_is_revised_with_its_text_unchanged()
         ("rewritten", "revised", True),
         ("stored-again", "revised", False),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_fence_folds_a_user_id_past_ascii_as_its_names_are_folded() -> None:
+    """The fence names a user lowercased as Python folds the ledger's id
+    (`past_time._fence_of`), and `fenced_and` folds the stored id the same way, past
+    ASCII: under the fence of `Émile`, where the history starts leaves out the oldest
+    version, stored for `Émile`, and starts at the next one. Run on clickhouse-local.
+    Fails when the stored id is folded with `lower`, which folds ASCII letters alone, so
+    `Émile` stays unlike `émile` and its version still starts the history."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    erased, kept = SINCE - timedelta(hours=2), SINCE - timedelta(hours=1)
+    ch = LocalCH(
+        ddl("memory_versions"),
+        _stored("k1", erased, "a text", user="Émile"),
+        _stored("k2", kept, "another text"),
+    )
+    read = {"label": LabelScope(targets=("ns",)), "scope": WHOLE_NAMESPACE, "ch": ch}
+    assert await store.oldest_version("o", "ns", **read) == record_bound_ns(erased)
+    fenced = ["Émile".lower()]
+    assert await store.oldest_version("o", "ns", **read, fenced_users=fenced) == record_bound_ns(
+        kept
+    )
 
 
 def _real_page(monkeypatch: pytest.MonkeyPatch, ch: Any, counted: int) -> _Store:

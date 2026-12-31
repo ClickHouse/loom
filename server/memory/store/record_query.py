@@ -540,11 +540,12 @@ def _unfenced(fenced_users: Sequence[str], params: dict[str, Any]) -> str:
     """The term that leaves out of a read of records, or of their versions, the rows of
     `fenced_users`, the users an erasure's fence holds, lowercased (`past_time.Fence`), as
     `memory.record.query` at a past time drops a record of theirs, its value bound in
-    `params`; empty for no user, which binds nothing."""
+    `params`; empty for no user, which binds nothing. The fence lowercases a name as
+    Python does, so the stored id is lowercased past ASCII too (`lowerUTF8`)."""
     if not fenced_users:
         return ""
     params["users"] = list(fenced_users)
-    return " AND lower(user_id) NOT IN {users:Array(String)}"
+    return " AND lowerUTF8(user_id) NOT IN {users:Array(String)}"
 
 
 async def record_history_start(
@@ -691,13 +692,14 @@ LIMIT {limit:UInt32}"""
 
 # The records a conflict row may quote to a request whose label scope leaves out rows of
 # the namespace, or that an erasure's fence holds users for: each record whose own row the
-# condition admits after FINAL (`/*label*/`), less the records of those users
-# (`_unfenced`), and, while the scope leaves out a removal of the namespace, each active
-# record whose writer's memory row at the key the request may not read
-# (`_HIDDEN_BY_WRITER`), as memory.record.query and memory.record.history leave them out
-# (`hidden_records`).
+# condition admits (`/*label*/`), after FINAL where it reads a label column (`/*final*/`),
+# less the records of those users (`_unfenced`), and, while the scope leaves out a removal
+# of the namespace, each active record whose writer's memory row at the key the request
+# may not read (`_HIDDEN_BY_WRITER`), as memory.record.query and memory.record.history
+# leave them out (`hidden_records`). A condition that reads no label column needs no
+# FINAL: a record's id, namespace and user are the same in every version.
 _QUOTED_RECORDS = (
-    "SELECT record_id FROM loom.memory_records FINAL WHERE org = {org:String} AND /*label*/"
+    "SELECT record_id FROM loom.memory_records/*final*/ WHERE org = {org:String} AND /*label*/"
 )
 
 
@@ -725,7 +727,9 @@ async def record_conflicts(
     terms = keyed + (" AND resolved_at IS NULL" if input.open_only else "")
     judged = judges_writers(label, input.namespace)
     if label.narrows or fenced_users:
-        quoted = _QUOTED_RECORDS + keyed + _unfenced(fenced_users, params)
+        final = " FINAL" if label.reads_labels else ""
+        quoted = _QUOTED_RECORDS.replace("/*final*/", final) + keyed
+        quoted += _unfenced(fenced_users, params)
         if judged:
             quoted += _hidden_by_writer(
                 label,

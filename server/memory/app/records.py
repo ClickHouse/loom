@@ -2289,13 +2289,15 @@ async def handle_memory_record_conflicts(
     Under a label scope that leaves out rows of the namespace the read judges the conflict
     rows' records in its statement, reading records and writers' rows the request is not
     served, so the scope holds the request's store figures back before the first
-    statement. Any other read takes the namespace's conflict rows alone, and keeps them: a
+    statement. Any other read takes the namespace's conflict rows alone, unless the
+    erasure ledger names a user, when it judges the records too, and keeps its figures: a
     conflict row carries no label and none is stored in a derived shadow, since a record
     write that carries a label, or folds over a record that does, records none, so every
-    viewer of the namespace reads every row the read takes. A scope that judges records by
-    their writers' rows reads ClickHouse's copy of those rows, which under the Postgres
-    authority trails their commits: the request first waits at the namespace's delivery
-    barrier, as where a record history starts is read."""
+    viewer of the namespace reads every row the read takes, and the records it judges then
+    are records its scope admits. A scope that judges records by their writers' rows reads
+    ClickHouse's copy of those rows, which under the Postgres authority trails their
+    commits: the request first waits at the namespace's delivery barrier, as where a
+    record history starts is read."""
     started_s = int(time.time())
     label = await label_scope.scope(input.org, [input.namespace])
     if label.narrows:

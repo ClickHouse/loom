@@ -813,13 +813,14 @@ def fenced_and(
     scope of `namespace`, that the request does not read (`label_scope.unkept_and`): the
     read by key judges the versions it read, which leave out another person's kept
     versions, so a consolidated one of those drops no key here either. Empty for no
-    user, which binds none of those parameters."""
+    user, which binds none of those parameters. The fence lowercases a name as Python
+    does, so the stored id is lowercased past ASCII too (`lowerUTF8`)."""
     if not users:
         return ""
     params["fenced"] = list(users)
     unkept = label_scope.unkept_and(label, namespace, params, table="loom.memory_versions")
     return f"""
-          AND lower(user_id) NOT IN {{fenced:Array(String)}}
+          AND lowerUTF8(user_id) NOT IN {{fenced:Array(String)}}
           AND ({_KEY_COLS}) NOT IN (
               SELECT {_KEY_COLS}
               FROM loom.memory_versions

@@ -30456,12 +30456,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ledger that names a new user at each of three readings answers 503
       `BACKEND_UNAVAILABLE`, and an unfinished erasure of the namespace answers no row.
       N reads the ledger once a request, and while a user erasure is unfinished sends the
-      statement and reads the ledger a second time. N-1 reads no ledger and serves those rows until the erasure
-      deletes them. While both serve, the page and its `truncated` can differ by the
-      replica that serves it while a user erasure in the org is unfinished. Both builds
-      read and write the same rows, so a rollback needs no step, and the upgrade needs no
-      operator step. `tests/unit/test_record_conflicts_label_scope.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      statement and reads the ledger a second time. N-1 reads no ledger and serves those
+      rows until the erasure deletes them. N also folds a stored user id past ASCII
+      (`lowerUTF8`) wherever SQL compares it with the fence's names, which the ledger read
+      lowercases in Python: in this read (`record_query._unfenced`), where the record
+      history starts, and in the past-time memory reads' history start and
+      `memory.changes` (`past_time.fenced_and`). N-1 folds ASCII letters alone there, so
+      it serves the rows of a fenced user whose id holds a capital letter past ASCII, such
+      as `É`, in those places. While both serve, the page and its `truncated` can
+      differ by the replica that serves it while a user erasure in the org is unfinished.
+      Both builds read and write the same rows, so a rollback needs no step, and the
+      upgrade needs no operator step. `tests/unit/test_record_conflicts_label_scope.py` and
+      `tests/unit/test_memory_changes.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

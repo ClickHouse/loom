@@ -12,8 +12,8 @@ conflict row only when the request reads both of its records, by their own label
 their writers' rows: a reader who lacks the removal, or whose removals could not be read,
 is answered as if the records had never been written, the page, its `truncated` and the
 statements sent alike, with its store figures held back. A reader who holds it is served
-the row as before, with its figures. A record whose user an erasure's fence holds is one
-no reader reads, as memory.record.query at a past time leaves it out: its conflict rows
+the row as before, with its figures. The conflict read leaves out a record whose user an
+erasure's fence holds, as memory.record.query at a past time does: its conflict rows
 answer as never written to every reader."""
 
 from __future__ import annotations
@@ -68,10 +68,11 @@ HOW = {
     "active record's own label": (True, False),
     "superseded record's own label": (False, True),
 }
-# A user an erasure's fence holds, as the ledger names them, lowercased, and as a record
-# of the hidden key stores them; and the users of the hidden key's earlier and later
-# record when one or both are that user's, with nothing else kept from any reader.
-ERASED = "Erased-User"
+# A user an erasure's fence holds, as the ledger's reading names them, lowercased in
+# Python, and as a record of the hidden key stores them, with a capital letter past ASCII;
+# and the users of the hidden key's earlier and later record when one or both are that
+# user's, with nothing else kept from any reader.
+ERASED = "Émile"
 FENCE = past_time.Fence(users=frozenset({ERASED.lower()}))
 ERASED_SIDES = {
     "earlier record": (ERASED, "-"),
@@ -372,7 +373,7 @@ async def test_a_conflict_of_a_record_whose_user_an_erasure_fences_answers_as_ne
     figures alone are held back. With no erasure, both are served the hidden key's
     conflict. Fails when the conflict read serves the row, whose two cities quote the
     record the erasure is deleting, and which a page of one then holds in place of the
-    shown key's."""
+    shown key's, as it does when the stored id is lowercased as ASCII alone."""
     answers: dict[str, list[Any]] = {}
     statements: dict[str, list[Any]] = {}
     for hidden in (side, ""):
@@ -397,9 +398,9 @@ async def test_the_fence_is_read_after_the_statement_that_it_then_sends_again(
     the ledger holds a user the statement did not leave out, the statement is sent again
     without that user's records and the ledger read again; a ledger that holds a new user
     at each of `_PAGE_READINGS_MAX` readings answers 503 with no page, and one holding an
-    erasure of the namespace answers an empty page, as an erased namespace does. Fails when the ledger is
-    not read, or read only before the statement, which then serves a record an erasure
-    that started during it deletes."""
+    erasure of the namespace answers an empty page, as an erased namespace does. Fails
+    when the ledger is not read, or read only before the statement, which then serves a
+    record an erasure that started during it deletes."""
     store, _, _ = await world("timing", hidden="later record")
     assert (await _conflicts(50))[0] == BOTH
     assert store.fence_reads == [1] and len(store.sent) == 1
