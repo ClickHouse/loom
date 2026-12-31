@@ -88,7 +88,7 @@ from server.core import (
 )
 from server.core.ch_target import ch_secure
 from server.core.content_directory import Entry, ShardRefused
-from server.core.listed_names import quoted_name, quoted_scope
+from server.core.listed_names import quoted_name
 from server.erasure.app import content_masking
 from server.knowledge.app import content_backups as backup_pass
 from server.knowledge.app import (
@@ -279,9 +279,7 @@ async def _start(org: str, namespace: str, to: int) -> Move:
     """Step 1."""
     entry = await _entry(org, namespace)
     if entry.state != "active":
-        raise ShardRefused(
-            f"namespace {quoted_scope(org, namespace)} is {entry.state}: retry after it"
-        )
+        raise ShardRefused(f"namespace {entry.quoted()} is {entry.state}: retry after it")
     source = _source_shard(entry)
     target = to or await content_directory.pick_shard(org, other_than=source)
     await _check_target(entry, target)

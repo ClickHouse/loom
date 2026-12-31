@@ -1,6 +1,6 @@
 """The refusals of a content namespace's move name its org and namespace quoted and
-escaped (`server.core.listed_names`), as every refusal that names a scope does
-(tests/unit/test_refusal_name_ratchet.py counts the ones that do not)."""
+escaped (`server.core.listed_names`). tests/unit/test_refusal_name_ratchet.py counts the
+refusals that write a scope name raw, and none of these two files is in its baseline."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.core import content_directory, pg
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import ShardRefused
 from server.core.datetimes import iso_utc_ms
 from server.knowledge.app import content_move
@@ -62,6 +63,23 @@ async def test_a_namespace_that_is_not_active_is_named_as_one_quoted_scope(
     assert str(refused.value) == "namespace 'acme/docs' is dropping: retry after it"
 
 
+async def test_a_namespace_whose_name_cannot_be_listed_is_named_by_its_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The longest org name a cell records leaves `<org>/<namespace>` past the bound on a
+    listed name: the refusal writes the directory row's ids after `(name not shown)`."""
+
+    async def entry(org: str, namespace: str) -> Any:
+        return replace(ENTRY, org="o" * ORG_MAX_BYTES, state="dropping")
+
+    monkeypatch.setattr(content_move, "_entry", entry)
+    with pytest.raises(ShardRefused) as refused:
+        await content_move._start("o" * ORG_MAX_BYTES, "docs", 0)
+    assert str(refused.value) == (
+        "namespace (name not shown) with (org_id, ns_id) (7, 11) is dropping: retry after it"
+    )
+
+
 @pytest.mark.parametrize(
     "step", ["finish", "finish_in_transaction", "sending", "check_open", "claim_drop"]
 )
@@ -111,15 +129,28 @@ async def test_a_backup_older_than_a_flip_names_the_moved_scope_quoted() -> None
     )
 
 
-async def test_a_name_that_holds_a_quote_and_a_line_break_cannot_end_its_quotes(
+async def test_a_name_that_holds_a_quote_and_a_line_break_is_written_escaped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a refusal formats the namespace raw: the name would close its own quotes
-    and start a line of its own in the operator's terminal."""
+    """Fails when a refusal formats the namespace raw or as its `repr`: the name would
+    start a line of its own in the operator's terminal and read as a second refusal."""
     monkeypatch.setattr(pg, "fetchval", _none)
     with pytest.raises(moves.MoveEnded) as ended:
         await moves.check_open(_move("docs' ended\nthe move of 'acme/other"))
-    text = str(ended.value)
-    assert "\n" not in text
-    assert text.count("'") == 2  # the scope's own quotes
-    assert text.endswith(" ended meanwhile")
+    assert str(ended.value) == (
+        r"the move of 'acme/docs\x27 ended\nthe move of \x27acme/other' ended meanwhile"
+    )
+
+
+async def test_a_move_whose_name_cannot_be_listed_is_named_by_its_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whole-shard restore reaches these refusals for moves the operator did not name:
+    past the bound on a listed name, the move's id tells it from every other."""
+    monkeypatch.setattr(pg, "fetchval", _none)
+    move = replace(_move(), org="o" * ORG_MAX_BYTES)
+    with pytest.raises(moves.MoveEnded) as ended:
+        await moves.check_open(move)
+    assert str(ended.value) == (
+        f"the move of (name not shown) with move id {move.move_id} ended meanwhile"
+    )
