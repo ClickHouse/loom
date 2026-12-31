@@ -547,9 +547,8 @@ async def statuses_by_ids(
 
 
 # `_STATUSES_SQL`'s read for the newest version alone: the same groups in the same
-# order (`_PICKED_FIRST`), with no cut to one entry an id, which `versions_by_ids`
-# makes by the same rule. `lapsed` is a `high` row past its retention, which a read by
-# id serves to nobody.
+# order (`_PICKED_FIRST`), cut to the same one entry an id. `lapsed` is a `high` row
+# past its retention, which a read by id serves to nobody.
 _LIVE_VERSIONS_SQL = (
     """
         SELECT toString(memory_id) AS id,
@@ -565,6 +564,7 @@ _LIVE_VERSIONS_SQL = (
         ORDER BY """
     + _PICKED_FIRST
     + """
+        LIMIT 1 BY memory_id
         SETTINGS select_sequential_consistency = 1
         """
 )
@@ -587,15 +587,14 @@ async def versions_by_ids(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     sql = _newest_by_ids_sql(_LIVE_VERSIONS_SQL, label, scope, params)
-    picked: dict[str, dict[str, Any]] = {}
-    # A row a key that holds the id, the picked one first (`_PICKED_FIRST`). The fold
-    # keeps the first undeleted row of an id and replaces it only by a newer one, so it
-    # makes the same pick from rows that come in the order of their names.
-    for r in await query_all_sliced(ch, sql, params, "ids"):
-        held = picked.get(str(r["id"]))
-        if not r["deleted"] and (held is None or int(r["newest"]) > int(held["newest"])):
-            picked[str(r["id"])] = r
-    return {mid: int(r["newest"]) for mid, r in picked.items() if not r["lapsed"]}
+    # One row an id, the entry the statement picks (`_PICKED_FIRST`): a deleted one
+    # where the id has no undeleted entry, a lapsed one where a read by id picks a
+    # lapsed row. Either leaves the id out, with no other entry to answer for it.
+    return {
+        str(r["id"]): int(r["newest"])
+        for r in await query_all_sliced(ch, sql, params, "ids")
+        if not (r["deleted"] or r["lapsed"])
+    }
 
 
 # The rows a memory was derived from: the `derived_from` links under its key that name

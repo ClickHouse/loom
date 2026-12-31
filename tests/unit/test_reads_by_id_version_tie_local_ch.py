@@ -7,7 +7,7 @@ and an undeleted one before a deleted one where the read serves both. A newer ro
 shadow under a label set the reader does not hold answers only where the read tests no
 label condition and its caller judges the row: the key of an id, a declared list's heads.
 An id under two keys of the namespace, one of them deleted since, answers by its live key.
-`test_corrections.py` holds the fold of the newest live versions."""
+`test_corrections.py` holds the picked entries the newest live versions leave out."""
 
 from __future__ import annotations
 
@@ -314,8 +314,9 @@ async def test_the_newest_live_version_is_that_of_the_row_a_read_by_id_picks(db:
     to nobody, so the id is absent, and the live row of `GONE` is its shadow's. Fails when
     the statement names no order for the two names' rows of an id: where the shadow's row
     comes back first it is the one kept, and answers for that id of `LAPSED`. Fails when
-    the pick comes before the label condition: the condition then leaves out the shadow's
-    version, and `UNREAD` is absent."""
+    the statement keeps both rows: the shadow's then answers for each id of `LAPSED`, whose
+    own the read leaves out. Fails when the pick comes before the label condition: the
+    condition then leaves out the shadow's version, and `UNREAD` is absent."""
     found = await reads.versions_by_ids(
         ORG,
         TARGET,
