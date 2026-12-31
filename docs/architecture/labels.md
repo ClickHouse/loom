@@ -1648,36 +1648,38 @@ The other labelled tables follow the same placement:
   history and the heads read beside it render no requested version under either
   authority: such a reader gets the shared version.
   Every other hidden version stays among the key's versions, hides the key where it
-  decides and labels it `high` when it is. A request that reads a set of the shadow sends
-  the term whatever the shadow holds, with an empty list when it holds no kept set the
-  request does not read, so whether the shadow holds another person's kept set changes no
-  statement and no column it reads, only the values it binds and, past one form field of
-  sets, how many parameters bind them; a request that reads no set of the shadow reads
-  none of its rows and sends no term. The rows a statement reads still include the
-  shadow's kept rows, which the term drops after their granules are read, so the bytes the
-  `ch` part of `Server-Timing` reports grow with them, as with every hidden row. On a
-  shadow read whole, and on one read short (`capped`) under the Postgres memory authority,
-  which keeps the sets in Postgres, the term binds the loaded kept sets the request does
-  not read in as many parameters as they take, tested with `has`
-  (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is empty or
-  not, and the query condition cache can hold the statement's filter, which it never does
-  for a filter that holds a subquery: a change read that touches few keys reads its
-  range's granules once, not at every run. On a capped shadow whose sets are stored in
-  ClickHouse, a subquery of `loom.label_sets` replaces the bound list, so a kept set the
-  loader did not reach is left out too: it reads the shadow's sets that hold a kept entry
-  and that the shadow's term does not read (removed, carrying items, or holding an entry
-  the request does not hold), less the checked per-item sets that term binds, and binds no
-  other person's set. The condition cache then holds the filter of none of the
-  statements the term is in, so for such a reader a change read reads its whole range at
-  every run. A kept set the term does not name stays among the versions under its name
-  and is judged as any hidden version is, so it still hides the key under that name where
-  it decides: one past a
-  capped shadow's cut under the Postgres memory authority; on a shadow read whole, one
-  stored since the request's copy of the shadow's sets was loaded, until the org's
-  label-set watermark moves or the copy's TTL passes; and on a shadow read whole or a
-  capped one under the Postgres memory authority, a removed kept set, which the loader
-  does not load, where the subquery of a capped shadow under ClickHouse leaves it out.
-  Nothing caches the answers of these reads, so `kept` is no part of `cache_key`.
+  decides and labels it `high` when it is. A request that reads a set of the shadow
+  sends the term whatever the shadow holds, with an empty list when it holds no kept set
+  the request does not read, so whether the shadow holds another person's kept set
+  changes no statement and no column it reads, only the values it binds and, past one
+  form field of sets, how many parameters bind them; a request that reads no set of the
+  shadow reads none of its rows and sends no term. The rows a statement reads still
+  include the shadow's kept rows, which the term drops after their granules are read.
+  The reads at keys hold the request's store figures back
+  (`request_work.withhold_store_parts_under`), so those bytes grow in the `ch` part of
+  `Server-Timing` only for a statement whose request keeps its figures, such as the
+  change read. On a shadow read whole, and on one read short (`capped`) under the
+  Postgres memory authority, which keeps the sets in Postgres, the term binds the loaded
+  kept sets the request does not read in as many parameters as they take, tested with
+  `has` (`ch_params.one_of_unfolded`), so `label_set_id` is read whether the list is
+  empty or not, and the query condition cache can hold the statement's filter, which it
+  never does for a filter that holds a subquery: a change read that touches few keys
+  reads its range's granules once, not at every run. On a capped shadow whose sets are
+  stored in ClickHouse, a subquery of `loom.label_sets` replaces the bound list, so a
+  kept set the loader did not reach is left out too: it reads the shadow's sets that
+  hold a kept entry and that the shadow's term does not read (removed, carrying items,
+  or holding an entry the request does not hold), less the checked per-item sets that
+  term binds, and binds no other person's set. The condition cache then holds the filter
+  of none of the statements the term is in, so for such a reader a change read reads its
+  whole range at every run. A kept set the term does not name stays among the versions
+  under its name and is judged as any hidden version is, so it still hides the key under
+  that name where it decides: one past a capped shadow's cut under the Postgres memory
+  authority; on a shadow read whole, one stored since the request's copy of the shadow's
+  sets was loaded, until the org's label-set watermark moves or the copy's TTL passes;
+  and on a shadow read whole or a capped one under the Postgres memory authority, a
+  removed kept set, which the loader does not load, where the subquery of a capped
+  shadow under ClickHouse leaves it out. Nothing caches the answers of these reads, so
+  `kept` is no part of `cache_key`.
 - A document read at a past record time (`knowledge.get` with `known_as_of` or `revision`,
   and the ingestions `knowledge.search` with `known_as_of` judges its hits by) finds a
   document's newest ingestion live then, or the newest that records the revision asked,
