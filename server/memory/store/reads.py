@@ -1502,40 +1502,6 @@ _GUIDANCE_COLUMNS = (
 )
 
 
-async def key_evidence_count(
-    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
-) -> int:
-    """The live belief sources of `memory_key` the request may read (`memory.backlinks`):
-    those of the memories of the key's versions the request's label scope reads in
-    `namespace` and its derived shadow, each version judged by its own label columns, as
-    `history.key_versions` judges it. A source sits under the name its row is stored in, or
-    under the target, where a consolidation links a summary's sources. The link table
-    holds no label column, so the memory id a link's newest version names says which row
-    a source is of: none of a version the scope leaves out is counted, whichever identity
-    of the key holds it, and a source is counted once. What it reads follows the shadow's
-    rows, so in an org that may hold one the request holds its store figures back
-    (`request_work.withhold_store_parts_in`)."""
-    await request_work.withhold_store_parts_in(org)
-    params: dict[str, Any] = {"o": org, "k": memory_key}
-    in_label, in_names = await label_scope.terms(params, org=org, targets=[namespace])
-    # The link table is ReplacingMergeTree(created_at): a tombstone is a newer version of
-    # the same link, so only the latest version says whether it is live and which memory
-    # it names. A source linked under both names counts once.
-    rows = await (ch or _default_client()).query_all(
-        "SELECT count(DISTINCT evidence_id) AS c FROM ("
-        "  SELECT namespace, evidence_id, argMax(memory_id, created_at) AS mid_latest, "
-        "         argMax(tombstoned_at, created_at) AS tomb_latest "
-        "  FROM loom.memory_belief_sources "
-        f"  WHERE org = {{o:String}} AND {in_names} AND memory_key = {{k:String}} "
-        "  GROUP BY namespace, evidence_id "
-        "  HAVING tomb_latest IS NULL AND mid_latest IN (SELECT memory_id "
-        "    FROM loom.memory_versions "
-        f"    WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}}))",
-        params,
-    )
-    return int((rows or [{}])[0].get("c") or 0)
-
-
 async def evidence_turn_rows(
     ch: _CHClient, org: str, namespaces: list[str], ids: list[str], scope: ReadFilters
 ) -> list[dict[str, Any]]:

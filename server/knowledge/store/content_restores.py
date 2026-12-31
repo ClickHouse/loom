@@ -140,13 +140,18 @@ class Restores:
     # one it restored into: a backup of the shard that started before then lacks rows the
     # run wrote, or holds rows it deleted.
     ended: Mapping[int, datetime] = field(default_factory=dict)
-    # The shard a finished whole shard's run restored each shard it replaced into.
+    # The shard each shard a finished whole shard's run replaced was restored into; when an
+    # org's move copied in another cell's run of the same shard, this cell's own run wins.
     replaced: Mapping[int, int] = field(default_factory=dict)
 
 
-async def restores() -> Restores:
-    """Every run's mark on the backups (`Restores`)."""
-    rows = await pg.fetch("SELECT shard, target, step, ended_at FROM loom.content_restores")
+async def restores(conn: Any = None) -> Restores:
+    """Every run's mark on the backups (`Restores`), read on `conn` when given. On another
+    cell's `conn` (the cell an org moves from) read only `ended`: `replaced` prefers runs
+    into shards this process's cell drew."""
+    rows = await (conn or pg).fetch(
+        "SELECT shard, target, step, ended_at FROM loom.content_restores"
+    )
     skipped: set[int] = set()
     ended: dict[int, datetime] = {}
     replaced: dict[int, int] = {}
@@ -155,12 +160,42 @@ async def restores() -> Restores:
         if r["step"] != "done":
             skipped |= {shard, target} - {0}
             continue
-        if target:
+        # A shard both cells held can have a run of each once an org moves between them
+        # (`copy_whole_runs`): this cell's own, into a shard it drew, restored its backups.
+        if target and (shard not in replaced or content_directory.issued_here(target)):
             replaced[shard] = target
         into = target or shard
         if into not in ended or r["ended_at"] > ended[into]:
             ended[into] = r["ended_at"]
     return Restores(frozenset(skipped), ended, replaced)
+
+
+async def copy_whole_runs(source: Any, target: Any, shards: Sequence[int]) -> None:
+    """Copy each finished whole shard run on `source` that restored one of `shards`, or
+    restored a shard into one, to `target`, another cell's Postgres, which holds those
+    shards under the same ids: `target` then refuses, as `source` does, a backup of the
+    shard a run restored into that started before the run ended (`restores`). A run
+    `target` holds already stays."""
+    rows = await source.fetch(
+        f"SELECT {_COLUMNS} FROM loom.content_restores WHERE org = '' AND step = 'done' "
+        "AND (shard = ANY($1::bigint[]) OR target = ANY($1::bigint[]))",
+        list(shards),
+    )
+    for r in rows:
+        await target.execute(
+            f"INSERT INTO loom.content_restores ({_COLUMNS}) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (org, run_id) DO NOTHING",
+            *r.values(),
+        )
+
+
+async def forget_shards(conn: Any, shards: Sequence[int]) -> None:
+    """Delete the whole shard runs of `shards`, shards the cell no longer holds, in the
+    caller's transaction `conn`."""
+    await conn.execute(
+        "DELETE FROM loom.content_restores WHERE org = '' AND shard = ANY($1::bigint[])",
+        list(shards),
+    )
 
 
 # -- a warehouse's databases --------------------------------------------------------------

@@ -904,6 +904,11 @@ class _MemorySearchHit(
     # Set on a figure computed for memory.ask's pool, which counts no external memory
     # nobody attested (`probation.held_out`): the pool's probation keeps it.
     _probation_read: bool = False
+    # Set by a leg of memory.ask that read the row by an identifier, a key, its words or
+    # the date of its session: its `similarity` is the place that leg gives it and no
+    # cosine to the question, so the ask's similarity cut and tier router do not measure
+    # it (`pool._measured_rows`).
+    _unmeasured: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
