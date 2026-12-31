@@ -38,19 +38,16 @@ ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
 _NO_KIND = (
     "under a type of no kind and without the `decision` tag, at a key that holds no such row."
 )
-# What a refusal of a held restatement of a kind's row says to do: it keeps the held row's
-# type whatever type it sends, and a move of a row stored apart keeps that row's label
-# whatever the call reads.
-_HELD_REMEDY = (
-    "Nothing was written. Write the key from a call that reads none of the label and is "
-    "served no labelled version of the key."
+# What a refusal of a held restatement of a kind's row stored apart says to do: it keeps
+# the held row's type whatever type it sends, and every write of the key served that row
+# joins its label.
+_HELD_APART_REMEDY = (
+    "so save the content with memory.set under a type of no kind and without the "
+    "`decision` tag at another key, one that holds no such row."
 )
-_HELD_MOVE_REMEDY = (
-    "Nothing was written. The row you move is stored apart under its own label, which a "
-    "move keeps whatever the call reads, so move it to another key."
-)
-# What a refusal of a move of a row stored apart over a kind's row of the namespace says.
-_MOVE_OVER_REMEDY = (
+# What a refusal of a move of a row stored apart over a kind's row says to do: the move
+# keeps that row's label whatever the call reads.
+_MOVE_ELSEWHERE = (
     "Nothing was written. The row you move is stored apart under its own label, which a "
     "move keeps whatever the call reads, so move it to another key, one that holds no such "
     "row."
@@ -1270,7 +1267,7 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
         message = refused.value.message
         assert "r1" in message
-        assert message.endswith(_MOVE_OVER_REMEDY if op == "move" else _NO_KIND)
+        assert message.endswith(_MOVE_ELSEWHERE if op == "move" else _NO_KIND)
     assert store.versions == before
     assert list(_live(store)) == [NS]
     # The way out the text gives.
@@ -1324,11 +1321,14 @@ async def test_a_held_restatement_of_a_kind_row_in_the_shadow_is_judged_again(
     it in the shadow and supersedes no row of the namespace, so the key's check passes it;
     it then keeps the held head's type (`_as_held`) and is judged again
     (`write._judge_kind_again`): refused 422 `label_too_wide`, cause `record`, with
-    nothing stored, in a text that offers no type of no kind, which the restatement would
-    not keep (`write._KIND_ROW_HELD`), and for the move of a row stored apart says to move
-    it to another key (`write._KIND_ROW_HELD_MOVE`). Fails when the restatement is stored
-    in the shadow under the kind's type, apart from the namespace's record, when only a
-    decision is judged again, or when its text is the key's."""
+    nothing stored. Every write of the key served that row joins its label, so its text
+    says to save the content under a type of no kind at another key, one that holds no
+    such row (`write._KIND_ROW_HELD_APART`), and for the move of a row stored apart to
+    move it to another key, one that holds no such row (`write._KIND_ROW_HELD_MOVE`);
+    following it stores the row there in the shadow, the move with a redirect. Fails when
+    the restatement is stored in the shadow under the kind's type, apart from the
+    namespace's record, when only a decision is judged again, or when the text gives a
+    remedy that is refused again."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.api.models_move import MemoryMoveInput
@@ -1358,7 +1358,7 @@ async def test_a_held_restatement_of_a_kind_row_in_the_shadow_is_judged_again(
         (result,) = out.written
         assert result.conflict_verdict == "write_refused"
         assert result.next.startswith("VALIDATION_FAILED")
-        assert result.next.endswith(_HELD_REMEDY)
+        assert result.next.endswith(_HELD_APART_REMEDY)
     else:
         with pytest.raises(LabelTooWideError) as refused:
             if op == "move":
@@ -1372,8 +1372,36 @@ async def test_a_held_restatement_of_a_kind_row_in_the_shadow_is_judged_again(
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
         message = refused.value.message
-        assert message.endswith(_HELD_MOVE_REMEDY if op == "move" else _HELD_REMEDY)
+        assert message.endswith(_MOVE_ELSEWHERE if op == "move" else _HELD_APART_REMEDY)
     assert store.versions == before
+    assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {SHADOW: kind}
+    # The way out the text gives: another key, one that holds no such row.
+    if op == "move":
+        (source,) = _live(store, "moved").values()
+        elsewhere = MemoryMoveInput(
+            org=ORG, namespace=NS, agent="a", from_key="moved", to_key="elsewhere"
+        )
+        out = await move_mod.handle_memory_move(elsewhere)
+        (dest,) = _live(store, "elsewhere").values()
+        assert (dest["namespace"], dest["memory_id"]) == (SHADOW, out.memory_id)
+        assert _changed(source, dest) == _MOVED
+        redirect = _live(store, "moved")[SHADOW]
+        assert (redirect["status"], redirect["duplicate_of"]) == ("duplicate", out.memory_id)
+    else:
+        if op == "bulk_set":
+            sent = MemoryBulkSetInput(
+                org=ORG, namespace=NS, entries=[{"memory_key": "elsewhere", "value": value}], **WHO
+            )
+            (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+            assert (result.conflict_verdict, result.next) == ("clear", "")
+        else:
+            await handler(_body(value, key="elsewhere"))
+        (row,) = _live(store, "elsewhere").values()
+        assert (row["namespace"], row["memory_type"], row["value"]) == (
+            SHADOW,
+            "semantic",
+            json.dumps(value),
+        )
     assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {SHADOW: kind}
 
 
@@ -1397,9 +1425,11 @@ async def test_a_fact_over_a_kind_row_under_a_label_stored_apart_is_refused(
     of that key sent as a fact, with no kind's type or tag (memory.set, memory.pin, or a
     memory.bulk_set entry written alone), new text or the row's own, under a label stored
     apart is refused 422 `label_too_wide`, cause `record`, limit 0, naming the label's
-    namespaces, with nothing stored. Fails when the fact lands in the shadow and the kind
-    row of the namespace is tombstoned, leaving its record paired with a version no
-    reader is served."""
+    namespaces, with nothing stored. Its text says to save the content under a type of no
+    kind at a key that holds no such row, and the same write at another key is stored in
+    the shadow. Fails when the fact lands in the shadow and the kind row of the namespace
+    is tombstoned, leaving its record paired with a version no reader is served, or when
+    that remedy is refused too."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app import bulk_labels
@@ -1431,6 +1461,17 @@ async def test_a_fact_over_a_kind_row_under_a_label_stored_apart_is_refused(
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
         assert refused.value.message == text
     assert store.versions == before
+    assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {NS: memory_type}
+    # The text's other way out: a type of no kind at a key that holds no such row.
+    if op == "bulk_set":
+        elsewhere = [{"memory_key": "elsewhere", "value": value}]
+        sent = MemoryBulkSetInput(org=ORG, namespace=NS, entries=elsewhere, **WHO)
+        (result,) = (await bulk_labels.handle_memory_bulk_set_op(sent)).written
+        assert (result.conflict_verdict, result.next) == ("clear", "")
+    else:
+        await handler(_body(value, key="elsewhere"))
+    (row,) = _live(store, "elsewhere").values()
+    assert (row["namespace"], row["memory_type"]) == (SHADOW, "semantic")
     assert {ns: r["memory_type"] for ns, r in _live(store).items()} == {NS: memory_type}
 
 

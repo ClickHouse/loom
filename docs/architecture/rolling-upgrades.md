@@ -29344,11 +29344,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the shadow, and the key's typed records stay in the namespace; it revises and
       restores such a row there. So during the upgrade the same write lands on N-1 and is
       refused on N, by the replica that answers; a client that reads the refusal saves the
-      text under a type of no kind and without the `decision` tag, or from a call that
-      reads none of the label and is served no labelled version of the key. A held
-      restatement keeps the protected row's type whatever type it sends, so the client
-      writes it from such a call; a held `memory.move` of a row stored apart keeps its
-      label whatever the call reads, so the client moves it to another key. A row N-1
+      text under a type of no kind and without the `decision` tag, at a key that holds no
+      such row, or from a call that reads none of the label and is served no labelled
+      version of the key. A held restatement keeps the protected row's type whatever type
+      it sends, so the client writes it from such a call, or, where that row is stored
+      apart, saves the text under a type of no kind at another key, one that holds no such
+      row; a held `memory.move` of a row stored apart keeps its label whatever the call
+      reads, so the client moves it to another key, one that holds no such row. A row N-1
       stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
       or restore it. A `memory.consolidate` summary stores one there on both builds, and
       `memory.move` and `namespace.restore` do on N-1, while N refuses the move as it
@@ -33350,11 +33352,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `label_too_wide` with `cause` `record`, whatever type and tags it stores, with
       nothing stored. N-1 refuses only a write that is itself such a row: beside N, a fact
       or a copy N-1 serves over one stores its row in the shadow and tombstones the kind
-      row, whose record stays paired with that version, as before the upgrade. Neither
-      build stores anything new, and each reads the rows the other stores, so a rollback
-      needs no step. `tests/unit/test_label_one_version.py`,
-      `tests/unit/test_labelled_row_rewrites.py` and `tests/unit/test_copy_labels.py`
-      check N's side; the mixed-version gate does not check this rule.
+      row, whose record stays paired with that version, as before the upgrade. A client
+      that reads N's refusal writes at a key that holds no such row (`memory.set` under a
+      type of no kind and without the `decision` tag, `memory.move` to another key,
+      `memory.copy_to` or `memory.cross_promote` under another `target_key`) or, for an
+      op other than a move or a copy of a row stored apart, from a call that reads none of
+      the label and is served no labelled version of the key. Neither build stores
+      anything new, and each reads the rows the other stores, so a rollback needs no step.
+      `tests/unit/test_label_one_version.py`, `tests/unit/test_labelled_row_rewrites.py`
+      and `tests/unit/test_copy_labels.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

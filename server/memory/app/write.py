@@ -151,7 +151,18 @@ _KIND_ROW_HELD_MOVE: Final = (
     "keeps that row's type whatever type it sends, and its row would be stored under a "
     "label, its own or that of the version of the key it replaces, that {what}. Nothing "
     "was written. The row you move is stored apart under its own label, which a move keeps "
-    "whatever the call reads, so move it to another key."
+    "whatever the call reads, so move it to another key, one that holds no such row."
+)
+# A held restatement of a row stored apart (`_judge_kind_again`): every write of the key
+# that is served that row joins its label (`_label_over`), so no call stores the
+# restatement at that key.
+_KIND_ROW_HELD_APART: Final = (
+    labels.KIND_ROW_STORED + " This write restates a protected row of the key, so it keeps "
+    "that row's type whatever type it sends, and its row would be stored under a label, its "
+    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
+    "That row is stored apart under a label every write of the key that is served it "
+    "joins, so save the content with memory.set under a type of no kind and without the "
+    "`decision` tag at another key, one that holds no such row."
 )
 # memory.move's row over such a row of the new key when the row it renames is stored apart
 # (`_renamed_apart`): its label carries that row's whatever the call reads
@@ -780,13 +791,21 @@ def _refuse_kind_row_apart(
     if stored is None:
         return
     if input._kind_row and stored.stored_apart:
-        text = _KIND_ROW_APART
+        move_over = False
     elif labels.retires_kind_row(pair, stored_in, stored):
-        text = _KIND_ROW_MOVE_OVER if input._renamed_apart else _KIND_ROW_APART
+        move_over = input._renamed_apart
     else:
         return
-    what = _NAMES_APART if stored.names else _ITEMS_APART
-    raise labels.not_carried(text.replace("{what}", what), stored.names, cause="record")
+    if move_over:
+        text = _KIND_ROW_MOVE_OVER.replace("{what}", _apart_by(stored))
+    else:
+        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+    raise labels.not_carried(text, stored.names, cause="record")
+
+
+def _apart_by(label: LabelSet) -> str:
+    """What `label` holds that stores a kind's row apart, the `{what}` of its refusal."""
+    return _NAMES_APART if label.names else _ITEMS_APART
 
 
 async def refuse_as_stored(input: MemorySetInput) -> None:
@@ -1803,7 +1822,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if held and existing is not None:
         input = _as_held(input, existing)
     if not input._kind_row and not own_kind_row:
-        _judge_kind_again(input, stored_label)
+        _judge_kind_again(input, stored_label, existing)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
@@ -1861,22 +1880,29 @@ def _shape_advice(value: Any, memory_type: str) -> list[str]:
     return advice
 
 
-def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
+def _judge_kind_again(input: MemorySetInput, stored_label: Any, held: Any) -> None:
     """A held restatement takes the head's type after `_set_fetch_existing` judged the write
     by its own. A write whose own type and tags make no kind's row, and which the held head
     makes one, is judged again here, whether its writer computed `MemorySetInput._kind_row`
     (false here) or sets none, and refused when its label stores it apart, in a text that
-    offers no other type: `_KIND_ROW_HELD`, or `_KIND_ROW_HELD_MOVE` for memory.move's
-    new row when the row it renames is stored apart (`MemorySetInput._renamed_apart`),
-    whose label no call's reads clear. A writer that set the flag true, memory.move's kept
-    redirect among them, was judged there whatever its own type and tags. A write whose
-    own type and tags already make a kind's row and whose writer sets no flag (an
-    in-process copy of a stored row) is stored where its label puts it."""
+    offers no other type at the key: `_KIND_ROW_HELD_MOVE` for memory.move's new row when
+    the row it renames is stored apart (`MemorySetInput._renamed_apart`), whose label no
+    call's reads clear; `_KIND_ROW_HELD_APART` when the `held` head is stored apart, whose
+    label every write of the key served it joins (`_label_over`), so only another key
+    stores the content; else `_KIND_ROW_HELD`. A writer that set the flag true,
+    memory.move's kept redirect among them, was judged there whatever its own type and
+    tags. A write whose own type and tags already make a kind's row and whose writer sets
+    no flag (an in-process copy of a stored row) is stored where its label puts it."""
     input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input._kind_row and stored_label is not None and stored_label.stored_apart:
-        text = _KIND_ROW_HELD_MOVE if input._renamed_apart else _KIND_ROW_HELD
-        what = _NAMES_APART if stored_label.names else _ITEMS_APART
-        raise labels.not_carried(text.replace("{what}", what), stored_label.names, cause="record")
+        if input._renamed_apart:
+            text = _KIND_ROW_HELD_MOVE
+        elif held is not None and naming.is_shadow(str(held.namespace)):
+            text = _KIND_ROW_HELD_APART
+        else:
+            text = _KIND_ROW_HELD
+        text = text.replace("{what}", _apart_by(stored_label))
+        raise labels.not_carried(text, stored_label.names, cause="record")
 
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
