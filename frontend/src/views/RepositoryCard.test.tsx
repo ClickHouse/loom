@@ -1631,6 +1631,105 @@ describe("RepositoryCard — docs", () => {
   });
 });
 
+// A fork configured under its original's name: one card, and each remote's trunk holds its own
+// documents and switches.
+describe("RepositoryCard — two remotes under one name", () => {
+  const DOCUMENTS: CodeRepoDocuments = {
+    enabled: false,
+    paths: ["**/*.md"],
+    link_template: "",
+    namespace: "",
+    count: 0,
+    head: "",
+    left_out: 0,
+    can_enable: true,
+  };
+  const remote = (namespace: string) => [
+    branch({
+      namespace,
+      my_status: "member",
+      my_role: "admin",
+      docs_namespace: namespace,
+      documents: { ...DOCUMENTS, namespace },
+      pr_decisions: { namespace, offers: false, effects: { offers: "" }, undecided: 0, set_at: "" },
+    }),
+    branch({ namespace: `${namespace}-25-8`, branch: "25.8", my_status: "member", docs_namespace: namespace }),
+  ];
+  const ROWS = { original: remote("code-shop"), fork: remote("code-fork") };
+
+  afterEach(() => {
+    vi.mocked(setCodeRepoDocuments).mockReset();
+    vi.mocked(setCodePrDecisions).mockReset();
+  });
+
+  it.each([
+    ["the original listed first", [...ROWS.original, ...ROWS.fork]],
+    ["the fork listed first", [...ROWS.fork, ...ROWS.original]],
+  ])("each has its own switches, documents and sources: %s", async (_name, rows) => {
+    const user = userEvent.setup();
+    const { code } = mount(rows, []);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    for (const namespace of ["code-shop", "code-fork"]) {
+      vi.mocked(setCodePrDecisions).mockResolvedValueOnce({
+        org: "dev",
+        namespace,
+        offers: true,
+        previous_offers: false,
+        effects: { offers: "" },
+        set_at: "2026-09-16T17:27:00.000Z",
+      });
+      const toggle = () =>
+        within(screen.getByRole("group", { name: `Decisions and pull requests · ${namespace}` })).getByRole("switch", {
+          name: "Decisions blocks in PR descriptions",
+        });
+      expect(toggle()).not.toBeChecked();
+      await user.click(toggle());
+      await waitFor(() => expect(toggle()).toBeChecked());
+      expect(setCodePrDecisions).toHaveBeenLastCalledWith("dev", namespace, { offers: true });
+
+      vi.mocked(setCodeRepoDocuments).mockResolvedValueOnce({ org: "dev", ...DOCUMENTS, namespace, enabled: true });
+      const docs = within(screen.getByRole("group", { name: `Docs · ${namespace}` }));
+      const files = () => docs.getByRole("switch", { name: "Markdown files as documents" });
+      expect(files()).not.toBeChecked();
+      await user.click(files());
+      await user.click(docs.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(setCodeRepoDocuments).toHaveBeenCalledTimes(namespace === "code-shop" ? 1 : 2));
+      expect(vi.mocked(setCodeRepoDocuments).mock.lastCall?.slice(0, 2)).toEqual(["dev", namespace]);
+      await waitFor(() => expect(files()).toBeChecked());
+      expect(screen.getByRole("group", { name: `Sources · ${namespace}` })).toBeInTheDocument();
+    }
+    expect(code.onReread).toHaveBeenCalledTimes(4);
+    expect(screen.getAllByRole("group", { name: /^Docs/ })).toHaveLength(2);
+  });
+
+  it("a document added to either remote is addressed by the repository's name", async () => {
+    const user = userEvent.setup();
+    mount([...ROWS.original, ...ROWS.fork], []);
+    for (const namespace of ["code-shop", "code-fork"]) {
+      const docs = within(screen.getByRole("group", { name: `Docs · ${namespace}` }));
+      await user.click(await docs.findByRole("button", { name: "Add a document" }));
+      const dialog = await screen.findByRole("dialog");
+      await user.type(within(dialog).getByLabelText("Title"), "Runbook");
+      expect(dialog).toHaveTextContent("Saved as repo-doc://ClickHouse/ClickHouse/runbook");
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+  });
+
+  it("a namespace named like an object's own property draws the card", () => {
+    mount(remote("constructor"), []);
+    expect(screen.getByRole("group", { name: "Docs" })).toBeInTheDocument();
+  });
+
+  it("the switches of the one remote a person maintains say whose they are", async () => {
+    const user = userEvent.setup();
+    const read = ROWS.original.map((b) => ({ ...b, my_role: "viewer" as const, pr_decisions: undefined }));
+    mount([...read, ...ROWS.fork], []);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("group", { name: "Decisions and pull requests · code-fork" })).toBeInTheDocument();
+  });
+});
+
 // Under the attached documents: the repository's Markdown files as documents. A maintainer
 // of the trunk sets the option; everyone who reads the card sees its state.
 describe("RepositoryCard — Markdown files as documents", () => {

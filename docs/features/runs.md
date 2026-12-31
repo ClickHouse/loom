@@ -1096,6 +1096,11 @@ resolves it. Each pass reads, once a repository, up to 500 pending commits recor
 the last 30 days, from where its previous pass stopped, and links each by the first rule
 that matches:
 
+Where a GitHub entry's remote names another repository than its `repo`, a row an earlier
+release read by that name neither marks a pull request merged nor links a commit by branch
+or head: the link stays `pending` until the pull request is read from the remote
+([upgrading](../operations/upgrades.md#pull-requests-read-by-an-entrys-name)).
+
 | `source`   | Rule                                                                                                                                                                                                                                                              |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `explicit` | the run named one pull request on the commit's branch that had not merged before the commit                                                                                                                                                                       |

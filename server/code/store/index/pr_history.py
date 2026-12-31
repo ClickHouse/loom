@@ -19,6 +19,7 @@ from typing import Any, NamedTuple, TypedDict, cast
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import (
+    _AFTER_MARK,
     _branch_predicate,
     _head_bound,
     _head_bound_having,
@@ -108,31 +109,50 @@ class PrHistoryMixin(CodeRepoBase):
         return {int(r["pr_number"]): _hex(r.get("sha")) for r in rows or [] if r.get("sha")}
 
     async def prs_by_head_refs(
-        self, org: str, ns: str, branches: Sequence[str], since: datetime
+        self, org: str, ns: str, branches: Sequence[str], since: datetime, *, mark: str = ""
     ) -> list[dict[str, Any]]:
         """The PRs merged at or after `since` from one of `branches`, which come lower-cased:
         `pr_number`, `branch_key` (ClickHouse's `lower(head_ref)`), `opened_at`, `merged_at`
         and `merge_commit_sha` (hex, '' for none). The whole ledger, as the link resolver
         reads it: a PR merged past the indexed head merged all the same. The names are
-        bound a slice at a time, and each row depends on one name."""
+        bound a slice at a time, and each row depends on one name. `mark` as in `pr_merges`."""
+        after = f"AND {_AFTER_MARK}" if mark else ""
         rows = await query_all_sliced(
             self._ch,
-            """
+            f"""
             SELECT pr_number, lower(head_ref) AS branch_key, opened_at, merged_at,
                    merge_commit_sha
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND lower(head_ref) IN {branches:Array(String)} AND merged_at >= {since:DateTime}
-              AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND lower(head_ref) IN {{branches:Array(String)}} AND merged_at >= {{since:DateTime}}
+              AND tombstoned_at IS NULL {after}
             LIMIT 5000
             """,
-            {"org": org, "ns": ns, "branches": sorted({b for b in branches if b}), "since": since},
+            {
+                "org": org,
+                "ns": ns,
+                "branches": sorted({b for b in branches if b}),
+                "since": since,
+                "mark": mark,
+            },
             "branches",
         )
         return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
 
+    async def prs_before_mark(self, org: str, ns: str, mark: str) -> int:
+        """How many live rows of `ns` were stored before its state row `mark`; all without it."""
+        row = await self._ch.query_one(
+            f"""
+            SELECT count() AS n FROM loom.code_pr_history FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+              AND NOT {_AFTER_MARK}
+            """,
+            {"org": org, "ns": ns, "mark": mark},
+        )
+        return int(row["n"]) if row else 0
+
     async def pr_merges(
-        self, org: str, ns: str, *, prs: Sequence[int], shas: Sequence[str]
+        self, org: str, ns: str, *, prs: Sequence[int], shas: Sequence[str], mark: str = ""
     ) -> list[dict[str, Any]]:
         """The merge commit, time and head branch of each PR among `prs`, and of each PR
         whose merge commit is among `shas`: `pr_number`, `merge_commit_sha` (hex, '' for
@@ -141,7 +161,7 @@ class PrHistoryMixin(CodeRepoBase):
         the trunk's shas among them, at most 500 of each, one field each; `run.get` and a
         run's report bind PR numbers alone. An empty list binds no arm: the merge commit
         is no key column, so its arm reads the namespace's whole ledger, where PR numbers
-        alone read their own granules."""
+        alone read their own granules. `mark` leaves out the rows stored before that state row."""
         nums, heads = sorted(set(prs)), sorted(set(shas))
         arms = []
         if nums:
@@ -150,15 +170,16 @@ class PrHistoryMixin(CodeRepoBase):
             arms.append("merge_commit_sha IN {shas:Array(String)}")
         if not arms:
             return []
+        after = f"AND {_AFTER_MARK}" if mark else ""
         rows = await self._ch.query_all(
             f"""
             SELECT pr_number, merge_commit_sha, merged_at, head_ref
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tombstoned_at IS NULL AND ({" OR ".join(arms)})
+              AND tombstoned_at IS NULL AND ({" OR ".join(arms)}) {after}
             LIMIT 5000
             """,
-            {"org": org, "ns": ns, "prs": nums, "shas": heads},
+            {"org": org, "ns": ns, "prs": nums, "shas": heads, "mark": mark},
         )
         return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
 

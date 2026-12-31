@@ -1798,7 +1798,9 @@ The checkout's repository is found from its remotes (`origin`, then `upstream`, 
 rest, eight repositories at most with the configured one) through `code.repos`. The plugin names a remote on github.com as
 `github.com/<owner>/<name>` and any other it asks about by its owner and name alone, or
 by its host and name where its path has one part. The server looks the
-names up among the repositories it indexes. When none has an index you can read, it asks
+names up among the repositories it indexes, and also lists the entries of those remotes
+whatever their names; the plugin takes the entry of its own remote before one that has
+only the name. When none has an index you can read, it asks
 GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of
 its own resolves to its parent's index when you can read that one;
 `LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED=false` on the server stops that request. The

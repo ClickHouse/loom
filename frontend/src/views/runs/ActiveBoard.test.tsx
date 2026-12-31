@@ -322,7 +322,7 @@ describe("the Active board", () => {
     const link = await screen.findByRole("button", { name: "PR #812" });
     expect(link).toHaveClass("list-row-control");
     await userEvent.click(link);
-    expect(onOpenPr).toHaveBeenCalledWith("acme/api", 812);
+    expect(onOpenPr).toHaveBeenCalledWith("acme/api", 812, "0123456789");
     expect(onOpenRun).not.toHaveBeenCalled();
   });
 

@@ -158,9 +158,14 @@ The entries of one org whose `repo` spells the same repository, whatever remote 
 fetches it from, are the repository's members, and `repo_members(org, repo)` in
 `code/domain/index/repos.py` is the one place that lists them. They come in the
 Repositories page's branch order: `master` or `main` first, then release branches newest
-first, then the rest by name. The first is the repository's trunk, and its namespace is
-the repository's documents namespace, so every branch reads one set of documents under
-the repository's own access rules.
+first, then the rest by name.
+
+`repo_host(cfg)` beside it is the one place that says which entry's namespace holds the
+documents and decision memories of an entry's repository: the first of those members
+whose remote has the entry's repository id. Every branch of one remote so reads one set
+of documents under the repository's own access rules, and a fork configured under its
+original's `repo` hosts its own, whichever namespace sorts first. A caller who names no
+repository is still told of one.
 
 A request names a branch as `<repository or namespace>@<branch>` in `namespace`
 (`namespace_resolve.resolve_branch`, run by the HTTP and MCP admission sequences alike).

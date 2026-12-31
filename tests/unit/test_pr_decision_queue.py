@@ -14,11 +14,14 @@ import pytest
 from server.clients.github import MergedPR
 from server.code.app import pr_decision_queue as q
 from server.code.domain import pr_decisions as pd
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.pr_lexemes import strip_for_read_back
 from server.code.store.index import pr_decision_reads as store
+from server.code.workers import pr_history
 from server.core.hashing import sha256_text
 from server.memory.domain import pr_block as pb
 from server.workers import pass_context
+from tests.unit import code_registry_fake
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_fixtures import repo_config
 
@@ -98,6 +101,38 @@ async def test_branch_entry_queues_nothing(world: dict[str, Any]) -> None:
     world["trunk"] = "code-shop-main"
     assert await q.enqueue_reads(CFG, [_pr(7)]) == q.Queued()
     assert world["states"] == 0 and world["ch"].calls == []
+
+
+@pytest.mark.parametrize("fork_ns", ["code-a-fork", "code-z-fork"])
+async def test_a_fork_and_its_original_each_queue_their_own_description(
+    monkeypatch: pytest.MonkeyPatch, fork_ns: str
+) -> None:
+    """Both entries have the original's name, and each remote has a PR 7 with a description
+    of its own. Fails when one entry queues the other's, or the fork's queues nothing."""
+    from server.clients import github
+
+    async def merged_prs_since(repo: str, *_: Any, **__: Any) -> list[MergedPR]:
+        return [_pr(7, f"The pool of {repo} has 8 workers.")]
+
+    async def read_state(org: str, trunk: str) -> pd.PrDecisionsState:
+        return ON
+
+    fork = replace(CFG, namespace=fork_ns, git_remote="https://github.com/fork/shop.git")
+    code_registry_fake.configure(monkeypatch, CFG, fork)
+    monkeypatch.setattr(github, "merged_prs_since", merged_prs_since)
+    monkeypatch.setattr(q.pr_decisions_state, "read_state", read_state)
+    ch = RecordingCH().on(f"FROM {store.TABLE} FINAL", [])
+    ch.install(monkeypatch, "server.code.app.pr_decision_queue")
+    for cfg in (CFG, fork):
+        await q.enqueue_reads(cfg, await pr_history._merged_prs(cfg, SINCE))
+    assert [(r["namespace"], r["repo_id"], r["body"]) for r in ch.inserted(store.TABLE)] == [
+        (
+            c.namespace,
+            entry_tag(c.git_remote, c.repo).removeprefix("repo:"),
+            strip_for_read_back("PR 7", f"The pool of {repo} has 8 workers."),
+        )
+        for c, repo in ((CFG, "acme/shop"), (fork, "fork/shop"))
+    ]
 
 
 async def test_read_back_off_queues_nothing(world: dict[str, Any]) -> None:

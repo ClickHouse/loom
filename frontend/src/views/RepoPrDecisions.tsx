@@ -47,12 +47,15 @@ const noSwitchToSet = (e: unknown) => e instanceof ApiError && e.status === 422 
 export function RepoPrDecisions({
   org,
   repo,
+  of = "",
   entry,
   busy,
   onSaved,
 }: {
   org: string;
   repo: string;
+  /** Which of the card's remotes the switches are of, by its namespace, where it has several. */
+  of?: string;
   entry: CodeRepoPrDecisions;
   /** Another write of the card is out. */
   busy: boolean;
@@ -133,7 +136,7 @@ export function RepoPrDecisions({
 
   return (
     <fieldset aria-busy={saving || undefined} className="m-0 min-w-0 space-y-2 border-0 p-0">
-      <legend className="mb-1.5 block p-0 text-sm font-semibold">{GROUP}</legend>
+      <legend className="mb-1.5 block p-0 text-sm font-semibold">{of ? `${GROUP} · ${of}` : GROUP}</legend>
       <Switch
         ref={offersToggle}
         checked={checked("offers")}

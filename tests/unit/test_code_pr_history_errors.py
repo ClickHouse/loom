@@ -598,7 +598,9 @@ def _synced(order: list[str], *, queue_fails: bool = False) -> tuple[AsyncMock, 
     """A repository whose PR cursor is set, and the trailer and read-back steps of a sync
     that records each step in `order`."""
     repo = AsyncMock()
-    repo.get_state.return_value = "2026-09-01T00:00:00"
+    repo.get_state.side_effect = lambda org, ns, key: (
+        "2026-09-01T00:00:00" if key == "pr_cursor" else ""
+    )
     repo.gh_item_titles.return_value = {}
     repo.insert_rows.side_effect = lambda table, rows: order.append(table)
 

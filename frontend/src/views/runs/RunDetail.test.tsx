@@ -221,7 +221,7 @@ describe("RunDetailSections", () => {
     };
     render(<RunDetailSections detail={other} namespace="team" status="active" onOpenPr={onOpenPr} />);
     await user.click(screen.getByRole("button", { name: "PR #812" }));
-    expect(onOpenPr).toHaveBeenCalledWith("acme/api", 812);
+    expect(onOpenPr).toHaveBeenCalledWith("acme/api", 812, full.state!.repo_id);
     expect(screen.queryByRole("button", { name: "PR #77" })).toBeNull();
     expect(screen.getByText("PR #77")).toBeInTheDocument();
     cleanup();

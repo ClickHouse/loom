@@ -614,8 +614,11 @@ function RepositoriesHome({
   // The deployment's own settings are named only to whoever runs it.
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
   const [query, setQuery] = useState("");
-  // The repository whose Documents panel a refused removal asked to open, and when.
-  const [documentsOf, setDocumentsOf] = useState<{ org: string; repo: string; at: number } | null>(null);
+  // The repository whose Documents panel a refused removal asked to open, the namespace that
+  // holds the refused branch's documents, and when.
+  const [documentsOf, setDocumentsOf] = useState<{ org: string; repo: string; namespace: string; at: number } | null>(
+    null,
+  );
   // Most orgs hold a handful of repositories: the pager draws once there are more than fit
   // the smallest page.
   const [page, setPage] = useState(0);
@@ -724,11 +727,11 @@ function RepositoriesHome({
   };
   // A removal the server refused because the documents are in a collection: the two steps,
   // and the action that opens the repository's Documents panel.
-  const placedSteps = ({ org, repo }: CodeRepoSummary) =>
+  const placedSteps = ({ org, repo, docs_namespace: namespace = "" }: CodeRepoSummary) =>
     toast(DOCUMENTS_PLACED_STEPS, "error", {
       key: `documents-placed:${org}/${repo}`,
       stays: true,
-      action: { label: "Open Documents", run: () => setDocumentsOf({ org, repo, at: Date.now() }) },
+      action: { label: "Open Documents", run: () => setDocumentsOf({ org, repo, namespace, at: Date.now() }) },
     });
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches, selfService);
@@ -750,7 +753,8 @@ function RepositoriesHome({
           mine.map((b) => b.namespace),
         );
         toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-        if (out.refused.some(documentsPlaced)) placedSteps(anchor);
+        const placed = out.refused.find(documentsPlaced);
+        if (placed) placedSteps(mine.find((b) => b.namespace === placed.namespace) ?? anchor);
         onChanged();
       } catch (e) {
         if (documentsPlaced(e)) placedSteps(anchor);
@@ -1030,8 +1034,8 @@ function RepositoriesHome({
               trackerNote={c.code && c.code.head.org !== org ? "Switch organizations to manage trackers." : trackerNote}
               openDocuments={
                 documentsOf?.org === c.code?.head.org && documentsOf?.repo.toLowerCase() === c.repo.toLowerCase()
-                  ? documentsOf.at
-                  : 0
+                  ? documentsOf
+                  : null
               }
             />
           ))}

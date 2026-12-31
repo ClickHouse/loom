@@ -225,7 +225,7 @@ class World:
         self.fleet_reads = 0
         monkeypatch.setattr(instances, "read_live", self._live)
         monkeypatch.setattr(leg, "get_client", lambda: None)
-        monkeypatch.setattr(leg, "repo_members", lambda org, repo: self.members)
+        monkeypatch.setattr(repos, "configured_repos", lambda: list(self.members))
         for name in ("ls_tree_blobs", "show_file", "last_commit", "first_commits"):
             monkeypatch.setattr(gitrepo, name, self._counted(name, getattr(gitrepo, name)))
         monkeypatch.setattr(sources, "place_refusal", self._place_refusal)
@@ -927,9 +927,56 @@ async def test_turning_it_off_retires_the_legs_documents(world: World) -> None:
     world.option()
     await world.run()
     assert len(world.docs) == 3
-    world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
+    world.members = [dataclasses.replace(world.cfg, namespace="code-a-handbook"), world.cfg]
     await world.run()
     assert not world.docs and world.brought.head == ""
+
+
+# The original's name over another remote, on `main` too: a fork, first by namespace.
+_FORK = {"namespace": "code-a-fork", "git_remote": "https://github.com/someone/handbook.git"}
+
+
+async def test_a_fork_under_the_same_name_leaves_the_originals_documents(world: World) -> None:
+    """Fails when the pass of an entry retires its documents because a fork configured
+    under the same `repo` sorts before it."""
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    held = dict(world.docs)
+    world.members = [dataclasses.replace(world.cfg, **_FORK), world.cfg]
+    world.live = [{"schema_version": docs.HOST_PER_REMOTE_MIGRATION}]
+    world.commit({"docs/new.md": "# New\n\nText.\n"})
+    await world.run()
+    assert world.written == [_uri("docs/new.md")] and not world.retired
+    assert sorted(world.docs) == sorted([*held, _uri("docs/new.md")])
+
+
+async def test_a_host_an_older_build_does_not_know_waits_for_the_fleet(world: World) -> None:
+    """Fails when the documents of an entry whose fork sorts first are written, or
+    retired, while a process of a build that knows one host a name runs or the fleet
+    cannot be read: that build's pass would retire them again. And when the pass after
+    the rollout does not bring them over, or an entry that sorts first waits too."""
+    world.commit(_TREE)
+    world.option()
+    fork = dataclasses.replace(world.cfg, **_FORK)
+    world.members = [fork, world.cfg]
+    older = {"schema_version": docs.HOST_PER_REMOTE_MIGRATION - 1}
+    current = {"schema_version": docs.HOST_PER_REMOTE_MIGRATION}
+    left = world.leg_document(RID, "docs/left.md")
+    for live in ([current, older], [], ConnectionError("no beat read")):
+        world.live = live
+        await world.run()
+        assert not world.written and not world.retired and sorted(world.docs) == [left]
+        assert docs.HEAD_KEY not in world.state
+    world.live = [current]
+    await world.run()
+    assert sorted(world.docs) == [_uri(p) for p in _FILES] and world.retired == [left]
+    # First by namespace, every build takes it for the host.
+    world.members = [dataclasses.replace(fork, namespace="code-z-fork"), world.cfg]
+    world.live = [older]
+    world.commit({"docs/new.md": "# New\n\nText.\n"})
+    await world.run()
+    assert world.written == [_uri("docs/new.md")] and not world.retired
 
 
 _FILES = sorted(p for p in _TREE if p.endswith(".md"))
@@ -1297,7 +1344,7 @@ async def test_turning_it_off_after_a_changed_remote_retires_the_documents_under
     await world.run()
     assert sorted(world.docs) == current
     former = [world.leg_document(FORMER_RID, p) for p in _FILES]
-    world.members = [SimpleNamespace(namespace="code-handbook-main"), world.cfg]
+    world.members = [dataclasses.replace(world.cfg, namespace="code-a-handbook"), world.cfg]
     await world.run()
     assert not world.docs and sorted(world.retired) == sorted([*current, *former])
     assert world.calls["ls_tree_blobs"] == 0 and world.brought.head == ""
@@ -1358,10 +1405,10 @@ async def test_unread_entries_stop_the_leg_before_it_reads_or_retires(
     world.commit({"docs/new.md": "# New\n\nText.\n"})  # a pass now has files to compare
     head_row, held = dict(world.state[docs.HEAD_KEY]), dict(world.docs)
 
-    def unread(org: str, repo: str) -> list[Any]:
+    def unread() -> list[Any]:
         raise repos.RegistryUnread("the self-service repository registry is not read yet; retry")
 
-    monkeypatch.setattr(leg, "repo_members", unread)
+    monkeypatch.setattr(repos, "configured_repos", unread)
     for enabled in (True, False):
         world.option(enabled=enabled)
         with pytest.raises(repos.RegistryUnread):

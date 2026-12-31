@@ -426,6 +426,47 @@ async def test_a_fork_only_pr_closes_nothing_after_switching_back_to_the_origina
     assert fetched == [3] and _closes(stated) == []
 
 
+async def test_the_mark_is_written_again_when_the_remote_is_another_fork(world: World) -> None:
+    """Fails when an entry moved from one fork to another keeps the first one's mark, so
+    that the first one's pull requests count as the second one's."""
+    written: list[str] = []
+    keep = world.set_state
+
+    async def set_state(org: str, ns: str, key: str, value: str) -> None:
+        written.append(value)
+        await keep(org, ns, key, value)
+
+    world.set_state = set_state  # type: ignore[method-assign]
+    for remote in ("Fork/Widgets", "Fork/Widgets", "Other/Widgets"):
+        cfg = SimpleNamespace(**{**vars(CFG), "remote_repo": remote})
+        await closing.note_remote(cfg, world)
+        assert await closing.has_remote_history(cfg, world)
+    assert written == ["Fork/Widgets", "Other/Widgets"]
+
+
+async def test_a_fork_that_comes_back_after_the_original_is_marked_again(world: World) -> None:
+    """Fails when the original's pull requests, stored while the entry pointed at it, count
+    as the fork's once the entry points at that fork again; or when an entry that never had
+    a fork is marked."""
+    fork = SimpleNamespace(**{**vars(CFG), "remote_repo": "Fork/Widgets"})
+    marks: list[str] = []
+    for cfg in (CFG, fork, CFG, fork):
+        await closing.note_remote(cfg, world)
+        marks.append(await world.get_state(CFG.org, CFG.namespace, closing.REMOTE_HISTORY))
+    assert marks == ["", "Fork/Widgets", CFG.remote_repo, "Fork/Widgets"]
+
+
+async def test_a_remote_written_in_other_letters_keeps_the_mark(world: World) -> None:
+    """Fails when `Fork/Widgets` and `fork/widgets` are two forks, so that the second
+    spelling moves the mark past the fork's own history."""
+    for remote in ("Fork/Widgets", "fork/widgets"):
+        cfg = SimpleNamespace(**{**vars(CFG), "remote_repo": remote})
+        await closing.note_remote(cfg, world)
+        assert (
+            await world.get_state(CFG.org, CFG.namespace, closing.REMOTE_HISTORY) == "Fork/Widgets"
+        )
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})

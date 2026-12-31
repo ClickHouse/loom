@@ -22,7 +22,7 @@
  * Five words on both facets: Open · Join · Request access · Withdraw request · Leave. A
  * branch name is never in a button's label; it is in a menu item or the table.
  */
-import { lazy, memo, Suspense, useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, lazy, memo, Suspense, useEffect, useId, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -30,7 +30,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import type { CodeRepoPrDecisions, CodeRepoSummary, WhoAmI } from "../api";
+import type { CodeRepoSummary, WhoAmI } from "../api";
 import { absoluteTime, fmtInt, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { BUILDING_STAGES, stageLabel } from "../lib/codeStage";
@@ -55,11 +55,13 @@ import {
   branchState,
   closedHint,
   CREATOR_HINT,
+  docsRows,
   inheritanceLine,
   inheritSwitch,
   leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
+  prDecisionSwitches,
   primaryAction,
   RECORD_NOUN,
   retireAllTargets,
@@ -367,18 +369,32 @@ function RecordChip({
 // Facet rows
 // ---------------------------------------------------------------------------
 
-function FacetRow({ icon, label, children }: { icon: IconName; label: string; children: ReactNode }) {
+function FacetRow({
+  icon,
+  label,
+  of = "",
+  children,
+}: {
+  icon: IconName;
+  label: string;
+  /** Which of the card's remotes the row is about, by its namespace, where it has several. */
+  of?: string;
+  children: ReactNode;
+}) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a named group of read-only details of the card, not form controls
     <div
       className="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-border pt-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]"
       role="group"
-      aria-label={label}
+      aria-label={of ? `${label} · ${of}` : label}
     >
       <div className="section-label inline-flex items-center gap-1.5 self-start text-text-muted">
         <Icon name={icon} size="xs" aria-hidden="true" /> {label}
       </div>
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0">
+        {of && <p className="mb-1 font-mono text-xs text-text-muted break-words">{of}</p>}
+        {children}
+      </div>
     </div>
   );
 }
@@ -712,17 +728,22 @@ function Settings({
   code,
   adminOpsPresent,
   prDecisions,
+  several,
   onPrDecisionsSaved,
 }: {
   card: CardModel;
   busy: boolean;
   code: CodeActions;
   adminOpsPresent: boolean;
-  /** The PR decision switches as the card shows them; null for a caller the op refuses. */
-  prDecisions: CodeRepoPrDecisions | null;
-  onPrDecisionsSaved: (stored: StoredSwitches) => void;
+  /** The PR decision switches as the card shows them, one entry per remote; none for a caller
+   *  the op refuses. */
+  prDecisions: ReturnType<typeof prDecisionSwitches>;
+  /** Several remotes are configured under the card's name. */
+  several: boolean;
+  onPrDecisionsSaved: (key: string, stored: StoredSwitches) => void;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
+  const facet = card.code;
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   return (
@@ -739,15 +760,18 @@ function Settings({
       </Button>
       <div id={bodyId} hidden={!open} className="mt-2 space-y-3">
         {access && card.code && <RepoAccessPanel card={card} facet={card.code} busy={busy} actions={code} />}
-        {card.code && prDecisions && (
-          <RepoPrDecisions
-            org={card.code.head.org}
-            repo={card.repo}
-            entry={prDecisions}
-            busy={busy}
-            onSaved={onPrDecisionsSaved}
-          />
-        )}
+        {facet &&
+          prDecisions.map((entry) => (
+            <RepoPrDecisions
+              key={entry.namespace}
+              org={facet.head.org}
+              repo={several ? entry.namespace : card.repo}
+              of={several ? entry.namespace : ""}
+              entry={entry}
+              busy={busy}
+              onSaved={(stored) => onPrDecisionsSaved(entry.namespace, stored)}
+            />
+          ))}
         {card.code && (
           // biome-ignore lint/a11y/useSemanticElements: a named group of read-only details of the card, not form controls
           <div role="group" aria-label="Code details">
@@ -969,7 +993,7 @@ export const RepositoryCard = memo(function RepositoryCard({
   adminOpsPresent = false,
   defaultOpen = false,
   trackerNote,
-  openDocuments = 0,
+  openDocuments = null,
 }: {
   card: CardModel;
   busy: string | null;
@@ -980,8 +1004,8 @@ export const RepositoryCard = memo(function RepositoryCard({
   defaultOpen?: boolean;
   /** Why no tracker can be shown here (the deployment serves none, or the read failed). */
   trackerNote?: string;
-  /** Changes each time the page asks to open the row at its Documents panel. */
-  openDocuments?: number;
+  /** Changes each time the page asks to open the row at the Documents panel of `namespace`. */
+  openDocuments?: { namespace: string; at: number } | null;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   useEffect(() => {
@@ -992,40 +1016,53 @@ export const RepositoryCard = memo(function RepositoryCard({
   const health = card.code ? worstHealth(card.code.branches) : null;
   const outOfScope = card.code?.branches.some(maintainsOutOfScope) ?? false;
   const summary = rowSummary(card);
-  // The branch whose namespace holds the repository's documents
-  const docsNs = card.code?.branches.find((b) => b.docs_namespace)?.docs_namespace ?? "";
-  const docs = docsNs ? (card.code?.branches.find((b) => b.namespace === docsNs) ?? null) : null;
   const whoami = useStore((s) => s.whoami);
-  // The Markdown files option a save here stored, and the options the saves here replaced.
+  // The Markdown files option a save here stored, and the options the saves here replaced, by
+  // the namespace that holds the documents.
   // Each server process serves the option from its own cached status, so a row that says a
   // replaced option is an old answer; a row that says anything else is another writer's. The
   // section's own state goes when the card folds.
-  const [stored, setStored] = useState<{ answer: StoredOption; replaced: StoredOption[] } | null>(null);
-  const row = docs?.documents ?? null;
-  const old = !!row && !!stored && stored.replaced.some((o) => sameOption(row, o));
+  const [stored, setStored] = useState(new Map<string, { answer: StoredOption; replaced: StoredOption[] }>());
+  const docsOf = docsRows(card.code?.branches ?? []).map((docs) => {
+    const row = docs.documents ?? null;
+    const saved = stored.get(docs.namespace);
+    const old = !!row && !!saved && saved.replaced.some((o) => sameOption(row, o));
+    return {
+      docs,
+      row,
+      documents: row && saved && old ? { ...row, ...saved.answer } : row,
+      overtaken: !!row && !!saved && !old && !sameOption(row, saved.answer),
+    };
+  });
+  // Several remotes are configured under the card's name: each section says which it is of.
+  const several = new Set(card.code?.branches.map((b) => b.docs_namespace).filter(Boolean)).size > 1;
+  const overtaken = docsOf.find((d) => d.overtaken)?.docs.namespace;
   useEffect(() => {
-    if (stored && row && !old && !sameOption(row, stored.answer)) setStored(null);
-  }, [stored, row, old]);
-  const documents = row && stored && old ? { ...row, ...stored.answer } : row;
+    if (!overtaken) return;
+    setStored((s) => {
+      const rest = new Map(s);
+      rest.delete(overtaken);
+      return rest;
+    });
+  }, [overtaken]);
   // The PR decision switches, sent only to a caller `code.repo.set_pr_decisions` admits on
   // the trunk, which also admits an admin role the token claims: that answer opens Settings
   // too. The card, not the group that goes when it folds, keeps what a save here stored.
   // Each server process serves the switches from its own cached status, so a row set before
   // that save is an old answer, and a row set after it another writer's. `set_at` is ISO-8601
   // UTC of one width ("" before the first set), so its text orders as the time.
-  const [storedSwitches, setStoredSwitches] = useState<StoredSwitches | null>(null);
-  const switchRow = card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions ?? null;
-  const prDecisions =
-    switchRow && storedSwitches && switchRow.set_at < storedSwitches.set_at
-      ? { ...switchRow, ...storedSwitches }
-      : switchRow;
+  const [storedSwitches, setStoredSwitches] = useState(new Map<string, StoredSwitches>());
+  const prDecisions = prDecisionSwitches(card.code?.branches ?? []).map((row) => {
+    const saved = storedSwitches.get(row.namespace);
+    return saved && row.set_at < saved.set_at ? { ...row, ...saved } : row;
+  });
   // The audience grants are set on the trunk, which every branch taking its readers reads; a
   // server without them sends no list.
   const trunk = card.code && trunkOf(card.code);
   const settings =
     card.maintained ||
     (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
-    !!prDecisions;
+    prDecisions.length > 0;
 
   return (
     <section aria-label={card.name}>
@@ -1090,63 +1127,74 @@ export const RepositoryCard = memo(function RepositoryCard({
                 code={code}
                 adminOpsPresent={adminOpsPresent}
                 prDecisions={prDecisions}
-                onPrDecisionsSaved={(answer) => {
-                  setStoredSwitches(answer);
+                several={several}
+                onPrDecisionsSaved={(key, answer) => {
+                  setStoredSwitches((s) => new Map(s).set(key, answer));
                   code.onReread?.();
                 }}
               />
             )}
-            {docs && (
-              // The documents agents read before changing this code
-              <FacetRow icon="document" label="Docs">
-                <RepoDocsList
-                  org={docs.org}
-                  docsNamespace={docs.namespace}
-                  repo={card.repo}
-                  writable={canCallOn("knowledge.add", docs, whoami)}
-                  busy={anyBusy}
-                  filesAreDocuments={documents?.enabled === true}
-                />
-                {documents && (
-                  <RepoMarkdownDocuments
-                    org={docs.org}
-                    namespace={docs.namespace}
-                    repo={card.repo}
-                    entry={documents}
-                    editable={canCallOn("code.repo.set_documents", docs, whoami)}
-                    busy={anyBusy}
-                    focus={openDocuments}
-                    onSaved={(answer) => {
-                      // What the save replaced: the row, and the answer the card showed over it.
-                      if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
-                      code.onReread?.();
-                    }}
-                  />
-                )}
-                {canCallOn("knowledge.inspect", docs, whoami) && (
-                  <RepoDocumentChecks org={docs.org} namespace={docs.namespace} />
-                )}
-              </FacetRow>
-            )}
-            {docs && (
-              // Shared sources retain the admin gate used for credential rotation.
-              <FacetRow icon="connect" label="Sources">
-                <Suspense fallback={null}>
-                  <SourcesList
-                    org={docs.org}
-                    namespace={docs.namespace}
-                    place={{ label: card.repo, noun: "repository" }}
-                    manageable={canCallOn("knowledge.source.rotate", docs, whoami)}
-                    connectedManageable={
-                      canCallOwnConnections(whoami) &&
-                      whoami?.org === docs.org &&
-                      canCallOn("knowledge.source.add", docs, whoami)
-                    }
-                    busy={anyBusy}
-                  />
-                </Suspense>
-              </FacetRow>
-            )}
+            {docsOf.map(({ docs, row, documents }) => {
+              const of = several ? docs.namespace : "";
+              const name = of || card.repo;
+              return (
+                <Fragment key={docs.namespace}>
+                  {/* The documents agents read before changing this code */}
+                  <FacetRow icon="document" label="Docs" of={of}>
+                    <RepoDocsList
+                      org={docs.org}
+                      docsNamespace={docs.namespace}
+                      repo={card.repo}
+                      writable={canCallOn("knowledge.add", docs, whoami)}
+                      busy={anyBusy}
+                      filesAreDocuments={documents?.enabled === true}
+                    />
+                    {documents && (
+                      <RepoMarkdownDocuments
+                        org={docs.org}
+                        namespace={docs.namespace}
+                        repo={name}
+                        entry={documents}
+                        editable={canCallOn("code.repo.set_documents", docs, whoami)}
+                        busy={anyBusy}
+                        focus={openDocuments?.namespace === docs.namespace ? openDocuments.at : 0}
+                        onSaved={(answer) => {
+                          // What the save replaced: the row, and the answer the card showed over it.
+                          if (row)
+                            setStored((s) =>
+                              new Map(s).set(docs.namespace, {
+                                answer,
+                                replaced: [...(s.get(docs.namespace)?.replaced ?? []), row, documents],
+                              }),
+                            );
+                          code.onReread?.();
+                        }}
+                      />
+                    )}
+                    {canCallOn("knowledge.inspect", docs, whoami) && (
+                      <RepoDocumentChecks org={docs.org} namespace={docs.namespace} />
+                    )}
+                  </FacetRow>
+                  {/* Shared sources retain the admin gate used for credential rotation. */}
+                  <FacetRow icon="connect" label="Sources" of={of}>
+                    <Suspense fallback={null}>
+                      <SourcesList
+                        org={docs.org}
+                        namespace={docs.namespace}
+                        place={{ label: name, noun: "repository" }}
+                        manageable={canCallOn("knowledge.source.rotate", docs, whoami)}
+                        connectedManageable={
+                          canCallOwnConnections(whoami) &&
+                          whoami?.org === docs.org &&
+                          canCallOn("knowledge.source.add", docs, whoami)
+                        }
+                        busy={anyBusy}
+                      />
+                    </Suspense>
+                  </FacetRow>
+                </Fragment>
+              );
+            })}
             {card.restricted && card.joinedCount === 0 && card.pendingCount === 0 && requestable(card) && (
               <p className="text-xs text-text-muted">{RESTRICTED_SENTENCE}</p>
             )}

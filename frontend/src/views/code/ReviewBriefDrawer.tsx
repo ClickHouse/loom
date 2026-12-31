@@ -26,17 +26,23 @@ import { LinkedRuns } from "./LinkedRuns";
 import { DecisionRef, WhyPanel } from "./WhyPanel";
 
 /** The pull request's repository: its code namespace, or a repository (`owner/name`) that the
- *  drawer resolves to its trunk code namespace first. */
-export type BriefTarget = { namespace: string } | { repo: string };
+ *  drawer resolves to its trunk code namespace first, by its id where one is known. */
+export type BriefTarget = { namespace: string } | { repo: string; repoId?: string };
 
 /** The trunk code namespace of `repo` from the repository list the page shares: the
- *  `primary_namespace` of the rows whose `repo` is equal in any case, returned only when the
- *  row of that namespace is itself readable; null when absent or unreadable. Never
- *  `default_branch`, which the server sends as '' on a host that keeps no mirror. */
-export async function trunkNamespaceOf(org: string, repo: string): Promise<string | null> {
-  const rows = await sharedCodeRepos(org);
+ *  `primary_namespace` of the rows of `repoId`, whatever their name: a fork under its
+ *  original's name has a trunk of its own. Without an id (a saved link), or where no row
+ *  carries it (a mirror's, say), of the rows whose `repo` is equal in any case, if all are of
+ *  one remote. Returned only when the row of that namespace is itself readable; null when
+ *  absent or unreadable. Never `default_branch`, which the server sends as '' on a host that keeps no
+ *  mirror. */
+export async function trunkNamespaceOf(org: string, repo: string, repoId = ""): Promise<string | null> {
+  const rows = (await sharedCodeRepos(org)).filter((r) => r.org === org); // the list has every org the caller reads
   const name = repo.toLowerCase();
-  const trunk = rows.find((r) => r.repo.toLowerCase() === name && r.primary_namespace)?.primary_namespace;
+  const named = rows.filter((r) => r.repo.toLowerCase() === name);
+  const own = repoId ? rows.filter((r) => r.documents?.repo_id === repoId) : [];
+  const oneRemote = new Set(named.map((r) => r.repo_key)).size === 1;
+  const trunk = (own.length ? own : oneRemote ? named : []).find((r) => r.primary_namespace)?.primary_namespace;
   if (!trunk) return null;
   return rows.some((r) => r.namespace === trunk && r.readable !== false) ? trunk : null;
 }
@@ -51,7 +57,7 @@ type Read =
  *  there is none. No namespace (a repository not indexed, or one the viewer cannot read)
  *  makes no call: the two read alike. */
 async function readBrief(org: string, target: BriefTarget, prNumber: number, signal: AbortSignal): Promise<Read> {
-  const namespace = "namespace" in target ? target.namespace : await trunkNamespaceOf(org, target.repo);
+  const namespace = "namespace" in target ? target.namespace : await trunkNamespaceOf(org, target.repo, target.repoId);
   if (!namespace) return { kind: "message", text: NOT_INDEXED, retry: false };
   const id = { org, namespace };
   const merged = await reviewBrief(org, { namespace }, { prNumber, open: false }, signal);
@@ -207,7 +213,7 @@ export function ReviewBriefDrawer({ open, onOpenChange, target, prNumber, title,
   // loader until its own answer, never the brief before it.
   const [answer, setAnswer] = useState<{ for: string; read: Read } | null>(null);
   const [tries, setTries] = useState(0);
-  const want = `${org}\n${"namespace" in target ? `ns:${target.namespace}` : `repo:${target.repo}`}\n${prNumber}`;
+  const want = `${org}\n${"namespace" in target ? `ns:${target.namespace}` : `repo:${target.repo}\n${target.repoId ?? ""}`}\n${prNumber}`;
   useAbortableEffect(
     async (signal, live) => {
       if (!open || prNumber <= 0) return;

@@ -104,15 +104,18 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
     the caller's own claims/grants.
     `repos` candidates resolve to the first one the caller
     reads, else to the upstream of a candidate fork the request names on the public
-    code host (`_resolve_candidates`)."""
+    code host (`_resolve_candidates`); the rows of the candidates' own remotes come
+    with that answer whatever their name (`_add_by_remote`)."""
     from server.code.domain.index.repos import derived_once
 
     require_code_intel()
     slugs = _candidate_slugs(input)
+    remotes = slugs if input.repos else []  # a single `repo` stays by name
     with derived_once():  # the gate and the classification are asked of every entry
-        out = await _code_repo_rows(input, set(slugs) if slugs else None)
-        if slugs and input.repos:
-            out = await _resolve_candidates(input, slugs, out)
+        rows = out = await _code_repo_rows(input, set(slugs) if slugs else None, set(remotes))
+        if remotes:
+            out = await _resolve_candidates(input, slugs, rows)
+            _add_by_remote(out, rows, remotes)
     await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
     project_rows(out, CodeRepoSummary, input.fields, always=CODE_REPOS_ALWAYS)
@@ -192,9 +195,25 @@ async def _resolve_candidates(
     return next((m for m in (_rows_for(rows, s) for s in slugs) if m), [])
 
 
-async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> list[Any]:
+def _add_by_remote(out: list[Any], rows: list[Any], slugs: list[str]) -> None:
+    """Add to `out` the rows whose remote is a candidate's and that the choice by name
+    left out: a fork under its original's name is found by its own remote."""
+    held = {(r.org, r.namespace, r.repo, r.branch) for r in out}
+    for slug in slugs:
+        for r in rows:
+            key = (r.org, r.namespace, r.repo, r.branch)
+            if key not in held and repo_slug(r.repo_key) == slug:
+                r.matched_via, r.checkout_slug = "candidate", slug
+                held.add(key)
+                out.append(r)
+
+
+async def _code_repo_rows(
+    input: CodeReposInput, wanted: set[str] | None, remotes: Collection[str] = ()
+) -> list[Any]:
     """The listing's rows, gated per entry; `wanted` (owner/name slugs)
-    restricts it to those repositories, None = every configured entry."""
+    restricts it to those repositories, None = every configured entry. An entry
+    whose remote's owner/name is in `remotes` is listed too."""
     from server.auth.context import current_auth
     from server.code.app.index.bootstrap import is_searchable
 
@@ -203,7 +222,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.app.repo_admin import may_turn_on_inheritance
     from server.code.app.repo_audience import served_grants
-    from server.code.domain.index.repos import configured_repos, repo_members
+    from server.code.domain.index.repos import configured_repos, repo_host
     from server.identity.app.directory import access_trunk, branch_inheritance
 
     await refresh_db_repos()
@@ -221,7 +240,12 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # A caller that names its repository gets that one's
     # entries; filter before the status prefetch so nothing else is warmed.
     if wanted is not None:
-        entries = [c for c in entries if repo_slug(getattr(c, "repo", "")) in wanted]
+        entries = [
+            c
+            for c in entries
+            if repo_slug(getattr(c, "repo", "")) in wanted
+            or (remotes and repo_slug(repo_key(c.repo, c.git_remote)) in remotes)
+        ]
     # Gate first: an entry the caller may not read is either hidden or listed
     # request-only, and neither needs its status, so the git calls, counts
     # reads and snapshot writes below run only for the readable entries.
@@ -248,14 +272,14 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         if readable:
             st = await status_of(cfg)
             stage = st.state.get(STAGE_KEY) or {}
-            members = repo_members(cfg.org, cfg.repo, every)
-            trunk_ns = members[0].namespace if members else ""
+            host = repo_host(cfg, every) or cfg
+            trunk_ns = host.namespace
             # The trunk's rows hold the option; a branch row shows them only to a
             # caller who reads the trunk.
             trunk_state = (
                 st.state
                 if trunk_ns == cfg.namespace
-                else (await status_of(members[0])).state
+                else (await status_of(host)).state
                 if (cfg.org, trunk_ns) in readable_keys
                 else None
             )
@@ -327,7 +351,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             )
             # The trunk's switches, only to whoever may set them
             if maintains and trunk_state is not None:
-                switched.append((row, members[0], trunk_ns, trunk_state))
+                switched.append((row, host, trunk_ns, trunk_state))
             out.append(row)
         else:
             out.append(
@@ -335,6 +359,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     org=cfg.org,
                     namespace=cfg.namespace,
                     repo=cfg.repo,
+                    repo_key=repo_key(cfg.repo, cfg.git_remote),
                     branch=cfg.git_branch,
                     readable=False,
                     # The gate lists a refused entry only once its rule is read.

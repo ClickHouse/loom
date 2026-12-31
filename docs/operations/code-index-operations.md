@@ -340,7 +340,9 @@ clean. While it is not 0 the mirror sweep removes nothing on any host, so the mi
 checkouts and lock files of removed repositories stay until the error is fixed. Entries
 that share a `git_dir` share its clone only when their `git_remote` values, after the
 defaults, are the same string: branches of one repository use one spelling of the
-remote, and a fork beside its upstream sets its own `git_dir`. Name one clone with one
+remote, and a fork beside its upstream sets its own `git_dir`. A fork may have its
+upstream's `repo` name: its branches are then listed with the upstream's, and its
+documents and decision memories stay in its own trunk's namespace. Name one clone with one
 spelling of its `git_dir` in every entry that shares it. On a case-insensitive volume,
 two `git_dir` values that differ only in case are one directory; the check sees that
 once the directory exists, and before the first clone both spellings pass. Use clone

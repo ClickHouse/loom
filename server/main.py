@@ -290,7 +290,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     register_buffer_drainer("boot-writes", boot.drain_writes)
     await boot.open_sealed_values()
     await boot.load_entity_key()
-
     emitter = get_emitter()
     await emitter.start()
     await boot.ensure_default_namespace()
@@ -337,6 +336,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.code.app.index import repo_registry as _repo_registry
 
     track(await _repo_registry.start_refresher(ch))
+    await boot.warn_fork_pr_history()  # needs the registry read
     from server.live.app import egress_hosts as _live_egress_hosts
 
     # The outbound host check lists each org's approved live source hosts for its live calls.

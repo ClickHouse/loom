@@ -29,11 +29,12 @@ ORG = "acme"
 
 
 def _cfg(ns: str, repo: str, branch: str) -> Any:
-    return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_branch=branch)
+    return SimpleNamespace(org=ORG, namespace=ns, repo=repo, git_remote="", git_branch=branch)
 
 
 def _docs_namespace(repo: str) -> str:
-    """The first of the repository's members: the namespace its documents live in."""
+    """The first of the members of a repository of one remote: the namespace its documents
+    live in."""
     return repos.repo_members(ORG, repo)[0].namespace
 
 

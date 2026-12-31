@@ -1067,6 +1067,22 @@ _GRADE_BY_STATUS = {"ok": PASS, "warn": WARN, "fail": WARN}
 _SESSION_SEARCH_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
+def _doctor_fork_pr_history_check() -> tuple[str, str, str]:
+    """The `fork_pr_history` doctor line (`pr_misattributed`): WARN, never FAIL."""
+    import asyncio
+
+    from server.code.app import pr_misattributed
+
+    try:
+        _read_code_registry()
+        read = _doctor_client_read("loom doctor reads pull requests", pr_misattributed.findings)
+        found = asyncio.run(asyncio.wait_for(read, timeout=10))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("fork_pr_history", e, 10)
+    line = "; ".join(found) or "no entry holds pull requests an earlier build read by its name"
+    return ("fork_pr_history", WARN if found else PASS, line)
+
+
 def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
     """The `session_search` lines `ops.health` reports, each with its fix: one WARN per
     gap in past-session search (the extraction worker off, no search by meaning, old parts
@@ -1471,6 +1487,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "restore_backlog",
                     "org_layer_name",
                     "repo_audience_config",
+                    "fork_pr_history",
                     "session_search",
                     "sources_capped",
                     "collection_wide_ack",
@@ -1500,6 +1517,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_restore_backlog_check(settings),
         _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
+        _doctor_fork_pr_history_check(),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_collection_wide_ack_check(),

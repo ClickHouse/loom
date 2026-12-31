@@ -48,7 +48,7 @@ export interface BoardRowProps {
   /** The runs of this row's task are being read for Compare. */
   taskReading: boolean;
   /** Opens a PR's review brief by its repository; without it a PR number is text. */
-  onOpenPr?: (repo: string, pr: number) => void;
+  onOpenPr?: (repo: string, pr: number, repoId: string) => void;
 }
 
 export const BoardRow = memo(function BoardRow({
@@ -206,7 +206,7 @@ export const BoardRow = memo(function BoardRow({
               type="button"
               size="sm"
               className="list-row-control"
-              onClick={() => onOpenPr(run.repo, pr)}
+              onClick={() => onOpenPr(run.repo, pr, run.repo_id)}
             >
               {prLabel(pr)}
             </Link>
