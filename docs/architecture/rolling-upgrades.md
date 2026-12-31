@@ -30635,7 +30635,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1143. **A decision count of a removal or a restore leaves out a decision its caller is
+1169. **A decision count of a removal or a restore leaves out a decision its caller is
       not served** (no migration, no setting, no stored form, no wire field;
       `decision_lineage.removal_effects`, `decision_lineage.restorable_counts`,
       `decision_lineage.restore_for_document`, `decision_lineage._admitted_heads`,
