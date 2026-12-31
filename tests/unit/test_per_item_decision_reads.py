@@ -2048,3 +2048,48 @@ async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
     assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [_item_labels()] * 2
     assert ITEM_SERVED not in json.dumps(per_item["subjects"])
     assert [s[audit_label.FIELD] for s in ordinary["subjects"]] == [[]]
+
+
+async def test_a_directory_that_could_not_be_read_marks_an_id_read_through_a_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `collection_of_id`, which runs as private work, drops the mark of its
+    collection's check that could not verify: the soft-deleted namespaces could not be
+    read, the id answers as one no namespace holds, and the request counted as answered,
+    where the same read in the request's `namespace_for_id` marks it."""
+    import server.auth.authz as authz
+    import server.memory.store as memory_repo
+    from server.core import request_work
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import mirrors
+    from server.memory.app import id_namespace
+
+    memory_id = "00000000-0000-0000-0000-00000000000a"
+    reads: list[str] = []
+
+    async def namespaces_of_id(org: str, mid: str, **_: Any) -> list[str]:
+        return [MIRROR]
+
+    async def home_of(org: str, mirror: str) -> str:
+        return COLLECTION
+
+    async def row_reach(org: str, namespace: str, role: Any) -> bool:
+        return namespace == COLLECTION
+
+    async def soft_deleted(org: str) -> frozenset[str]:
+        reads.append(org)
+        if len(reads) > 1:
+            raise BackendUnavailableError("directory unread", operation="directory")
+        return frozenset()
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", namespaces_of_id)
+    monkeypatch.setattr(mirrors, "home_of", home_of)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
+    _mirror_of(monkeypatch)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        assert await id_namespace.namespace_for_id(ORG, memory_id, strong=False) is None
+        assert not bag.answered_unverified
+        assert await decision_mirror.collection_of_id(ORG, memory_id) is None
+    assert len(reads) == 2 and bag.answered_unverified

@@ -710,6 +710,25 @@ server's failure in the request's ledger row (the deployment's event views), and
 a search's `current` prior whose replacers could not be read, in a page rendered as
 private work.
 
+A request whose read plan binds a mirror runs its answer as private work through one
+block, `fail_closed.private_answer`, which keeps the marks of the checks inside it, as the
+same checks mark a request that reads no mirror. So a listing's, a search's, a
+synthesis's or a parked page's marks read whose check of a decision's namespace could not
+read the caller's grant (`decision_targets.reader_view`, `reader_states`), and a
+`context.pack`, `memory.stack` or `search.query` section whose check could not verify, such
+as the profile's read of the items of the label sets a collection limit clamps
+(`profile._refused_sets`), count as the server's failure. A connected source's add, check
+and update and a read by id through a per-item decision's collection
+(`decision_mirror.collection_of_id`) run in the same block, and the MCP source worker's
+setup, approval and authorization handlers keep the mark of their caller check
+(`mcp_worker_approval._require_caller`): a caller whose grant could not be read is refused
+as the server's failure. The owner and administrator checks of `knowledge.source.list` and
+`knowledge.source.inspect` and the source check of a guidance row's change marker note no
+mark (`authz.row_in_scope` with `hides_answer` False): what they decide is shown beside the
+answer, not what the caller asked for. Work that answers no one, such as ending what a
+deleted document left at an address a write takes (`document_effects.end_left_behind`),
+stays plain private work: it reads documents the writer is not served.
+
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
 record, and it names the registration and the operation alone. The leg's state, reason,

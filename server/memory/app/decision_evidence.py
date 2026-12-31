@@ -129,7 +129,7 @@ async def check(
     windows = [w for _head, w in found]
     asked = {name: v.isoformat() if isinstance(v, date) else v for name, v in fields.items()}
     try:
-        with private_work() if request_work.mirror_marked() else nullcontext():
+        with fail_closed.private_answer(request_work.mirror_marked()):
             quotes = await _quotes(asked, [w.text for w in windows])
     except customer.ModelCallsDisabled:
         return _unread("the org's model calls are switched off", calls_off=True)

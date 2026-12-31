@@ -57,6 +57,7 @@ import pydantic
 from server.auth import authz, machines, reach
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
+from server.auth.fail_closed import private_answer
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import check_persons, refused_persons
 from server.auth.sharing import is_collection
@@ -3132,7 +3133,7 @@ async def handle_knowledge_source_inspect(
     from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
     plan = await _inspect_plan(input)
-    with private_work() if plan.marked else contextlib.nullcontext():
+    with private_answer(plan.marked):
         # The caller may have just updated the source: a replica behind that write would
         # answer its previous mining switch (in the row) or options (in the controls, below).
         with sequential_reads():

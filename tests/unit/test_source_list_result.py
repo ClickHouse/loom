@@ -254,3 +254,35 @@ async def test_wholly_ordinary_page_and_cursor_retain_no_displaced_mirror(world,
     count = plan.check.await_count
     assert await checked.current() is checked.output and not checked.lost
     assert plan.check.await_count == count
+
+
+async def test_a_marks_read_that_could_not_verify_marks_a_list_whose_plan_binds_a_mirror(
+    world, monkeypatch
+):
+    """Fails when the private work a list whose plan binds a mirror runs its row reads in
+    drops the mark of a check it could not verify: the marks read's check of a decision's
+    namespace whose grant could not be read serves the decision unreadable, and the request
+    counted as answered."""
+    from server.auth import authz
+    from server.core import request_work
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.knowledge.app import list_living
+    from server.memory.app import decision_targets
+
+    reach, read_living = authz.row_reach, list_living.read_living
+    ref = ("decisions", "decision:" + "a" * 16)
+
+    async def row_reach(org, namespace, role=authz.Role.VIEWER):
+        return None if namespace == ref[0] else await reach(org, namespace, role)
+
+    async def living(org, rows, selection):
+        views = await decision_targets.reader_view(org, [ref], scope=WHOLE_NAMESPACE)
+        assert not views[ref].readable
+        return await read_living(org, rows, selection)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(list_living, "read_living", living)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        checked = await app.checked_knowledge_list(request())
+    assert checked.marked and bag.answered_unverified

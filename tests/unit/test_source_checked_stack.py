@@ -810,3 +810,26 @@ async def test_a_discarded_mirrored_stack_leaves_no_note_beside_the_ordinary_pas
     assert receipts(rr.stack_items(asked, output), bag.paired()) == [
         (passage, Noted(4, "", stored))
     ]
+
+
+async def test_a_profile_check_that_could_not_verify_marks_a_stack_whose_plan_binds_a_mirror(
+    world, monkeypatch
+):
+    """Fails when the private work a stack whose plan binds a mirror builds in drops the
+    mark of a check it could not verify: the profile's read of the items of the label
+    sets a collection limit clamps failed (`profile._refused_sets`), the profile refused
+    every such set, and the request counted as answered."""
+    from server.memory.app import profile
+
+    async def section(_input, fill):
+        clamped = replace(per_item_scope.current(), clamp=frozenset({"bulk"}))
+        with per_item_scope.bound(clamped):
+            _refused, mirrors = await profile._refused_sets("acme", SimpleNamespace(per_item={}))
+        assert mirrors is None
+
+    unread = AsyncMock(side_effect=RuntimeError("item rows unread"))
+    monkeypatch.setattr(profile.labels, "items_of_sets", unread)
+    monkeypatch.setattr(stack, "_stack_profile", section)
+    await stack.handle_memory_stack(request())
+    bag = request_work.current()
+    assert world.plan.marked and bag is not None and bag.answered_unverified

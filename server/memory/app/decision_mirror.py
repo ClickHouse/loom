@@ -70,6 +70,7 @@ from datetime import datetime
 from typing import Any, Final, Protocol
 
 from server.auth import namespace_labels, reach
+from server.auth.fail_closed import private_answer
 from server.core import per_item_scope, request_work
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
@@ -800,10 +801,12 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
     (`id_namespace.read_holders`). None for any other id, and for every refusal, so a
     caller answers as for an id no namespace holds. Its reads are private work, as the
     caller's read of the row in the mirror is until it admits the row (`admitted_keys`):
-    an id no namespace holds reads none of them."""
+    an id no namespace holds reads none of them. A check among them that could not verify,
+    such as an unread directory of soft-deleted namespaces, still marks the answer the
+    server's, as the request's `namespace_for_id` does (`fail_closed.private_answer`)."""
     from server.memory.app.id_namespace import one_reached_holder, read_holders
 
-    with private_work():
+    with private_answer():
         for mirror in [n for n in await read_holders(org, memory_id) if is_mirror_name(n)]:
             collection = await collection_of(org, mirror)
             if collection == mirror or await item_mirror(org, collection) != mirror:

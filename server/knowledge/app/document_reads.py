@@ -19,6 +19,7 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from server.auth.fail_closed import private_answer
 from server.code.domain import units
 from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg
 from server.core.background import gather_pair_or_cancel
@@ -29,7 +30,6 @@ from server.core.cursors import (
     encode_cursor,
 )
 from server.core.datetimes import parse_iso_aware, to_naive_utc_second
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
@@ -570,13 +570,13 @@ class CheckedList:
 
     async def ordinary(self) -> KnowledgeListOutput:
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 return self._fallback()
 
     async def current(self) -> KnowledgeListOutput:
         """Return the renewed page or one complete ordinary page with its own cursor."""
         async with self._checking:
-            with private_work() if self.marked else nullcontext():
+            with private_answer(self.marked):
                 if self._failed:
                     raise LostCorpus()
                 if self.proofs is not None:
@@ -669,7 +669,7 @@ async def run_checked_list(
         selection = replace(selection, drafts=partial(request.drafts.term, input.org))
     if request.rules is not None:
         selection = replace(selection, protected=request.protected_term)
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         with own_write_reads():  # a document added a call ago
             ordinary, stale_cursor = await _ordinary_rows(request, selection, withheld)
             facts = await list_facts(

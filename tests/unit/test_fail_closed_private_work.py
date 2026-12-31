@@ -1,8 +1,8 @@
 """A check run inside a block that keeps the marks of what it could not verify
-(`fail_closed.keeping_unverified`, `noting_unverified_private`) marks the request's answer
-the server's whatever private work surrounds the block, as a listing runs its selection
-and the plan's checks inside it, and one inside a `noting_unverified` held `apart` reaches
-no request."""
+(`fail_closed.keeping_unverified`, `noting_unverified_private`, `private_answer`) marks the
+request's answer the server's whatever private work surrounds the block, as a listing runs
+its selection and the plan's checks inside it, and one inside a `noting_unverified` held
+`apart` reaches no request."""
 
 from __future__ import annotations
 
@@ -86,3 +86,26 @@ async def test_no_bag_bound_takes_no_mark() -> None:
     with request_work.bind(None), private_work():
         await _kept()
     assert request_work.current() is None
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_a_private_answer_keeps_its_checks_marks_whether_or_not_it_hides_the_bag(
+    work: request_work.RequestWork, private: bool
+) -> None:
+    """Fails when the block a request whose plan binds a mirror runs its answer in drops
+    the mark of a check inside, which the same answer outside private work keeps."""
+    with fail_closed.private_answer(private):
+        assert (request_work.current() is None) is private
+        await _check()
+    assert work.answered_unverified
+
+
+async def test_a_private_answer_inside_an_apart_read_keeps_its_mark_to_that_read(
+    work: request_work.RequestWork,
+) -> None:
+    async def read() -> None:
+        with fail_closed.private_answer():
+            await _check()
+
+    _, heard = await fail_closed.noting_unverified(read(), apart=True)
+    assert heard and not work.answered_unverified
