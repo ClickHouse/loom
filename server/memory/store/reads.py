@@ -470,15 +470,19 @@ async def live_heads_of_key(
     return [_hydrate(r) for r in await ch.query_all(sql, params=params)]
 
 
+# How a read by id that serves no deleted row picks between a namespace's row of an id
+# and its derived shadow's (`_row_by_id`), as an order: undeleted, then newer, then the
+# namespace's own, whose name sorts first.
+_PICKED_FIRST = "deleted, max(version) DESC, namespace"
+
 # Each id's newest version, without FINAL: memory_id is found by its bloom-filter skip
 # index, which FINAL re-expands to every granule of the key range. The namespace names
 # (`/*key*/`) prune before the versions are resolved; the label condition (`/*label*/`)
 # is tested after, on the newest version's label columns while it reads them. Of the
 # entries the condition keeps for an id the namespace and its derived shadow both hold,
-# one answers, picked as a read by id that serves no deleted row picks between the two
-# names' rows (`_row_by_id`): an undeleted one, then the newer, then the namespace's
-# own, whose name sorts first.
-_STATUSES_SQL = """
+# the first in that order answers (`_PICKED_FIRST`).
+_STATUSES_SQL = (
+    """
         SELECT toString(memory_id) AS id,
                argMax(status, version) AS status,
                argMax(superseded_by, version) AS superseded_by,
@@ -491,10 +495,13 @@ _STATUSES_SQL = """
         WHERE memory_id IN {ids:Array(UUID)}/*scope*/
         GROUP BY namespace, memory_id
         HAVING /*label*/
-        ORDER BY deleted, max(version) DESC, namespace
+        ORDER BY """
+    + _PICKED_FIRST
+    + """
         LIMIT 1 BY memory_id
         SETTINGS select_sequential_consistency = 1
         """
+)
 
 
 def _newest_by_ids_sql(
@@ -537,9 +544,12 @@ async def statuses_by_ids(
     ]
 
 
-# `_STATUSES_SQL`'s shape for the newest version alone. `lapsed` is a `high` row past
-# its retention, which a read by id serves to nobody.
-_LIVE_VERSIONS_SQL = """
+# `_STATUSES_SQL`'s read for the newest version alone: the same groups in the same
+# order (`_PICKED_FIRST`), with no cut to one entry an id, which `versions_by_ids`
+# makes by the same rule. `lapsed` is a `high` row past its retention, which a read by
+# id serves to nobody.
+_LIVE_VERSIONS_SQL = (
+    """
         SELECT toString(memory_id) AS id,
                max(version) AS newest,
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
@@ -550,9 +560,12 @@ _LIVE_VERSIONS_SQL = """
         WHERE memory_id IN {ids:Array(UUID)}/*scope*/
         GROUP BY namespace, memory_id
         HAVING /*label*/
-        ORDER BY namespace
+        ORDER BY """
+    + _PICKED_FIRST
+    + """
         SETTINGS select_sequential_consistency = 1
         """
+)
 
 
 async def versions_by_ids(
@@ -572,8 +585,9 @@ async def versions_by_ids(
     params: dict[str, Any] = {"org": org, "ids": ids}
     sql = _newest_by_ids_sql(_LIVE_VERSIONS_SQL, label, scope, params)
     picked: dict[str, dict[str, Any]] = {}
-    # A row a name, the namespace's own first (its name sorts before its shadow's, which
-    # extends it): a later row replaces the one kept only when it is newer.
+    # A row a name, the picked one first (`_PICKED_FIRST`). The fold keeps the first
+    # undeleted row of an id and replaces it only by a newer one, so it makes the same
+    # pick from rows that come in the order of their names.
     for r in await query_all_sliced(ch, sql, params, "ids"):
         held = picked.get(str(r["id"]))
         if not r["deleted"] and (held is None or int(r["newest"]) > int(held["newest"])):
@@ -1757,10 +1771,13 @@ HoldKey = tuple[str, str, str, str, str]
 
 
 class Hold(NamedTuple):
-    """What keeps a memory's rank from moving with its use or its age."""
+    """What keeps a memory's rank from moving with its use or its age, and the memory a
+    row's newest version is: a fold counts for the row only when it was written for that
+    memory (`reinforcement.apply_folded_reinforcement`)."""
 
     pinned: bool
     held: bool  # under a lock in force, or attested at its current text
+    memory_id: str = ""
 
 
 def hold_key(row: Mapping[str, Any]) -> HoldKey:
@@ -1777,20 +1794,21 @@ async def fetch_holds(
     *,
     ch: _Reads,
 ) -> dict[HoldKey, Hold]:
-    """The hold of the newest version of each row of `idents`, each in the namespace it is
-    stored in among `label`'s names on `loom.memory` (a shadow whose sets are read on the
-    reader's own rows alone included, as the fact leg reads it), read by the table's sort
-    key without FINAL. A row of the target and one of its shadow under the same identity
-    are two rows: a version the reader's labels hide answers for its own row alone. Each
-    row's newest version is read by the names alone, so the read holds the request's
-    store figures back by `label` (`request_work.withhold_store_parts_under`)."""
+    """The hold and the memory id of the newest version of each row of `idents`, each in
+    the namespace it is stored in among `label`'s names on `loom.memory` (a shadow whose
+    sets are read on the reader's own rows alone included, as the fact leg reads it), read
+    by the table's sort key without FINAL. A row of the target and one of its shadow under
+    the same identity are two rows: a version the reader's labels hide answers for its own
+    row alone. Each row's newest version is read by the names alone, so the read holds the
+    request's store figures back by `label` (`request_work.withhold_store_parts_under`)."""
     await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
     rows = await query_all_sliced(
         ch,
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key,
-               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
+               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold,
+               toString(argMax(memory_id, version)) AS mid
         FROM loom.memory
         WHERE org = {{org:String}} AND {label_scope.key_sql(label, params, table="loom.memory")}
           AND (namespace, agent, user_id, session_id, memory_key)
@@ -1800,7 +1818,7 @@ async def fetch_holds(
         params,
         "idents",
     )
-    return {hold_key(r): Hold(*map(bool, r["hold"])) for r in rows}
+    return {hold_key(r): Hold(bool(r["hold"][0]), bool(r["hold"][1]), str(r["mid"])) for r in rows}
 
 
 async def key_heads_across_sessions(
@@ -4754,7 +4772,9 @@ def _revision_key(r: dict[str, Any]) -> RevisionKey:
 
 
 def _served(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
-    """The two names of a key can hold different rows at the same version."""
+    """The two names of a key can hold different rows at the same version: each of two
+    writes over one row takes the version two above it (`rows.version_over`) while that
+    row's version is ahead of the writer's clock."""
     return (
         head is not None
         and head.get("tombstoned_at") is None

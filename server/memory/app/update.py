@@ -93,7 +93,14 @@ from server.memory.app.write import (
     revised_label,
     revision_label,
 )
-from server.memory.domain import fact_scope, memory_stage, protection, review_policy, suite_gate
+from server.memory.domain import (
+    admission,
+    fact_scope,
+    memory_stage,
+    protection,
+    review_policy,
+    suite_gate,
+)
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import carried_trace, copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
@@ -107,7 +114,7 @@ from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import early_admission, key_write_lock, pg_memory, protection_gate
+from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
@@ -268,8 +275,10 @@ async def handle_memory_update_by_id(
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id.
     `at_key` also restricts the read to the selected writer and key within that namespace.
-    Such a caller's revision takes no label from the request's reads, as memory.set's
-    in-process callers compute none. A wire call that sends content takes the label its
+    Such a caller's revision takes no label from the request's reads: it stores the label
+    the caller derived for what it writes (`_label`, as a memory.set caller for no request
+    passes one, the decision miner's from its document) joined with the row's, and the
+    row's own when it passes none. A wire call that sends content takes the label its
     writer's reads give it, joined with the row's (`_label_revision`).
     Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
     run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
@@ -413,19 +422,30 @@ def _no_live_row() -> MemoryUpdateByIdOutput:
 
 
 async def revise_fetched_row(
-    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str
+    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str, labelled: bool
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write of `input` over `existing`, a head its caller read,
     authorized and decided the revision on: the whole revision path (lock, expiry,
     `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
-    (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
-    The request itself carried no value: one that `input` holds came from the store."""
+    (409 PRECONDITION_FAILED) when the head read under the key's lock is another version,
+    and for a revision memory.set writes (`_revise_apart`) 503 when the version it is
+    served under its lock is another (`MemorySetInput._revises`). The request itself
+    carried no value: one that `input` holds came from the store. `labelled`: the caller
+    writes text of its own (an accepted change request's), so the revision takes the
+    caller's label joined with the row's, refused, handed to memory.set and counted under
+    `op` as memory.update_by_id's is (`_label_revision`); otherwise
+    (memory.apply_everywhere's tags, which add no text) it keeps the row's label."""
     from server.memory.app.id_namespace import refuse_wildcard_row
 
     refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
         return await _update_live_row(
-            input, existing, get_client(), op=op, if_match_version=existing.version
+            input,
+            existing,
+            get_client(),
+            op=op,
+            if_match_version=existing.version,
+            labelled=labelled,
         )
 
 
@@ -1342,8 +1362,8 @@ async def _revise_apart(
     `ContendedBeforeCommitError` when that version is not `row`, and holds its commit to
     the heads it read (`MemorySetInput._revises`): another request's write or delete since
     the revision read `row`, which the version's unsent fields come from, stores nothing.
-    Its publication is left to the commit check, as a revision's is: under a review rule
-    new text is refused there, never held as a proposal the answer cannot name."""
+    Its publication is left to the commit check, which under a review rule refuses new text
+    as it refuses a revision in place."""
     body = await _apart_input(input, row, op=op)
     try:
         with review_policy.require_publication():
@@ -1459,26 +1479,25 @@ def _apart_answer(out: MemorySetOutput) -> MemoryUpdateByIdOutput:
     return answer
 
 
-async def refuse_hidden_text(
-    existing: MemoryRow, row: dict[str, Any], *beside: dict[str, Any], ch: Any
-) -> None:
-    """Refuse `row`, a caller's version over `existing`, as its commit refuses any other text
-    where it repeats a version the caller is not served. `beside`: the rows of the key the
-    commit writes with it. Only the commit of a row of the derived shadow compares a text with
-    a version the caller did not name, the target's, and it lets the text its head serves
-    through, so only another text there costs the read. A head that serves nothing (a
+async def unserved_over(existing: MemoryRow, row: dict[str, Any]) -> tuple[MemoryRow, ...]:
+    """The versions of the key the caller is not served that the commit of `row`, a caller's
+    version over `existing`, judges as ones of another text (`admission.unserved`), so that
+    it refuses `row` where it repeats one as it refuses any other text. Only the commit of a
+    row of the derived shadow compares a text with a version the caller did not name, the
+    target's, and it lets the text its head serves through, so only another text there costs
+    the read of the key's versions, whatever they hold. A head that serves nothing (a
     duplicate, a superseded one) lets none through, its own included."""
     if not is_shadow(existing.namespace):
-        return
+        return ()
     if suite_gate.served(existing) and served_sha256(row) == served_sha256(existing):
-        return
+        return ()
     pair = await labels.key_pair(
         identity_of(existing),
         existing.memory_key,
         scope=WHOLE_NAMESPACE,
         own_actor=app_provenance.writer_actor() or "",
     )
-    await early_admission.refuse_hidden_text(row, pair, beside=beside, ch=ch)
+    return pair.hidden
 
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
@@ -1982,8 +2001,7 @@ async def _write_revision(
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
-    if not pipeline:
-        await refuse_hidden_text(existing, memory_row, ch=ch)
+    unserved = () if pipeline else await unserved_over(existing, memory_row)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,
@@ -2010,26 +2028,27 @@ async def _write_revision(
         if embedder is not None
         else []
     )
-    pending = await _land_revision(
-        existing,
-        memory_row,
-        emb_rows,
-        policy,
-        ch,
-        searchable=searchable,
-        high=sensitivity == "high",
-        record=functools.partial(
-            _record_revision,
+    with admission.unserved(unserved):
+        pending = await _land_revision(
+            existing,
             memory_row,
+            emb_rows,
+            policy,
+            ch,
+            searchable=searchable,
+            high=sensitivity == "high",
+            record=functools.partial(
+                _record_revision,
+                memory_row,
+                op=op,
+                conflict_result=conflict_result,
+                duplicate_of_id=duplicate_of_id,
+                label=input._label,
+            ),
             op=op,
-            conflict_result=conflict_result,
-            duplicate_of_id=duplicate_of_id,
-            label=input._label,
-        ),
-        op=op,
-        own=not pipeline,
-        label=stored,
-    )
+            own=not pipeline,
+            label=stored,
+        )
     follows: list[Follow] = []
 
     def follow() -> None:

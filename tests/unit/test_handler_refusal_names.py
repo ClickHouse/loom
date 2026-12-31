@@ -1097,8 +1097,8 @@ def test_the_org_directory_names_the_org_through_the_rule(
     row, change, words = _DIRECTORY[text]
 
     @asynccontextmanager
-    async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
-        yield row
+    async def _changing(org: str) -> AsyncIterator[tuple[dict[str, Any] | None, list[Any]]]:
+        yield row, []
 
     async def _used(org: str) -> bool:
         return True
