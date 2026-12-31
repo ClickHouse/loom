@@ -244,7 +244,11 @@ def python_scripts(manifests: dict[str, str]) -> list[Command]:
             paths = [
                 path
                 for stem in _command_stems(base, layout, ep, directories)
-                for path in lang_python.module_files(stem)
+                for path in (
+                    [f"{stem}/__init__.py" if stem else "__init__.py"]
+                    if ep.module in directories
+                    else lang_python.module_files(stem)
+                )
                 if production(path)
             ]
             commands.append(Command(f"{ep.manifest}:{ep.line}", ep.attr.replace(".", "::"), paths))
