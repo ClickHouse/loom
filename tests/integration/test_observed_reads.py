@@ -8,8 +8,8 @@ or who never completed one reads nothing, and neither does a service token. A
 presenter's `not_linked` search leaves out the copy a visible link reaches. A person who
 could present and does not, in a primary sign-in session or on a token that reads as its
 creator, is told in the coverage block to connect and present, by the source's name, its
-collection and where to connect, never by an item of it; a service token, a caller who
-does not read the collection and an operator of another org who reads it through a
+collection and where to connect, never by an item of it; a service token, a caller who does
+not read the collection and an operator of another org who reads the namespace through a
 platform grant are told nothing. A bot's own token, a delegated and an acting-for call are
 the delegation suite's (`test_delegation_tokens.py`).
 
@@ -35,7 +35,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
-from server.core.ch import set_query_tag
+from server.core.ch import get_client, set_query_tag
 from server.knowledge.app import connections
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
@@ -44,7 +44,7 @@ from server.settings import settings
 from tests.integration import _in_process, _observed_copy
 from tests.integration._delegation import add_grant, add_namespace, stored_now
 from tests.integration._observed_copy import KIND, NAME, TITLE, ObservedCopy
-from tests.integration._resources import grant_rows, mirrored_sources_on, unique_org
+from tests.integration._resources import mirrored_sources_on, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -177,8 +177,6 @@ async def world(
     ada, zoe, bob, carol = (f"{n}@{tag}.example.com" for n in ("ada", "zoe", "bob", "carol"))
     word = f"harbourboard{tag}"
     async with _in_process.served(monkeypatch) as client:
-        from server.core.ch import get_client
-
         ch = get_client()
         for name in (ns, other):
             await add_namespace(ch, org, name, classification="standard")
@@ -289,31 +287,23 @@ async def test_only_a_person_who_reads_the_collection_and_could_present_is_told_
     assert _connect_notes(elsewhere) == [], elsewhere
 
 
-async def test_an_operator_reading_the_collection_through_a_platform_grant_is_told_nothing(
+async def test_an_operator_reading_the_namespace_through_a_platform_grant_is_told_nothing(
     world: World,
 ) -> None:
     """Fails when an operator of another org, on its own sign-in session there and reading
-    the collection through a platform grant, is told to connect to the source, which it
-    could present to only in its own org (`knowledge.source.presenter_set`). It shares
-    bob's handle, whom the same search tells."""
-    from server.core.ch import get_client
-
+    the namespace through a platform grant, is told to connect to the source, which it could
+    present to only in its own org (`knowledge.source.presenter_set`). It shares bob's
+    handle; the same search tells bob."""
     w = world
-    granted = stored_now()
-    grant = {
-        "org": w.org,
-        "namespace": w.ns,
-        "subject": f"platform:{w.bob}",
-        "role": "viewer",
-        "granted_at": granted,
-        "granted_by": "owner@example.com",
-        "revoked_at": None,
-        "expires_at": granted + timedelta(days=1),
-        "reason": "support case",
-        "version": 1,
-        "status": "active",
-    }
-    await grant_rows(get_client(), [grant])
+    await add_grant(
+        get_client(),
+        w.org,
+        w.ns,
+        f"platform:{w.bob}",
+        "viewer",
+        expires_at=stored_now() + timedelta(days=1),
+        reason="support case",
+    )
     operator = w.mint(
         org=unique_org("observed-reads-ops"),
         roles=["viewer", "platform_admin"],
