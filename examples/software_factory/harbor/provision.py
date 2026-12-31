@@ -1350,10 +1350,13 @@ class Provisioner:
                         **IDENTITY,
                     }
                     if public["operation"] == "set":
+                        # The notes come from public sources outside Loom, and a bot's write
+                        # that declares nothing after reading nothing is refused.
                         body.update(
                             files=public["files"],
                             tags=[bindings[str(slot["order"])]["repository_tag"]],
                             memory_type="semantic",
+                            labels=[],
                         )
                     else:
                         body["if_match_sha256"] = latest[slot["order"]][public["key"]][

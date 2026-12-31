@@ -95,6 +95,52 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(writes, ["_backfill", "_compile", "_backfill", "_compile"])
         self.assertEqual(provision._rpc.call_args.args[1]["compiler_snapshots"], {head: snapshot})
 
+    def test_history_notes_declare_content_from_outside_loom(self):
+        token = self.root / "setup.token"
+        token.write_text("setup token")
+        provision = Mock()
+        provision._mint_setup.return_value = provision._mint.return_value = token
+        provision._source.return_value = ("b" * 40, {"src/a.py": "source"})
+        notes = []
+
+        def api(operation, body, token, *, phase):
+            if operation != "memory.set":
+                return {}
+            notes.append(body)
+            raise RuntimeError("Reached the first note")
+
+        provision._api.side_effect = api
+        note = {
+            "revision": "B",
+            "operation": "set",
+            "key": "a",
+            "value": "v",
+            "files": ["src/a.py"],
+        }
+        group = {
+            "task_id": "task",
+            "org": "org",
+            "namespace": "code",
+            "index_tier": "treesitter",
+            "memory_slots": [{"order": 2, "arm": "loom-treesitter-memory"}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "Reached the first note"):
+            Provisioner._prepare_group(
+                provision,
+                "task:treesitter",
+                group,
+                {"task": {"source_roots": ["src"]}},
+                {"task": {"data": {"kind": "historical-snapshot", "history_events": [note]}}},
+                [],
+                {"2": {"repository_tag": "repo:task"}},
+                {},
+                {},
+                {"task": "source.git"},
+                {},
+                {},
+            )
+        self.assertEqual(notes[0]["labels"], [])
+
     def test_namespace_installer_and_attempt_tokens_use_distinct_claim_shapes(self):
         from examples.software_factory.harbor.native_setup import external
 
