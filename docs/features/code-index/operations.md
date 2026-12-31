@@ -825,7 +825,11 @@ benchmarks, lockfiles, CI workflows and documentation trees. A question that
 names a file or asks about one of those categories keeps its usual ranking.
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose
-directory matches the repository name. Path filters, exact symbol lookups and
+directory matches the repository name. A tour also ranks licenses, locale
+tables and scripts below implementation files. When a word of a prose question
+is the name of a source file that defines that word, search leads with that
+file. The match ignores case, a class counts as a definition, and a generated
+file does not lead. Path filters, exact symbol lookups and
 a reranker's picks keep their order. If search finds no matches, it skips the
 package lookup.
 
