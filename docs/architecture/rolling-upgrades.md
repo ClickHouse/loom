@@ -30143,6 +30143,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1153. **A document read or search at a past time holds the request's store figures back
+      from its start** (no migration, no setting, no wire field, no stored form;
+      `past_time._hold_store_figures`). N's `knowledge.get` with `known_as_of` or
+      `revision` and `knowledge.search` with `known_as_of` decide the hold before their
+      first statement, under the request's label scope of the namespace and the org
+      (`request_work.withhold_store_parts_under`), whatever they find. N-1 decides it only
+      at the head reads (`source_claims.served_document`, `served_heads`), which a search
+      whose legs find no hit and a read of an address whose copy is withheld never reach,
+      so for those requests it reports the statement count, rows and bytes read in
+      `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*` columns, and they
+      grow with a restore record or a chunk the caller cannot read, such as those of a
+      document that carries a removal it does not hold, or with rows of a derived shadow
+      that sorts beside the namespace in a granule a read takes. While both serve, such a
+      request's figures follow the build that served it; both answer the same body and
+      store nothing. A rollback needs no step. `tests/unit/test_past_document_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
