@@ -354,8 +354,9 @@ its redaction marker, with no text or hash. The anonymized revision's `redaction
 is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
 earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
 text copied from outside Loom, and only the anonymized revision names the class it was
-written under. A revision whose text matches a deletion is listed with
-`withheld: "refused"` and no text.
+written under. Once `memory.redact` scrubs the anonymized revision, its reason is
+`expired:anonymize` alone too ([scrubbing history](#scrubbing-history-memoryredact)). A
+revision whose text matches a deletion is listed with `withheld: "refused"` and no text.
 
 The first page of a decision key's whole history (no `cursor`, `since` or `until`) also
 lists the decision's versions by said time, each with its sources, in `decision_versions`,
@@ -1220,6 +1221,15 @@ How often a mark is worth a look is measured on a labelled set:
 copied, and every profile version a model built from the memory. It stamps `redacted_at`
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
+
+The reason it stamps is the call's `reason` and `redacted_by`, joined by `|`. Where the
+call names a version an expiry anonymized, that version is scrubbed like any other and
+keeps the expiry's marker: its `redaction_reason` is `expired:anonymize` alone, without
+the `|<expire_reason>` its write gave, and its `redacted_at` takes the call's time. An
+earlier version that the marker alone redacts is answered with the `redacted_at` of the
+key's newest version an expiry anonymized, so with the call's time once that version is
+scrubbed. A `reason` that starts with `expired:anonymize` is refused: the marker is the
+expiry's alone.
 
 | Where                                                                 | What happens                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

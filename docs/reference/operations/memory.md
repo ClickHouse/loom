@@ -2783,7 +2783,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The id every version of the memory shares; `version` picks the historical row. |
 | `version` | `int \| str` | required | The target row's version, from memory.set or memory.history. |
-| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure" and "source removal" are refused: the scrubs of a person erasure and of a decision source's removal store them. |
+| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure", "source removal" and a reason that starts with "expired:anonymize" are refused: a person erasure's scrub, a decision source's removal and an expiry store them. |
 | `redacted_by` | `str` | `''` | actor for the audit row (caller-supplied) |
 
 | Output field | Type | Meaning |

@@ -3295,8 +3295,11 @@ restatement of the same value is a copy too) or its live head is reached: they a
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
 that later version. The named version takes the latest redaction's time and reason; a copy
-keeps its first. A copy that an earlier build redacted and left its rejection reason in is
-scrubbed again in ClickHouse, which clears the rejection reason
+keeps its first. Where an `anonymize` expiry stamped the named version, its reason stays the
+expiry's marker, `expired:anonymize` alone, in the heads, the journal and ClickHouse; its
+`memory_redactions` row holds the call's reason, and a read that serves ClickHouse's copy
+scrubbed by that row serves the marker. A copy that an earlier build redacted and left its
+rejection reason in is scrubbed again in ClickHouse, which clears the rejection reason
 ([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first redaction time and
 reason there, as in its Postgres rows, which store no rejection reason: the boot cleared it
 when it sealed them ([content keys](#content-keys)), so the authority does not rewrite them

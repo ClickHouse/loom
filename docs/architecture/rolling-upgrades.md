@@ -30789,6 +30789,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_profile.py` checks N's side; the mixed-version gate does not
       check this rule.
 
+1174. **A redaction keeps the marker an expiry stamped on the version it anonymized** (no
+      migration, no setting, no wire field; `redaction._REASON`,
+      `pg_memory._scrubbed_row`, `redaction_lineage.caller_redaction_reason`). An
+      `anonymize` expiry stamps the version it writes with a `redaction_reason` that
+      starts with `expired:anonymize`. N's `memory.redact` of that version, once it is no
+      longer the key's live head, scrubs it, stamps the call's time and stores the marker
+      alone as its reason, in `loom.memory` and `loom.memory_versions` and, under the
+      Postgres memory authority, in the heads and the revision journal; the version's
+      `loom.memory_redactions` row holds the call's reason. N-1 scrubs the same rows and
+      stamps the call's `reason` and `redacted_by` on that version, as on any other. N
+      refuses a `reason` that starts with `expired:anonymize` (422 `VALIDATION_FAILED`);
+      N-1 takes it and stores it. So while both serve, the reason such a version holds
+      after a redaction, and whether such a `reason` is refused, follow the build that
+      served the call: send a redaction of a version an expiry anonymized once every
+      replica runs N. A rollback needs no step: N-1 reads a marker N kept as it reads one
+      the expiry wrote. `tests/unit/test_redact_anonymized_version.py` checks N's side;
+      the mixed-version gate does not check this rule
+      ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

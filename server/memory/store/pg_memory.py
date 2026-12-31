@@ -71,6 +71,7 @@ from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, redacted_reason
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row, typed_over
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
@@ -4833,7 +4834,9 @@ async def revisions_at(
 
 def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
     """`row` with the text a redaction clears (`SCRUBBED`) cleared and its set-aside note
-    tag dropped, and the redaction's time and reason from its `memory_redactions` row."""
+    tag dropped, and the redaction's time and reason from its `memory_redactions` row. A
+    row an `anonymize` expiry stamped keeps the expiry's marker alone as its reason, as
+    the authority's own rows of such a version do (`_scrubbed_row`)."""
     return row.model_copy(
         update={
             **deepcopy(SCRUBBED),
@@ -4841,7 +4844,9 @@ def _scrubbed(row: MemoryRow, redaction: Mapping[str, Any]) -> MemoryRow:
             "value_text": REDACTED_VALUE,
             "tags": [t for t in row.tags if not t.startswith(SET_ASIDE_NOTE)],
             "redacted_at": to_naive_utc_second(redaction["redacted_at"]),
-            "redaction_reason": redaction["redaction_reason"],
+            "redaction_reason": redacted_reason(
+                row.redaction_reason, redaction["redaction_reason"]
+            ),
         }
     )
 
@@ -6014,17 +6019,23 @@ _SCRUBBED_KEYS = (
 def _scrubbed_row(row: str) -> str:
     """`row` with its content replaced by the cleared content sealed under its memory's
     key ($12, $13), its set-aside note tag dropped (`redaction._NOTE_DROPPED`), and the
-    redaction's time and reason ($10, $11)."""
+    redaction's time ($10) and reason: the expiry's marker alone on a row an `anonymize`
+    expiry stamped, the call's ($11) on any other (`expire_reasons.redacted_reason`)."""
     kept = (
         "coalesce((SELECT jsonb_agg(t.tag ORDER BY t.at) "
         f"FROM jsonb_array_elements_text({row}->'tags') WITH ORDINALITY AS t(tag, at) "
         f"WHERE NOT starts_with(t.tag, '{SET_ASIDE_NOTE}')), '[]'::jsonb)"
     )
+    # A row that stores no reason reads NULL, which takes the call's.
+    reason = (
+        f"CASE WHEN starts_with({row}->>'redaction_reason', '{ANONYMIZED_REASON}') "
+        f"THEN '{ANONYMIZED_REASON}' ELSE $11::text END"
+    )
     return (
         f"{row} || (SELECT s.sealed FROM unnest($12::uuid[], $13::jsonb[]) AS s(id, sealed) "
         "WHERE s.id = memory_id) "
         f"|| jsonb_build_object('tags', {kept}, 'redacted_at', $10::text, "
-        "'redaction_reason', $11::text)"
+        f"'redaction_reason', {reason})"
     )
 
 

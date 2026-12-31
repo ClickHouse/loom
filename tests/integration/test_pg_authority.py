@@ -2839,6 +2839,68 @@ async def test_a_redaction_records_each_version_it_reaches_once_wherever_it_is_h
     )
 
 
+@pytest.mark.parametrize("stamped", ["expired:anonymize", "expired:anonymize|retention"])
+async def test_a_redaction_of_an_expirys_version_keeps_the_marker_in_the_journal(
+    own_pg: Any, org: str, stamped: str
+) -> None:
+    """A version an `anonymize` expiry wrote, below the key's live head, is scrubbed with
+    the redaction's time and keeps the expiry's marker alone as its reason in the journal's
+    row, and its `memory_redactions` row holds the call's reason. A version without the
+    marker takes the call's reason in both."""
+    from server.core import pg
+    from server.core.datetimes import to_naive_utc_second
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_VALUE
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    old = _written(org, ns, "k", "a private note")
+    expired = _written(
+        org,
+        ns,
+        "k",
+        ANONYMIZED_VALUE,
+        redacted_at=to_naive_utc_second(datetime.now(UTC) - timedelta(hours=1)),
+        redaction_reason=stamped,
+    )
+    head = _written(org, ns, "k", "the note was written again")
+    await _committed(own_pg, old, expired, head)
+    when = datetime.now(UTC)
+
+    async def redact(row: dict[str, Any]) -> None:
+        await pg_memory.redact(
+            (org, ns, "a", "-", "-", "k"),
+            row["memory_id"],
+            int(row["version"]),
+            when=when,
+            reason_blob="pii|admin",
+            head=(head["memory_id"], int(head["version"])),
+            delivered=[],
+            profiles=[],
+        )
+
+    try:
+        await redact(expired)
+        await redact(old)
+    finally:
+        await pg.close_pool()
+    stamps = await own_pg.fetch(
+        "SELECT j.memory_id::text, j.payload->'row'->>'redaction_reason' AS reason, "
+        "j.payload->'row'->>'redacted_at' AS at, x.reason AS recorded "
+        "FROM loom.memory_journal j JOIN loom.memory_redactions x "
+        "ON (x.org, x.memory_id, x.version) = (j.org, j.memory_id, j.version) "
+        "WHERE j.org = $1 AND j.namespace = $2",
+        org,
+        ns,
+    )
+    at = to_naive_utc_second(when).isoformat()
+    assert sorted(tuple(r.values()) for r in stamps) == sorted(
+        [
+            (expired["memory_id"], ANONYMIZED_REASON, at, "pii|admin"),
+            (old["memory_id"], "pii|admin", at, "pii|admin"),
+        ]
+    )
+
+
 @pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
 async def test_an_erasure_finds_a_memory_by_the_redaction_rows_its_journal_rows_left(
     call: Any, pg_conn: Any, org: str, scope_type: str

@@ -269,7 +269,11 @@ def test_a_redaction_stores_the_cleared_values_sealed() -> None:
     assert pg_memory._SCRUBBED.startswith(
         "row || (SELECT s.sealed FROM unnest($12::uuid[], $13::jsonb[]) AS s(id, sealed) "
     )
-    assert pg_memory._SCRUBBED.endswith("'redacted_at', $10::text, 'redaction_reason', $11::text)")
+    assert pg_memory._SCRUBBED.endswith(
+        "'redacted_at', $10::text, 'redaction_reason', CASE WHEN starts_with("
+        "row->>'redaction_reason', 'expired:anonymize') THEN 'expired:anonymize' "
+        "ELSE $11::text END)"
+    )
     for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED_PAYLOADS):
         assert f"WHERE {where}" in pg_memory._SCRUBBED_KEYS
 

@@ -614,8 +614,18 @@ def test_the_authoritys_scrub_clears_the_columns_clickhouse_clears() -> None:
     # The tags keep all but the set-aside note, in both stores.
     assert "'tags', coalesce(" in pg_memory._SCRUBBED
     assert "WHERE NOT starts_with(t.tag, 'set-aside-note:')" in pg_memory._SCRUBBED
-    # Last, so no cleared value overwrites them.
-    assert pg_memory._SCRUBBED.endswith("'redacted_at', $10::text, 'redaction_reason', $11::text)")
+    # Last, so no cleared value overwrites them. The reason is the call's, or the expiry's
+    # marker alone on a row whose stored reason starts with it, each rewrite judging the
+    # row it rewrites.
+    assert pg_memory._SCRUBBED.endswith(
+        "'redacted_at', $10::text, 'redaction_reason', CASE WHEN starts_with("
+        "row->>'redaction_reason', 'expired:anonymize') THEN 'expired:anonymize' "
+        "ELSE $11::text END)"
+    )
+    assert (
+        "CASE WHEN starts_with((payload->'row')->>'redaction_reason', 'expired:anonymize') "
+        "THEN 'expired:anonymize' ELSE $11::text END)"
+    ) in pg_memory._SCRUBBED_PAYLOAD
 
 
 _TAGS = ["perf", "set-aside:other", "set-aside-on:2026-12-15", "set-aside-note:ssn 078-05-1120"]
@@ -647,6 +657,30 @@ def test_a_version_served_from_clickhouse_drops_the_set_aside_note() -> None:
         {"redacted_at": datetime(2026, 2, 1, tzinfo=UTC), "redaction_reason": "leak"},
     )
     assert out.tags == _KEPT
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        ("expired:anonymize", "expired:anonymize"),
+        ("expired:anonymize|retention", "expired:anonymize"),
+        ("", "leak|admin"),
+        ("first|admin", "leak|admin"),
+    ],
+    ids=["marker", "marker-with-reason", "unredacted", "redacted-before"],
+)
+def test_a_version_served_from_clickhouse_keeps_an_expirys_marker(stored: str, served: str) -> None:
+    """A copy whose own reason starts with the expiry's marker is served with the marker
+    alone, as the authority's rows of such a version store it; any other copy with the
+    reason of its `memory_redactions` row."""
+    from server.memory.store import pg_memory
+    from tests.unit.memory_rows import memory_head
+
+    out = pg_memory._scrubbed(
+        memory_head(org="o", namespace="n", redaction_reason=stored),
+        {"redacted_at": datetime(2026, 2, 1, tzinfo=UTC), "redaction_reason": "leak|admin"},
+    )
+    assert out.redaction_reason == served
 
 
 def test_both_stores_stamp_the_same_versions_under_the_authority() -> None:
