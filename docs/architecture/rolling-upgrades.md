@@ -34376,8 +34376,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_restore_labelled_key.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1296. **A draft records the label its author's write computed, and its publish stores it**
-      (`550_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
+1306. **A draft records the label its author's write computed, and its publish stores it**
+      (`551_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
       `drafts.publish_label`, `drafts._publishable`, `label_sets.CARRYING_TABLES`; no
       setting, no wire field). The migration adds the head columns of `loom.documents`
       (`input_namespaces`, `label_set_id`, `reach_removed`, `derived_from_run`, with their
