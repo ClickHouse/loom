@@ -66,7 +66,11 @@ _SOURCE = (
     "wrote, which it keeps or deletes whatever a reader may see"
 )
 _MIRROR = "a read of a source copy at an identity the source's own permission check admitted"
-_HOLD = "a legal hold covers every row of its scope, whatever a reader may see"
+_HOLD = (
+    "a legal hold covers every row of its scope, whatever a reader may see: a count over "
+    "every row goes only to a caller whose labels hide none (`label_scope.keeps_every_row`), "
+    "and a listed document or a per-source count takes the caller's removal condition"
+)
 _SCHEMA = "a schema check, a view definition or a census count"
 _WITHHOLD = (
     "a withhold's decision of the addresses a read leaves out: a row it reads past the "
@@ -295,7 +299,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
-            "server.memory.app.pipeline:_existing_keys_named",
             "server.memory.app.profile_search:reembed_after_write",
             "server.memory.app.records:_carry_folded_fields",
             "server.memory.app.restore:_restore_embedding_mirror",
@@ -829,6 +832,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "at or under the survivor's that the caller reads (`authz.readable_among`): it "
         "serves no row, and it answers an org admin who administers each collection named"
     ),
+    "server.knowledge.store.documents:_judged_sql": (
+        "the deleted list's term that judges an address across its target and shadow "
+        "whatever label each row carries, as `label_split` does, less another person's kept "
+        "version the request does not read (`unkept_and`): it serves no row, and the list "
+        "applies the request's label condition to the judged row"
+    ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
         "who administers both collections: it names an address of a copy read per item only "
@@ -1121,6 +1130,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.store.curator:_read_rows": _BUILDER,
     "server.memory.app.evidence_transfer:read_admitted": (
         "reads the hashes of the chunks at a page's positions under the label condition "
         "the export took from label_scope for its page (`where`); it serves no row, the "
@@ -1328,6 +1338,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of every memory version of an extractor's decision key, whatever "
         "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
     ),
+    "server.memory.store.decision_moves:key_citations": (
+        "a narrowing's read of what every memory version of an extractor's decision key at "
+        "the mirror cites, whatever its labels, which tells a mining's review records from a "
+        "copy's: it serves no row"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:keys_of_ids",
@@ -1349,6 +1364,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:label_heads_by_identity_keys",
         ),
         _LABEL_HEADS,
+    ),
+    "server.memory.store.record_query:_hidden_by_writer": (
+        "the writers' rows in `loom.memory` that carry a removal the request's scope leaves "
+        "out, read to leave out the records they wrote (`record_history_start`, "
+        "`record_conflicts`): a decision statement that serves no memory row, and a row it "
+        "left out would serve a record its writer's removal hides"
     ),
     **dict.fromkeys(
         (

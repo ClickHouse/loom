@@ -632,6 +632,26 @@ def test_a_window_with_no_measured_row_keeps_the_strong_tier() -> None:
     assert _routed(window, cheap="cheap", mid=None) == ("strong", "weak_top_hit")
 
 
+def test_a_row_a_search_placed_by_tier_is_not_measured() -> None:
+    """A row a search placed by its recent tier, at similarity 0.0 with the tier's name
+    in its score components, leads two memories at cosines 0.80 and 0.75. The ask
+    measures the two memories alone, as the search's own gates do (`_has_cosine`), so
+    the router's top similarity is 0.80, an easy question for the cheap tier. Fails
+    when the ask tells the rows it measures by their `source` alone."""
+    placed = _MemorySearchHit(
+        memory_key="recent1",
+        memory_type="semantic",
+        content_excerpt="the newest note of the run",
+        distance=1.0,
+        similarity=0.0,
+        rank_score=0.0,
+        score_components={"recent_first": 1.0},
+    )
+    memories = [_memory("m1", 0.80), _memory("m2", 0.75)]
+    assert _keys(pool._measured_rows([placed, *memories])) == ["m1", "m2"]
+    assert _routed([placed, *memories], cheap="cheap", mid=None) == ("cheap", "easy_question")
+
+
 # ---- loss-analysis follow-ups in memory.ask ---------------------------------
 
 

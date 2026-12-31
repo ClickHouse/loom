@@ -382,10 +382,11 @@ class Released:
     """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
     erasure waits it finished, holds or namespaces it left for unread holds, holds it left
     for a namespace that is not active (`not_active`), and whether it left work a pass could
-    do at once (`left`): a full page of holds let go, which more may follow, holds, shards
-    or namespaces past its stop time, or a namespace's waits past its share of that time
-    when those read last held one no hold names. A hold on a namespace that is not active,
-    waits a hold still names, and a failure, are left for a later pass and do not set it."""
+    do at once (`left`): a full page of holds let go, which more may follow, holds or shards
+    past its stop time, namespaces past their shard's share of that time, or a namespace's
+    waits past its own share when those read last held one no hold names. A hold on a
+    namespace that is not active, waits a hold still names, and a failure, are left for a
+    later pass and do not set it."""
 
     holds: int = 0
     erased: int = 0
@@ -460,11 +461,12 @@ async def _covered(org: str, owner: str) -> list[Entry]:
 # What this process did for each hold let go whose key it left in place: the namespaces it
 # ruled, each as its id, generation and shards, and whether it said that it left the hold. A
 # pass that leaves the hold again rules none of them again and says so at debug. A namespace
-# is ruled once more when one of the three changes: a namespace erasure with no active hold
-# gives it a fresh id (`content_directory.renumber`), a restore and a move's flip each serve
-# it at a later generation, and a change of its writer-bucket count gives it other shard
-# entries. A flipped one is ruled on both its copies (`apply_rule`); a move that is aborted
-# leaves the namespace as recorded, on the copy that took the rule.
+# is ruled once more when one of the three changes: a namespace erasure gives it a fresh id
+# (`content_directory.renumber`) while no target of an active hold applies to it (a mirror
+# takes its parent's `source` targets alone), a restore, a move's flip and its org's move
+# between cells each serve it at a later generation, and a change of its writer-bucket count
+# gives it other shard entries. A flipped one is ruled on both its copies (`apply_rule`); a
+# move that is aborted leaves the namespace as recorded, on the copy that took the rule.
 #
 # An entry is only a reason to skip a rule that ran, so one that is gone costs one more run
 # of the rule, which ends no version twice: after a restart, in another process that takes

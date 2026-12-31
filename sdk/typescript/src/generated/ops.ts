@@ -8054,6 +8054,7 @@ export interface ErasureListRow {
   reversals_count?: number;
   residue_count?: number;
   verified_at?: string | null;
+  counts_withheld?: boolean;
   held_skipped?: number | null;
   waiting_on_holds?: WaitingOnHold[] | null;
   holds_partial?: boolean | null;
@@ -8144,6 +8145,7 @@ export interface ErasureRequestOutput {
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
+  counts_withheld?: boolean;
   ignored_args?: string[];
   memories_written_left?: MemoriesWrittenLeft[] | null;
   memories_written_left_truncated?: boolean;
@@ -8467,6 +8469,7 @@ export interface ErasureStatusOutput {
   verified_at?: string | null;
   census?: Record<string, number> | null;
   copies_reached?: CopyReachedOut[] | null;
+  counts_withheld?: boolean;
   storage_clear_at?: string | null;
   keys_retired?: boolean | null;
   purge?: boolean;
@@ -12919,10 +12922,11 @@ export interface Hold {
   released_by?: string;
   released_at?: string | null;
   coverage: TargetCoverage[];
-  documents: number;
+  documents: number | null;
   deferred_deletions?: Record<string, number> | null;
   waiting_erasures?: WaitingErasure[] | null;
   conflicts?: HoldConflicts | null;
+  counts_withheld?: boolean;
 }
 
 export interface HoldTargetOut {
@@ -12934,7 +12938,7 @@ export interface HoldTargetOut {
 
 export interface TargetCoverage {
   target: string;
-  documents: number;
+  documents: number | null;
   mirrored?: boolean;
 }
 
@@ -13019,15 +13023,16 @@ export interface KnowledgeLegalHoldReleaseInput {
 }
 
 export interface WouldRun {
-  deferred_deletions?: Record<string, number>;
-  decisions_deleted?: number;
-  decisions_retired?: number;
-  decisions_kept?: number;
-  erasures?: WouldRunErasure[];
-  still_held?: StillHeld[];
+  deferred_deletions?: Record<string, number> | null;
+  decisions_deleted?: number | null;
+  decisions_retired?: number | null;
+  decisions_kept?: number | null;
+  erasures?: WouldRunErasure[] | null;
+  still_held?: StillHeld[] | null;
   truncated?: boolean;
-  documents_let_go?: number;
-  let_go_kept?: StillHeld[];
+  documents_let_go?: number | null;
+  let_go_kept?: StillHeld[] | null;
+  counts_withheld?: boolean;
   preview_sha256?: string;
 }
 
@@ -16271,6 +16276,7 @@ export interface KnowledgeSourceInspectOutput {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  hold_counts_withheld?: boolean | null;
   retirements?: SourceRetirements | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;
@@ -16449,6 +16455,7 @@ export interface KnowledgeSourceEntry {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  hold_counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;
   /** What retention reaches: discussions or all; '' for a source that takes no retention. */
@@ -16549,9 +16556,6 @@ export interface SourceExtractor {
   dropped?: Record<string, number>;
   read_in_part?: number;
   serving?: "strong" | "lead" | null;
-  labels?: number | null;
-  lower_bound?: number | null;
-  labels_to_promote?: number | null;
 }
 
 export interface KnowledgeSourceUnresolved {
@@ -29384,7 +29388,7 @@ export interface PersonRemoveOutput {
   grants_revoked: number;
   /** The person's own namespaces released: owner, contact email and password cleared and the row deactivated, so the name stays taken. */
   released: string[];
-  /** The person's own namespaces the first erasure covers: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`) and the… */
+  /** The person's own namespaces erased: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`), the one single sign-on gave… */
   erased_namespaces: string[];
   /** The shared namespaces the person owns, which stay the org's under their name as owner until an org admin gives each another (namespace.register owner_email). */
   shared_owned: string[];

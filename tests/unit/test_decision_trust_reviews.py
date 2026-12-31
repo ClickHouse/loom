@@ -23,6 +23,7 @@ from server.memory.app import decision_trust
 from server.memory.app.decision_trust import review_versions, trust_fields
 from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
+from server.memory.store.reads import LiveHead
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
@@ -1276,12 +1277,12 @@ async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(
     reads, ana, monkeypatch, stored, writes
 ):
     """A decision with a pending revision kept under the namespace and an owner whose
-    account left, read by a writer of the namespace or a reader below writer. Stored in
-    the namespace's derived shadow by a labelled write, it fails when the read offers
-    correct or accept, which decision.review refuses for want of a live record, or names
-    either among a reader's refusals; when it names owner_inactive, since decision.review
-    corrects no decision stored there; or when the caller's grants are read on the shadow,
-    which opens to no token, so the namespace's writer is refused every action."""
+    account left, read by a writer of the namespace or a reader below writer. Stored in the
+    namespace's derived shadow, it fails when the read offers correct or accept, which
+    decision.review refuses there 422 `label_too_wide`, or names either among a reader's
+    refusals; when it names owner_inactive, since decision.review corrects no decision
+    stored there; or when the caller's grants are read on the shadow, which opens to no
+    token, so the namespace's writer is refused every action."""
     _shadow_reads(monkeypatch, writes=writes)
     row = _decision(tags=["decision:owner:k1"])
     reads.active = [_active(row, {"outcome": "Ship on Monday"})]
@@ -1369,7 +1370,10 @@ async def test_a_mined_decision_stored_in_the_shadow_is_judged_by_its_namespaces
     body = {"outcome": "Ship on Monday", "owner": "Ann", "owner_basis": "field"}
     reads.active = [_active(row, body, rid="r-beta-date")]
     reads.rederiving[_key(row)] = {"r-beta-date"}
-    t = await _one({**row, "namespace": SHADOW}, with_actions=True)
+    moved = {**row, "namespace": SHADOW}
+    # The row carries no label entries, so its own head tells it is no kept version.
+    reads.shared[(ORG, *_key(moved))] = LiveHead(row["memory_id"], ("team#7",))
+    t = await _one(moved, with_actions=True)
     assert (t.origin, t.rederiving, t.review_actions) == ("meeting", True, [])
     assert t.review_refusals == dict.fromkeys(["confirm", "reject", "withdraw"], "rederiving")
     assert t.people is not None and t.people.owner is not None and t.people.owner.name == "Ann"

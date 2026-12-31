@@ -3087,7 +3087,8 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   the directory's, so the later write wins whatever the clocks say. A grant of a live row
   and a revocation of a revoked one write nothing, as on a cell, and the read under the
   lease is what tells `org.admin.add` and `org.admin.remove` whether the call changed the
-  row. A refused account write
+  row. A grant reads the absorbs begun here under that lease too, answering `ORG_EXISTS` for
+  an org one brings and writing nothing. A refused account write
   revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
   and revokes nothing; a write cut off after its insert was sent keeps the lease until its
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of

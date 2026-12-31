@@ -190,6 +190,65 @@ async def test_totals_have_a_nullable_recall_time(kept: KeptCH, whole_scope: boo
     }
 
 
+async def test_the_folded_join_gives_a_row_of_the_shadow_no_folded_score(kept: KeptCH) -> None:
+    """A person's kept version keeps the shared row's identity and id in the namespace's
+    derived shadow, beside a labelled row there. The fold keeps one row an identity of a
+    name, with the values of whichever copy it folded last, so a row of the shadow is
+    ordered by its own row's count, the same whether or not a copy its reader is not served
+    was folded. Fails when the kept version takes the shared row's score (9) or a row of the
+    shadow takes a folded row of the shadow (4, 6)."""
+    from server.core.naming import shadow_of
+    from server.memory.app.reinforcement import build_reinforcement_row
+
+    shadow = shadow_of(NS)
+    labelled = "6b47c9b7-0000-0000-0000-000000000005"
+    hidden = "6b47c9b7-0000-0000-0000-000000000006"
+    await kept.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, version) VALUES "
+        f"('{ORG}', '{shadow}', 'x', '-', '-', 'used', '{USED}', '\"kept\"', 2), "
+        f"('{ORG}', '{shadow}', 'x', '-', '-', 'labelled', '{labelled}', '\"v\"', 1)"
+    )
+
+    async def fold(*rows: tuple[str, str, str, int]) -> None:
+        await kept.insert(
+            "loom.memory_reinforcement",
+            [
+                build_reinforcement_row(
+                    org=ORG,
+                    namespace=ns,
+                    agent="x",
+                    memory_key=key,
+                    memory_id=mid,
+                    reinforcement_count=score,
+                )
+                for ns, key, mid, score in rows
+            ],
+        )
+
+    async def helped() -> dict[tuple[str, str], int]:
+        rows = await kept.query_all(
+            f"SELECT namespace, memory_key, {usage_score.helped_sql()} AS helped "
+            "FROM loom.memory FINAL "
+            f"{usage_counters.folded_join('agent = {agent:String}')} "
+            "WHERE org = {org:String} AND namespace IN ({ns:String}, {shadow:String})",
+            {"org": ORG, "ns": NS, "shadow": shadow, "agent": "x"},
+        )
+        return {
+            (r["namespace"], r["memory_key"]): int(r["helped"])
+            for r in rows
+            if r["memory_key"] in ("used", "labelled")
+        }
+
+    await fold((NS, "used", USED, 9))
+    unfolded = await helped()
+    assert unfolded == {(NS, "used"): 9, (shadow, "used"): 1, (shadow, "labelled"): 1}
+    await fold((shadow, "used", USED, 4), (shadow, "labelled", labelled, 6))
+    assert await helped() == unfolded
+    await fold((shadow, "labelled", hidden, 7))
+    assert await helped() == unfolded
+
+
 async def test_a_python_read_raises_the_counters_as_the_statement_does(kept: KeptCH) -> None:
     """`memory.get`, `memory.list` and the bulk get serve the counters the statements do."""
     from server.memory.store import reads

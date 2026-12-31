@@ -49,7 +49,11 @@ delete of one version of a key of a searchable type (`memory.delete_version`, an
 deletes `memory.apply` and `memory.set_from_messages` make at the version they read), whose
 put-back of the chunks that version shares reads rows the caller may not be served, for a
 blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also removes
-matches its caller cannot read, and for `cost.summary` with `compute` among its `measures`,
+matches its caller cannot read, for a request narrowed to a user or a session that resolves
+a document's `decisions:` entries or reads the decisions a document names, whose reads take
+other users' decision rows or records at the key ([decision
+states](../architecture/decision-lineage.md#a-decisions-version-and-digests)), and for
+`cost.summary` with `compute` among its `measures`,
 as a second guard behind the private work its compute read runs as, should a statement of
 that read count on the request: what it leaves out is the figures of the summary's ledger
 reads in the caller's scope, and its row makes a later compute read leave the summary out.
@@ -80,8 +84,13 @@ search or a context pack with a conversation leg), the checks of a thread or a t
 `memory.evidence`, `memory.provenance` and a proposal's sources make, and a write that looks
 a turn up by its msg_id (`conversation.append`, `conversation.import`,
 `conversation.save_message`, `conversation.unsave_message`) ([conversation
-turns](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)). A missing
-run in a named namespace can still show counts.
+turns](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)). So are
+they for the writers of a session that `conversation.delete` and the `deletable` flags read,
+a page of session digests, a list of stewardship items and a write's conflict check, under a
+label scope that can leave a row out and, in an org that may hold a labelled row, under any
+scope. In an org that may hold a labelled row they are omitted for `memory.clear` too, and
+for a read keyed by what an earlier read found whatever the caller is served, such as a
+removal preview's decisions. A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
@@ -109,11 +118,15 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`, 
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a compute summary, a label scope, or a read, a scan (of a
+a blacklist sweep, a narrowed caller's decision reads, a compute summary, a label scope,
+or a read, a scan (of a
 namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
 start a document read at a past time reports), a knowledge write by address or a
-conversation read in an org that may hold a labelled row (above) is a held request,
-over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+conversation read in an org that may hold a labelled row (above), or an
+`erasure.request`, `collection.delete`, `person.remove` or `conversation.delete`
+whose erasure's counts are withheld from its caller ([counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)) is a held
+request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
 `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
 `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
 refused statement and each connection checkout adds to the last two, so they grow with

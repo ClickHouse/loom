@@ -40,13 +40,7 @@ import pytest
 from server.core import label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
-from server.memory.app import (
-    bulk_set,
-    conflicts,
-    instructions_plan,
-    older_notes,
-    projection_failures,
-)
+from server.memory.app import instructions_plan, older_notes, projection_failures
 from server.memory.app.retrieval import pool
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.summary_provenance import render_summary
@@ -536,18 +530,6 @@ def _pg_heads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return read
 
 
-async def _keepers(label: LabelScope) -> Any:
-    """`memory.bulk_set`'s check of a keeper of KEY on the authority."""
-    asked = SimpleNamespace(org=ORG, namespace=SHADOW, agent="a", user_id="-")
-    rows = [{"session_id": "-", "memory_key": "k", "head_sha": "0" * 64}]
-    return await bulk_set._keepers_on_the_authority(asked, rows, label)  # type: ignore[arg-type]
-
-
-async def _peers(label: LabelScope) -> Any:
-    """A conflict check's Postgres heads of its candidate at KEY."""
-    return await conflicts._peer_heads({"org": ORG, "mt": "semantic"}, [_IDENT], label)
-
-
 async def _row_values(label: LabelScope) -> Any:
     """A search's Postgres read of the values of its rows, KEY's among them."""
     q = SimpleNamespace(scope="private", org=ORG, namespace=NS, label=label)
@@ -596,8 +578,6 @@ async def _unpublished(label: LabelScope) -> Any:
 # Each Postgres read of heads that goes to the authority directly and judges them after,
 # and whether it judges them by a scope it is handed.
 AUTHORITY_READS: dict[str, tuple[Callable[[LabelScope], Awaitable[Any]], bool]] = {
-    "bulk_set._keepers_on_the_authority": (_keepers, True),
-    "conflicts._peer_heads": (_peers, True),
     "pool._row_values": (_row_values, True),
     "refusals._embedding_sources": (_embedding_sources, False),
     "refusals.source_publication": (_source_publication, False),

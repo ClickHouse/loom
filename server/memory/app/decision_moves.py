@@ -993,16 +993,20 @@ async def require_delivered(
     memory_key: str,
     memory_ids: Collection[str],
     versions: Collection[int],
+    *,
+    before: int | None = None,
 ) -> None:
     """OverloadedError while the Postgres authority's journal holds a version of the
     extractor's key in `namespace`, under one of `memory_ids`, that `versions`, read from
-    ClickHouse, lack: a judgment or a copy of the key's versions waits for it to be
-    delivered. Nothing to wait for under ClickHouse alone."""
+    ClickHouse, lack, and that is older than `before` when given: a judgment or a copy of
+    the key's versions waits for it to be delivered. Nothing to wait for under ClickHouse
+    alone."""
     if not pg.enabled():
         return
     key = (org, *extractor_key(namespace, memory_key))
     journal = await pg_memory.key_versions(key, sorted(memory_ids))
-    if {v.version for v in journal}.difference(versions):
+    missing = {v.version for v in journal}.difference(versions)
+    if any(before is None or v < before for v in missing):
         raise OverloadedError("a version of the decision is not in ClickHouse yet")
 
 

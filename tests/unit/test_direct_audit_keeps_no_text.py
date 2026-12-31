@@ -17,6 +17,7 @@ import server.observability.budgets as budgets
 import server.transport._common as common
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
@@ -158,6 +159,7 @@ async def test_a_copy_a_rule_proposed_audits_the_rule_and_no_text(
         origin="copy_rule:shared@2",
         selects=lambda src: True,
         scope=WHOLE_NAMESPACE,
+        source_label=LabelScope(targets=("A",)),
         actor="human:alice",
         audit_actor="sa:scheduler",
         trigger="request",

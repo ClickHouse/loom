@@ -805,19 +805,12 @@ async def _retire_orphan_facets(run: _Run, counters: dict[str, int]) -> None:
     named on stderr and counted in `errors`, and the run still closes its index phase; the
     next run, or the worker's next retirement scan, retires what is left."""
     from server.code.app.index import orphans
-    from server.settings import settings
 
-    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
     retired = 0
     while True:
         try:
             n, done = await orphans.retire_orphan_rows(
-                run.repo,
-                run.org,
-                run.ns,
-                orphans.FACET_TABLES,
-                grace_s=grace_s,
-                limit=_ORPHANS_PER_READ,
+                run.repo, run.org, run.ns, orphans.FACET_TABLES, limit=_ORPHANS_PER_READ
             )
         except Exception as e:  # noqa: BLE001 — the index phase must still close
             counters["errors"] += 1
@@ -829,7 +822,7 @@ async def _retire_orphan_facets(run: _Run, counters: dict[str, int]) -> None:
             break
     counters["orphans_retired"] = retired
     print(
-        f"retired the test facets and contract facts of {retired} files the index no longer holds"
+        f"retired the test facets and contract facts of {retired} file(s) the index no longer holds"
     )
 
 

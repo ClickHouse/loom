@@ -4,13 +4,13 @@ across writer buckets, the flip it reads from once a move was set back after the
 erasures a batch of unknown outcome is read against, the queue rows the drain has nothing to
 send for, deleted a page at a time, the leases of buckets a change of count added, the name
 a refusal gives a namespace a move or a drop runs on, the target a whole shard's run
-restores into and what it drops there, the lost shard's database it drops, told from every
-serving shard's by its UUID, clears of this cell's rows where another cell's namespaces
-serve from it, or keeps whole where its `placement` does not read, a run on a replaced shard
-that does that step again, a per-org run's scratch database, the tables it leaves and the
-namespaces it hands the org lists, its refusal of an org with no namespace on the shard, the
-backups a run refuses, what the runs mean for the backups, and a restore whose status row is
-gone.
+restores into and what it drops there, the moves onto the lost shard whose drop was claimed
+it points at the new one, the lost shard's database it drops, told from every serving
+shard's by its UUID, clears of this cell's rows where another cell's namespaces serve from
+it, or keeps whole where its `placement` does not read, a run on a replaced shard that does
+that step again, a per-org run's scratch database, the tables it leaves and the namespaces
+it hands the org lists, its refusal of an org with no namespace on the shard, the backups a
+run refuses, what the runs mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.cli import content as content_cli
 from server.clients import clickhouse_cloud
@@ -33,6 +34,7 @@ from server.core import ch, content_backups, content_directory, content_placemen
 from server.core.cell import ORG_MAX_BYTES
 from server.core.content_backups import Backup
 from server.core.content_directory import Entry, Shard, ShardRange, ShardRefused, Warehouse
+from server.core.errors import BackendTimeoutError, BackendUnavailableError
 from server.erasure.app import content_masking, saga_steps
 from server.knowledge.app import content_restore as restore
 from server.knowledge.app import content_writer, org_lists
@@ -750,6 +752,242 @@ async def test_a_replaced_shard_is_not_restored_again(
     report = await restore.restore_shard(5)
     assert (report.target, report.namespaces, report.left_over) == (9, 0, "")
     assert warehouses["dropped"] == [("old", "shard_5")]
+
+
+async def test_a_claimed_move_onto_the_lost_shard_goes_on_from_the_new_one_as_it_is_replaced(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A run started again once its database was restored into shard 9.
+    target = Shard(9, "pooled", "", "old", "shard_5_r5", "closed", 1 << 40)
+    warehouses["registry"] = _registry([LOST, target])
+    sent: list[tuple[Any, ...]] = []
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        w = type("W", (), {"conn": "conn"})()
+        sent.append(("begin",))
+        yield w
+        sent.append(("commit",))
+
+    async def open_run(_shard: int, _org: str) -> store.Run:
+        return _run(target=9, step="restored")
+
+    async def none_set_back(_shard: int, _org: str = "") -> int:
+        return 0
+
+    async def nothing(*_a: Any, **_kw: Any) -> Any:
+        return None
+
+    async def no_entries(*_a: Any) -> list[Entry]:
+        return []
+
+    async def no_sole_copies(*_a: Any) -> dict[int, str]:
+        return {}
+
+    async def nothing_left(_lost: Shard) -> str:
+        return ""
+
+    async def finish(run: store.Run, step: str) -> store.Run:
+        return run
+
+    async def set_shard_state(w: Any, shard: int, state: str) -> None:
+        sent.append(("state", w.conn, shard, state))
+
+    async def end_from(conn: Any, shard: int) -> None:
+        sent.append(("end_from", conn, shard))
+
+    async def retarget(conn: Any, lost: int, into: int) -> None:
+        sent.append(("retarget", conn, lost, into))
+
+    async def claimed_onto(shard: int) -> list[content_moves.Move]:
+        sent.append(("claimed_onto", shard))
+        return _claimed(shard)
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    monkeypatch.setattr(store, "finish", finish)
+    monkeypatch.setattr(restore, "set_back", none_set_back)
+    monkeypatch.setattr(restore, "_sole_copies", no_sole_copies)
+    monkeypatch.setattr(restore, "_on", no_entries)
+    monkeypatch.setattr(restore, "_bring_back_all", nothing)
+    monkeypatch.setattr(restore, "_drop_lost", nothing_left)
+    monkeypatch.setattr(content_directory, "writer_client", nothing)
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "set_shard_state", set_shard_state)
+    monkeypatch.setattr(content_moves, "end_from", end_from)
+    monkeypatch.setattr(content_moves, "retarget", retarget)
+    monkeypatch.setattr(content_moves, "claimed_onto", claimed_onto)
+
+    report = await restore.restore_shard(5)
+
+    assert report.target == 9
+    # The report names the namespaces whose moves still drop their source copies, and not
+    # one whose move flipped onto the new shard after the backup started.
+    assert report.moves_to_finish == ["acme/alpha", "acme/zeta"]
+    # In the one transaction that replaces the lost shard: moves off it end, and a move onto
+    # it whose drop was claimed points at the new shard, which holds what it copied. The
+    # report reads them on the new shard after the commit, as a run started again does.
+    assert sent == [
+        ("begin",),
+        ("state", "conn", 9, "active"),
+        ("state", "conn", 5, content_directory.REPLACED),
+        ("end_from", "conn", 5),
+        ("retarget", "conn", 5, 9),
+        ("commit",),
+        ("claimed_onto", 9),
+    ]
+
+
+async def test_a_dry_run_names_the_claimed_moves_on_the_shard_a_committed_run_points_them_at(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = Shard(9, "pooled", "", "old", "shard_5_r5", "closed", 1 << 40)
+    warehouses["registry"] = _registry([LOST, target])
+    read: list[int] = []
+
+    async def open_run(_shard: int, _org: str) -> store.Run:
+        return _run(target=9, step="restored")
+
+    async def none_onto(_shard: int) -> list[content_moves.Move]:
+        return []
+
+    async def claimed_onto(shard: int) -> list[content_moves.Move]:
+        read.append(shard)
+        return _claimed(shard)
+
+    async def no_sole_copies(*_a: Any) -> dict[int, str]:
+        return {}
+
+    async def no_entries(*_a: Any) -> list[Entry]:
+        return []
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    monkeypatch.setattr(content_moves, "flipped_onto", none_onto)
+    monkeypatch.setattr(content_moves, "claimed_onto", claimed_onto)
+    monkeypatch.setattr(restore, "_sole_copies", no_sole_copies)
+    monkeypatch.setattr(restore, "_on", no_entries)
+
+    # Until the run's transaction sets the lost shard `replaced`, the moves point at it.
+    assert (await restore.plan(5))["moves_to_finish"] == ["acme/alpha", "acme/zeta"]
+    # A run stopped once that transaction committed: they point at its target, where a move
+    # that flipped after the backup started is not one the run pointed.
+    replaced = dataclasses.replace(LOST, state=content_directory.REPLACED)
+    warehouses["registry"] = _registry([replaced, target])
+    assert (await restore.plan(5))["moves_to_finish"] == ["acme/alpha", "acme/zeta"]
+    assert read == [5, 9]
+    # A run of one org points none of them.
+    assert (await restore.plan(5, "acme"))["moves_to_finish"] == []
+    assert read == [5, 9]
+
+
+def _claimed(shard: int) -> list[content_moves.Move]:
+    """Claimed moves onto `shard`: alpha's and zeta's flipped by the start of `_run()`'s
+    backup, zeta's as it started, and beta's a second after."""
+    started = _run().backup_started_at
+    return [
+        _move("zeta", shard, started),
+        _move("beta", shard, started + SECOND),
+        _move("alpha", shard, started - timedelta(hours=1)),
+    ]
+
+
+def _move(namespace: str = "docs", target: int = 5, flipped: datetime = AT) -> content_moves.Move:
+    """A move of acme's `namespace` from shard 4 onto `target`, flipped at `flipped`."""
+    return content_moves.Move(
+        "acme", SOURCE, namespace, 9, (ShardRange(0, 1, 4),), target, "flipped", flipped_at=flipped
+    )
+
+
+@pytest.fixture
+def source_read(monkeypatch: pytest.MonkeyPatch) -> list[BaseException]:
+    """A set-back of `_move()` onto shard 5, whose drop is unclaimed and whose source shard
+    4 no whole restore runs on, up to its read of the source, which raises what the test
+    puts in the list."""
+    failure: list[BaseException] = []
+
+    async def org_entries(_org: str, _namespaces: Any) -> list[Entry]:
+        return [_entry(state="active")]
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        yield "conn"
+
+    async def nothing(*_a: Any) -> None:
+        return None
+
+    async def yes(*_a: Any) -> bool:
+        return True
+
+    async def no(*_a: Any) -> bool:
+        return False
+
+    async def writer_client(shard_id: int) -> ch.ContentShardClient:
+        assert shard_id == 4
+        raise failure[0]
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_directory, "lock_namespace", nothing)
+    monkeypatch.setattr(content_moves, "unclaimed", yes)
+    monkeypatch.setattr(content_directory, "restore_runs_on", no)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    return failure
+
+
+def _connect_failed(cause: BaseException) -> BackendUnavailableError:
+    """`cause` as a content shard client's failed connect raises it (`connect_once`)."""
+    wrapped = BackendUnavailableError("a content shard's ClickHouse service did not answer")
+    wrapped.__cause__ = cause
+    return wrapped
+
+
+_NETWORK = "Code: 210. DB::NetOpException: lost (NETWORK_ERROR)"
+
+
+@pytest.mark.parametrize(
+    ("failure", "shown"),
+    [
+        (ConnectionError("the shard is lost"), "the shard is lost"),
+        (OperationalError("Network Error: lost"), "Network Error: lost"),
+        (DatabaseError(_NETWORK), _NETWORK),
+        # A connect refused, and a caller queued behind a failed connect.
+        (_connect_failed(ConnectionRefusedError(111, "refused")), "[Errno 111] refused"),
+        (BackendUnavailableError("the shard did not answer"), "the shard did not answer"),
+    ],
+)
+async def test_a_set_back_whose_source_does_not_answer_names_its_cause_and_whole_restore(
+    source_read: list[BaseException], failure: BaseException, shown: str
+) -> None:
+    source_read.append(failure)
+    with pytest.raises(ShardRefused) as refused:
+        await restore._set_back(_move())
+    assert str(refused.value) == (
+        f"shard 4, the source of the move of 'acme/docs', does not answer ({shown}): run "
+        "this restore again once it answers, or, if its service is lost, once a whole "
+        "restore of it has started (`loom content restore --shard 4 --warehouse <another "
+        "warehouse> --apply`, with --writer to register that warehouse and, on ClickHouse "
+        "Cloud, --backup; docs/architecture/content-shards.md#restore)"
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        DatabaseError("Code: 241. DB::Exception: Memory limit exceeded (MEMORY_LIMIT_EXCEEDED)"),
+        DatabaseError("Code: 516. DB::Exception: loom: Authentication failed"),
+        DatabaseError("Code: 60. DB::Exception: Table shard_4.placement does not exist"),
+        BackendTimeoutError("a read ran past its deadline"),
+        # A connect the source answered with an error of its own.
+        _connect_failed(DatabaseError("Code: 516. DB::Exception: Authentication failed")),
+    ],
+)
+async def test_a_set_back_whose_source_answers_with_an_error_fails_with_it(
+    source_read: list[BaseException], failure: BaseException
+) -> None:
+    # A source that answers is not lost: a whole restore of it would delete its copy.
+    source_read.append(failure)
+    with pytest.raises(type(failure)) as raised:
+        await restore._set_back(_move())
+    assert raised.value is failure
 
 
 def test_the_command_refuses_a_replaced_shards_flags_in_a_dry_run_too(
