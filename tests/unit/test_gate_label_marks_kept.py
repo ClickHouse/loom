@@ -24,19 +24,23 @@ from server.core.diagnostics import private_work
 ORG = "acme"
 # The namespace whose label's reach could not be read.
 HIDDEN = "hidden"
+# The namespace whose grant could not be read, with no label step reached.
+GRANT_UNREAD = "grant-unread"
 
 
 @pytest.fixture
 def work(monkeypatch: pytest.MonkeyPatch) -> Iterator[request_work.RequestWork]:
     """A request whose every check of `HIDDEN` stops at a label step that could not read
-    the caller's reach on the label's namespace, and admits any other namespace."""
+    the caller's reach on the label's namespace, whose check of `GRANT_UNREAD` refuses
+    after a grant read failed, and which admits any other namespace."""
     monkeypatch.setattr(namespace_labels, "_caller_reads", AsyncMock(return_value=None))
 
     async def check(*a: Any, **k: Any) -> None:
         namespace = k.get("namespace", a[3] if len(a) > 3 else "")
-        if namespace != HIDDEN:
+        if namespace not in (HIDDEN, GRANT_UNREAD):
             return
-        assert await namespace_labels._held(cast(Any, None), ORG, "labels") == "unverified"
+        if namespace == HIDDEN:
+            assert await namespace_labels._held(cast(Any, None), ORG, "labels") == "unverified"
         e = PermissionError("refused")
         e.unverified = True  # type: ignore[attr-defined]
         raise e
@@ -302,3 +306,38 @@ async def test_a_dependant_s_unverified_label_marks_through_its_caller(
     into, more = got[doc]
     assert [(d.namespace, d.source_uri) for d in into] == [pages[0]] and not more
     assert work.answered_unverified
+
+
+async def test_a_tracker_gate_s_own_mark_for_a_named_tracker_reaches_the_request(
+    work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the binding gate's own mark, for a grant it could not verify on a tracker
+    the caller named, is dropped by the private work around it: the block that keeps the
+    label step's mark keeps it too, as outside private work."""
+    from server.tracker.app import binding
+    from server.tracker.domain import namespaces
+
+    monkeypatch.setattr(namespaces, "tracker_namespace", lambda org, ns: None)
+    with private_work():
+        assert not await binding._gated(ORG, "code", GRANT_UNREAD, hides_answer=True)
+    assert work.answered_unverified
+
+
+@pytest.mark.parametrize("home", [HIDDEN, None])
+async def test_a_person_s_home_check_leaves_the_request_unmarked_whether_a_home_exists(
+    work: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, home: str | None
+) -> None:
+    """`private_notes._asker` under private work: a home in a namespace whose label's
+    reach could not be read answers as no home the token reaches, and leaves the request
+    unmarked, so the ledger does not tell whether the person has a home."""
+    from server.memory.app import private_notes
+
+    monkeypatch.setattr(private_notes, "check_authorized", authz.check_authorized)
+    monkeypatch.setattr(private_notes, "current_auth", object)
+    monkeypatch.setattr(private_notes, "asking_person", lambda org: "ana")
+    monkeypatch.setattr(private_notes, "ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(private_notes, "home_of", AsyncMock(return_value=home))
+    monkeypatch.setattr(private_notes, "_reaches_new_home", lambda *a: False)
+    with private_work():
+        assert await private_notes._asker(ORG, "team") is None
+    assert not work.answered_unverified
