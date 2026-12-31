@@ -5,9 +5,9 @@ below), its history (`history.list_history`, `versions_by_hashes`, `key_versions
 past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
 `_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
 `pg_head_versions`, `changed_upstreams`), decision rows, records and run records
-(`records._in_scope`, `active_decision_records`, `_run_records`), working memory
-(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
-(`source_claims.document_pair`). The rows and bytes such a read takes grow with a row at the
+(`records._in_scope`, `active_decision_records`, `decision_record_versions`,
+`_run_records`), working memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`)
+and a knowledge write's pair (`source_claims.document_pair`). The rows and bytes such a read takes grow with a row at the
 key its caller is not served, so a request whose label scope reads a label column holds its
 store figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
 request holds them back in an org that may hold a labelled row
@@ -165,6 +165,9 @@ SERVED: dict[str, Read] = {
     ),
     "records active_decision_records": lambda ch: records.active_decision_records(
         ORG, NS, [DECISION_KEY], ch=ch
+    ),
+    "records decision_record_versions": lambda ch: records.decision_record_versions(
+        ORG, NS, [(DECISION_KEY, MID)], ch=ch
     ),
     "records run_decision_keys": lambda ch: records.run_decision_keys(
         ORG, NS, ["run"], per_run=5, ch=ch

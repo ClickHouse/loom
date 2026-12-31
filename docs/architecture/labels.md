@@ -267,14 +267,17 @@ relabel below reaches its head, or a `loom reconcile` after a restore covers its
 written since the restore point) and sends it again. While the record's head stands,
 `memory.record.query`, at present and at a past time, and `memory.record.history` still
 leave it out for a reader that row hides: they check the head's writer's row too
-(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). The other reads of the projection
-(the search's records leg, the counts, the history of a record no head holds) judge such a
-version by the label it carries, and the decision reads of the history that take no
-`FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
-`_FIRST_VERSIONS`) may judge a version `loom reconcile` or the record relabel sent again
-by the copy sent first until a merge folds the two. A restamp copies the label columns of
-the version it rewrites, so it publishes a version this build did not label with the
-defaults it carries.
+(`pg_records.heads_by_ids`, `pg_records.hidden_heads`). A decision version read by key and
+id (`records.decision_record_versions`) is read from the head when one holds it, judged by
+that row (`pg_records.heads_of_pairs`), and the history read of the versions no head
+serves leaves out each one whose head that row hides, which the history holds active too.
+The other reads of the projection (the search's records leg, the counts, the history of a
+record no head holds) judge such a version by the label it carries, and the decision reads
+of the history that take no `FINAL` (`records._DECISION_HISTORY_VERSIONS`,
+`_DECISION_RECORD_HISTORY`, `_FIRST_VERSIONS`) may judge a version `loom reconcile` or the
+record relabel sent again by the copy sent first until a merge folds the two. A restamp
+copies the label columns of the version it rewrites, so it publishes a version this build
+did not label with the defaults it carries.
 
 The record relabel walks every head once, so the versions published before the build that
 labels record versions, and those published before their writer's row took or lost a
@@ -353,9 +356,20 @@ each active record asked, then those rows' label columns, two reads for the whol
 and only for a request whose scope leaves out rows of the namespace. It covers whichever
 write gives the row the removal without that write touching the record: republishing the
 record from each such write would have every memory write path find and rewrite the key's
-active record. A record a later write superseded is judged by the label it was written
+active record. The decision reads judge the key's active record by that row too: the
+active records of a key (`records.active_decision_records`), which decision trust, the
+worklist's people fields, the conflict list's decision people and a decision's versions
+read, and an active version read by key and id (`records.decision_record_versions`) leave
+out a record whose writer's row, its newest version at the key, of any type and deleted or
+not, the request's label scope leaves out. The term is part of the record statement
+(`records._writer_hidden`), added only for a request whose scope leaves out rows of the
+namespace, where it reads the namespace's memory rows at the keys once more. The record a
+decision key is judged by whoever reads (`records.judged_record_labels`), which a decision
+strata report's stored figures leave out when it carries a label, carries that row's label
+columns, read in the same statement. A record whose writer has no row at the key is judged
+by its own label. A record a later write superseded is judged by the label it was written
 with, as a closed version is under Postgres, and the other reads of the records (the
-search's records leg, the counts, the decision reads) judge a record by its own label.
+search's records leg, the counts) judge a record by its own label.
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
