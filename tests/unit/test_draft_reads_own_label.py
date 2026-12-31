@@ -674,12 +674,15 @@ def test_a_draft_is_served_by_its_recorded_label_else_by_the_address_it_still_ho
 
 
 # The tables the erasure step reads or deletes for one reached namespace, and those its
-# count of the rows a scoped plan leaves reads, with the wait rows a hold leaves.
+# count of the rows a scoped plan leaves reads, with the drafts, the documents and the wait
+# rows a hold leaves.
 _ERASURE_TABLES = sorted(
     {
         *steps_labels.REACH_TABLES,
         *(table for family in steps_labels.FAMILIES for table, _ in family.deletes()),
         *steps_labels._OUTSIDE_TABLES,
+        "loom.document_drafts",
+        "loom.documents",
         "loom.erasure_hold_waits",
     }
 )
@@ -781,13 +784,13 @@ async def test_on_the_real_tables_the_step_takes_each_reached_draft_and_the_rele
 
     holds.clear()
     rows = list((await waits_store.stored_rows(ORG, NS, erasure_id, ["held.md"])).values())
-    assert [(r["scope_type"], r["decision_keys"], r["reference"]) for r in rows] == [
-        (label_reach.DRAFT_WAIT_SCOPE, [f"draft:{held}"], "req-1")
-    ]
     await label_reach.release_reached(
         ORG, NS, [str(r["source_uri"]) for r in rows], erasure_id=erasure_id, rows=rows
     )
     assert await left() == {plain: 1}
+    assert [(r["scope_type"], r["decision_keys"], r["reference"]) for r in rows] == [
+        (label_reach.DRAFT_WAIT_SCOPE, [f"draft:{held}"], "req-1")
+    ]
     # A plan that admits no row of the namespace's own label takes none.
     assert await steps_labels.reached_drafts(ORG, NS, (), (ENTRY,), [7], ch=ch) == {}
 
@@ -810,7 +813,6 @@ async def test_on_the_real_tables_a_scoped_plan_counts_the_reached_drafts_it_lea
         _draft_version(SHOWN, "c.md", 1, ("s#0:default_label",), set_id=5),
         _draft_version(HIDDEN, "a.md", 1, (ENTRY,), ns=shadow, set_id=5),
     )
-    assert steps_labels.DRAFTS in steps_labels._OUTSIDE_TABLES
     assert await steps_labels.count_outside(ORG, NS, (), (ENTRY,), [0], ch=ch) == 1
     assert await steps_labels.count_outside(ORG, NS, (), (ENTRY,), [0, 5], ch=ch) == 0
     assert await steps_labels.count_outside(ORG, shadow, (), (ENTRY,), [0], ch=ch) == 0

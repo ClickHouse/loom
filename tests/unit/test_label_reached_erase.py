@@ -561,12 +561,19 @@ async def test_each_reached_draft_goes_whole_and_a_held_ones_wait_row_names_it(
     by_id = f"{steps_labels.NS_EQ} AND draft_id IN {{ids:Array(UUID)}}"
     assert drafts == [(by_id, {"ns": "d", "ids": ["d-1", "d-2"]})]
     assert erased["hold_reads"][-1] == ["a.md", "held.md"]
-    wait = ("d", label_reach.DRAFT_WAIT_SCOPE, {"held.md": (1,)}, {"held.md": ["draft:d-3"]})
-    assert (*wait, "req-made-up-1") in erased["waits"]
     order = erased["order"]
     assert "drafts:c~derived" not in order
     of_d = order[order.index("episodes:c~derived") : order.index("drafts:d")]
     assert set(steps_labels.REACH_TABLES) <= set(of_d)
+    (wait,) = [w for w in erased["waits"] if w[2] == {"held.md": (1,)}]
+    assert wait == (
+        "d",
+        "label_reached_drafts",
+        {"held.md": (1,)},
+        {"held.md": ["draft:d-3"]},
+        "req-made-up-1",
+    )
+    assert label_reach.DRAFT_WAIT_SCOPE == "label_reached_drafts"
     # the reached rows of every table and the documents, as without drafts, and one delete
     assert n == 2 * len(steps_labels.REACH_TABLES) + 2 + 1
 
@@ -1877,10 +1884,10 @@ async def test_a_release_takes_each_draft_its_wait_row_names_and_runs_no_documen
     released["stored"] = {"same": {1}, "kept": {3}}
     released["held"] = {"held": (9,)}
     named = {
-        "same": [*label_reach.version_keys([1]), *label_reach.draft_keys(["d-1"])],
-        "new.md": label_reach.draft_keys(["d-3", "d-2"]),
-        "kept": label_reach.draft_keys(["d-4"]),
-        "held": label_reach.draft_keys(["d-5"]),
+        "same": ["version:1", "draft:d-1"],
+        "new.md": ["draft:d-2", "draft:d-3"],
+        "kept": ["draft:d-4"],
+        "held": ["draft:d-5"],
     }
     rows = [{"source_uri": uri, "decision_keys": keys} for uri, keys in named.items()]
     with pytest.raises(hold_waits.ReleaseLeft) as left:
@@ -1889,6 +1896,7 @@ async def test_a_release_takes_each_draft_its_wait_row_names_and_runs_no_documen
     assert released["drafts"] == [("c", ["d-1", "d-2", "d-3", "d-4"])]
     assert released["docs"] == [["same"]]
     assert released["order"] == ["drafts", "versions"] and released["versions"] == [{}]
+    assert label_reach.draft_keys(["d-3", "d-2"]) == named["new.md"]
     for scope_type in (label_reach.WAIT_SCOPE, label_reach.DRAFT_WAIT_SCOPE):
         assert hold_waits.RELEASE_RUNNERS[scope_type].run is label_reach.release_reached
 

@@ -357,12 +357,12 @@ async def test_states_answer_only_drafts_the_requester_is_served_and_decide_over
     )
     _states(monkeypatch, [rejected, bob, alice], {})
     state = (await code_drafts.code_draft_states("o", "ns", [URI], requester="human:alice"))[URI]
-    assert state.open_digests == {"a" * 64, "b" * 64} and state.rejected_digest == "d" * 64
-    assert state.own_open == alice
     if left_out:
         assert (state.waiting, state.rejected) == (alice, None)
     else:
         assert state.waiting == bob and state.rejected is not None
+    assert state.open_digests == {"a" * 64, "b" * 64} and state.rejected_digest == "d" * 64
+    assert state.own_open == alice
 
 
 async def test_states_answer_no_draft_at_an_address_whose_live_row_is_hidden(
