@@ -999,8 +999,10 @@ async def keys_at(
     ]
 
 
-# The most heads with no history one read names; a scope that holds more counts this
-# many keys in its `pending` gap.
+# The most heads one read of `heads_behind` names: those with no readable history, and
+# for a list those of the keys a hidden deciding version leaves out, which share it. A
+# scope that holds more counts this many keys in its `pending` and `retention_window`
+# gaps together, in key order, so the keys past it count in neither.
 # not a setting: bounds what one request holds of the heads the history lacks
 HEADS_BEHIND_MAX = 1000
 
@@ -1055,7 +1057,10 @@ async def heads_behind(
     the key (`_reduced`), and whose head the head check answers for before the label
     check: a live one above every history row the request may read (`pending`), or one
     the retention window removes (`_WINDOW_DUE`), a delete too, as the head check judges
-    the window before the delete, whenever that head was first written. The page counts
+    the window before the delete, whenever that head was first written. Of a key's heads
+    in the namespace and the shadows the request reads, that form judges the one a read
+    by key serves (`_HEAD_BY_KEY`), on either side, so a due head beside a live one the
+    window keeps counts no gap, as a read by key answers none. The page counts
     each of those as a read by key answers it and, but for the erasure fence, as that
     namespace counts it, and no such key is on the page. Each carries whether a
     consolidation wrote a version of it, hidden or not (`Head.consolidated`): every
@@ -1132,12 +1137,15 @@ async def heads_behind(
         # version at or below the bound, where a read by key judges its 256 newest. The
         # settle window bounds only the heads of keys with no readable history row: a key
         # named for its life at the bound counts whenever its head today was first written.
-        # A deleted head never answers `pending` (`app.past_time.head_verdict`), but the
-        # head check judges the window before the delete, so the window test takes it.
+        # Of a key's heads in the namespace and the shadows, the head check judges the one
+        # a read by key serves, a served live one before any other (`_HEAD_BY_KEY`). A
+        # deleted head never answers `pending` (`app.past_time.head_verdict`), but the head
+        # check judges the window before the delete, so the window test takes it.
         sql = f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                namespace, label_set_id, actor, consolidated
-        FROM ({heads})
+        FROM ({heads}
+            {_HEAD_BY_KEY})
         LEFT ANY JOIN (
             SELECT {_KEY_COLS}, held, consolidated, 1 AS hidden
             FROM (

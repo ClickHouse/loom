@@ -555,6 +555,29 @@ def _window_count(coverage: Any) -> int | None:
     return gaps[0]["count"] if gaps else None
 
 
+async def _three_reads(
+    clickhouse: Any,
+    both: tuple[_Version, ...],
+    held: tuple[_Version, ...],
+    *,
+    world_time: bool,
+) -> list[tuple[Any, Any, Any]]:
+    """A read of the key `m`, the search and the list, over a namespace whose history
+    holds `both` and over one whose history holds `held`, each with its heads today
+    (`_heads`)."""
+    runs = []
+    for versions in (both, held):
+        heads = _heads(versions)
+        runs.append(
+            (
+                await _read_key(clickhouse, versions, heads, world_time=world_time),
+                (await _search(clickhouse, versions, heads, world_time=world_time))[0],
+                await _list(clickhouse, versions, heads, world_time=world_time),
+            )
+        )
+    return runs
+
+
 @pytest.mark.parametrize("world_time", [False, True])
 @pytest.mark.parametrize("way", HIDDEN)
 async def test_a_key_hidden_at_the_time_asked_whose_deleted_head_the_window_removes_answers_alike(
@@ -575,16 +598,7 @@ async def test_a_key_hidden_at_the_time_asked_whose_deleted_head_the_window_remo
     delete = replace(readable, at=_LATER, deleted=True, expires_at=_LATER + timedelta(days=1))
     held = (readable, delete)
     both = (readable, _hidden(way, at=_BETWEEN), delete)
-    runs = []
-    for versions in (both, held):
-        heads = _heads(versions)
-        runs.append(
-            (
-                await _read_key(clickhouse, versions, heads, world_time=world_time),
-                (await _search(clickhouse, versions, heads, world_time=world_time))[0],
-                await _list(clickhouse, versions, heads, world_time=world_time),
-            )
-        )
+    runs = await _three_reads(clickhouse, both, held, world_time=world_time)
     (key, answer, page), (key_without, answer_without, page_without) = runs
     assert key_without[:2] == ("not_retained", ["retention_window"])
     assert key == key_without
@@ -594,3 +608,42 @@ async def test_a_key_hidden_at_the_time_asked_whose_deleted_head_the_window_remo
     assert _window_count(page_without["coverage"]) == 1
     assert _window_count(page["coverage"]) == 1
     assert page == page_without
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("shape", ["deleted", "live"])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_key_hidden_at_the_time_asked_is_judged_by_the_head_a_read_by_key_serves(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, shape: str, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden, above one the reader reads, with
+    two heads today the reader reads, a live one in the shadow that the reader's own
+    later write left and one in the namespace that the retention window removes, counts
+    in no gap. The namespace's head is the delete that write's supersession left there
+    (`deleted`), or a live version past its own expiry (`live`). A read by key judges the
+    shadow's live head, which it serves and the window keeps, and answers as for a key
+    that never existed; the namespace without the hidden version lists the key; and the
+    search counts the key in neither. Fails when the list's statement that reads the
+    heads judges every head of the key the reader reads: the namespace's head passes the
+    window test, and the list counts the key as `retention_window` where no read of it
+    answers `not_retained`."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    readable = _Version(NS, "m", SHARED, _READABLE_TEXT, 0.2)
+    expiring = replace(readable, at=_LATER, expires_at=_LATER + timedelta(days=1))
+    mine = _Version(
+        SHADOW, "m", MINE, "harbor crane mike, mine", 0.2, at=_LATER + timedelta(hours=1)
+    )
+    later: tuple[_Version, ...] = (expiring, mine)
+    if shape == "deleted":
+        # The supersession's delete carries the expiry of the version it ends.
+        later += (replace(expiring, at=_LATER + timedelta(hours=2), deleted=True),)
+    held = (readable, *later)
+    both = (readable, _hidden(way, at=_BETWEEN), *later)
+    runs = await _three_reads(clickhouse, both, held, world_time=world_time)
+    (key, answer, page), (key_without, answer_without, page_without) = runs
+    assert (key[1], key_without[1]) == ([], [])
+    assert _hits(answer) == _WITHOUT_M
+    assert [e["memory_key"] for e in page["entries"]] == ["a", "z"]
+    assert [e["memory_key"] for e in page_without["entries"]] == ["a", "m", "z"]
+    counted = [_window_count(r["coverage"]) for r in (answer, answer_without, page, page_without)]
+    assert counted == [None, None, None, None]

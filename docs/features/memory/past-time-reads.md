@@ -345,11 +345,14 @@ namespace that never held it, though the statement's rows and bytes read still i
 its versions. A key whose versions are all hidden from the caller, with a readable
 newest version the history lacks, adds a `pending` gap, as it does where those versions
 were never written. So does a key the statement leaves out for a hidden version that
-decides then, which its readable versions alone would have named, when the caller reads
-its row today, that row is not deleted, and its version is above every version of it the
-caller may read, whenever that row was first written; a `retention_window` gap counts it
-instead when the retention window removes that row, a deleted one too, since the window
-is judged before the delete. A read of the key by its key answers the same, and so
+decides then, which its readable versions alone would have named, when the row of it
+today that a read of the key judges is not deleted and its version is above every
+version of it the caller may read, whenever that row was first written; a
+`retention_window` gap counts it instead when the retention window removes that row, a
+deleted one too, since the window is judged before the delete. That row is, of the rows
+the caller reads in the namespace and its derived shadow, a live one in a served status
+before any other, then the newest, so a row the window removes beside a live one it keeps
+adds no gap. A read of the key by its key answers the same, and so
 does a namespace without the hidden versions, except while a user erasure is unfinished
 and a consolidation wrote a hidden version of the key at or below the time asked: a read
 by key then drops the key, and so does the list when a hidden version decides, where
@@ -368,8 +371,8 @@ request does.
 A key whose row is stored while the history holds no version of it, as a write cut off
 between the two leaves it, is named by no page: the keys are named from the history. One
 more statement reads the rows of the keys the page covers that the history holds no
-version of the caller may read, at most 1,000 of them, and the page lists `pending` with
-their number, so `complete` is false. A read of such a key by its key answers `pending`.
+version of the caller may read, and the page lists `pending` with their number, so
+`complete` is false. A read of such a key by its key answers `pending`.
 The statement reads the rows and the version rows between the page's cursor and its last
 key, and from the cursor to the end of the scope on the page that ends the list. Its
 rows and its version rows count together against the limit on a caller-shaped read, so
@@ -377,7 +380,11 @@ the page that ends a list is refused with the same 422 when the two together pas
 limit. For a caller whose labels read label columns, it also finds the keys left out for
 a hidden version: it groups by key only the keys that hold a version the caller may not
 read counted at the time asked, which it finds in the version rows written by the settle
-window after that time. It then reads the version rows up to three times, and those rows
+window after that time. The statement returns at most 1,000 rows, those keys and the keys
+with no readable version together, in key order: the keys past that many count in
+neither `pending` nor `retention_window`, and a page with many rows the window removes
+can leave out keys it would count as `pending`. It reads the version rows up to three
+times, and those rows
 count against the same limit: over N keys of V versions each it reads up to N(1 + 3V)
 rows, where the statement without that search reads N(1 + V). With many versions a key
 the limit on rows (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`) is the one that binds:

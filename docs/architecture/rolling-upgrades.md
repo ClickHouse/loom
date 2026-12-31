@@ -29085,21 +29085,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_list_hidden_keys.py` and
       `tests/unit/test_past_time_search_hidden_versions.py` check N's side; the
       mixed-version gate does not check this rule.
-1125. **A list of memory at a past time counts a key hidden at the record time whose
-      deleted head the retention window removes** (no migration, no setting, no wire
-      field; `past_time.heads_behind`). For a caller whose labels read label columns, N's
-      statement that reads the heads a list counts takes a deleted head the caller reads
-      into its window test: a key the naming statement leaves out for a hidden version
-      that decides at the record time, whose head today is a delete the retention window
-      removes, counts once as `retention_window`, as a read of the key answers
-      `not_retained`, since the head check judges the window before the delete, and as a
-      namespace without the hidden version counts it. N-1 leaves every deleted head out
-      of that statement and counts no gap for the key, so `complete`, the gap counts and
-      the coverage sentence of a list page can differ between builds. A read by key and a
-      search answer the same on both builds. The statement binds the same parameters and
-      reads the same rows and bytes (measured in the change), and a cursor holds the same
-      key position on both builds. The change stores nothing, so a rollback needs no
-      step. `tests/unit/test_past_time_search_hidden_versions.py` checks N's side; the
+1125. **A list of memory at a past time judges a key hidden at the record time by the head
+      a read by key judges, a deleted one too** (no migration, no setting, no wire field;
+      `past_time.heads_behind`). For a caller whose labels read label columns, N's
+      statement that reads the heads a list counts keeps, of the readable heads of a key
+      the naming statement leaves out for a hidden version that decides at the record
+      time, the one a read by key judges: a live head in a served status before any
+      other, then the newest. A deleted head that the retention window removes counts once as
+      `retention_window`, as a read of the key answers `not_retained`, since the head
+      check judges the window before the delete, and as a namespace without the hidden
+      version counts it. N-1 leaves every deleted head out of that statement and counts
+      no gap for such a key, and for a key with two readable live heads it counts the
+      one the window removes, where N counts none when the other is the one a read by key
+      judges and the window keeps it. So `complete`, the gap counts and the coverage
+      sentence of a list page can differ between builds, and a page that counts such a
+      key reads the erasure ledger on one build and not on the other. A read by key and a
+      search answer the same on both builds. The statement binds the same parameters,
+      reads the same rows and bytes, and sorts the range's heads once more to keep one a
+      key (measured in the change). A cursor holds the same key position on both builds.
+      The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them
