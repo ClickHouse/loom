@@ -74,10 +74,11 @@ async def counts_served(org: str, rows: Sequence[tuple[str, str]]) -> list[bool]
     what it counts and names of the namespace's documents (`removals.COUNTING_EVENTS`):
     only where the caller's label scope of that namespace leaves none of its rows out, so
     it holds every removal entry a document there can carry. A row an earlier build wrote,
-    or one written where the org held no labelled row, may count or name a document the
-    caller is not served. Decided by the scope of the row's namespace alone, one scope of
-    the namespaces of such rows; True for a row of any other event, and no scope read
-    without one."""
+    one written where the org held no labelled row, and a purge's receipt, which every
+    build writes with its counts, may count or name a document the caller is not served.
+    Decided by the scope of the row's namespace alone, one scope of the namespaces of such
+    rows; True for a row of any other event, and no scope read without one. A scope whose
+    removals were not read leaves rows out (`summary_unread`), so it answers False."""
     counting = sorted({ns for event, ns in rows if event in COUNTING_EVENTS})
     if not counting:
         return [True] * len(rows)

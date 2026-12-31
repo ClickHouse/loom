@@ -372,7 +372,8 @@ subject leaves a name, a count or an error's text out (a cut failure reason, a c
 source, a label change's namespaces, a repository group's members, a trunk access
 change's branches, a document move's other end, a declassification's dropped namespaces,
 a restore's or a procedure fork's source, the namespaces an account or a token holds or a
-consent covers) answers `row_hash` as `''`. A row returned as stored, or without its
+consent covers, the counts and holds of a source purge's receipt) answers `row_hash` as
+`''`. A row returned as stored, or without its
 labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
 an evidence pack answer no `row_hash`.
 

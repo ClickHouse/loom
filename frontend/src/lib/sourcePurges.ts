@@ -14,12 +14,17 @@ export interface SourcePurge {
   words: string;
 }
 
+/** What a receipt says in place of its counts where the server withheld them. */
+export const PURGE_COUNTS_WITHHELD = "counts withheld: your labels may hide a copy";
+
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 const copies = (n: number) => `${n.toLocaleString()} ${n === 1 ? "copy" : "copies"}`;
 
 /** One receipt in words: what was deleted for good and why, the copies legal holds defer
  *  (naming the holds the row names) and whether it ran past its due time. A receipt without
- *  `purged` (an earlier purge's) counts its removed copies less the deferred ones. */
+ *  `purged` (an earlier purge's) counts its removed copies less the deferred ones. The
+ *  server answers `removed` null and no holds to a reader whose labels may hide a copy the
+ *  purge counted: the line then says the counts are withheld instead of reading as none. */
 export function sourcePurge(row: AuditEntry): SourcePurge {
   const s = parseAuditSubject(row.subject);
   const source = typeof s.source === "string" ? s.source : "";
@@ -30,7 +35,10 @@ export function sourcePurge(row: AuditEntry): SourcePurge {
   const holds = Array.isArray(s.hold_ids)
     ? s.hold_ids.filter((h): h is number => typeof h === "number").map((h) => `H-${h}`)
     : [];
-  const parts = [`${copies(purged)} deleted for good ${causeBy(cause, kind)}`];
+  const parts =
+    s.removed === null
+      ? [`copies deleted for good ${causeBy(cause, kind)}`, PURGE_COUNTS_WITHHELD]
+      : [`${copies(purged)} deleted for good ${causeBy(cause, kind)}`];
   if (deferred > 0)
     parts.push(
       `${copies(deferred)} deferred by ${holds.length ? `${holds.length === 1 ? "hold" : "holds"} ${holds.join(", ")}` : "legal holds"}`,

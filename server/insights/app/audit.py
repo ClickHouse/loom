@@ -368,9 +368,9 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     only as the caller's read of the whole org shows them, beside the namespace the row
     is filed under, a repository group edit's members, or a trunk access change's
     branches, only to one `code.repos` lists them to, and what a retirement page's or a
-    released hold's `knowledge.delete` row, or a removal's row, counts and names of its
-    namespace's documents only to one whose label scope of that namespace leaves no row
-    out (`removal_audit.counts_served`).
+    released hold's `knowledge.delete` row, a removal's row, or a purge's receipt counts
+    and names of its namespace's documents only to one whose label scope of that namespace
+    leaves no row out (`removal_audit.counts_served`).
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does

@@ -144,16 +144,10 @@ def test_a_receipt_with_the_optional_keys_keeps_the_required_ones_unchanged() ->
         "late": False,
         "purged": 0,
         "hold_ids": (7,),
-        "decisions_kept": 2,
-        "copies_reached": ({"store": "chunks", "rows": 3},),
     }
     subject = _receipt(**given)
     assert {k: subject[k] for k in RECEIPT_KEYS} == _receipt()
-    assert {k: subject[k] for k in given} == {
-        **given,
-        "hold_ids": [7],
-        "copies_reached": [{"store": "chunks", "rows": 3}],
-    }
+    assert {k: subject[k] for k in given} == {**given, "hold_ids": [7]}
 
 
 def test_a_listing_digest_ignores_order_and_repeats() -> None:

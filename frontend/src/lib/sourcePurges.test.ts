@@ -36,6 +36,14 @@ describe("sourcePurge", () => {
     );
   });
 
+  // Fails when a receipt whose counts the server withheld reads as one that deleted nothing.
+  it("says a receipt's counts are withheld where the server answers them null", () => {
+    const purge = sourcePurge(row({ ...base, removed: null, deferred: null, purged: null, late: true }));
+    expect(purge.words).toBe(
+      "copies deleted for good after its credential was revoked; counts withheld: your labels may hide a copy; finished past its due time",
+    );
+  });
+
   it("reads an unreadable subject as nothing deleted, at the row's time", () => {
     const purge = sourcePurge({ ...row({}), subject: "not json" });
     expect(purge.doneAt).toBe("2026-04-01 09:41:00");

@@ -827,9 +827,9 @@ async def _as_answered(
     the whole org shows them, beside the namespace the row is filed under, and a
     repository group edit's members, or a trunk access change's branches, only to one
     `code.repos` lists them to, and what a retirement page's or a released hold's
-    `knowledge.delete` row, or a removal's row, counts and names of its namespace's
-    documents only to one whose label scope of that namespace leaves no row out
-    (`removal_audit.counts_served`). With `notes` false, for rows the call only decides
+    `knowledge.delete` row, a removal's row, or a purge's receipt counts and names of its
+    namespace's documents only to one whose label scope of that namespace leaves no row
+    out (`removal_audit.counts_served`). With `notes` false, for rows the call only decides
     about, a restricted namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(

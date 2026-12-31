@@ -2108,7 +2108,9 @@ unfinished mutation held the leg back it can have purged some of the source's, i
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
-counted. The receipt is filed and the entry written `done` under the sources lease, unless a
+counted. The counts and the holds take every copy the walk reached, so a reader whose
+labels may hide a row of the namespace is answered them null and none
+([reading labelled rows](labels.md#reading-labelled-rows)). The receipt is filed and the entry written `done` under the sources lease, unless a
 home was added since the walk ended. A pass cut anywhere is run again whole:
 `privacy_remove` writes its records before its tombstones, the next pass reads them, and a
 pass that finds the entry's receipt filed already files no second one.

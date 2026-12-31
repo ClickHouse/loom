@@ -1543,14 +1543,23 @@ reader, a document check on a held document of a native source shows the hold's 
 no longer the delete that ran at its release. A person's delete and a sync's retirement of
 one document name one `source_uri` and are matched as before.
 
+The receipt a revocation purge files in the audit log (`knowledge.source.copies_purged`)
+counts every copy the purge reached, whatever source it names, and names the legal holds
+that deferred one; every build writes it so. The same rule cuts it: to a reader whose scope
+of the row's namespace leaves a row out, or whose removals were not read, `audit.list` and
+an erasure export answer it with `removed`, `deferred` and `purged` null and no `hold_ids`
+(`removals.RECEIPT_COUNTS`), with no `row_hash`, and a snapshot's audit tail answers every
+caller so. A hold that deferred only a hidden copy would name that copy's hold, so the
+holds go with the counts. The dashboard's source purges list says such a receipt's counts
+are withheld instead of reading them as none.
+
 What these rows still tell such a reader: that a row exists. A retirement writes one row a
 page of up to 500 copies (`ASSIGNED_PAGE`) and a release one a page of up to 500, source
 and decision, so a source whose every copy is hidden from the reader still has rows, a
 source with none has none, and their number steps up every 500 copies. The mail does the
-same. The receipt a revocation purge files in the audit log
-(`knowledge.source.copies_purged`) still names its counts and holds, and so does each
-`knowledge.document.removed`, `.deferred` and `.purged` row a removal for good writes for
-a copy, one a copy; every reader of the namespace reads them.
+same. A purge files one receipt whatever it reached, with its source, cause and times. Each
+`knowledge.document.removed`, `.deferred` and `.purged` row a removal for good writes for a
+copy, one a copy, still names its copy; every reader of the namespace reads them.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

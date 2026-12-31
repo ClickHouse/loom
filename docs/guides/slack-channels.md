@@ -839,7 +839,8 @@ source had already retired, such as a document of a channel you removed from the
 is not live: it stays restorable until its restore window ends, and its versions are
 deleted 90 days after it was retired. When no live copy is left, Loom writes one
 `knowledge.source.copies_purged` row to the audit log, naming the source, the cause and
-how many documents were removed and deferred: the receipt. `sync.revoked_purge_at` says
+how many documents were removed and deferred: the receipt. A reader whose labels may hide
+one of the namespace's documents reads the receipt without its counts. `sync.revoked_purge_at` says
 when the deletion is due, and `loom knowledge source list` prints it on standard error
 with the command that stops it:
 

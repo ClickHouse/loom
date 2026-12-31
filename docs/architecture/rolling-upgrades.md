@@ -31693,6 +31693,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_document_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1198. **A source purge's receipt names no count or hold a reader's labels may hide** (no
+      migration, no setting, no stored form, no wire field; `removals.COUNTING_EVENTS`,
+      `removals.uncounted`, `removal_audit.counts_served`). Both builds write the
+      `knowledge.source.copies_purged` receipt with the counts of every copy its purge
+      reached and the holds that deferred one. To a reader whose scope of the row's
+      namespace leaves a row out, or whose removals were not read, N's `audit.list` and
+      erasure export answer it with `removed`, `deferred` and `purged` null and no
+      `hold_ids`, with no `row_hash`, and N's snapshot audit tail answers every caller so.
+      N-1 answers it as stored to every reader of the namespace. While both builds serve,
+      one reader can be answered the counts from N-1 and none from N, and two exports or
+      snapshots of one namespace, one from each build, can differ in that row. N's
+      dashboard says a withheld receipt's counts are withheld; N-1's, answered by N, reads
+      it as 0 copies deleted. A rollback needs no step.
+      `tests/unit/test_purge_receipt_labels.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

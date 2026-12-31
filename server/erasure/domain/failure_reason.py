@@ -123,9 +123,10 @@ def caller_audit_subject(
     `counts_served` says the caller's label scope of the row's namespace leaves none of its
     rows out (`removal_audit.counts_served`): only then is a row that counts or names the
     namespace's documents answered with them, a retirement page's or a released hold's
-    `knowledge.delete` row and a removal's row (`removals.COUNTING_EVENTS`). Otherwise it
-    is answered `removals.uncounted`, as this build writes such a row wherever the org may
-    hold a labelled row; a subject that is no JSON object is answered as stored.
+    `knowledge.delete` row, a removal's row and a purge's receipt
+    (`removals.COUNTING_EVENTS`). Otherwise it is answered `removals.uncounted`, as this
+    build writes a page's and a removal's row wherever the org may hold a labelled row; a
+    subject that is no JSON object is answered as stored.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
