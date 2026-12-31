@@ -3713,6 +3713,22 @@ none of the second group: a speaker erasure's `speaker.rewrite` writes documents
 `knowledge.upsert`'s path, and no namespace, list or session step writes through those
 paths, so no saga waits for itself.
 
+While a saga is unfinished, or has finished since a read started, the reads of stored
+history (`server/memory/app/past_time.py`, `server/memory/app/past_time_records.py`,
+`memory.record.history`) and `memory.record.conflicts` read its ledger row after their
+statements and leave out what it may reach (`past_time.Fence`): every row under an erasure
+that may cover the namespace, the rows of a user erasure's user, and under a speaker
+erasure whose decision reach covers the namespace the rows the decision extractor wrote
+under its agent with no user and no session (`Fence.drops_writer`), its memory keys and its
+typed records alike. A record's versions all carry its writer, so `memory.record.history`
+drops them all, and what it counts for an audience, by that writer. A conflict row is
+served only when neither record it quotes is left out, and the conflict read sends its
+statement again with those records left out when the ledger names an erasure it did not
+leave out, so its page and `truncated` hold none of them. The speaker saga purges the
+extractor's decisions that quote the person, with their records and conflict rows
+(`speaker.decisions`), and the fence names no person, so it leaves out every row the
+extractor wrote in the namespace until the saga ends.
+
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
 (`objects.document_originals`, up to one listing page of the scope's own keys per
@@ -3852,7 +3868,10 @@ record rather than the earlier run's. A caller with a principal reads a namespac
 namespace-list or user erasure's receipt without these counts, and every reader a session
 erasure's (`receipts.counts_withheld`, [counts
 withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
-not every reader is served. An abandoned row keeps its last run's record,
+not every reader is served. A completed namespace or namespace-list erasure still tells an
+org admin the counts of the erased namespaces' own rows where the state its run recorded
+shows none of them could be hidden from the admin ([erasure
+receipts](labels.md#erasure-receipts)). An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which
