@@ -29639,7 +29639,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       records and status where the row is stored. A correction or an accepted revision
       rewrites the decision beside its record, which is kept in the namespace itself, so
       for a decision stored in the shadow N refuses either 422 `label_too_wide` (rule
-      1220), with nothing written. N's queue and N's trust fields offer neither a
+      1225), with nothing written. N's queue and N's trust fields offer neither a
       correction nor an accept of it, open or refused, and name no `owner_inactive` kind
       for it, since N's `decision.review` corrects no decision stored there; N's trust
       fields read the caller's grants on the namespace, and the decision's edges, active
@@ -32192,7 +32192,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_hidden_head_write_work.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1220. **`decision.review` refuses a correction or an accept of a decision stored in the
+1225. **`decision.review` refuses a correction or an accept of a decision stored in the
       derived shadow 422 `label_too_wide`** (no migration, no stored form; wire change).
       N refuses a correction, its dry run included, or an accept of a decision whose row
       is stored in the namespace's derived shadow with 422 `VALIDATION_FAILED`,
