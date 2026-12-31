@@ -1267,6 +1267,33 @@ describe("the token form", () => {
     expect(createToken).not.toHaveBeenCalled();
   });
 
+  it("keeps only the current save destination in the retry hint", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: true,
+      namespace: "weekly-review",
+      updated_at: "",
+    });
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+    await pickOption(/Saves memories to/, /^ns-b$/);
+    vi.mocked(listMine).mockResolvedValueOnce([row("ns-a")]);
+    await createNamespaceNamed("weekly-review");
+    const retry = await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT);
+    const old = "Saves to ns-a now: ns-b is no longer ticked.";
+    expect(savesTo()).toHaveAccessibleDescription(old);
+    vi.mocked(listMine).mockResolvedValueOnce([row("weekly-review")]);
+    await userEvent.click(retry);
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(savesTo()).toHaveTextContent("weekly-review");
+    expect(screen.queryByText(old)).toBeNull();
+    expect(savesTo()).not.toHaveAccessibleDescription(old);
+    expect((await create()).saves_to).toBe("weekly-review");
+  });
+
   it("does not offer token claims as grants for a new token", async () => {
     vi.mocked(registerNamespace).mockResolvedValueOnce({
       registered: true,
@@ -1288,7 +1315,7 @@ describe("the token form", () => {
     expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
   });
 
-  it.each(["repeat", "skip", "retry", "during"])(
+  it.each(["repeat", "skip", "retry", "during", "failed before", "failed during"])(
     "keeps only usable choices across a delayed grant (%s)",
     async (stage) => {
       vi.mocked(registerNamespace).mockResolvedValueOnce({
@@ -1302,13 +1329,15 @@ describe("the token form", () => {
       await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
       const box = () => screen.getByRole("checkbox", { name: "Read ns-a" });
       await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
-      vi.mocked(listMine).mockResolvedValueOnce(ROWS);
+      const failed = stage.startsWith("failed");
+      if (failed) vi.mocked(listMine).mockRejectedValueOnce(new DOMException("blocked", "SecurityError"));
+      else vi.mocked(listMine).mockResolvedValueOnce(ROWS);
       await createNamespaceNamed("weekly-review");
       const skip = stage === "skip";
       const next = skip ? "Stop waiting" : "Retry loading namespaces";
       const retry = await screen.findByRole("button", { name: next }, WAIT);
       const change = () => userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
-      if (stage === "skip" || stage === "retry") await change();
+      if (stage === "skip" || stage === "retry" || stage === "failed before") await change();
       let reply!: () => void;
       vi.mocked(listMine).mockImplementationOnce(
         () =>
@@ -1325,7 +1354,8 @@ describe("the token form", () => {
       );
       await userEvent.click(retry);
       await waitFor(() => expect(listMine).toHaveBeenCalledTimes(3), WAIT);
-      if (stage === "during") await change();
+      if (stage === "during" || stage === "failed during") await change();
+      if (failed) expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
       expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
       await act(async () => reply());
       if (stage === "repeat") {

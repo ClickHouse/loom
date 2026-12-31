@@ -692,7 +692,9 @@ function TokenForm({
   // Only what you choose: `selectedNs` order = read priority (index 0 is searched first); `listPick`
   // where it saves, recorded in the token. nsRole is the role per namespace, capped at your
   // grant.
-  const [selectedNs, setSelectedNs] = useState<string[]>([]);
+  const [pickedNs, setSelectedNs] = useState<string[]>([]);
+  // A failed membership read leaves the choices unverified until Retry.
+  const selectedNs = useMemo(() => (mine ? pickedNs : []), [mine, pickedNs]);
   const [nsRole, setNsRole] = useState<Record<string, GrantRole>>({});
   const [listPick, setListPick] = useState("");
   // Said when ticks or roles take the picked namespace away from the choices.
@@ -736,6 +738,8 @@ function TokenForm({
     const saved = registered.current;
     const prefix = saved ? (saved.created === false ? `${existedLine(saved.ns)}. ` : `Created ${saved.ns}. `) : "";
     setReloading(false);
+    setPickNote("");
+    setMoved("");
     setRows(null);
     const reason = isStorageBlocked(error)
       ? "Allow site storage for Loom to read your session, then retry."
@@ -772,6 +776,7 @@ function TokenForm({
       return Object.fromEntries(next);
     });
     setMoved("");
+    setPickNote("");
     // A token can name the new namespace before its grant reaches the list.
     if (saved?.created && !grant) {
       forgetShared(`mine:${saved.org}`);
@@ -909,13 +914,13 @@ function TokenForm({
   // pick stays put; once a tick or a role takes it away, the first choice left takes its
   // place, and the hint says why.
   useEffect(() => {
-    if (!listPick || listPick === listSaves) return;
+    if (!mine || !listPick || listPick === listSaves) return;
     const why = selectedNs.includes(listPick)
       ? `it can no longer write to ${label(listPick)}`
       : `${label(listPick)} is no longer ticked`;
     setPickNote(listSaves ? `Saves to ${label(listSaves)} now: ${why}.` : `Saves nowhere now: ${why}.`);
     setListPick("");
-  }, [listPick, listSaves, selectedNs, label]);
+  }, [mine, listPick, listSaves, selectedNs, label]);
   // The order the ticked namespaces are searched in: moved by drag, or by a row's arrows.
   const moveTo = (ns: string, to: number) => {
     const from = selectedNs.indexOf(ns);
@@ -1089,9 +1094,10 @@ function TokenForm({
           captureRequested.current = isCapture(value);
           if (isCapture(value)) {
             setReach("listed");
+            if (!mine) return;
             setSelectedNs((current) =>
               current
-                .filter((ns) => mine?.some((entry) => entry.namespace === ns && captureGrant(entry, mine)))
+                .filter((ns) => mine.some((entry) => entry.namespace === ns && captureGrant(entry, mine)))
                 .slice(0, 1),
             );
           }
