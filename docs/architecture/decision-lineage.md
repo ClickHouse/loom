@@ -1248,11 +1248,13 @@ read scope that its label scope admits, under the request's per-item limits. A w
 judges whether a decision it names is live over the whole namespace's rows, its writer's
 among them (`resolve_refs`). When none of the writer's rows is live, it stores and answers
 `not_live` with the departure of those rows alone (`key_states` under the writer's scope)
-when one of them was ever live; otherwise `unknown`. Under a narrowed scope the namespace's
-read looks up no successor, since the writer's own state names it. The Rests on list words that stored departure only when the reader's own state names
-none. Another user's or session's row at the key, or a row the caller's labels leave out,
-changes neither the departure nor the successor, nor whether the successor's key is read.
-A scope that does not resolve, or a namespace without the grant, reads no state.
+when one of them was ever live; otherwise `unknown`. Under a narrowed scope the
+namespace's read looks up no successor, which no answer takes: the writer's state, its
+successor included, is read over its own rows. The Rests on list words that stored
+departure only when the reader's own state names none. Another user's or session's row at
+the key, or a row the caller's labels leave out, changes neither the departure nor the
+successor, nor whether the successor's key is read. A scope that does not resolve, or a
+namespace without the grant, reads no state.
 
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
