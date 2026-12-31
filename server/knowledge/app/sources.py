@@ -1943,9 +1943,9 @@ async def _fill_revocations(
     counts and the holds that deferred a copy go only where the read counts over the
     namespace's rows (`counted`, `source_passes.counts_served`), to an admin too: the
     holds to the admin as `_revocation_shown` names them, and the counts to the admin or,
-    for a source whose copies are in no mirror or carry their uploads' labels, to anyone
-    shown the block (only each mirrored copy's readers may count it). Left null, noted in
-    `degraded`, when the queue cannot be read."""
+    for a source whose copies are in no mirror, to anyone shown the block (only each
+    mirrored copy's readers may count it). Left null, noted in `degraded`, when the queue
+    cannot be read."""
     try:
         queued = await revocation_queue.of_sources(org, namespace, [s.source_id for s in found])
     except Exception as e:  # noqa: BLE001 — an unread queue leaves the blocks out
@@ -1957,7 +1957,7 @@ async def _fill_revocations(
         admin = await viewer.admin(s)
         if not (admin or shown or domain.is_assigned(s)):
             continue
-        told = admin or copies_labelled(s) or s.access not in domain.MIRROR_ACCESS
+        told = admin or s.access not in domain.MIRROR_ACCESS
         sync.revocation = _revocation_shown(item, holds=admin and counted, counted=told and counted)
 
 

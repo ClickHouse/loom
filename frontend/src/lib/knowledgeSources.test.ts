@@ -537,6 +537,13 @@ describe("syncBadge", () => {
     expect(revocationLine({ revocation: { ...done, deferred: 2, hold_ids: null } })).toBe(
       "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
     );
+    // A read whose caller's labels may hide a row counted none: the 0 is not "none deferred".
+    expect(revocationLine({ revocation: done }, true)).toBe(
+      "Purged Apr 1, 2026, 09:40 UTC; copies deferred by legal holds aren't counted",
+    );
+    expect(revocationLine({ revocation: { ...times, state: "pending" } }, true)).toBe(
+      "Purging after revocation, due Apr 1, 2026, 10:00 UTC",
+    );
     // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
     expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");
     expect(revocationLine({ revocation: { ...times, state: "cancelled" } })).toBe("");

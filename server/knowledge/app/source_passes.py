@@ -95,13 +95,14 @@ async def counts_served(org: str, namespace: str, *, op: str) -> bool:
     """Whether a source read (`op`) counts over the rows its sources hold in `namespace`,
     each of which can carry a removal entry or sit in the derived shadow under a label
     set: a source's held values, the deletions waiting on a legal hold, its retirement
-    records, and an assignment's turn, pass, revocation and access counts. Only where the
-    caller's scope keeps every row there (`scope_serves_every_row`), decided before any
-    count is read, so no answer depends on a row the caller cannot read. Where it answers
-    True, the request's store figures are held back (`request_work.withhold_store_parts_in`):
-    the counts read the namespace under its plain filter, whose granules can hold a
-    shadow's rows. A scope that cannot be read answers False, noted in `degraded`
-    (`label_scope_unread`): the counts are withheld and the read is still answered."""
+    records and revocation counts, and an assignment's turn, pass and access counts. Only
+    where the caller's scope keeps every row there (`scope_serves_every_row`), decided
+    before any count is read, so no answer depends on a row the caller cannot read. Where
+    it answers True, the request's store figures are held back
+    (`request_work.withhold_store_parts_in`): the counts read the namespace under its plain
+    filter, whose granules can hold a shadow's rows. A scope that cannot be read answers
+    False, noted in `degraded` (`label_scope_unread`): the counts are withheld and the read
+    is still answered."""
     try:
         served = await scope_serves_every_row(org, namespace)
     except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the read

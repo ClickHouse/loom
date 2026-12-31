@@ -2135,10 +2135,10 @@ connected source whose account was disconnected, has its pending entry in the li
 `revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
 to every reader of the namespace, any other's to a namespace admin alone, as a stopped
 source's details are shown to no one, with the counts and the holds to the admin only
-where its labels hide no row of the namespace. A read
-narrowed to an audience is answered throughout as a reader who is no admin is, so it names
-no hold. Once such a source's purge is done it leaves the list, and its receipt, which
-every reader of the namespace reads in the audit log, names its counts and holds. The gauge
+where the admin's labels hide no row of the namespace. A read narrowed to an audience is
+answered throughout as a reader who is no admin is, so it names no hold. Once such a
+source's purge is done it leaves the list, and its receipt, which every reader of the
+namespace reads in the audit log, names its counts and holds. The gauge
 `loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
 once the leg has run
 ([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and

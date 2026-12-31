@@ -1734,26 +1734,26 @@ class KnowledgeSourceRevocation(BaseModel):
         default=0,
         description="Copies removed: purged and deferred, once the purge is done; 0 before, "
         "to anyone but an admin of the namespace for a source whose copies are in a mirror, "
-        "and to anyone for one whose copies the caller's labels may hide.",
+        "and to anyone whose labels may hide a row of the namespace, or could not be read.",
     )
     purged: int = Field(
         default=0,
         description="Copies purged for good, once the purge is done; 0 before, to anyone but "
         "an admin of the namespace for a source whose copies are in a mirror, and to anyone "
-        "for one whose copies the caller's labels may hide.",
+        "whose labels may hide a row of the namespace, or could not be read.",
     )
     deferred: int = Field(
         default=0,
         description="Copies a legal hold keeps, each purged once its holds are released, "
         "once the purge is done; 0 before, to anyone but an admin of the namespace for a "
-        "source whose copies are in a mirror, and to anyone for one whose copies the caller's "
-        "labels may hide.",
+        "source whose copies are in a mirror, and to anyone whose labels may hide a row of "
+        "the namespace, or could not be read.",
     )
     hold_ids: list[str] | None = Field(
         default=None,
         description='The legal holds that defer copies ("H-7"), to an admin of the '
-        "namespace whose read is not narrowed to an audience and, for a source whose copies "
-        "the caller's labels may hide, to none; null for anyone else.",
+        "namespace whose read is not narrowed to an audience; null for anyone else, and to "
+        "anyone whose labels may hide a row of the namespace, or could not be read.",
     )
 
 

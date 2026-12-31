@@ -44,8 +44,9 @@ export interface HeldDocument {
 }
 
 /** The purge of a rolling source's copies after its credential was revoked. The counts are
- *  the server's once the purge is done (0 before, and for a mirrored source to anyone but a
- *  namespace admin). */
+ *  the server's once the purge is done: 0 before, for a mirrored source to anyone but a
+ *  namespace admin, and to anyone whose labels may hide a row of the namespace or could not
+ *  be read (the read's `counts_withheld`). */
 export interface KnowledgeSourceRevocation {
   state: "pending" | "done" | "not_rolling" | "cancelled";
   learned_at: string;
@@ -54,7 +55,8 @@ export interface KnowledgeSourceRevocation {
   removed?: number;
   purged?: number;
   deferred?: number;
-  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else. */
+  /** The holds that defer copies ("H-7"), to a namespace admin; null for anyone else and
+   *  with the read's `counts_withheld`. */
   hold_ids?: string[] | null;
 }
 
@@ -891,8 +893,8 @@ export interface KnowledgeSource {
   deferred_deletions?: Record<string, number> | null;
   /** True when the caller's labels may hide a row of the namespace, or could not be read:
    *  the counts the read makes over its rows (`sync.held_now`, `deferred_deletions`, the
-   *  retirements, an assignment's turn counts) were not made. Absent otherwise and from an
-   *  older server. */
+   *  retirements, the revocation counts, an assignment's turn counts) were not made. Absent
+   *  otherwise and from an older server. */
   counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
@@ -1991,15 +1993,17 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
 
 /** What a source's row says of the purge a credential revocation started: when it is
  *  due while it runs, when it ended, and the copies a legal hold defers with the holds an
- *  admin is shown. "" when none was started, for a source that was not rolling, whose
- *  copies are retired as any revoked source's are, and for a purge cancelled because the
- *  source read its upstream again. */
-export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): string {
+ *  admin is shown. With the read's `counts_withheld` the server counted nothing, so the
+ *  line says the deferred copies were not counted instead of reading as none. "" when none
+ *  was started, for a source that was not rolling, whose copies are retired as any revoked
+ *  source's are, and for a purge cancelled because the source read its upstream again. */
+export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">, countsWithheld?: boolean | null): string {
   const r = sync.revocation;
   if (!r) return "";
   if (r.state === "pending") return `Purging after revocation, due ${listTimeTitle(r.due_by)}`;
   if (r.state !== "done") return "";
   const purged = `Purged ${listTimeTitle(r.done_at)}`;
+  if (countsWithheld === true) return `${purged}; copies deferred by legal holds aren't counted`;
   const deferred = r.deferred ?? 0;
   if (deferred <= 0) return purged;
   const ids = r.hold_ids ?? [];

@@ -15597,11 +15597,11 @@ export interface KnowledgeSourceRevocation {
   done_at?: string;
   /** Copies removed: purged and deferred, once the purge is done; 0 before, to anyone but an admin of the namespace for a source whose copies are in a mirror, and… */
   removed?: number;
-  /** Copies purged for good, once the purge is done; 0 before, to anyone but an admin of the namespace for a source whose copies are in a mirror, and to anyone for… */
+  /** Copies purged for good, once the purge is done; 0 before, to anyone but an admin of the namespace for a source whose copies are in a mirror, and to anyone… */
   purged?: number;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, to anyone but an admin of the namespace for a source… */
   deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience and, for a source whose copies the caller's… */
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else, and to anyone whose… */
   hold_ids?: string[] | null;
 }
 

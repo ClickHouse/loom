@@ -139,10 +139,10 @@ def native(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Native:
     queued for it and for GONE, a native source the list no longer holds. Every count over
     the namespace's rows (held values, waiting deletions, retirement records, the purges'
     counts) takes each stored document, as its statement does; the held documents and the
-    decisions' edges are
-    counted under the caller's scope, the edges by the statements `decision_lineage` sends
-    (`decision_sources`), so its scope load runs. The loader notes what each scope lets in
-    on the running read, as the real one does (`namespace_labels._note_taken`)."""
+    decisions' edges are counted under the caller's scope, the edges by the statements
+    `decision_lineage` sends (`decision_sources`), so its scope load runs. The loader notes
+    what each scope lets in on the running read, as the real one does
+    (`namespace_labels._note_taken`)."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     world = _Native()
     tag = domain.source_tag(NAME)
@@ -353,6 +353,32 @@ def test_a_native_source_s_counts_go_to_no_admin_whose_scope_cannot_be_read(
     assert any("label_scope_unread" in n for n in noted)
 
 
+@pytest.mark.parametrize("scope", [UNHELD, EVERY], ids=["labels_may_hide_a_row", "every_row"])
+def test_a_reader_shown_a_native_source_s_sync_block_is_told_its_purge_counts_where_served(
+    native: _Native, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """A reader who is no admin is shown a shared native source's sync block, and, since
+    its copies are in no mirror, the purge's counts, but never the holds. Fails when such a
+    reader whose labels may hide a row of the namespace is told the counts, which take the
+    hidden document, or when one whose scope keeps every row is not."""
+
+    async def no_admin(org: str, ns: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+        return role != Role.ADMIN
+
+    monkeypatch.setattr(authz, "row_in_scope", no_admin)
+    native.hidden = True
+    native.scope = scope
+    listed, inspected = _read()
+    entry = listed.sources[0]
+    served = scope is EVERY
+    for revocation in (entry.sync.revocation, inspected.sync.revocation):
+        assert _purged(revocation) == ((2, 1, 1, None) if served else (0, 0, 0, None))
+    assert (entry.counts_withheld, inspected.counts_withheld) == (
+        (None, None) if served else (True, True)
+    )
+    assert listed.revoked_sources == []
+
+
 def test_a_native_source_s_counts_go_to_a_caller_served_every_row(native: _Native) -> None:
     """Fails when a caller whose scope keeps every row of the namespace, the hidden
     document's included, is not answered every count, or is told they were not made."""
@@ -457,8 +483,10 @@ def test_a_source_read_served_every_row_holds_its_store_figures_where_labels_may
 ) -> None:
     """The counts list and inspect make over the namespace read it under its plain filter,
     whose merged granules can hold a labelled shadow's rows. Fails when a caller whose
-    scope keeps every row, an admin no hold answers here, has the store figures of either
-    read kept in an org that may hold a labelled row, or held back in one that holds none."""
+    scope keeps every row, an admin no hold answers here, has the list's store figures kept
+    in an org that may hold a labelled row, or held back in one that holds none. The
+    inspect is checked alongside: it also serves the source's documents under the scope
+    (`_served_documents`), which hold its figures in such an org on their own."""
     _figures_held_by_the_decision_alone(monkeypatch, labelled)
     listed = _held(
         lambda: app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))

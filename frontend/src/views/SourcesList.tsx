@@ -366,7 +366,7 @@ function SourceRow({
   // Its copies are still served: the line says for how long nobody verified them. The
   // withheld line says the same and more.
   const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
-  const revocation = revocationLine(s.sync);
+  const revocation = revocationLine(s.sync, s.counts_withheld);
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
