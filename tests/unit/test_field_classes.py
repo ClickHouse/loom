@@ -1094,6 +1094,7 @@ _WRITTEN_WORDS = [
     ("Socie", "Socie\u0301te\u0301 Corp", False, Cut.NONE, "masked Corp"),
     (_L1, f"{_SIGN_WORD} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
     (_L2, f"{_SIGN_WORD} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    ("ACME-7", "a \u0301ACME-7", False, Cut.NONE, "a masked"),
     ("ACME Core\u0301", "ACME Core\u0301s", False, Cut.NONE, "masked"),
     ("\u0301te Corp", "Socie\u0301te Corp now", False, Cut.NONE, "masked now"),
     (_L1, f"{_L1} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
