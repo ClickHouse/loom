@@ -1208,12 +1208,16 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 a block not yet sent reads the same with and without hidden decisions), a render of
 working-memory blocks (`working_memory._render_rows`), the decision heads and the other
 documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
-`document_state.admitted_head_facts`; **Removal counts** under
-[mined decisions](#mined-decisions)), and the decision rows the cascade's counts and a
-source's live decisions judge their edges by, read over the namespace
-(`decision_lineage._counted_scope`; **Cascade counts** there). A write that passes one of
-them the plain filter of the names it decides on has the figures held back where labels
-may be, as a read does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+`document_state.admitted_head_facts`; **Removal counts** under [mined
+decisions](#mined-decisions)), the decision rows the cascade's counts and a source's live
+decisions judge their edges by, read over the namespace (`decision_lineage._counted_scope`;
+**Cascade counts** there), and the reads that follow the memories search hits name to their
+links in `loom.memory_belief_sources`, under each name the links can be stored in:
+`memory.search`'s evidence support count and source passages
+(`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
+deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
+filter of the names it decides on has the figures held back where labels may be, as a read
+does. The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
@@ -4928,7 +4932,10 @@ judged by the latest row of its key and turn, the one a merge keeps, or by its t
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
 in a later second than its tombstone counts, merged or not. It reads no turn, so where a
-capture stored a link's turn changes no count. Every other read that serves a session's
+capture stored a link's turn changes no count. The rows and bytes all three read grow with
+those other rows and their links, so each holds the request's store figures back by the
+scope it reads under ([reading labelled rows](#reading-labelled-rows)); hits that name no
+memory send no statement. Every other read that serves a session's
 turns reads the target alone, the session read that tells whether a session holds evidence
 turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
 delete a session counts such a turn only for its writer and an admin of the namespace
