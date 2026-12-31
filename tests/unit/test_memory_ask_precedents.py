@@ -481,10 +481,14 @@ def test_evidence_for_reads_a_held_row_past_its_time_under_the_hold_alone(
     """The key `k0` holds a row of each of two identities: the row of `u1` is one
     probation holds (`external`, no attestation) and is past its `valid_to` or its
     `expires_at`, and the row of `u2` is inside its time. The key `old` holds one row,
-    held and past its time as the row of `u1` is. With `hold_unattested` the read
-    answers no pair, and without it the pair of `k0` alone, under the content hash of
-    the row of `u2`. Fails when the statement tests the time of a row probation holds
-    under the hold, or reads a row past its time without the hold."""
+    held and past its time as the row of `u1` is, and the key `ended` one row past its
+    time that probation does not hold. The key `kept` holds a row inside its time, and
+    another org holds a row at it, held and past its time. With `hold_unattested` the
+    read answers the pair of `kept` alone, and without it those of `k0` and `kept`,
+    each under the content hash of its row inside its time. Fails when the statement
+    tests the time of a row probation holds under the hold, reads a row past its time
+    without the hold or one probation does not hold under it, or reads a held row of
+    another org."""
     from server.core.label_scope import LabelScope
 
     held_past = {"user_id": "u1", "source_class": "external", column: "2020-01-01 00:00:00"}
@@ -492,11 +496,17 @@ def test_evidence_for_reads_a_held_row_past_its_time_under_the_hold_alone(
         _timed_row("k0", H1, n=1, **held_past),
         _timed_row("k0", H2, n=2, user_id="u2", source_class="asserted"),
         _timed_row("old", H1, n=3, **held_past),
+        _timed_row("ended", H2, n=4, **{**held_past, "source_class": "asserted"}),
+        _timed_row("kept", H2, n=5, user_id="u2", source_class="asserted"),
+        {**_timed_row("kept", H1, n=6, **held_past), "org": "p"},
     ]
-    scope, idents = LabelScope(targets=("n",)), [("n", "k0"), ("n", "old")]
+    scope, idents = LabelScope(targets=("n",)), [("n", k) for k in ("k0", "old", "ended", "kept")]
     held = _evidence_under(monkeypatch, scope, rows, idents, hold_unattested=True)
-    assert held.hashes == {}
-    assert _evidence_under(monkeypatch, scope, rows, idents).hashes == {("n", "k0"): H2}
+    assert held.hashes == {("n", "kept"): H2}
+    assert _evidence_under(monkeypatch, scope, rows, idents).hashes == {
+        ("n", "k0"): H2,
+        ("n", "kept"): H2,
+    }
 
 
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:

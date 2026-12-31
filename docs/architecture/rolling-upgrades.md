@@ -33757,11 +33757,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       window. No operator step is needed. After a rollback N-1 matches none of the
       precedents N stored, which expire by the table's TTL. A build without this rule that
       matches N's keys serves those whose window holds no superseded row, reads the others
-      as changed and stores its answer over the row, so while two such builds serve, an
-      ask over a superseded row is synthesized again each time its repeat reaches the
-      other build; a rollback needs no step. `tests/unit/test_ask_cache_window_keys.py`
-      and `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version
-      gate does not check this rule.
+      as changed and stores its answer over the row, so while such a build serves beside
+      N, an ask over a superseded row is synthesized again each time its repeat reaches
+      the other build; a rollback needs no step.
+      `tests/unit/test_ask_cache_window_keys.py` and
+      `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
