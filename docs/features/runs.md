@@ -43,7 +43,15 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `code`                             | stored            | `run.progress` and `run.complete`: the commits the run made and the pull requests they resolved to, in `loom.code_run_links` ([commits and pull requests](#commits-and-pull-requests))                                                                                                                                                                                                                                                                                       |
 | `questions`                        | stored            | `question.ask`: the questions the run asked a person, newest first, the 50 newest, each with its status and, once answered, the answer ([questions](tasks-and-decisions.md#questions)); a question in another namespace's inbox only when you read that namespace; when your grant there cannot be read, it is left out and `degraded` names `identity: question_reads_unverified`                                                                                           |
 
-`recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
+On `run.get`, `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and none of the
+`recalled_keys` the run's close sent is served to you; on `run.complete`, when the log is off.
+It counts the distinct keys returned by the searches logged under the `run_id` from a minute
+before the run began; a search labelled with the id more than a minute before its `run.begin`
+is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
+`run.get` first waits for ClickHouse to hold what the namespace committed and answers 503
+when it lags past the wait, whatever keys the run recalled. `run.complete` with the log on
+waits the same way but is never refused for it: when the wait fails, the close is stored as
+usual and answers `recalled: -1`.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
@@ -70,8 +78,9 @@ The server also writes `begun_over_mcp`, which says who [closes](#one-close-a-ru
 with a coding plugin's `environment` (`true` when an agent began it over MCP; `false` once
 a `run.begin` is sent again on a run the plugin's hook began; a later begin changes neither,
 and one a client sends is dropped), `role`
-(from `run.begin`), `recalled_keys` (from `run.complete`), `retain` (on every close: the
-mode that close applied, which [rows written later
+(from `run.begin`), `recalled_keys` (from `run.complete`; `run.get` serves them and
+`run.list` leaves them out: [served is not used](#served-is-not-used)), `retain` (on
+every close: the mode that close applied, which [rows written later
 take](#what-happens-to-the-rows-a-run-wrote)), `closed_by` (on a close the server makes
 itself; every close drops the stored one, and one a client sends is dropped) and `closes`
 (on a close after the client's own: how many times the client has closed the run; one a
@@ -1173,9 +1182,23 @@ can say what was used. These lists travel on `run.complete`:
 namespace does not hold, whoever begins or closes the run: its key is taken out of every list above, of
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
 people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
-and `run.list` serve no such key that a stored row holds unless the namespace holds a row at
-it that you read. The plugins send no key served with `access: "per_item"` in
+serves no such key that a stored row holds unless the namespace holds a row at it that you
+read. The plugins send no key served with `access: "per_item"` in
 `recalled_keys` or `memories_likely_used`.
+
+**Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
+whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
+`run.complete` count in `recalled`, only the recalled keys whose rows, chunks, digests or
+summaries your labels read now, as `memory.search_trace_log` lists them
+([labels](../architecture/labels.md)); a key no row holds any more is left out too. A run
+whose stored `recalled_keys` are all hidden from you answers with no `recalled_keys` in its
+`metadata`, as one that stored none does.
+`run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
+namespace's rows at every key a page of runs stores.
+`run.complete` counts its recalled keys before it writes anything, and what the run wrote
+before it credits the memories you name, so a count that fails fails the call with nothing
+credited, and the call can be sent again. A failed wait for Postgres is the exception: the
+close is stored and `recalled` is `-1`.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list

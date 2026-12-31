@@ -698,17 +698,27 @@ async def _lost_versions(
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
     the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
-    which the history lists no more than a read of the key serves it. No version is lost
-    on the ClickHouse authority."""
+    which the history lists no more than a read of the key serves it. Each version is
+    looked for under the namespace it is stored in, a labelled one's derived shadow. No
+    version is lost on the ClickHouse authority."""
     from server.memory.store import pg_memory
 
     if not rows or not pg.enabled():
         return []
     held = await pg_memory.held_revisions(
         input.org,
-        input.namespace,
         input.memory_key,
-        [(r.memory_id, r.agent, r.user_id, r.session_id, r.version) for r in rows],
+        [
+            (
+                r.namespace,
+                r.memory_id,
+                r.agent,
+                r.user_id,
+                r.session_id,
+                r.version,
+            )
+            for r in rows
+        ],
     )
     return [(r.memory_id, r.version) for r in rows if (r.memory_id, r.version) not in held]
 

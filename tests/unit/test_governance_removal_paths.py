@@ -182,6 +182,8 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.org_lists:drop_orgs": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_other": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_relisted": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_restored": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_restored_namespaces": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_versions": "knowledge.org_lists",
     "server.knowledge.store.org_lists:forget_namespaces": "knowledge.org_lists",
     "server.knowledge.store.vector_codes:delete_centres_but": "knowledge.vector_training",

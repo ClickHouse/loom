@@ -25,9 +25,12 @@ _MID = "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10"
 _INPUT = MemoryHistoryInput(org="o", namespace="n", agent="a", memory_key="k")
 
 
-def _version(version: int, next_version: int | None = None) -> HistoryVersion:
+def _version(
+    version: int, next_version: int | None = None, *, namespace: str = "n"
+) -> HistoryVersion:
     return HistoryVersion.from_row(
         {
+            "namespace": namespace,
             "memory_id": _MID,
             "version": version,
             "value": f"text {version}",
@@ -65,10 +68,31 @@ async def test_a_version_the_journal_does_not_hold_is_lost(
     monkeypatch.setattr(pg_memory, "held_revisions", _held)
     assert await curation._lost_versions(_INPUT, [_version(9), _version(3)]) == [(_MID, 9)]
     # One statement for the page, each version with its row's identity.
-    assert asked == [("o", "n", "k", [(_MID, "a", "-", "-", 9), (_MID, "a", "-", "-", 3)])]
+    assert asked == [("o", "k", [("n", _MID, "a", "-", "-", 9), ("n", _MID, "a", "-", "-", 3)])]
     asked.clear()
     assert await curation._lost_versions(_INPUT, []) == []
     assert asked == []
+
+
+async def test_a_labelled_version_is_held_under_the_shadow_it_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled version is stored in the target's derived shadow, and the journal holds
+    it there: asked under the target alone, every shadow version reads as lost and drops
+    out of the history."""
+    asked: list[Any] = []
+
+    async def _held(*args: Any) -> set[tuple[str, int]]:
+        asked.append(args)
+        return {(_MID, 9), (_MID, 3)}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "held_revisions", _held)
+    page = [_version(9, namespace="n~derived"), _version(3)]
+    assert await curation._lost_versions(_INPUT, page) == []
+    assert asked == [
+        ("o", "k", [("n~derived", _MID, "a", "-", "-", 9), ("n", _MID, "a", "-", "-", 3)])
+    ]
 
 
 async def test_the_history_reads_again_without_a_lost_version(

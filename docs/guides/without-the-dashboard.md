@@ -1149,14 +1149,14 @@ was posted and its task's id, then the command that reads the task, `loom tasks 
 and, while the reminder waits, the one that closes it, `loom tasks dismiss`. Neither
 command is printed for an inbox the namespace no longer owns.
 
-A namespace in `assist` mode with drafted answers waiting for review also prints a
-`drafts` line and one line per draft: its id, its key, whether its question is still
-kept, or the id of the missing-knowledge report it answers, and the quote check's
-verdict, with the reason of one that is not `found`. A `decided` line under the `drafts` line says
-how many drafts were accepted, rejected and rewritten by their reviewer in the last 30
-days. After the drafts come the commands that read one draft by its id and list them
-all. A namespace where no draft waits prints the first two lines when a draft was
-decided in that time, in every curator mode:
+A namespace in `assist` mode with drafted answers waiting for review also prints a `drafts` line
+with their count, and one line per draft whose cited document the request's label condition keeps:
+its id, its key, whether its question is still kept, or the id of the missing-knowledge report it
+answers, and the quote check's verdict, with the reason of one that is not `found`. The count can
+pass the lines printed. A `decided` line under the `drafts` line says how many drafts were
+accepted, rejected and rewritten by their reviewer in the last 30 days. After the drafts come the
+commands that read one draft by its id and list them all. A namespace where no draft waits prints
+the first two lines when a draft was decided in that time, in every curator mode:
 
 ```console
 drafts: 3 of 20 waiting for review
@@ -1170,10 +1170,11 @@ drafts: 3 of 20 waiting for review
 
 No question, report text, drafted answer or passage is printed. `knowledge.reports.get`
 reads the report a draft answers. `--json` prints the
-[`drafts` section](../architecture/curator.md#drafts), with each draft's question and
-the passage around its quotes, and `learnings.list` serves the drafted answer and its
-hash. To decide a draft, pass that hash to `learnings.review` as `approved_sha256`,
-signed in as a person ([drafted answers](../architecture/curator.md#the-review)).
+[`drafts` section](../architecture/curator.md#drafts), with each listed draft's
+question and the passage around its quotes, and `learnings.list` serves the drafted
+answer and its hash. To decide a draft, pass that hash to `learnings.review` as
+`approved_sha256`, signed in as a person
+([drafted answers](../architecture/curator.md#the-review)).
 
 `--section` computes and prints only the sections named, and repeats: `proposals`,
 `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or
