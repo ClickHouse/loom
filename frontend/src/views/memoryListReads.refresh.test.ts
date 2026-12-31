@@ -6,7 +6,8 @@ import { must } from "../test/must";
 // The 8 s refresh: the rows on screen follow the rows the answer lists. Most cases run over
 // the lists whose rows move with no write to the namespace (the two instruction-file
 // statuses, a scope that ended and the deleted rows), which the server answers with the
-// whole list under the version it named before; the last ones are the browsed list's.
+// whole list under the version it named before; the last ones are the browsed list's and
+// a first read's that failed.
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -232,13 +233,59 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
 
   it("follows an ended list's answer that carries the note and lists rows", async () => {
     // A namespace over the scoped lines the server reads has the note on every answer, with
-    // the rows it found: a row such an answer leaves out left.
+    // the rows it found: the page shows the rows the server lists.
     listed = ["a", "b"];
     const { result } = read(ENDED, false);
     await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
     vi.mocked(listMemories).mockImplementationOnce(async () => ({ ...unread(), ...answer(["a"]) }));
     await refresh();
     await waitFor(() => expect(keys(result)).toEqual(["a"]));
+  });
+
+  it("follows an earlier refresh that lands after an answer it held", async () => {
+    listed = ["a", "b"];
+    const { result } = read(ENDED, false);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    // A slow refresh, then one the server answers with no row and the note.
+    let land: (r: MemoryListResponse) => void = () => {};
+    vi.mocked(listMemories)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            land = resolve;
+          }),
+      )
+      .mockImplementationOnce(async () => unread());
+    await refresh();
+    await refresh();
+    await act(async () => {
+      land(answer(["a"]));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    // The held answer took nothing, so the earlier refresh still says what the list holds.
+    await waitFor(() => expect(keys(result)).toEqual(["a"]));
+  });
+
+  it("paints an empty list when the first read lists no row with the note", async () => {
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    const { result } = read(ENDED, false);
+    // The page shows no row to keep.
+    await waitFor(() => expect(keys(result)).toEqual([]));
+  });
+
+  it("paints an empty list at the refresh after a read that failed", async () => {
+    vi.mocked(listMemories).mockImplementationOnce(async () => {
+      throw new Error("the list was not read");
+    });
+    const { result } = read(ENDED, false);
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+    vi.mocked(listMemories).mockImplementation(async () => unread());
+    const before = vi.mocked(listMemories).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(8000);
+    await waitFor(() => expect(vi.mocked(listMemories).mock.calls.length).toBe(before + 1));
+    // The page shows the failure and no row: the answer is painted as a first read's.
+    await waitFor(() => expect(result.current.loadError).toBeNull());
+    expect(keys(result)).toEqual([]);
   });
 
   it("follows the answer of another list that carries the note", async () => {
@@ -327,5 +374,31 @@ describe("the 8 s refresh of the browsed list", () => {
     // The later refresh is taken last: the page has its rows and its total.
     await waitFor(() => expect(keys(result)).toEqual(["a", "b", "c"]));
     expect(result.current.browsedTotal).toBe(9);
+  });
+});
+
+describe("a first read that failed", () => {
+  it("shows no figure of the list read before it", async () => {
+    const props = (filter: ListFilter) => ({
+      identity,
+      filter,
+      filtered: true,
+      page: 0,
+      pageSize: 50,
+      showDeleted: false,
+      memoriesVersion: 0,
+    });
+    vi.mocked(listMemories).mockImplementation(async () => ({ ...answer(["a", "b"]), truncated: true }));
+    const { result, rerender } = renderHook((filter: ListFilter) => useMemoryListRead(props(filter)), {
+      initialProps: { tags: [], agent: "", status: "in_file" },
+    });
+    await waitFor(() => expect(result.current.truncated).toBe(true));
+    vi.mocked(listMemories).mockImplementation(async () => {
+      throw new Error("the list was not read");
+    });
+    rerender({ tags: [], agent: "", status: "declined_in_review" });
+    await waitFor(() => expect(result.current.loadError).not.toBeNull());
+    // The cut list is off the page with its rows.
+    expect(result.current.truncated).toBe(false);
   });
 });

@@ -835,14 +835,13 @@ export function useMemoryListRead({
           // An ended list whose ends the server could not read lists no row and says so. At a
           // refresh that is no word that the rows or the reader's notes left: the page keeps
           // what it shows, and follows the next answer that lists a row or has no such note.
+          // The answer is not taken: an earlier refresh still on its way lists rows read after
+          // the ones on the page.
           const endsUnread =
-            APPLIES[filter.status] === "ended" &&
+            request.applies === "ended" &&
             r.entries.length === 0 &&
             (r.degraded ?? []).some((note) => note.includes("fact_scope_unverified"));
-          if (endsUnread && !isFirst && !failed) {
-            taken = Math.max(taken, order);
-            return;
-          }
+          if (endsUnread && !isFirst && !failed) return;
           // Fill before painting so a list without values never sends 100 cards to
           // their per-card fallback while the one bulk read is in flight.
           await fillMissingValues(r.entries);
@@ -934,6 +933,7 @@ export function useMemoryListRead({
           if (isFirst && filter.status === "scope_ended" && e instanceof ApiError && e.status === 422) {
             setRefreshing(false);
             setStatusServed(false);
+            setTruncated(false);
             setEntries([]);
             setFirstNotes(NO_NOTES);
             setReadFor(filter);
@@ -947,6 +947,8 @@ export function useMemoryListRead({
             // Say so inline — an empty list that is really a failed read looked like "no
             // memories yet".
             setLoadError({ text: humanizeError(e, { read: true }), requestId: errorRequestId(e) });
+            // The list before this one may have been cut: no row of it is on the page.
+            setTruncated(false);
             setEntries([]);
           }
         }
