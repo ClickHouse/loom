@@ -107,7 +107,9 @@ the write is held to, so a touch, an unpin or a status mark never brings a delet
 back. A write of a batch (a conflict mark, a hypothesis's status, a touch by `memory_keys`,
 an automatic retirement, a run's retention, a rejection, `observe.crystallize`, the
 reactivation of orphan duplicates) reads its rows again and leaves the deleted one, also
-when it is written only over the heads it read or beside the hashes a verdict compared; a
+when it is written only over the heads it read or beside the hashes a verdict compared;
+one held to the deleted row's own version or hash (a conflict mark of two judged sides,
+the conflict resolver's clear of a pair) then writes nothing, as for a row that moved. A
 write of one memory answers the 503, which a `memory.touch` marks `retryable`, since it
 wrote nothing: sent again at the version it named, it answers 409. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the

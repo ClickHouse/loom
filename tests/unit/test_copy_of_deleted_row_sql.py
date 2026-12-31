@@ -23,6 +23,7 @@ from server.memory.api.models_observe import ObserveCrystallizeInput
 from server.memory.app import (
     auto_resolution,
     blacklist_guard,
+    conflict_resolver,
     conflicts,
     namespace_rollback,
     observe,
@@ -153,6 +154,59 @@ async def test_a_judged_conflict_mark_of_a_peer_deleted_after_it_read_it_is_move
     after = await world.heads()
     assert after["gone"].tombstoned_at is not None
     assert [after[k] for k in ("new", "stays")] == [heads["new"], heads["stays"]]
+
+
+async def test_the_resolvers_clear_of_a_pair_one_side_of_which_was_deleted_after_it_read_it(
+    world: _World,
+) -> None:
+    """The clear of a pair is written only over both sides' versions (`guard_versions`).
+    Fails when the deletion answers 503 where the Postgres commit refuses the deleted side
+    first and the batch is read again, or when that read clears the other side's flag: it
+    finds a guarded side gone and clears nothing, as for a side that moved."""
+    drawn = time.time_ns() - 10_000_000_000
+    flags = {"new": _IDS["gone"], "gone": _IDS["new"]}
+    await world.ch.insert(
+        "loom.memory",
+        [
+            _row(key, drawn)
+            | {"memory_id": _IDS[key], "memory_key": key}
+            | {"status": "conflicted", "conflict_with": [other]}
+            for key, other in flags.items()
+        ],
+    )
+    heads = await world.heads()
+    world.deleted_after(_BY_IDS)
+    cleared = await conflict_resolver._clear("o", heads["new"], heads["gone"])
+    assert cleared is False and world.reads == 2
+    after = await world.heads()
+    assert after["gone"].tombstoned_at is not None
+    assert after["new"] == heads["new"]
+
+
+async def test_a_restaters_mark_leaves_the_restater_deleted_after_it_read_it(
+    world: _World,
+) -> None:
+    """Only the successor is guarded (`guard_sha256`). Fails when the deletion answers 503
+    where the Postgres commit refuses the deleted restater first and the batch is read
+    again, which leaves that restater and flags the other."""
+    await world.store()
+    heads = await world.heads()
+    world.deleted_after(_BY_IDS)
+    marked = await conflicts.mark_restaters(
+        org="o",
+        namespace="n",
+        successor_id=_IDS["new"],
+        successor_sha=heads["new"].content_sha256,
+        peer_values={
+            k: memory_repo.stored_value_text(heads[n]) for n, k in _IDS.items() if n != "new"
+        },
+    )
+    assert (list(marked.flagged), marked.successor_moved) == ([_IDS["stays"]], False)
+    assert world.reads == 2
+    after = await world.heads()
+    assert after["gone"].tombstoned_at is not None
+    assert (after["stays"].status, after["stays"].conflict_with) == ("conflicted", [_IDS["new"]])
+    assert after["new"] == heads["new"]
 
 
 async def test_a_supersession_leaves_the_row_deleted_after_it_read_it(world: _World) -> None:
