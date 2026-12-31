@@ -1,5 +1,5 @@
 import { markNamespaceSeen } from "../api";
-import { invalidateShared } from "./sharedReads";
+import { forgetShared } from "./sharedReads";
 import { savePick, useStore } from "./state";
 import { sameAnswer } from "./namespace";
 
@@ -23,7 +23,7 @@ export function pickNamespace(ns: string) {
       ),
     );
     markNamespaceSeen(identity.org, ns)
-      .then(() => invalidateShared("mine:"))
+      .then(() => forgetShared(`mine:${identity.org}`))
       // A visit that was not recorded took nothing up: the row this pick wrote says what it
       // said before. A row written since holds a newer answer and stays.
       .catch(() => {

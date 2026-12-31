@@ -223,6 +223,30 @@ def test_a_row_says_in_words_why_a_memory_is_not_copied(
     assert json.loads(out)["rows"] == rows
 
 
+def test_a_kind_row_refused_for_its_label_says_what_the_owner_can_do(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a decision's or another kind's row a run refused for a label stored apart
+    is printed as a label too wide, whose fix never lets the row through, or does not say
+    what the owner can do."""
+    rows = [
+        {"memory_key": "d", "status": "refused", "reason": "kind_row_apart"},
+        {"memory_key": "w", "status": "refused", "reason": "label_too_wide"},
+    ]
+    reply = {**ANSWER, "rows": rows, "reasons": {"kind_row_apart": 1, "label_too_wide": 1}}
+    _wired(monkeypatch, tmp_path, _Wire(reply))
+    code, out, _ = _run(capsys)
+    assert code == 0
+    lines = out.split("\n")
+    kind = (
+        "a decision's or another kind's row cannot be copied apart here; narrow the rule's "
+        "type, key prefix or tags, or have the destination's default label cover the source"
+    )
+    assert f"  d: skipped, {kind}" in lines
+    assert "  w: skipped, its copy's label would name too many namespaces" in lines
+    assert f"reasons: 1 {kind}; 1 its copy's label would name too many namespaces" in lines
+
+
 RULE: dict[str, Any] = {
     "rule_id": "runbooks",
     "from_namespace": "alice-notes",
@@ -446,18 +470,18 @@ def test_list_prints_the_last_run_and_the_next_due(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         f"a-ran {_HEAD}{_LIVE}"
-        "last run 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided; "
+        "last run 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees; "
         "next due 2030-01-04T03:04:05",
         _SELECTS,
         f"b-never {_HEAD}{_LIVE}never run; next due 2030-01-02T03:04:05",
         _SELECTS,
         f"c-refused {_HEAD}schedule: none; "
-        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0, failed 0, 5 undecided",
+        "last run 2030-01-03T03:04:05 refused (restricted): proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees",
         _SELECTS,
         f"d-never {_HEAD}schedule: none; never run",
         _SELECTS,
         f"e-by-hand {_HEAD}schedule: none; "
-        "last run by hand 2030-01-03T03:04:05 ran: proposed 2, failed 1, 5 undecided",
+        "last run by hand 2030-01-03T03:04:05 ran: proposed 2 that every reader sees, failed 1, 5 undecided that every reader sees",
         _SELECTS,
         "",
     ]
@@ -478,7 +502,7 @@ def test_list_prints_no_reason_the_server_withheld(
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
     assert (code, err) == (0, "")
-    counts = ": proposed 0, failed 0, 5 undecided"
+    counts = ": proposed 0 that every reader sees, failed 0, 5 undecided that every reader sees"
     assert out.split("\n") == [
         f"runbooks {_HEAD}schedule: none; last run 2030-01-03T03:04:05 refused{counts}",
         _SELECTS,

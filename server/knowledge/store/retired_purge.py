@@ -12,14 +12,13 @@ the rows it reads or deletes.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient
-from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
 from server.knowledge.store import chunk_terms, vector_recentre
 
 # A retired version's key in the side table: (org, namespace, embedding model, address,
@@ -53,9 +52,6 @@ WHERE org = {org:String} AND namespace = {namespace:String}
   AND (superseded_at IS NULL OR superseded_at < {deleted_before:DateTime})
   AND version < {written_before:UInt64}
 """
-# Appended in a namespace with an active legal hold: a held document keeps every version.
-# A target of a kind this build does not know fails the statement.
-_NOT_HELD = "  AND (namespace, source_uri) NOT IN (" + HELD_DOCUMENTS_SQL + ")\n"
 
 _VERSIONS = (
     "(embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}"
@@ -115,24 +111,21 @@ async def purgeable_documents(
     *,
     deleted_before: datetime,
     written_before: int,
-    holds: Mapping[str, Any] | None = None,
 ) -> dict[str, Purgeable]:
     """Which of these addresses hold an imported document that is live, or was deleted
     before `deleted_before`, in a row stamped before `written_before` (a document
-    version, epoch nanoseconds), each with its row's revision. With `holds`, the
-    namespace's hold parameters when it has an active legal hold
-    (`legal_holds.held_params_of`), none a hold covers. `uris` fits one bound parameter
-    (`ch_params.chunks`)."""
+    version, epoch nanoseconds), each with its row's revision. It reads no legal hold:
+    the purge reads a held namespace's holds by address (`legal_holds.held_documents`).
+    `uris` fits one bound parameter (`ch_params.chunks`)."""
     with sequential_reads(), decision_reads():
         rows = await ch.query_all(
-            _PURGEABLE + (_NOT_HELD if holds else ""),
+            _PURGEABLE,
             params={
                 "org": org,
                 "namespace": namespace,
                 "uris": list(uris),
                 "deleted_before": deleted_before,
                 "written_before": written_before,
-                **(holds or {}),
             },
         )
     return {str(r["source_uri"]): Purgeable(int(r["revision"]), bool(r["deleted"])) for r in rows}

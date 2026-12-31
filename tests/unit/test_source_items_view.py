@@ -15,6 +15,7 @@ from server.core import ch
 from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
 from server.knowledge.app.source_items_view import ItemsView
+from server.knowledge.domain import listing_visibility
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.sources import KnowledgeSource
 from server.observability import degradations
@@ -315,9 +316,9 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     """An update shows the admin who sent it a channel waiting for its notice by name,
     the follow item and the offers of a propose item. On a request narrowed to an
     audience its view is the one a list answers a reader who is no admin: the waiting
-    channel, the follow item and each offer are left out, and `audience_channels` keeps
-    the channels that view shows. An audience that names the person read as narrows
-    nothing: the admin's view, and every channel."""
+    channel, the follow item and each offer are left out, and `audience_channels` and
+    `audience_ids` keep the channels that view shows. An audience that names the person
+    read as narrows nothing: the admin's view, and every channel."""
     items = [
         {"type": "channel", "id": SECRET, "read_from": CONFIRMED_AT},
         {"type": "follow", "include": ["seeded-*"]},
@@ -334,6 +335,9 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
         narrowed = await source_items_view.update_view(attested, channels)
         assert narrowed == await _view(attested, channels=channels)
         assert source_items_view.audience_channels(channels, narrowed) == CHANNELS
+        # In the order given; an id the view does not hold is left out.
+        sent = [WAITING, QUIET, "C0NOTHELD1", SECRET]
+        assert source_items_view.audience_ids(sent, narrowed) == [QUIET, SECRET]
     assert (narrowed.visibility[WAITING], narrowed.shows_follow_names) == ("hidden", False)
     assert source_items_view.apply_items(items, narrowed) == [items[0]]
     shown = source_items_view.apply_channels(channels, narrowed)
@@ -343,6 +347,9 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
         assert await source_items_view.update_view(attested, channels) == alone
         assert source_items_view.audience_channels(channels, narrowed) == channels
+        # Not narrowed: every id sent, one the view does not hold too.
+        sent = [WAITING, "C0NOTHELD1", SECRET]
+        assert source_items_view.audience_ids(sent, narrowed) == sent
 
     proposing = KnowledgeSource(
         ORG, NS, "chat", "slack", SID, items=[{"type": "propose", "include": ["seeded-*"]}]
@@ -354,6 +361,7 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     assert (alone.proposals, alone.visibility[WAITING]) == (True, "name_only")
     with reach.bound(audience):
         narrowed = await source_items_view.update_view(proposing, [*CHANNELS, offer])
+        assert source_items_view.audience_ids([WAITING], narrowed) == []
     assert (narrowed.proposals, narrowed.visibility[WAITING]) == (False, "hidden")
 
 
@@ -511,6 +519,33 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
     ]
     named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True)
     assert source_items_view.apply_items(items, named)[-1] == items[-1]
+
+
+def test_an_audit_row_names_a_follow_item_of_a_source_of_private_channels_by_its_type() -> None:
+    """An audit row names the items of an add's or an update's answer as the answer does,
+    each a copy one level deep, except a follow or a propose item of an answer that states
+    private channels, of either access, or no options: that item by its type."""
+    channel = {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"}
+    follow = {"type": "follow", "include": ["plans-*"], "exclude": ["plans-old-*"]}
+    propose = {"type": "propose", "include": ["plans-*"], "exclude": []}
+    items = [channel, follow, propose]
+    by_type = [channel, {"type": "follow"}, {"type": "propose"}]
+    # A later item type of the chat kind fails here: its author decides how a row names it.
+    assert source_items_view._PATTERN_ITEMS == {"follow", "propose"}
+    for access in ("namespace", "members"):
+        answer = {"kind_options": {"private_channels": {"access": access}}, "added": items}
+        assert source_items_view.audit_items(answer, "added") == by_type
+    assert by_type[1] == listing_visibility.project_item(follow, "name_only")
+    # A source of public channels: every item as the answer names it.
+    public = {"kind_options": {"private_channels": None, "author_tags": True}, "items": items}
+    named = source_items_view.audit_items(public, "items")
+    assert named == items
+    named[1]["include"] = []
+    assert follow["include"] == ["plans-*"]
+    for unstated in ({"removed": items}, {"kind_options": None, "removed": items}):
+        assert source_items_view.audit_items(unstated, "removed") == by_type
+    folder = [{"type": "folder", "id": "f", "recursive": True}]
+    assert source_items_view.audit_items({"kind_options": None, "items": folder}, "items") == folder
 
 
 # A tracker source's teams.

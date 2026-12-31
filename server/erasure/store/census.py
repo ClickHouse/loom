@@ -124,6 +124,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_CHUNKS,
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
+    USER_TARGET_KEYS_SUBQ,
     USER_WINDOW_KEYS,
     WINDOW_NS_HAS,
     chunk_source_user,
@@ -505,7 +506,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_chunk_sources",
-        chunk_source_user(USER_PARENT_KEYS),
+        chunk_source_user(USER_TARGET_KEYS_SUBQ),
         "source_links.tombstone",
         "source_links.tombstone",
     ),
@@ -2149,6 +2150,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "recalculations started; no tenant, no memory."
     ),
     "loom.extraction_policies": "the operator's rules for what extraction stores; no memory.",
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words; no memory."
+    ),
     "loom.sso_links": (
         "auth plane: verified account links and signed issuer/domain evidence; no memory content."
     ),

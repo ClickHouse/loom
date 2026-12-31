@@ -20,12 +20,17 @@ of the case's op must still match a statement and not have expired. Once every c
 run, each entry not held to every request, unless a race decides its step, must have
 matched a request of one of them (`run_targets`). The server runs with
 `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so a sequential read names its site. A registry's
-refresh read is not flagged, except the blacklist's watermark (`_WATERMARK`), and
-neither is a scan a process caches (`mode_shapes.CACHED_SCANS`). Under the ClickHouse
-authority `memory.set` must show its insert fences, the control that the rules see a
-KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in CI, so a
-Postgres statement on one of these paths fails its request, and every request must
-answer 200, an erasure with `status` `completed`.
+refresh read is not flagged, and neither is a scan a process caches
+(`mode_shapes.CACHED_SCANS`). The reads that fill a process's cache of state past the
+caller's scope, such as the blacklist's patterns and watermark, are the request's private
+work (`ch.uncounted_in_request`): they carry no request id, only the first word of the tag
+current when they run. Under the request's own tag that is the op alone, which no request
+matches; after the request switched its tag it is that tag's word, so `_tagged` matches the
+fill between the send and the answer as it matches the switched tag's other statements.
+Under the ClickHouse authority `memory.set` must show its insert fences, the control that
+the rules see a KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in
+CI, so a Postgres statement on one of these paths fails its request, and every request
+must answer 200, an erasure with `status` `completed`.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -816,19 +821,6 @@ _REFRESH_READS = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
         "SELECT filename FROM loom._migrations FINAL",
-        "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
-        "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
-        " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
-        " ORDER BY created_at ASC, pattern_id ASC",
-        # Under Postgres, the read of one org's patterns, or of an org's and the global
-        # ones, whose generation moved: it refreshes the same cache.
-        *(
-            "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
-            " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
-            f" AND org IN _CAST({orgs}, 'Array(String)')"
-            " ORDER BY created_at ASC, pattern_id ASC"
-            for orgs in ("['*']", "['*', 'o']")
-        ),
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
@@ -840,15 +832,6 @@ _REFRESH_READS = frozenset(
         " ORDER BY namespace ASC LIMIT _CAST(1, 'UInt64')",
     )
 )
-# The blacklist's version watermark, read at most once a check interval
-# (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: a check there learns of a change from the blacklist
-# cache generations, and the test waits out the interval before the request it reads, so a
-# check that read the watermark would send it.
-_WATERMARK = statement_shape(
-    "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
-)
-_WATERMARK_WAIT_S = 2.5
 # A redaction deletes the vector rows of the key's older texts. One stays beside the
 # head's row until a merge folds it, so the delete is sent by the requests that come
 # before that merge and not by the others; the count before it is sent by all.
@@ -1054,8 +1037,6 @@ async def _sent_once(
         await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)
     await call(wire_op, fills_caches, op, token)
-    if authority == "postgres":
-        await asyncio.sleep(_WATERMARK_WAIT_S)
     request_id = secrets.token_hex(8)
     sent = time.time()
     answer = await post(wire_op, read, request_id, token)
@@ -1102,7 +1083,7 @@ def _flag(
     keepermap: set[str],
 ) -> None:
     """Add the targets of the read send, as `op`, and of each send before it to `sent`."""
-    unflagged = (_REFRESH_READS - {_WATERMARK}) | mode_shapes.CACHED_SCANS
+    unflagged = _REFRESH_READS | mode_shapes.CACHED_SCANS
     sent.setdefault(op, set()).update(mode_shapes.flagged(rows, keepermap, unflagged))
     for name, statements in earlier:
         sent.setdefault(name, set()).update(mode_shapes.flagged(statements, keepermap, unflagged))

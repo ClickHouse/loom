@@ -10,6 +10,7 @@ definitions."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,19 +21,28 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import pg, pg_groups, replicas
+from server.auth import context as auth_context
+from server.core import ch as ch_module
+from server.core import pg, pg_groups, replicas, request_work
 from server.core.ch_params import FIELD_BYTES
-from server.core.vectors.index import budget
+from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_app
 from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, merge_measures
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
+from server.knowledge.app.vector_index_build import DOCUMENTS
+from server.knowledge.domain import mining
+from server.knowledge.store import decision_mining as mining_store
+from server.knowledge.store import sources as sources_store
+from server.memory.app.vector_index_build import MEMORY
 from server.observability.cost_accumulator import _Accumulator
 from server.settings import settings
+from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -202,7 +212,7 @@ def test_index_memory_is_the_ready_graphs_bytes_of_the_namespaces_asked(
         assert org == "acme"
         return states
 
-    monkeypatch.setattr(index_build.index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     plane = SimpleNamespace(spec=SimpleNamespace(index_table="memory_vector_index"))
     every = asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", None))  # type: ignore[arg-type]
@@ -233,7 +243,7 @@ def test_index_memory_counts_no_figure_the_release_before_recorded(
     async def org_build_states(spec: Any, org: str) -> list[IndexState]:
         return states
 
-    monkeypatch.setattr(index_build.index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     plane = SimpleNamespace(spec=SimpleNamespace(index_table="chunk_vector_index"))
     every = asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", None))  # type: ignore[arg-type]
@@ -671,3 +681,271 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
     ((table, params),) = seen
     assert (table, params["org_key"]) == ("system.query_log", "acme:")
     assert "keys" not in params
+
+
+# The request's own work in the cases below: the ledger's read of the viewer's namespace.
+LEDGER_ROWS = 30
+# The rows each build unit holds in a state table: method, build, reset, graph and more.
+UNIT_ROWS = 6
+# The source team-a's calls book to, and the sources team-b registers beside it.
+SOURCE_A = "5f0c1d2e-0000-4000-8000-00000000000a"
+SOURCES_B = [f"5f0c1d2e-0000-4000-8000-00000000000{i}" for i in range(3)]
+# The id team-a's uploads are mined and booked under, which no registration names.
+UPLOADS_A = mining.uploads_source_id("acme", "team-a")
+# The planes whose build states index memory reads: documents, then memories.
+PLANES = (DOCUMENTS, MEMORY)
+# What a statement sent: its `log_comment`, and the request id its `query_id` carries.
+Sent = tuple[str, str | None]
+
+
+def _noted(rows: int, sent: list[Sent]) -> None:
+    """One ClickHouse statement that read `rows` rows (100 bytes a row), noted on the bound
+    work as the client notes a statement's summary, with the `log_comment` and the request
+    id of the `query_id` the client would send (`ch.statement_settings`)."""
+    request_work.note_ch_summary(
+        {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+    )
+    settings_sent = ch_module.statement_settings("SELECT 1")
+    query_id = settings_sent.get("query_id")
+    sent.append((settings_sent.get("log_comment", ""), query_id and query_id.split(":")[0]))
+
+
+def _ledger_row(**dims: Any) -> dict[str, Any]:
+    """A summary row of the viewer's namespace, as the ledger read returns it."""
+    return _row(**dims) | {"unpriced_ops": 0}
+
+
+async def _viewer_summary(
+    monkeypatch: pytest.MonkeyPatch, case: str, *, others: bool, postgres: bool = False
+) -> tuple[dict[str, Any], tuple[float, ...], str, list[Sent]]:
+    """The answer, the counted work (ClickHouse statements, rows and bytes, then Postgres
+    statements and their time), the `Server-Timing` and what each statement sent, of an
+    org-wide `cost.summary` in its own HTTP request by a member of team-a alone: of the
+    measure `case` by namespace, by source for `source`, or by group for `idp_group`. Each
+    read past the ledger reads what it reads in production past that scope: every build
+    unit of the org in each state table (`index_state.org_build_states`, under `postgres`
+    the documents' from Postgres) and the names that hold a graph
+    (`auth.context.admitted`), every registration of the org (`sources.names_by_id`),
+    each table's parts on the replica, every statement of the window in the query log,
+    every membership of the org's groups (under `postgres` read from Postgres first and
+    sent with the grouped read). With `others` team-b holds a graph of each plane,
+    sources, rows, statements and group members as well."""
+    graphs = {"team-a": 4096, **({"team-b": 8192} if others else {})}
+    members = [("alice@example.com", "eng")]
+    if others:
+        members += [("bob@example.com", "eng"), ("bob@example.com", "ops")]
+    registered = {SOURCE_A: ("team-a", "docs-a")}
+    if others:
+        registered |= {s: ("team-b", f"docs-b{i}") for i, s in enumerate(SOURCES_B)}
+    sent: list[Sent] = []
+
+    class StateCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            assert sum(sql == index_state.sql(p.spec).org_build_states for p in PLANES) == 1
+            _noted(UNIT_ROWS * len(graphs), sent)
+            return [
+                {
+                    "org": params["org"],
+                    "namespace": ns,
+                    "method": vi.HNSW,
+                    "build": vi.READY,
+                    "build_detail": json.dumps(_counted(n)),
+                }
+                for ns, n in graphs.items()
+            ]
+
+    async def pg_fetch(sql: str, *args: Any) -> list[Any]:
+        """The documents' build states under the Postgres authority: one statement over
+        every build unit of the org, which takes longer the more rows it reads."""
+        assert sql == pg_state.ORG_BUILD_STATES
+        request_work.note_pg_statement(float(UNIT_ROWS * len(graphs)))
+        return [
+            {
+                "org": args[0],
+                "namespace": ns,
+                "slot": slot,
+                "value": value,
+                "detail": detail,
+                "written_ms": 1_000,
+                "now_ms": 2_000,
+            }
+            for ns, n in graphs.items()
+            for slot, value, detail in ((vi.METHOD, vi.HNSW, {}), (vi.BUILD, vi.READY, _counted(n)))
+        ]
+
+    class SourcesCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            assert "FROM loom.knowledge_sources FINAL" in sql, sql
+            _noted(len(registered), sent)
+            ids: set[str] = set()
+            for key, value in params.items():
+                if key.startswith("ids"):
+                    ids |= set(value) if isinstance(value, list) else {value}
+            return [
+                {"source_id": s, "namespace": ns, "name": name}
+                for s, (ns, name) in registered.items()
+                if s in ids
+            ]
+
+    class NamesCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            assert "arrayJoin({admit_names:Array(String)})" in sql, sql
+            _noted(len(params["admit_names"]), sent)
+            return [{"namespace": n} for n in params["admit_names"] if n in params["ns_list"]]
+
+    async def scope(org: str) -> Any:
+        return auth_context.OrgScopeFilter(
+            accessible=True,
+            where=" AND namespace IN {ns_list:Array(String)}",
+            params={"ns_list": ["team-a"]},
+            names=("team-a",),
+        )
+
+    async def memberships(org: str, *, at_most: int | None) -> str:
+        """The org's memberships under the Postgres authority: one statement over every
+        member row of the org, which takes longer the more rows it reads."""
+        request_work.note_pg_statement(float(len(members)))
+        return "\n".join(json.dumps({"member": m, "group_id": g}) for m, g in members)
+
+    async def summary_rows(
+        where: str, params: Any, *, dims: Any, groups: Any, **_: Any
+    ) -> list[dict[str, Any]]:
+        """By group, the read of the totals reads the viewer's ledger rows alone, and the
+        grouped read those rows and every membership of the org: ClickHouse's own, or
+        under `postgres` the table the request sends."""
+        if "idp_group" not in dims:
+            _noted(LEDGER_ROWS, sent)
+            return [_ledger_row()]
+        assert (groups is not None) == postgres
+        _noted(LEDGER_ROWS + len(members), sent)
+        return [_ledger_row(idp_group="group:eng")]
+
+    async def mining_homes(org: str, ids: list[str]) -> dict[str, str]:
+        """The namespace of each uploads id's mining rows: one statement over those ids'
+        ranges of the sort key, whose edges hold other sources' rows, team-b's among them."""
+        _noted(len(ids) + (5 if others else 0), sent)
+        return {s: "team-a" for s in ids if s == UPLOADS_A}
+
+    async def summary_reads(*_: Any, **__: Any) -> Any:
+        _noted(LEDGER_ROWS, sent)
+        if case != "source":
+            return [], None, 0, 0.0
+        return [_ledger_row(source=SOURCE_A), _ledger_row(source=UPLOADS_A)], None, 0, 0.0
+
+    async def storage(org: str, scope_where: str, scope_params: Any, *, ch: Any) -> Any:
+        _noted(100 + (50 if others else 0), sent)
+        return {"team-a": 1000}
+
+    async def compute_rows(*_: Any, **__: Any) -> Any:
+        _noted(400 + (70 if others else 0), sent)
+        return [], 0.5
+
+    async def compute_from(*_: Any, **__: Any) -> Any:
+        _noted(20 + (5 if others else 0), sent)
+        return TODAY
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "fetch", pg_fetch)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "_default_client", lambda: StateCH())
+    monkeypatch.setattr(sources_store, "_default_client", lambda: SourcesCH())
+    monkeypatch.setattr(ch_module, "get_client", lambda: NamesCH())
+    monkeypatch.setattr(auth_context, "resolve_org_scope", scope)
+    monkeypatch.setattr(cost_app, "get_client", lambda: object())
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    monkeypatch.setattr(mining_store, "namespaces_of", mining_homes)
+    monkeypatch.setattr(cost_store, "summary_rows", summary_rows)
+    if case != "idp_group":
+        monkeypatch.setattr(cost_app, "_summary_reads", summary_reads)
+    monkeypatch.setattr(usage_measures, "storage_by_namespace", storage)
+    monkeypatch.setattr(usage_measures, "compute_rows", compute_rows)
+    monkeypatch.setattr(usage_measures, "compute_from", compute_from)
+    grouped = case in ("source", "idp_group")
+    inp = CostSummaryInput(
+        org="acme",
+        from_date=TODAY,
+        to_date=TODAY,
+        group_by=[case if grouped else "namespace"],  # type: ignore[list-item]
+        measures=[] if grouped else [case],  # type: ignore[list-item]
+    )
+    bag = request_work.RequestWork()
+    with (
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch_module.query_tag("cost.summary req-1"),
+    ):
+        out = await cost_app.handle_cost_summary(inp)
+        timing = server_timing_header(5, narrowed=False)
+    work: tuple[float, ...] = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+    work += (bag.pg_statements, bag.pg_elapsed_ms)
+    return out.model_dump(), work, timing, sent
+
+
+def _same_whatever_team_b_holds(
+    monkeypatch: pytest.MonkeyPatch, case: str, *, postgres: bool = False
+) -> tuple[dict[str, Any], str, list[Sent]]:
+    """The answer, `Server-Timing` and what each statement sent, after checking that they
+    and the counted work are the same with and without team-b's data, and that the work
+    is the ledger's read alone; the private statements name the op alone in
+    `log_comment` and send no request id in a `query_id`, the ledger's both."""
+    quiet = asyncio.run(_viewer_summary(monkeypatch, case, others=False, postgres=postgres))
+    busy = asyncio.run(_viewer_summary(monkeypatch, case, others=True, postgres=postgres))
+    assert busy == quiet
+    answer, work, timing, sent = busy
+    assert work == (1, LEDGER_ROWS, 100 * LEDGER_ROWS, 0, 0.0)
+    assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
+    assert set(sent) == {("cost.summary req-1", "req-1"), ("cost.summary", None)}
+    assert sent.count(("cost.summary req-1", "req-1")) == 1
+    return answer, timing, sent
+
+
+@pytest.mark.parametrize("case", ["storage", "index_memory", "compute", "source"])
+def test_a_measure_or_a_source_name_counts_no_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A measure and the source names read past the viewer's scope (other namespaces'
+    build units and registrations, the uploads' mining rows, each table's parts, every
+    org's statements in the query log), so they are the request's private work: the
+    viewer's `ch` part of `Server-Timing` and the ledger figures count the ledger's read
+    alone, which its `(org, namespace, ...)` key bounds, the same whether team-b holds
+    anything or not. A private statement carries the op alone in `log_comment` and no
+    request id in a `query_id`, so no later summary's compute counts it. The answer holds
+    team-a's figures alone."""
+    answer, _timing, _sent = _same_whatever_team_b_holds(monkeypatch, case)
+    sizes = {"storage": ("storage_bytes", 1000), "index_memory": ("index_memory_bytes", 8192)}
+    if case in sizes:
+        # Each plane holds a graph of team-a's: the documents' and the memories'.
+        field, size = sizes[case]
+        assert [(r["namespace"], r[field]) for r in answer["rows"]] == [("team-a", size)]
+    elif case == "source":
+        assert sorted((r["source"], r["source_name"]) for r in answer["rows"]) == sorted(
+            [(SOURCE_A, "docs-a"), (UPLOADS_A, "Uploaded files in team-a")]
+        )
+    else:
+        assert (answer["rows"], answer["total_compute_cpu_s"]) == ([], 0.5)
+
+
+def test_index_memory_under_postgres_counts_no_postgres_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the documents' build states are one Postgres
+    statement over every build unit of the org, whose time grows with them: it counts in
+    no `pg` part of the viewer's `Server-Timing`, with or without team-b's graphs."""
+    answer, timing, _sent = _same_whatever_team_b_holds(monkeypatch, "index_memory", postgres=True)
+    assert "pg;" not in timing
+    assert [(r["namespace"], r["index_memory_bytes"]) for r in answer["rows"]] == [("team-a", 8192)]
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+def test_a_summary_by_idp_group_counts_no_read_of_the_memberships_on_the_request(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """The grouped read joins every membership of the org's groups, ClickHouse's own or,
+    under the Postgres authority, the table the request reads from Postgres first and
+    sends with it: the memberships' read and the grouped read are private work. The read
+    of the totals reads the same ledger rows without the memberships, and it is the
+    counted work, the same whatever groups team-b's people are in."""
+    answer, timing, _sent = _same_whatever_team_b_holds(monkeypatch, "idp_group", postgres=postgres)
+    assert "pg;" not in timing
+    assert [(r["idp_group"], r["ops"]) for r in answer["rows"]] == [("group:eng", 1)]
+    assert answer["total_ops"] == 1
