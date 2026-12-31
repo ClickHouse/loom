@@ -4362,7 +4362,7 @@ async def test_the_plan_names_the_count_the_export_wrote_for_its_revision_lists(
     ) -> AsyncIterator[dict[str, Any]]:
         assert history == (with_history and ns in ("n", "m"))  # no history of a shadow
         for key, n in earlier[ns].items():
-            head = {**_head(ns, key), "label_set_id": 0}
+            head = {**_head(ns, key), "label_set_id": 7 if ns.endswith("~derived") else 0}
             yield {**head, "revised": int(n > 0)} if history else head
 
     async def revisions(ch: Any, org: str, ns: str, head: dict[str, Any]) -> list[dict[str, Any]]:
@@ -4371,7 +4371,7 @@ async def test_the_plan_names_the_count_the_export_wrote_for_its_revision_lists(
 
     class Source:
         async def query_all(self, sql: str, **kwargs: Any) -> Any:
-            return [{"label_set_id": 0}]  # the label set of a shadow's row carries no items
+            return [{"label_set_id": 7}]  # the label set of the shadow's row carries no items
 
     monkeypatch.setattr(exp, "memory_heads", memory_heads)
     monkeypatch.setattr(exp, "_revisions", revisions)
