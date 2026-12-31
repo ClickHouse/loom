@@ -193,6 +193,20 @@ async def test_a_swap_from_a_value_already_replaced_loses(store: Any) -> None:
     assert await claims.swap(ch, key, "v1", "late", exp) in ("a", "b")
 
 
+async def test_of_concurrent_changes_of_one_key_one_lands(store: Any) -> None:
+    from server.core.ch import get_client
+
+    ch, key, exp = get_client(), f"test:{uuid.uuid4().hex}", int(time.time()) + 60
+    created = await _all(*(claims.swap(ch, key, None, f"new{i}", exp) for i in range(5)))
+    first = [c for c in created if isinstance(c, str)]
+    assert len(set(first)) == 1, created  # every caller that got an answer saw the one key
+    swapped = await _all(*(claims.swap(ch, key, first[0], f"v{i}", exp) for i in range(10)))
+    answers = {s for s in swapped if isinstance(s, str)}
+    assert len(answers) == 1, swapped
+    assert all(isinstance(s, str | claims.Busy) for s in swapped), swapped
+    assert await claims.get(ch, key) == answers.pop()
+
+
 async def test_a_spend_whose_answer_keeper_lost_is_no_replay_on_retry(
     store: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -604,7 +618,7 @@ async def test_at_the_key_limit_a_new_key_is_refused_and_a_session_key_still_mov
         with pytest.raises(claims.Busy) as refused:
             await claims.swap(own, "family:3", None, "v3", exp)
         assert "LIMIT_EXCEEDED" in str(refused.value.__cause__)
-        assert claims.keeper_full()
+        assert claims.full()
         assert await claims.swap(own, "family:0", "v0", "v0-next", exp) == "v0-next"
     finally:
         await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
@@ -655,14 +669,15 @@ async def test_the_migrated_table_carries_the_raised_key_limit(store: Any) -> No
 async def test_a_grant_put_back_wins_over_one_a_replica_ahead_wrote(store: Any) -> None:
     # A faster replica wrote the grant; this one puts it back with the IdP
     # token it rotated, and that one must be what FINAL serves.
-    from server.auth.oauth_store import _REFRESH_TYPE, UPSTREAM_PURPOSE
+    from server.auth.oauth_store import UPSTREAM_PURPOSE
+    from server.auth.pg_oauth_store import SESSION_REFRESH
     from server.core.ch import get_client
     from server.core.secrets_at_rest import seal
 
     rid, grant = token_id(secrets.token_urlsafe(32)), _grant("loom-mcp")
     ahead = time.time_ns() + 4 * 10**9
     row = {
-        "record_type": _REFRESH_TYPE,
+        "record_type": SESSION_REFRESH,
         "id": rid,
         "client_id": grant["client_id"],
         "subject": grant["subject"],
@@ -690,13 +705,13 @@ async def test_reseal_counts_a_sign_in_in_flight_under_the_previous_root(
     from server.settings import settings
 
     old, new = secrets.token_hex(16), secrets.token_hex(16)
-    monkeypatch.setattr(settings, "jwt_secret", old)
+    monkeypatch.setattr(settings, "sealing_secret", old)
     state = secrets.token_hex(8)
     sealed = seal(oauth.UPSTREAM_PURPOSE, "idp-refresh")
     await store.save_pending(state, {"kind": "connect", "upstream_refresh": sealed}, ttl=60)
     try:
-        monkeypatch.setattr(settings, "jwt_secret", new)
-        monkeypatch.setattr(settings, "jwt_secret_previous", old)
+        monkeypatch.setattr(settings, "sealing_secret", new)
+        monkeypatch.setattr(settings, "sealing_secret_previous", old)
         pending, until = await in_flight(get_client())
         assert pending == 1 and until >= int(time.time()) + 50
     finally:

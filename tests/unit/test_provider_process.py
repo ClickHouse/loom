@@ -18,3 +18,15 @@ def test_every_client_names_the_participant_in_its_user_agent():
     assert ch_target.connection_kwargs()["client_name"] == tag
     identity = uuid4()
     assert process.participant_tag(str(identity)) == f"loom-participant/{UUID(str(identity)).hex}"
+
+
+def test_windows_never_probes_a_pid_with_a_signal(monkeypatch):
+    def unexpected(*args):
+        raise AssertionError("a signal on Windows could stop the process")
+
+    monkeypatch.setattr(process, "_proof", None)
+    process._boot_and_pidns.cache_clear()  # a Windows process never read them
+    monkeypatch.setattr(process.os, "kill", unexpected)
+    monkeypatch.setattr(process.sys, "platform", "win32")
+    assert process.host_proof() == ""
+    assert process.stopped_evidence("host|boot||namespace|42|start") is None

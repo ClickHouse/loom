@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -265,15 +266,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     return World(monkeypatch)
 
 
-async def _hides(source_uri: str) -> bool:
-    """The `hides` knowledge.inspect hands the check: the namespace's withheld copies."""
-    return (await copy_freshness.withheld(ORG, [NS])).hides(NS, source_uri)
+async def _named(source_uris: Sequence[str]) -> list[str]:
+    """The `named` knowledge.inspect hands the check: the addresses a read serves."""
+    return await copy_freshness.served(ORG, NS, source_uris)
 
 
 async def _run(codes: Any = CODES, **kw: Any) -> dc.DocumentChecks:
     given = {
         "sample_limit": 20,
-        "hides": _hides,
+        "named": _named,
         "mark_namespaces": marks_read.MarkNamespaces(ORG, op=dc.SOURCE_OP),
         **kw,
     }

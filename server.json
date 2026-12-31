@@ -45,25 +45,6 @@
       ]
     }
   ],
-  "packages": [
-    {
-      "registryType": "pypi",
-      "identifier": "clickhouse-loom-lite",
-      "registryBaseUrl": "https://pypi.org",
-      "runtimeHint": "uvx",
-      "runtimeArguments": [
-        {
-          "type": "named",
-          "name": "--python",
-          "value": "3.13"
-        }
-      ],
-      "transport": {
-        "type": "streamable-http",
-        "url": "http://127.0.0.1:7777/mcp"
-      }
-    }
-  ],
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "documentation": "https://loom.clickhouse.com/docs/getting-started/connect-a-coding-agent/",
@@ -83,10 +64,7 @@
         "cursor",
         "code-index",
         "memory-linked-to-code",
-        "memory-mcp-server",
-        "gemini-cli",
-        "self-hosted",
-        "loom-lite"
+        "decision-records"
       ]
     }
   }

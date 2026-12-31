@@ -3,7 +3,6 @@ types a statement names, with the line each first appears on."""
 
 from __future__ import annotations
 
-import functools
 import re
 
 from server.code.domain.extract.lang_sql_model import (
@@ -23,6 +22,7 @@ from server.code.domain.extract.lang_sql_model import (
     Statement,
 )
 from server.code.domain.extract.lang_sql_split import _blank_head
+from server.core.ttl_cache import memo
 
 # Words that are followed by `(` in SQL without being a function call. In ClickHouse
 # many keywords ARE functions (`if(…)`, `and(…)`, `range(…)`, `array(…)`, `tuple(…)`,
@@ -280,7 +280,7 @@ _BARE_TOKEN_RE = re.compile(r"[\w$]+")
 
 
 # The callers read one statement's names in a row: two statements' indexes are kept.
-@functools.lru_cache(maxsize=2)
+@memo(maxsize=2)
 def _first_name_lines(text: str) -> tuple[int, dict[str, int]]:
     """The leading comment lines and {name: the first line it is on past them}, read
     once per statement: a scan per name costs quadratic time in a statement of many

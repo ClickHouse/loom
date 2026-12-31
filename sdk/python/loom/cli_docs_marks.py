@@ -1,13 +1,16 @@
-"""`loom docs stale | confirm`: the sections whose code changed since they were written, and
-the pages whose sources changed since they were built, and the record that one still
-holds, with the stored session.
+"""`loom docs stale | confirm`: the sections whose code changed since they were written, the
+pages whose sources changed since they were built and the documents whose decisions
+changed since they were written, and the record that one still holds, with the stored
+session.
 
   loom docs stale [--repo <repo> | --namespace <ns>] [--mine] [--by-commit] [--refresh]
-                  [--limit N] [--json]
+                  [--cause code|source|decision] [--limit N] [--json]
   loom docs confirm <document> [--repo <repo>] (--section <heading> | --document)
                     --seen <commit> --note <text>
   loom docs confirm <document> --document (--seen-revision <source>@<n>[:deleted] ...
                     [--mark <mark_id>] | --mark <mark_id>) --note <text>
+  loom docs confirm <document> --document --seen-decision <ns>/decision:<hex>@<n> ...
+                    --note <text>
   loom docs confirm --row <n> --note <text>
   loom docs confirm --commit <commit> (--moved | --body | --returned) --note <text>
                     [--repo <repo>]
@@ -23,10 +26,13 @@ holds after the change you read: --seen names that change's commit and is never 
 for you. For a page built from other documents, --seen-revision names each changed source
 and the revision of it you read, as knowledge:<namespace>/<source_uri>@<revision> (or a
 source_uri in the page's namespace), with :deleted after a deleted source's last revision;
---mark closes the parts of sources no longer available, by the mark's id. --commit
-confirms each section the commit only moved (--moved), changed only in function bodies
-(--body), or changed in code that is now back as the text describes it (--returned: name
-the reverted commit, not the revert), each with its own commit.
+--mark closes the parts of sources no longer available, by the mark's id. For a document
+resting on decisions, --seen-decision names each changed decision and the version of it
+you read. --cause lists only the marks of one cause; a decision mark lists in the
+namespace of the document that rests on the decision. --commit confirms each section the
+commit only moved (--moved), changed only in function bodies (--body), or changed in code
+that is now back as the text describes it (--returned: name the reverted commit, not the
+revert), each with its own commit.
 
 `stale` exits 0 when it printed the listing, empty or not, and 2 for a repository the
 server does not know or you cannot read. `confirm` exits 0 when every section was
@@ -64,8 +70,10 @@ from loom.cli_docs import (
     Stop,
     add_command,
     address,
+    checkout_repository,
     client_channel,
     confirm_on_terminal,
+    in_repository_org,
     knowledge_address,
     line,
     need_terminal,
@@ -77,6 +85,7 @@ from loom.cli_docs import (
     resolve_document,
     say,
     say_text,
+    sent_reference,
     warn,
 )
 from loom.cli_docs_review import stale_draft_lines
@@ -105,6 +114,11 @@ _COMMIT_KINDS: Mapping[str, Callable[[Mapping[str, Any]], bool]] = {
 }
 # What --seen-revision takes: the source, then its revision after the last `@`.
 _SEEN_REVISION = re.compile(r"(.+)@([1-9][0-9]*)(:deleted)?")
+# What --seen-decision takes: the decision's namespace and key, then the version read.
+_SEEN_DECISION = re.compile(
+    r"(?P<ns>[^\s/]+)/(?P<key>decision:[0-9a-f]{16}(?:~[0-9a-f]{16})?(?:~s[0-9a-f]{8})?)"
+    r"@(?P<v>[0-9]+)"
+)
 
 
 class SeenSourceRow(TypedDict):
@@ -116,6 +130,14 @@ class SeenSourceRow(TypedDict):
     deleted: bool
 
 
+class SeenDecisionRow(TypedDict):
+    """One changed decision of a decision mark's row, as listed."""
+
+    namespace: str
+    key: str
+    version: int  # its version now, as listed
+
+
 class StaleListingRow(TypedDict):
     """One numbered row of a `stale` listing, as `confirm --row` reads it back."""
 
@@ -124,19 +146,21 @@ class StaleListingRow(TypedDict):
     source_uri: str
     location: str  # what the row printed
     section: str  # the section's address; '' for the document level
-    cause: Literal["code", "source"]
+    cause: Literal["code", "source", "decision"]
     trust: str  # how the listing counted the mark
     mark_id: str
     seen_commit: str  # a code mark's latest commit, as listed; '' for a built-from mark
     seen_sources: list[SeenSourceRow]  # a built-from mark: the changed sources a confirm names
     unavailable: bool  # a built-from mark: a source is no longer available (confirm the mark)
+    seen_decisions: list[SeenDecisionRow]  # a decision mark: the decisions a confirm names
     changed_at: str  # when the mark last changed, as listed (ISO 8601)
     draft_ids: list[str]  # the document's open drafts, as listed
 
 
 class StaleListing(TypedDict):
     server: str  # the base URL the listing was read from
-    org: str
+    org: str  # the org of the run that read it, which a later run matches it by
+    read_org: str  # the org its rows are in: a repository's, which a confirm reads
     saved_at: str
     rows: list[StaleListingRow]
 
@@ -186,7 +210,9 @@ def add_stale_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         description=__doc__,
     )
     p.add_argument(
-        "--repo", help=f"{REPO_HELP} (default: the repository of this checkout's origin)"
+        "--repo",
+        type=_checkout.without_user_info,
+        help=f"{REPO_HELP} (default: the repository of this checkout's origin)",
     )
     p.add_argument("--mine", action="store_true", help="only documents you are responsible for")
     p.add_argument(
@@ -196,6 +222,12 @@ def add_stale_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "--refresh",
         action="store_true",
         help="with a repository: check its documents against its latest indexed code first",
+    )
+    p.add_argument(
+        "--cause",
+        choices=("code", "source", "decision"),
+        help="only marks of this cause: code changed, a source changed, or a decision it rests "
+        "on changed",
     )
     p.add_argument(
         "--limit",
@@ -222,7 +254,9 @@ def add_confirm_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         "repository",
     )
     p.add_argument(
-        "--repo", help=f"{REPO_HELP} (--commit: default the repository of this checkout's origin)"
+        "--repo",
+        type=_checkout.without_user_info,
+        help=f"{REPO_HELP} (--commit: default the repository of this checkout's origin)",
     )
     where = p.add_mutually_exclusive_group()
     where.add_argument(
@@ -242,6 +276,14 @@ def add_confirm_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="with --document, a page built from other documents: a changed source and the "
         "revision of it you read, as knowledge:<namespace>/<source_uri>@<n> (add :deleted for a "
         "deleted source's last revision); repeat it for each source",
+    )
+    p.add_argument(
+        "--seen-decision",
+        action="append",
+        default=[],
+        metavar="NS/decision:HEX@N",
+        help="with --document, a document resting on decisions: a changed decision and the "
+        "version of it you read, as <namespace>/decision:<hex>@<n>; repeat it for each decision",
     )
     p.add_argument(
         "--mark",
@@ -296,15 +338,19 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     if args.repo and args.namespace:
         warn("cli.scope_usage", cmd="stale")
         return EXIT_FAILED
-    repo, row = args.repo or "", None
+    repo, row, start = sent_reference(args.repo or "", cmd="stale"), None, agent.org
     if repo:
-        row = await one_repository(agent, repo)
+        row = await one_repository(agent, args.repo)
     elif not args.namespace and (origin := _checkout.origin_repo()):
-        row = await one_repository(agent, origin)
+        row = await checkout_repository(agent, origin)
         repo = row["namespace"] if row is not None else ""
+    if row is not None:
+        in_repository_org(agent, row)
     if args.refresh and row is not None:
         await _refresh(agent, row["namespace"])
-    listing = stale_listing(agent, repo=repo, mine=args.mine, limit=args.limit)
+    listing = stale_listing(
+        agent, repo=repo, mine=args.mine, limit=args.limit, cause=args.cause or ""
+    )
     if args.json:  # no confirm line is printed, so no role is read
         listed = await listing
         _forget_listing()  # its rows are not numbered, so `--row` must not read an older one
@@ -323,13 +369,18 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
         print(line(_counts(m for _, m in marks)))
     elif listed.mine_note:
         print(line(listed.mine_note))
+    elif args.cause == "decision" and row is not None:
+        print(line(CLI_TEXT["cli.stale_decision_hint"].format(repo=row["repo"])))
     copies = here.copies(listed.checked)
     groups = _grouped(marks) if args.by_commit else [("", marks)]
-    rows = _print_rows(groups, roles, copies, session_words(args))
+    # A command printed below runs in the repository's org, where its rows are.
+    session = session_words(args, org=None if agent.org == start else agent.org)
+    rows = _print_rows(groups, roles, copies, session)
     _save_listing(
         StaleListing(
             server=agent.transport.base_url,
-            org=agent.org,
+            org=start,
+            read_org=agent.org,
             saved_at=datetime.now(UTC).isoformat(),
             rows=rows,
         )
@@ -369,9 +420,12 @@ async def known_roles(agent: Agent, repo_row: Mapping[str, Any] | None) -> dict[
     return roles
 
 
-async def stale_listing(agent: Agent, *, repo: str, mine: bool, limit: int) -> Listed:
+async def stale_listing(
+    agent: Agent, *, repo: str, mine: bool, limit: int, cause: str = ""
+) -> Listed:
     """The stale documents of `repo` (else of the agent's namespace), oldest mark first,
-    up to `limit`; a server that does not support the listing ends the command."""
+    up to `limit`; with `cause`, those with an open mark of it, each holding only its marks
+    of it. A server that does not support the listing ends the command."""
     rows: list[dict[str, Any]] = []
     checked: dict[str, dict[str, Any]] = {}
     said: list[str] = []
@@ -383,6 +437,7 @@ async def stale_listing(agent: Agent, *, repo: str, mine: bool, limit: int) -> L
             "limit": min(STALE_PAGE, limit - len(rows)),
             **({"repo": repo} if repo else {}),
             **({"mine": True} if mine else {}),
+            **({"cause": cause} if cause else {}),
             **({"cursor": cursor} if cursor else {}),
         }
         try:
@@ -393,7 +448,11 @@ async def stale_listing(agent: Agent, *, repo: str, mine: bool, limit: int) -> L
             if _names_field(e, "order"):
                 raise Stop(refuse_not_applied(["order"], what="listed")) from e
             raise
-        rows += page.get("rows") or []
+        got = page.get("rows") or []
+        if cause:  # a document listed for one open mark of `cause` comes with all its marks
+            for r in got:
+                r["marks"] = [m for m in r.get("marks") or [] if m.get("cause") == cause]
+        rows += got
         said += notes(page)
         for c in page.get("checked") or []:
             checked.setdefault(c["repo"], c)
@@ -523,6 +582,8 @@ def _print_rows(
                 print(line(INDENT + note))
             if author := mark.get("latest_commit_author"):
                 print(line(INDENT + CLI_TEXT["cli.stale_by"].format(author=author)))
+            for changed in _decision_changers(mark):
+                print(line(INDENT + changed))
             verdict = copies.verdict(row, mark)
             if verdict == "changes":
                 print(line(INDENT + CLI_TEXT["cli.stale_fixed"]))
@@ -552,6 +613,7 @@ def _print_rows(
                     seen_commit=str(mark.get("latest_commit") or ""),
                     seen_sources=sources,
                     unavailable=unavailable,
+                    seen_decisions=_decision_seen(mark),
                     changed_at=str(mark["changed_at"]),
                     draft_ids=[d["draft_id"] for d in row.get("open_drafts") or []],
                 )
@@ -652,6 +714,9 @@ def _act_line(
     if mark.get("cause") == "source":
         cmd = shell_command(source_confirm_argv(row, mark), session)
         return CLI_TEXT["cli.stale_confirm_source"].format(cmd=cmd)
+    if mark.get("cause") == "decision":
+        cmd = shell_command(decision_confirm_argv(row, mark), session)
+        return CLI_TEXT["cli.stale_confirm_decision"].format(cmd=cmd)
     return CLI_TEXT["cli.stale_confirm"].format(cmd=shell_command(confirm_argv(row, mark), session))
 
 
@@ -681,6 +746,55 @@ def source_confirm_argv(row: Mapping[str, Any], mark: Mapping[str, Any]) -> list
         source = address(s["namespace"], s["source_uri"], qualified=True)
         argv += ["--seen-revision", f"{source}@{s['revision']}{deleted}"]
     return argv + (["--mark", mark["mark_id"]] if unavailable else [])
+
+
+def decision_confirm_argv(row: Mapping[str, Any], mark: Mapping[str, Any]) -> list[str]:
+    """The confirm command of a decision mark: the document's full address, then each
+    changed decision the reader reads at its version now."""
+    argv = ["loom", "docs", "confirm", *document_target(row), "--document"]
+    for d in _decision_seen(mark):
+        argv += ["--seen-decision", f"{d['namespace']}/{d['key']}@{d['version']}"]
+    return argv
+
+
+# How a decision mark's by line words a change, by its kind; a kind with no changer
+# (withdrawn, expired) prints no by line.
+_DECISION_KIND_WORDS = {
+    "superseded": "superseded",
+    "revised": "revised",
+    "outcome_recorded": "outcome recorded",
+}
+
+
+def _decision_changers(mark: Mapping[str, Any]) -> list[str]:
+    """Who changed each open part's decision and on what day, as the server names them to
+    a reader of it (`part.decision.changed_by`); nothing for another mark, nor for a part
+    whose changer the server does not name."""
+    if mark.get("cause") != "decision":
+        return []
+    lines = []
+    for p in _open_parts(mark):
+        d = p.get("decision") or {}
+        who, kind = d.get("changed_by"), d.get("change_kind")
+        if not who or kind not in _DECISION_KIND_WORDS:
+            continue
+        date = str(d.get("changed_at") or "")[:10]
+        key = "cli.stale_by_decision" if date else "cli.stale_by_decision_undated"
+        lines.append(CLI_TEXT[key].format(kind=_DECISION_KIND_WORDS[kind], who=who, date=date))
+    return lines
+
+
+def _decision_seen(mark: Mapping[str, Any]) -> list[SeenDecisionRow]:
+    """What a confirm of a decision mark names: each open part's decision the reader
+    reads (`part.decision`, as the server serves it to a reader of it), at its version
+    now; nothing for another mark."""
+    if mark.get("cause") != "decision":
+        return []
+    return [
+        SeenDecisionRow(namespace=d["namespace"], key=d["key"], version=int(d["version_now"]))
+        for p in _open_parts(mark)
+        if (d := p.get("decision") or {}).get("readable")
+    ]
 
 
 def _source_seen(mark: Mapping[str, Any]) -> tuple[list[SeenSourceRow], bool]:
@@ -753,23 +867,34 @@ def _forget_listing() -> None:
 
 
 def stale_command(args: argparse.Namespace) -> str:
-    """`loom docs stale` with the `--org`, `--server` and `--profile` the run was given:
-    the listing a refusal says to read again, on the server and org that run asked."""
+    """`loom docs stale` with the `--org`, `--server`, `--profile` and `--audience` the run
+    was given: the listing a refusal says to read again, on the server and org that run
+    asked, for the audience it named."""
     return shell_command(["loom", "docs", "stale"], session_words(args))
 
 
-def _saved_row(server: str, org: str, n: int) -> StaleListingRow | None:
-    """Row `n` of the saved listing when it was read from `server` and `org`."""
+def saved_listing(server: str, org: str) -> tuple[list[StaleListingRow], str]:
+    """The rows of the saved listing and the org they are in, when a run in `org` read it
+    from `server` or its rows are in `org` (a command it printed names that org); ([],
+    `org`) otherwise."""
     try:
         listing = json.loads(STALE_LISTING_FILE.expanduser().read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    if not isinstance(listing, dict):
-        return None
-    if listing.get("server") != server or listing.get("org") != org:
-        return None
-    rows: list[StaleListingRow] = listing.get("rows") or []
-    return next((r for r in rows if r.get("n") == n), None)
+        return [], org
+    if not isinstance(listing, dict) or listing.get("server") != server:
+        return [], org
+    read_org = str(listing.get("read_org") or listing.get("org") or "")
+    if org not in (listing.get("org"), read_org):
+        return [], org
+    return list(listing.get("rows") or []), read_org
+
+
+def _saved_row(server: str, org: str, n: int) -> tuple[StaleListingRow, str] | None:
+    """Row `n` of the saved listing a run in `org` reads (`saved_listing`), and the org it
+    is in."""
+    rows, read_org = saved_listing(server, org)
+    row = next((r for r in rows if r.get("n") == n), None)
+    return (row, read_org) if row is not None else None
 
 
 # ---- confirm ----
@@ -801,12 +926,15 @@ async def run_confirm(args: argparse.Namespace, agent: Agent) -> int:
 
 def _seen_entries(args: argparse.Namespace) -> list[dict[str, Any]] | None:
     """The entries of what the document form names as read: `--seen` alone for a code
-    mark; for a built-from mark, with `--document`, each `--seen-revision` in the order
-    given, then at most one `--mark`. None after saying why the arguments name neither."""
+    mark; with `--document`, each `--seen-revision` (a built-from mark) or each
+    `--seen-decision` (a decision mark) in the order given, then at most one `--mark`.
+    None after saying why the arguments name none of them."""
     built_from = bool(args.seen_revision or args.mark)
-    if args.seen is not None and not built_from:
+    if args.seen is not None and not (built_from or args.seen_decision):
         return [{"section": args.section or "", "seen_commit": args.seen}]
-    if args.seen is not None or not built_from or not args.document or len(args.mark) > 1:
+    mixed = args.seen is not None or bool(args.seen_revision and args.seen_decision)
+    named = built_from or args.seen_decision
+    if mixed or not named or not args.document or len(args.mark) > 1:
         warn("cli.confirm_seen_usage")
         return None
     entries: list[dict[str, Any]] = []
@@ -815,7 +943,21 @@ def _seen_entries(args: argparse.Namespace) -> list[dict[str, Any]] | None:
             warn("cli.confirm_bad_seen_revision")
             return None
         entries.append({"section": "", "seen_source": source})
+    for value in args.seen_decision:
+        if (decision := seen_decision(value)) is None:
+            warn("cli.confirm_bad_seen_decision")
+            return None
+        entries.append({"section": "", "seen_decision": decision})
     return entries + [{"section": "", "mark_id": mark_id} for mark_id in args.mark]
+
+
+def seen_decision(value: str) -> dict[str, Any] | None:
+    """A `--seen-decision` value as the `seen_decision` it sends:
+    `<namespace>/decision:<16 hex>@<version>`, hex in lower case; None for another form."""
+    matched = _SEEN_DECISION.fullmatch(value)
+    if matched is None:
+        return None
+    return {"namespace": matched["ns"], "key": matched["key"], "version": int(matched["v"])}
 
 
 def seen_source(value: str) -> dict[str, Any] | None:
@@ -840,7 +982,11 @@ def _form(args: argparse.Namespace) -> Literal["document", "row", "commit"] | No
     """Which of the three forms the arguments name; None for a mix of them. A built-from
     mark's flags name the document form even without `--document`, so that its check
     says they need it."""
-    names_part = args.section is not None or args.document or bool(args.seen_revision or args.mark)
+    names_part = (
+        args.section is not None
+        or args.document
+        or bool(args.seen_revision or args.seen_decision or args.mark)
+    )
     names_section = names_part or args.seen is not None
     if args.row is not None:
         alone = not (args.target or args.repo or args.commit or args.kind or names_section)
@@ -854,10 +1000,11 @@ def _form(args: argparse.Namespace) -> Literal["document", "row", "commit"] | No
 
 async def _confirm_row(args: argparse.Namespace, agent: Agent) -> int:
     """Confirm row N of the saved listing, unless its mark changed or closed since."""
-    row = _saved_row(agent.transport.base_url, agent.org, args.row)
-    if row is None:
+    saved = _saved_row(agent.transport.base_url, agent.org, args.row)
+    if saved is None:
         warn("cli.row_missing", n=args.row, listing=stale_command(args))
         return EXIT_FAILED
+    row, agent.org = saved
     read = await _read(agent, row["namespace"], row["source_uri"])
     marks = (read or {}).get("stale_sections") or []
     mark = next((m for m in marks if m.get("mark_id") == row["mark_id"]), None)
@@ -877,11 +1024,13 @@ async def _confirm_row(args: argparse.Namespace, agent: Agent) -> int:
 
 def _row_entries(row: StaleListingRow) -> list[dict[str, Any]]:
     """What a confirm of the listed row sends: a code mark's seen commit; a built-from
-    mark's listed sources, then the mark when a source was no longer available. [] when
-    the row printed who can check the change."""
+    mark's listed sources, then the mark when a source was no longer available; a decision
+    mark's listed decisions. [] when the row printed who can check the change."""
     if row["cause"] == "code":
         seen = row["seen_commit"]
         return [{"section": row["section"], "seen_commit": seen}] if seen else []
+    if row["cause"] == "decision":
+        return [{"section": "", "seen_decision": dict(d)} for d in row["seen_decisions"]]
     entries: list[dict[str, Any]] = [
         {"section": "", "seen_source": dict(s)} for s in row["seen_sources"]
     ]
@@ -891,23 +1040,23 @@ def _row_entries(row: StaleListingRow) -> list[dict[str, Any]]:
 async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     """Confirm, document by document, each section the commit marked whose every open
     part is of the kind named; a document the caller cannot write is left out."""
-    repo = args.repo or _checkout.origin_repo()
+    named = args.repo or _checkout.origin_repo()
+    repo = sent_reference(named, cmd="confirm")
     if not repo:
         warn("cli.repo_needed", cmd="confirm")
         return EXIT_FAILED
+    row = await one_repository(agent, named)
+    if row is not None:
+        in_repository_org(agent, row)
     listed, roles = await asyncio.gather(
         stale_listing(agent, repo=repo, mine=False, limit=COMMIT_LIMIT),
-        _roles_of(agent, repo),
+        known_roles(agent, row),
     )
     if unknown := listed.unknown(repo):
         print_text(args, unknown[0].get("note") or "")
         print_note_lines(listed.notes)
         return EXIT_FAILED
-    kept: dict[tuple[str, str], list[Marked]] = {}
-    for row in listed.rows:
-        for mark in row.get("marks") or []:
-            if _made_by(mark, args.commit, args.kind):
-                kept.setdefault((row["namespace"], row["source_uri"]), []).append((row, mark))
+    kept = _marked_by(listed.rows, args.commit, args.kind)
     what = CLI_TEXT[f"cli.confirm_commit_what.{args.kind}"]
     n = sum(len(pairs) for pairs in kept.values())
     say_text(args, "cli.confirm_commit_list", n=n, c=args.commit[:COMMIT_CHARS], what=what)
@@ -964,8 +1113,16 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     return EXIT_NEGATIVE if left else EXIT_OK
 
 
-async def _roles_of(agent: Agent, repo: str) -> dict[str, str]:
-    return await known_roles(agent, await one_repository(agent, repo))
+def _marked_by(
+    rows: list[dict[str, Any]], commit: str, kind: str
+) -> dict[tuple[str, str], list[Marked]]:
+    """The listed marks `commit` made of the kind named, by (namespace, document)."""
+    kept: dict[tuple[str, str], list[Marked]] = {}
+    for row in rows:
+        for mark in row.get("marks") or []:
+            if _made_by(mark, commit, kind):
+                kept.setdefault((row["namespace"], row["source_uri"]), []).append((row, mark))
+    return kept
 
 
 def _made_by(mark: Mapping[str, Any], commit: str, kind: str) -> bool:
@@ -1058,7 +1215,14 @@ async def _send(
     }
     if doc.read.get("revision"):
         body["expected_revision"] = doc.read["revision"]
-    return await agent.call("knowledge.update_metadata", body)
+    try:
+        return await agent.call("knowledge.update_metadata", body)
+    except ValidationError as e:
+        # a server without decision marks reads a seen_decision entry as a code one
+        decided = any("seen_decision" in entry for entry in entries)
+        if decided and e.detail.get("reason") == "seen_commit_required":
+            raise Stop(refuse_not_applied(["seen_decision"], what="confirmed")) from e
+        raise
 
 
 def _report(

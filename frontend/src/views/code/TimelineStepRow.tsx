@@ -5,7 +5,7 @@
  * the open row adds the details and the whole query. Memoised: a page holds up to 200 rows of
  * badges, so its props stay stable.
  */
-import { memo, useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -17,6 +17,7 @@ import { decisionBadge, elapsedLabel, elapsedText, followBadge } from "../../lib
 import { opWords, toolWords, type ToolKind } from "../../lib/agentUseWords";
 import { parseChTime } from "../../lib/chTime";
 import { fmtInt, listTimeTitle } from "../../lib/format";
+import { SAME_SECOND } from "../../lib/sessionWords";
 
 /** A query longer than this folds under "Show full query", as Recall Lab's do. */
 const QUERY_FOLD_CHARS = 280;
@@ -35,26 +36,64 @@ const TOOL_ICON: Record<ToolKind, IconName> = {
 
 export interface TimelineStepRowProps {
   step: TimelineStep;
-  /** The step's place in its list, the key `onToggle` and `onFollow` take. */
-  index: number;
-  /** The session's first step, the time each step counts from. */
+  /** The step's name in its list, which `onToggle` takes. */
+  rowKey: string;
+  /** The session's start, which each step's time counts from. */
   start: string;
   /** The step's repository as "repo @ branch", or null for its repo and namespace. */
   branch: string | null;
   /** The page's steps and lane calls are on more than one namespace: each row names its repository. */
   manyRepos: boolean;
   open: boolean;
-  onToggle: (index: number) => void;
+  onToggle: (rowKey: string) => void;
   /** For a step that follows an answer: when that answer was, if it is loaded, else null. */
   followAt: string | null;
   onFollow: (follows: string) => void;
   /** The timeline is compared with another session: a step only this one touched is marked. */
   comparing: boolean;
+  /** A memory step happened in the same second. */
+  sameSecond: boolean;
+}
+
+/** A step's open button: its time after the session's start, its icon and what it was, in two
+ *  parts. On a phone the second takes a line of its own: beside the first it has no room. */
+export function StepHead({
+  rowKey,
+  ts,
+  start,
+  icon,
+  open,
+  onToggle,
+  children,
+}: Pick<TimelineStepRowProps, "rowKey" | "start" | "open" | "onToggle"> & {
+  ts: string;
+  icon: IconName;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      data-row-open=""
+      data-step={rowKey}
+      aria-expanded={open}
+      onClick={() => onToggle(rowKey)}
+      className="list-row-open flex w-full min-w-0 items-center gap-2 text-left"
+    >
+      <Icon name="chevron-right" size="sm" aria-hidden="true" className={`shrink-0 ${open ? "rotate-90" : ""}`} />
+      {/* A screen reader hears "12 min 4 s after the session started", not "+12:04". */}
+      <time dateTime={parseChTime(ts)?.toISOString()} className="shrink-0 font-mono text-xs tabular text-text-muted">
+        <span aria-hidden="true">{elapsedText(start, ts)}</span>
+        <span className="sr-only">{elapsedLabel(start, ts)}</span>
+      </time>
+      <Icon name={icon} size="sm" aria-hidden="true" className="shrink-0 text-text-muted" />
+      <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">{children}</span>
+    </button>
+  );
 }
 
 export const TimelineStepRow = memo(function TimelineStepRow({
   step,
-  index,
+  rowKey,
   start,
   branch,
   manyRepos,
@@ -63,8 +102,8 @@ export const TimelineStepRow = memo(function TimelineStepRow({
   followAt,
   onFollow,
   comparing,
+  sameSecond,
 }: TimelineStepRowProps) {
-  const at = parseChTime(step.ts);
   const call = step.kind === "code_call";
   const tool = toolWords(step.tool);
   const answered = followBadge(step.outcome);
@@ -73,29 +112,17 @@ export const TimelineStepRow = memo(function TimelineStepRow({
   const repo = branch ? `${step.repo} @ ${branch}` : step.repo;
   return (
     <ListRow active={open}>
-      <button
-        type="button"
-        data-row-open=""
-        data-step={index}
-        aria-expanded={open}
-        onClick={() => onToggle(index)}
-        className="list-row-open flex w-full min-w-0 items-center gap-2 text-left"
+      <StepHead
+        rowKey={rowKey}
+        ts={step.ts}
+        start={start}
+        icon={call ? "code" : TOOL_ICON[tool.kind]}
+        open={open}
+        onToggle={onToggle}
       >
-        <Icon name="chevron-right" size="sm" aria-hidden="true" className={`shrink-0 ${open ? "rotate-90" : ""}`} />
-        {/* A screen reader hears "12 min 4 s after the session started", not "+12:04". */}
-        <time dateTime={at?.toISOString()} className="shrink-0 font-mono text-xs tabular text-text-muted">
-          <span aria-hidden="true">{elapsedText(start, step.ts)}</span>
-          <span className="sr-only">{elapsedLabel(start, step.ts)}</span>
-        </time>
-        <Icon
-          name={call ? "code" : TOOL_ICON[tool.kind]}
-          size="sm"
-          aria-hidden="true"
-          className="shrink-0 text-text-muted"
-        />
         <span className="shrink-0 text-sm font-semibold">{call ? opWords(step.op) : tool.words}</span>
         <span className="min-w-0 truncate text-sm">{call ? <CallQuery step={step} /> : <LocalPath step={step} />}</span>
-      </button>
+      </StepHead>
       <div className="list-row-control mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
         {decided && <StepBadge {...decided} />}
         {follow && <StepBadge {...follow} />}
@@ -120,12 +147,12 @@ export const TimelineStepRow = memo(function TimelineStepRow({
         )}
         {manyRepos && <span className="ml-auto">{repo}</span>}
       </div>
-      {open && <StepDetails step={step} repo={repo} followAt={followAt} onFollow={onFollow} />}
+      {open && <StepDetails step={step} repo={repo} followAt={followAt} onFollow={onFollow} sameSecond={sameSecond} />}
     </ListRow>
   );
 });
 
-function StepBadge({ text, tip, state }: { text: string; tip: string; state: BadgeState }) {
+export function StepBadge({ text, tip, state }: { text: string; tip: string; state: BadgeState }) {
   return (
     <TipTarget tip={tip} className="list-row-control inline-flex rounded">
       <Badge text={text} state={state} size="sm" />
@@ -145,8 +172,11 @@ function CallQuery({ step }: { step: TimelineStep }) {
  *  it is never shown. */
 function LocalPath({ step }: { step: TimelineStep }) {
   if (step.redacted) return <span className="italic text-text-muted">{PATH_HIDDEN}</span>;
-  const span = step.start_line > 0 ? `:${step.start_line}-${step.end_line || step.start_line}` : "";
-  return <span className="font-mono text-xs">{`${step.path}${span}`}</span>;
+  return <span className="font-mono text-xs">{pathText(step)}</span>;
+}
+
+function pathText({ path, start_line, end_line }: TimelineStep): string {
+  return start_line > 0 ? `${path}:${start_line}-${end_line || start_line}` : path;
 }
 
 function StepDetails({
@@ -154,18 +184,15 @@ function StepDetails({
   repo,
   followAt,
   onFollow,
-}: {
-  step: TimelineStep;
-  repo: string;
-  followAt: string | null;
-  onFollow: (follows: string) => void;
-}) {
+  sameSecond,
+}: Pick<TimelineStepRowProps, "step" | "followAt" | "onFollow" | "sameSecond"> & { repo: string }) {
   const call = step.kind === "code_call";
   const shownQuery = call && !step.query_hidden && !step.redacted ? step.query : "";
   return (
     <div className="list-row-control mt-2 space-y-2">
       <MetaList>
         <MetaRow label="Time">{listTimeTitle(step.ts)}</MetaRow>
+        {sameSecond && <MetaRow label="Order">{SAME_SECOND}</MetaRow>}
         <MetaRow label="Repository">
           {repo} <span className="font-mono text-text-muted">{step.namespace}</span>
         </MetaRow>
@@ -202,6 +229,12 @@ function StepDetails({
           </>
         ) : (
           <>
+            {/* The row's head cuts a long path. */}
+            {step.path && !step.redacted && (
+              <MetaRow label="Path" mono>
+                {pathText(step)}
+              </MetaRow>
+            )}
             <MetaRow label="Decision" mono>
               {step.decision}
             </MetaRow>

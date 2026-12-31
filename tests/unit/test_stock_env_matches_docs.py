@@ -37,8 +37,8 @@ EXPECTED_CONTAINER_ENV = {
     "LOOM_IDENTITY_PROVIDER": "",
     "LOOM_LLM_PROVIDER": "fake",
     "LOOM_LLM_MODEL": "fake-echo-1",
-    "LOOM_EMBEDDING_MODEL": "fake-ngram-3072",
-    "LOOM_EMBEDDING_DIM": "3072",
+    "LOOM_EMBEDDING_MODEL": "local",
+    "LOOM_EMBEDDING_DIM": "384",
     # Pinned in the compose file's `environment:` (wins over .env), which is
     # why the quickstart's one-line flip to sign-up is LOOM_AUTH_REQUIRED alone.
     "LOOM_SELF_SIGNUP": "open",
@@ -52,8 +52,8 @@ QUICKSTART_MUST_MENTION = (
     "LOOM_AUTH_REQUIRED=false",
     "`single-user`",
     "LOOM_LLM_PROVIDER=fake",
-    "LOOM_EMBEDDING_MODEL=fake-ngram-3072",
-    "LOOM_EMBEDDING_DIM=3072",
+    "LOOM_EMBEDDING_MODEL=local",
+    "LOOM_EMBEDDING_DIM=384",
     "--env-file .env",
     'docker compose --project-directory "$HOME/.loom" exec loom loom mint-token',
 )
@@ -194,9 +194,9 @@ def test_stock_env_infers_single_user_identity(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_env_example_pins_the_provider_lines_uncommented() -> None:
-    """Commenting these out would flip a keyless `make dev` to the compose
-    file's OpenAI fallbacks: ERROR logs, fake fallback at dim 1024 against a
-    schema built for 1536."""
+    """Commenting these out would leave the catalog defaults: the fake n-gram
+    embedder at 3072 dimensions in place of the local one the quickstart
+    describes, and an LLM inferred from whatever key is present."""
     dotenv = parse_env_file(ENV_EXAMPLE)
     for key in (
         "LOOM_LLM_PROVIDER",
@@ -223,10 +223,13 @@ def test_quickstart_names_only_live_settings() -> None:
     assert not dead, f"quickstart names settings that do not exist: {sorted(dead)}"
 
 
-def test_sdk_side_vars_are_read_by_the_sdk() -> None:
-    agent_py = (ROOT / "sdk" / "python" / "loom" / "agent.py").read_text()
-    for var in {"LOOM_API_KEY"}:
-        assert var in agent_py, var
+def test_sdk_side_vars_are_read_by_the_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The resolver `Agent` calls for its server and credential.
+    from loom.transport import resolve_credential
+
+    monkeypatch.setenv("LOOM_API_KEY", "key-from-env")
+    _, key, auth, source = resolve_credential(None, None, None)
+    assert (key, auth, source) == ("key-from-env", None, "LOOM_API_KEY")
 
 
 def test_docs_dev_compose_commands_carry_env_file() -> None:

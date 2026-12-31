@@ -4,7 +4,7 @@ the memory keys it cites."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -15,10 +15,17 @@ from pydantic import (
     model_validator,
 )
 
-from server.core.past_time import Coverage
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import _Identity
-from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX, _MemorySearchHit
+from server.memory.api.models_search import (
+    SEARCH_BODY_BUDGET_MAX,
+    SEARCH_BODY_BUDGET_MIN,
+    _MemorySearchHit,
+)
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars
 
 # ============================================================
 # memory.ask — grounded synthesis over recalled memories
@@ -41,7 +48,7 @@ class _RecentMessage(BaseModel):
     timestamp: str = Field(default="", max_length=40)
 
 
-class MemoryAskInput(_Identity):
+class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """Ask a question and get a grounded answer synthesized from the caller's
     recalled memories (or, with allow_synthesis=False, just the memories)."""
 
@@ -75,7 +82,9 @@ class MemoryAskInput(_Identity):
     bodies: Literal["full", "excerpt", "none", "unit", "source"] | None = None
     # Token budget for whole bodies on the retrieval leg; None = the
     # memory.search default. Only matters with `bodies` "unit" or "source".
-    body_budget_tokens: int | None = Field(default=None, ge=200, le=SEARCH_BODY_BUDGET_MAX)
+    body_budget_tokens: int | None = Field(
+        default=None, ge=SEARCH_BODY_BUDGET_MIN, le=SEARCH_BODY_BUDGET_MAX
+    )
     # bodies="source": 0 serves the whole linked passage, N an N-character
     # window around the extracted span. Forwarded only when > 0.
     source_span_chars: int = Field(default=0, ge=0, le=20000)
@@ -159,10 +168,14 @@ class MemoryAskInput(_Identity):
     # None = the server setting (LOOM_MEMORY_ASK_PRECEDENTS, default off);
     # False forces a fresh synthesis (benches), True opts in for this call.
     precedents: bool | None = None
-    # Exact-prompt LLM response cache: every synthesis-path
-    # call is read from loom.llm_response_cache by the sha256 of its full
-    # prompt before the provider is called. The evidence is in the key, so a
-    # changed memory misses by construction. None = the deployment default
+    # Exact-prompt LLM response cache for the synthesis-path calls, except a
+    # call whose prompt holds a raw session turn, a source passage (`bodies:
+    # "source"`), `recent_messages` or a run's notes, and the consistency
+    # judge of an ask that sent one. A cached call is read from
+    # loom.llm_response_cache by the sha256 of its full prompt before the
+    # provider is called; the evidence is in the key, so a changed memory
+    # misses by construction. A raw session turn here is one that joined the
+    # pool as a hit or is read beside the window. None = the deployment default
     # (LOOM_MEMORY_ASK_LLM_CACHE_DEFAULT, scoped by
     # LOOM_MEMORY_ASK_LLM_CACHE_NAMESPACES); False forces provider calls (a
     # bench measuring synthesis itself), True opts in for this call.
@@ -200,10 +213,11 @@ class MemoryAskInput(_Identity):
     # first, then tailored. None/True = on; False turns it off for this call,
     # so arms run on one server.
     personalize: bool | None = None
-    # LLM-free window cut: keep synthesis rows whose cosine is
-    # >= this fraction of the best row's (e.g. 0.75), never fewer than
-    # LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP rows. None or 0 = no cut.
-    # Reported via gate_mode="knee".
+    # LLM-free window cut: keep the rows whose cosine is >= this fraction of
+    # the best one's (e.g. 0.75), never fewer than
+    # LOOM_MEMORY_ASK_RELEVANCE_GATE_MIN_KEEP; a governed definition and a
+    # row of the bound code index are not measured and stay. None or 0 = no
+    # cut. Reported via gate_mode="knee".
     window_rel_floor: float | None = Field(default=None, ge=0.0, le=1.0)
     # Question decomposition: "" or "off" = none; "always" splits this
     # question into 2-4 sub-questions (the cheap tier) and retrieves each;
@@ -275,7 +289,7 @@ class MemoryAskInput(_Identity):
     gh_items_fallback: bool | None = None
 
 
-class MemoryAskOutput(BaseModel):
+class MemoryAskOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _omit_absent_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `coverage` only on an answer to a request that sent a time field.
@@ -292,6 +306,11 @@ class MemoryAskOutput(BaseModel):
 
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""
+    # `imported` or `external` when a record the answer, its consistency and premise notes
+    # or the entities it followed were built from was copied from outside Loom (a row
+    # that names no class counts as copied), so a reader treats that text as data; ''
+    # when every one was written in Loom, or there is no such text.
+    source_class: str = ""
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
@@ -304,8 +323,9 @@ class MemoryAskOutput(BaseModel):
     )
     # True when retrieval abstained and no record answered: `answer` is empty.
     abstain: bool = False
-    # Carries the retrieval abstain reason, or "budget_capped" when synthesis
-    # was skipped because the namespace is over its cost cap.
+    # Carries the retrieval abstain reason, "budget_capped" when synthesis
+    # was skipped because the namespace is over its cost cap, or "llm_disabled" when
+    # no server-side LLM job runs (LOOM_LLM_PROVIDER=none) and it answered retrieval_only.
     abstain_reason: str = ""
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).
@@ -355,17 +375,21 @@ class MemoryAskOutput(BaseModel):
     # The routing rule that chose `route_tier` ("single_tier" when the cascade
     # is off); empty when nothing was synthesized.
     route_reason: str = ""
-    # How many of this ask's LLM calls the exact-prompt
-    # response cache served (no provider call, nothing spent) and how many
-    # went to the provider. Both 0 when the cache was off or nothing synthesized.
+    # How many of this ask's LLM calls the exact-prompt response cache served (no
+    # provider call, nothing spent); a call kept out of the cache goes to the
+    # provider and counts as neither a hit nor a miss. Both counts are 0 when the
+    # cache was off, nothing synthesized or every call was kept out of the cache.
     llm_cache_hits: int = 0
-    # LLM calls this ask sent to the provider past the response cache.
+    # LLM calls of this ask that read the response cache, found no row and went
+    # to the provider; a call kept out of the cache is not counted.
     llm_cache_misses: int = 0
-    # Whether the cache wrapped this ask at all — the request
-    # pin, the traffic class's policy or the deployment default, whichever
-    # applied — and the dollars the hits did not spend at the price table
-    # (the stored token counts of the served rows). `llm_cache=False` with
-    # zero counts is "consulted nothing"; True with zero hits is a fill.
+    # Whether the cache wrapped this ask at all — the request pin, the traffic
+    # class's policy or the deployment default, whichever applied — and the
+    # dollars the hits did not spend at the price table (the stored token counts
+    # of the served rows). `llm_cache=False` with zero counts is "consulted
+    # nothing"; True with zero hits and a miss count is a fill; True with both
+    # counts zero is an ask that made no model call or whose calls were all kept
+    # out of the cache.
     llm_cache: bool = False
     # Dollars the cache hits did not spend, at the price table.
     llm_cache_saved_usd: float = 0.0
@@ -382,9 +406,9 @@ class MemoryAskOutput(BaseModel):
     escalated: bool = False
     # Similarity-knee telemetry (`window_rel_floor`). gate_mode
     # is "" when the cut was off or skipped, else knee | floor | kept_all; the
-    # counts say how many window rows the synthesizer actually read vs. dropped.
+    # counts are of the rows the cut measured: those it kept and those it removed.
     gate_mode: str = ""
-    # Window rows the synthesizer read after the similarity-knee cut.
+    # Rows the similarity-knee cut measured and kept.
     gate_kept: int = 0
     # Window rows the similarity-knee cut removed.
     gate_dropped: int = 0
@@ -399,11 +423,11 @@ class MemoryAskOutput(BaseModel):
     # scaffold (option block, "reply with the letter", stamped date) that was
     # split off for the synthesizer. Empty when nothing was
     # split — the common case.
-    retrieval_query: str = ""
+    retrieval_query: Annotated[str, CONTENT] = ""
     # Facet completion: on a count question, the attribute
     # facets pulled (`age`, `location`) and how many in-scope memories they
     # added to the synthesis window beyond similarity retrieval.
-    facets: list[str] = Field(default_factory=list)
+    facets: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # In-scope memories the facet pull added to the window beyond
     # similarity retrieval; 0 when it did not run.
     facet_memories_added: int = 0
@@ -416,7 +440,7 @@ class MemoryAskOutput(BaseModel):
     # (1 + P_entail - P_contradict) / 2, 0 to 1; 0 when the check did not run.
     consistency_score: float = 0.0
     # The cited memory and phrase a contradiction turns on; empty otherwise.
-    consistency_note: str = ""
+    consistency_note: Annotated[str, CONTENT] = ""
     # Identifier chase: hops walked from the question's
     # identifiers through the identifiers the reached memories name, and the
     # memories those hops added to the window. 0 / 0 when the question named
@@ -430,11 +454,12 @@ class MemoryAskOutput(BaseModel):
     # that memory and a one-line note ("question presupposes: ...; [key]
     # records: ..."); the synthesizer was told to hold the trusted fact and
     # correct the premise. Empty when no conflict, no trusted rows, or off.
-    premise_conflict: str = ""
+    premise_conflict: Annotated[str, CONTENT] = ""
     # One line naming the presupposition and what the trusted memory records;
     # empty when no conflict was found.
-    premise_note: str = ""
-    # The synthesizer's premise verdict (supported / unsupported / "").
+    premise_note: Annotated[str, CONTENT] = ""
+    # The verdict on the question's premise (supported / unsupported / ""), written by
+    # the synthesis call whose answer is served.
     premise_verdict: str = ""
     # "fired" when the computed attribution note rode
     # the synthesis call, "" otherwise.
@@ -451,7 +476,7 @@ class MemoryAskOutput(BaseModel):
     deep_fired: bool = False
     # The sub-questions retrieved on their own; empty when the
     # question was retrieved whole.
-    decomposed: list[str] = Field(default_factory=list)
+    decomposed: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # How many sub-questions that was (0 = retrieved whole). The list above is
     # text and never reaches the ledger; this count rides it as
     # out_decomposed_parts, so the arm's firing rate is one GROUP BY away.
@@ -463,7 +488,7 @@ class MemoryAskOutput(BaseModel):
     # superseded row.
     stale_sentences_masked: int = 0
     # Bridge entities the second hop followed.
-    entity_followed: list[str] = Field(default_factory=list)
+    entity_followed: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Dated raw turns the second synthesis read (0 = no fallback).
     when_evidence_turns: int = 0
     # Sub-question retrievals that raised and were skipped
@@ -482,7 +507,8 @@ class MemoryAskOutput(BaseModel):
     deep_reason: str = ""
     # The memory keys whose source turns the raw read opened.
     deep_keys: list[str] = Field(default_factory=list)
-    # Characters of source text the raw read handed the synthesizer.
+    # Characters of the source-turn block the raw read handed the synthesizer: each turn's
+    # text with its date, keys, role and fence markers.
     deep_chars: int = 0
     # Code-plane grounding rows the synthesizer saw.
     code_hits: int = 0

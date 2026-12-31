@@ -30,7 +30,8 @@ no token):
 ```java
 LoomClient loom = LoomClient.builder().baseUrl("http://localhost:7777")
     .org("dev").namespace("local").agent("java-demo").build();
-loom.set("seat_pref", "Prefers an aisle seat on long flights.");
+// wait_for_verdict: answers once a search finds the memory
+loom.set("seat_pref", "Prefers an aisle seat on long flights.", Map.of("wait_for_verdict", true));
 System.out.println(loom.get("seat_pref").value());
 loom.search("which seat should I book?", 5).hits().forEach(h -> System.out.println(h.memoryKey()));
 loom.delete("seat_pref");
@@ -39,10 +40,22 @@ loom.delete("seat_pref");
 For a team server, pass `.token(...)` and your org and namespace, or build with
 `LoomClient.fromEnv(org, namespace, agent)` to read `LOOM_BASE_URL` and `LOOM_API_KEY`.
 
+Writes carry the client's agent. A read whose `agent` defaults to every agent's rows, such
+as `search(...)` and `call("procedure.list", ...)`, sends `"*"` unless the call names an
+`agent`, and so does `conversationThreads(windowDays, limit, offset)`: name an `agent` with
+`conversationThreads(Map)` for one agent's threads. `ConversationWindow` lists its agent's.
+
 The server's address is an http(s) URL with a host: an IP address, or a name of ASCII
 letters, digits, hyphens and dots; a name with an underscore or a non-ASCII letter is not
 read as a host. Any other address is refused: `build()` throws `IllegalArgumentException`,
-whose message names the option and holds no part of the address.
+whose message names the option and holds no part of the address. So is an address that
+holds an `@`: it carries no `user:password@`, and an `@` in its path is written `%40`.
+
+The client follows no redirect. An answer with status 301, 302, 303, 307 or 308 throws a
+`LoomException` with that status, not retryable, whose message is one fixed sentence that
+names `baseUrl`: no code, category or retry is read from the answer's body, and no part of
+the body or of the `Location` header is in the exception. An `HttpClient` passed to
+`Builder.httpClient` keeps its own redirect policy.
 
 The token is trimmed with `String.strip()`. A token that then holds a character outside
 printable ASCII, such as a line break inside it, is refused: `build()` throws
@@ -53,17 +66,30 @@ A key that holds nothing is not an error: `get` returns a result whose `found()`
 `get(key, knownAsOf, asOf)` reads what the key held at another time: `knownAsOf` is the
 record time, `asOf` the date in the world, and either may be null. The answer's `raw()`
 carries the `verdict` and the `coverage` block
-([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer without the
-block throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server that answered
-did not read the time field and served today's state, as an older build does during a
-rolling upgrade.
+([past-time reads](../../docs/features/memory/past-time-reads.md)). An answer whose block
+has no `clock` throws `LoomException` with code `PAST_TIME_NOT_ANSWERED`: the server
+that answered did not read the time field and served today's state, as an older build
+does during a rolling upgrade.
 
 `call(op, input)` reaches any op by name, for the ops this client has no typed method
 for: `input` is a `Map` of the op's input fields and the answer is its JSON object. An op
-name that cannot be part of a request address, such as one with a space, is refused with an
-`IllegalArgumentException` that names the op, and nothing is sent; an op name that is longer
-than 64 characters or holds a character outside printable ASCII is not repeated in the
-message.
+name is two or more parts joined by a dot, each an ASCII letter followed by ASCII letters,
+digits and underscores. Any other name is refused with an `IllegalArgumentException` and
+nothing is sent; the message repeats the name only when it is 1 to 64 characters of
+printable ASCII.
+
+`automaticRead(op, input)` is `call` for a read the client makes on its own rather than
+one a person asked for, such as a recall before each turn: the body carries
+`include_per_item` set to the client's `Builder.automaticPerItem` and the request
+`X-Loom-Read: automatic`. `AutomaticPerItem.OWN` sends `"own"` and is the default,
+`NONE` sends `false` and `ADMITTED` sends `true`. At `OWN` and `NONE` a document search
+serves no document read through its own access list; at `ADMITTED` it serves every one
+the caller's per-item check admits, within each collection's `recall_per_item` limit
+([which reads serve per-item
+content](../../docs/architecture/access-lists.md#which-reads-serve-per-item-content)).
+`ConversationWindow`, which the Spring AI and LangChain4j chat memories keep their turns
+in, reads its thread through it (`conversation.get`, `conversation.threads`), so a turn
+that carries per-item content comes back to a chat memory only at `ADMITTED`.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference
@@ -241,6 +267,15 @@ neither, both follow the HTTP status, as [the errors reference](../../docs/refer
 describes. A call that got no answer (connection refused, timeout) has `status()` 0 and
 is a retryable `dependency` error.
 
+A save sent with `private` true, through `set` or as `memory.set` or `memory.pin` through
+`call`, throws `LoomException` with code `PRIVATE_NOT_KEPT` when the answer does not say
+`private: true`. A server that keeps no
+[private notes](../../docs/features/namespaces-and-sharing.md#private-notes), such as an
+older build during a rolling upgrade, stored the text for everyone who reads the
+namespace. The message names the namespace and the key, and `detail()` is the answer. The
+client deletes nothing: delete the memory there or tell the person. The error is not
+retryable, and a `dry_run` is not checked.
+
 `.timeout(Duration)` (30 s by default) bounds one call from the request sent to the last
 byte of the answer. A call past it throws `LoomException` with code `TIMEOUT`, whether
 the answer had not begun or its body had not arrived whole, and its read is cancelled,
@@ -258,9 +293,9 @@ try {
 
 ## Tests
 
-The tests run against a local fake HTTP server; they need no running Loom. The vector
-test reads `sdk/testdata/` of this repository, so the tests run from a checkout that
-holds it.
+The tests run against a local fake HTTP server; they need no running Loom. The two vector
+tests, of session protection and of op names, read `sdk/testdata/` of this repository, so
+the tests run from a checkout that holds it.
 
 ```bash
 mvn -f sdk/java verify

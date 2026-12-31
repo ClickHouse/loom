@@ -32,7 +32,12 @@ export interface ListToolbarProps {
   selection?: {
     count: number;
     onClear: () => void;
+    /** Under their number: the rows of the list the actions leave out. */
+    note?: string;
     actions: ListToolbarAction[];
+    /** The actions' labels need more than 680 px, as four or fewer short ones do not: they
+     *  fold below 960 px, as more than four do. */
+    wide?: boolean;
     /** The select-all checkbox, as Click UI's Table header has: `total` counts the rows it takes. */
     all?: { total: number; checked: boolean; onToggle: () => void };
   } | null;
@@ -42,10 +47,10 @@ export interface ListToolbarProps {
  * A list page's toolbar, the one element on the page that stays at the top as the list
  * scrolls. It is one fixed 48 px row (a 32 px Click UI field and 8 px around it): while
  * rows are selected, the selection and its actions take the search's place in the same
- * row, so the bar never grows over the rows beneath it. Below 680 px of toolbar space,
- * the actions fold into one "Actions" menu. Its bottom edge shows only once it is stuck, Click UI's 1 px
- * separator. `main` keeps a matching scroll padding (styles.css), so a row reached with
- * Tab is never hidden under it.
+ * row, so the bar never grows over the rows beneath it. Below 680 px of toolbar space (960 px
+ * for more than four actions or long labels), the actions fold into one "Actions" menu. Its
+ * bottom edge shows only once it is stuck, Click UI's 1 px separator. `main` keeps a matching
+ * scroll padding (styles.css), so a row reached with Tab is never hidden under it.
  */
 export function ListToolbar({ label, search = true, children, count, selection }: ListToolbarProps) {
   const sentinel = useRef<HTMLDivElement>(null);
@@ -65,6 +70,9 @@ export function ListToolbar({ label, search = true, children, count, selection }
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   const Bar = search ? "search" : "div";
   const selecting = !!selection && selection.count > 0;
+  // Four short labelled actions fit beside the selection in 680 px of toolbar; more than
+  // four, or labels as long as the Library's (its four take 766 px), fold below 960 px.
+  const wide = !!selection?.wide || (selection?.actions.length ?? 0) > 4;
   const reasons = menuReasons(selection?.actions.map((a) => a.reason) ?? [], "list-toolbar-actions");
   const wasSelecting = useRef(selecting);
   useLayoutEffect(() => {
@@ -95,13 +103,19 @@ export function ListToolbar({ label, search = true, children, count, selection }
               />
             )}
             {/* Said by the live region at the end of the bar. */}
-            <span aria-hidden="true" className="text-sm font-medium tabular whitespace-nowrap">
+            <span aria-hidden="true" className="text-sm leading-tight font-medium tabular whitespace-nowrap">
               {selection.count} selected
+              {/* On a phone it wraps, and three such lines fit the bar. */}
+              {selection.note && (
+                <span className="block text-xs leading-tight font-normal whitespace-normal text-text-muted">
+                  {selection.note}
+                </span>
+              )}
             </span>
             <Button type="empty" htmlType="button" onClick={selection.onClear} aria-label="Clear selection">
               Clear
             </Button>
-            <div className="ml-auto hidden items-center gap-2 @min-[680px]:flex">
+            <div className={`ml-auto hidden items-center gap-2 ${wide ? "@min-[960px]:flex" : "@min-[680px]:flex"}`}>
               {selection.actions.map((a) => (
                 <Unavailable key={a.label} reason={a.reason}>
                   <Button
@@ -117,7 +131,7 @@ export function ListToolbar({ label, search = true, children, count, selection }
                 </Unavailable>
               ))}
             </div>
-            <div className="ml-auto @min-[680px]:hidden">
+            <div className={`ml-auto ${wide ? "@min-[960px]:hidden" : "@min-[680px]:hidden"}`}>
               <Dropdown modal={false}>
                 <MenuTrigger>
                   <Button ref={actionsTrigger} type="secondary" htmlType="button" iconRight="chevron-down">
@@ -157,7 +171,7 @@ export function ListToolbar({ label, search = true, children, count, selection }
           aria-atomic="true"
           className={selecting ? "sr-only" : "shrink-0 whitespace-nowrap text-xs text-text-muted tabular"}
         >
-          {selecting && selection ? `${selection.count} selected` : count}
+          {selecting && selection ? [`${selection.count} selected`, selection.note].filter(Boolean).join(". ") : count}
         </span>
       </Bar>
     </>

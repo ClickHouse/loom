@@ -40,8 +40,9 @@ evidence for the memories it writes, and [session search](#searching-past-sessio
 them by words.
 `loom ingest-transcript` uses these two operations; what it prints when logging is off
 is in [import chat history](../guides/import-chat-history.md#limits).
-If the turn is removed while its embedding runs, append skips the late vector and
-answers `stored: false, reason: "deleted"`.
+If the turn is removed while its embedding runs, the late vector is not stored, and
+`conversation.import`, which embeds before it answers, answers
+`stored: false, reason: "deleted"`.
 
 ### Writing turns
 
@@ -49,7 +50,11 @@ answers `stored: false, reason: "deleted"`.
 `tool`), `content`, and optionally `msg_id`, `reasoning` (the model's reasoning kept in
 its own column), `user_id`, `run_id`, `metadata` and `tokens`. The thread is created on
 the first append; `conversation.create` only attaches a `title`, `metadata` or `run_id`
-up front.
+up front. `conversation.create` and `conversation.update` refuse thread `metadata` that
+holds NaN, an infinity, a lone surrogate (half of a UTF-16 pair) or a value deeper than
+1024 levels (the outer object is the first) with a 422 naming `metadata`: ClickHouse
+cannot read such JSON. The titler leaves a thread whose stored metadata ClickHouse cannot
+read untitled, so its `title_refused` mark never replaces the caller's keys.
 
 - **Idempotent on `msg_id`.** A turn whose `(thread_id, msg_id)` already landed is not
   written again (`reason: "duplicate"`), and one deleted since is not written back
@@ -61,16 +66,38 @@ up front.
   from. Rows written by earlier builds keep 240 characters, and a re-embed works from
   those. `system` and `tool` turns stay in the transcript unindexed, except a
   compaction's summary.
-- **The embed is fail-open.** A failed embed still stores the turn, with the error
-  recorded on its embedding row. Search finds the turn by its words but not by meaning
-  until a re-sent `conversation.import` of the same turn, within the namespace's
-  retention, embeds it again; a re-sent `conversation.append` does not.
-- **The reply says whether the turn is searchable by vector.** `indexed` is true when
-  the turn holds a search vector after the call, written now or already there on a
-  duplicate; a duplicate is judged on the stored turn, not the re-sent text. A stored
-  turn without one names why in `not_indexed`: `embed_failed` (no vector under the
-  current embedder: the embed raised or did not finish), `high_sensitivity` or `role`
-  (a `system` or `tool` turn). A turn that is not stored is never `indexed`.
+- **`conversation.append` answers once the turn is stored**; its vector is built and stored
+  after the answer, so a search finds the turn by its words at once and by its meaning a
+  moment later. Turns one caller (the org, namespace, token subject and user a model call is
+  for) appends to a thread while that caller's earlier turns there are still being embedded,
+  up to 30 seconds after the first of them, are embedded 10 at a time, each batch in one
+  provider call and stored under one take of the thread's write lock. A turn whose vector
+  does not land after the answer, whatever the cause, is left without one: the
+  `conversation_embed_repair` worker tries such a turn once, when it is five minutes old and
+  younger than `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS` (a day by default), and a
+  turn spends that try only on a failure of its own text ([repair
+  workers](../architecture/failure-and-recovery.md#repair-workers) has the rest of the
+  walk's rules). How far the walk trails is `loom.conversation.embed_repair_lag_seconds`,
+  and above an hour for 30 minutes it fires
+  [`LoomConversationEmbedRepairBehind`](../operations/alerts.md#loomconversationembedrepairbehind).
+  `conversation.import` embeds before it answers.
+- **The embed is fail-open.** A failed embed still stores the turn, with the error recorded
+  on its embedding row. Search finds the turn by its words but not by meaning until it is
+  embedded again: an appended turn by the repair worker's try, and an imported one, stored
+  at its own earlier time, which the walk has usually passed, by a re-sent
+  `conversation.import` of the same turn within the namespace's retention. A re-sent
+  `conversation.append` embeds neither.
+- **The reply says whether the turn is searchable by vector.** `indexed` is true when the
+  turn holds a search vector after the call, written now or already there on a duplicate; a
+  duplicate is judged on the stored turn, not the re-sent text. A stored turn without one
+  names why in `not_indexed`: `pending` (an appended turn whose vector is built after the
+  answer, or one with no embedding row and no vector of another model yet that is younger
+  than five minutes or that the repair worker still reaches, one it left for a later pass
+  included), `embed_failed` (no vector under the current embedder: the embed raised, the
+  org's model calls are switched off, the turn holds another model's vector that a re-embed
+  replaces, or it is past the repair's reach), `high_sensitivity` or `role` (a `system` or
+  `tool` turn). A turn that is not stored is never `indexed`. A Rust client built before
+  `pending` fails to parse an append's answer, though the turn is stored.
 - **A turn that reads as high is not embedded.** A turn whose text holds a high shape (a
   pasted API key, a `password=` assignment, a card number, an SSN or a stated PIN) is
   stored as written but gets no embedding row, and its text is never sent to the embedder.
@@ -85,6 +112,20 @@ up front.
   the mark, and the titler then asks once more and marks the thread again.
   `conversation.get` and `conversation.list` still serve the turn in its thread
   ([sensitivity](../architecture/security.md#sensitivity)).
+- **A turn drawn from a per-item read is its reader's.** A turn that
+  `conversation.append`, `conversation.import` or `conversation.save_message` writes after
+  its writer read an item behind a source's permission lists is stored with that read's
+  outcome: kept for its writer (`withheld` with `kept_in`), or stored for the readers every
+  item's list admits (`withheld_from_readers`). `per_item_outcome` (`auto`, `labelled` or
+  `kept`) asks for one, and `applied` says when it was served otherwise. A save of a turn
+  kept for its writer names them by their login handle, as the saved-message reads and
+  `conversation.unsave_message` find it. Such a turn under a msg_id whose vector another
+  reader's live such turn already holds gets no vector of its own. Its answer is the one
+  any new turn gets, so it shows nothing of the other turn: an append answers
+  `not_indexed: "pending"`, and an import, a save or a later re-send `indexed: true`.
+  Search finds it by its words.
+  In a shared conversation the other readers do not read such a turn, and their reads of
+  the thread do not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 
 ### Saving single messages
 
@@ -163,7 +204,15 @@ message timestamp. It is the first view of a "Saved" panel; the search
 narrows it once the user types. `conversation.saved_status` (viewer) takes one
 `conversation_id` and up to 500 `message_ids` and answers which of them this user has
 saved, so a client draws every message's saved state when it opens a conversation in
-one call.
+one call. Both read inside the caller's
+[session reach](../architecture/security.md#session-reach), as the search does: where
+only the caller's own sessions are read, all three answer only from the saved turns the
+caller wrote. A saved turn outside that reach stays stored:
+`conversation.unsave_message` still withdraws it by its message id, and an erasure by
+user removes it. A save of a turn outside that reach (another writer's, or one with no
+writer) flags it for the user and leaves its writer as stored, so it answers `indexed`
+true (`duplicate` when the turn is already saved) while the caller's listing, status and
+search still leave the turn out.
 
 `conversation.unsave_message` (writer) withdraws a saved message from its owner's
 search. Where the namespace records transcripts, the turn stays in the transcript with
@@ -237,6 +286,39 @@ text that reads as high: each turn is checked whole. Read the turns around any h
 the caller), labelled as a hit's. A kept turn (`source: "evidence"`) belongs to no recorded
 thread: read around it by its `ref`.
 
+#### Sketching a conversation
+
+Use `mode="sketch"` on `conversation.get` to sample a recorded thread without a model
+call. For example, read the last 500 messages with a budget of 1,200 characters of text.
+
+```json
+{
+  "op": "conversation.get",
+  "arguments": {
+    "thread_id": "9f3c1a2b",
+    "mode": "sketch",
+    "order": "desc",
+    "limit": 500,
+    "max_chars": 1200
+  }
+}
+```
+
+With `thread_id`, `order`, `offset` and `limit` select the page as for message replay
+(the first 100 messages by default). With `ref`, `window` selects the range around the hit.
+The sketch returns `turns` in chronological order and leaves `messages` empty.
+
+The sketch keeps the first user turn (or the first turn if no user speaks) and the
+last turn. It collapses repeated text and turns with nearly the same words, then
+samples evenly between the two ends. An empty range gives no turns. A single turn
+appears once.
+
+The selected turns share `max_chars` characters of `content` (40 to 8,000, default 2,000).
+Short turns leave more room for long ones. Each turn keeps its full `ref` and sets
+`truncated` when cut. Pass that `ref` to `conversation.get` without `mode` to read around it.
+If a sampled reference cannot fit the existing ref input contract, sketch asks the caller
+to use the default read instead of returning a reference that cannot be replayed.
+
 #### Reading around a hit
 
 `conversation.get` with a hit's `ref` in place of `thread_id` returns the turn and `window`
@@ -299,12 +381,15 @@ match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
 
 #### On the dashboard
 
-The Conversations page searches the box by **Words** (`search_mode: "lexical"`), as an
-**Exact phrase** (`phrase`, by words, cut after the last whole word within 200 characters)
-or by **Meaning** (`search_mode: "semantic"`), and **Mine** keeps your own sessions in the
-search (`mine`); the recent threads list every writer's. Meaning reads recorded sessions
-only, in every namespace the search reaches; Words also finds the turns kept for memories.
-Where the namespace's recording is off, a note beside the choice says so.
+The Conversations page has one search box. Its words rank turns by words and meaning
+together (the default `hybrid`), so a search finds the turns kept for memories and the
+recorded sessions alike. A part of the box in quotes, straight, curly or low (`„`), is the
+`phrase` every hit holds (the first such part, cut at the last space within 200 characters
+with the rest searched as words, or searched as words whole when its first 200 characters
+hold no space, such as a long URL); a box that holds only a quoted part the phrase takes
+whole lists the turns that hold it, newest first. A quote mark with no partner is left out
+of the words, and a box of quote marks alone is searched as typed. **Only mine** keeps your
+own sessions in the search (`mine`); the recent threads list every writer's.
 
 Each hit names who spoke: **You** for your own words, a teammate's name for theirs, and
 **Assistant** for an assistant's turn, with the teammate's name in brackets in a teammate's
@@ -341,7 +426,8 @@ older matches were left out says so.
   `embed-failed`, that refusal is not worth a retry: the window stays the same while its
   turns are live, so a retry pays for the same summarizer call and most likely gets the
   same summary. A window that holds only saved turns or turns that read as high
-  answers `reason: "nothing-to-compact"`.
+  answers `reason: "nothing-to-compact"`. A server with no server-side LLM
+  (`LOOM_LLM_PROVIDER=none`) compacts nothing and reads no turn (`reason: "llm-disabled"`).
 - **`conversation.delete`** deletes one session for good: every agent's recorded turns,
   its thread row, their embeddings and the turns kept for memory extraction. Memories
   learned from it stay. Name the session by `thread_id` or by a search hit's `ref`;
@@ -349,9 +435,12 @@ older matches were left out says so.
   - **Who.** An admin of the namespace may delete any session. Any other writer may delete
     a session every row of which they wrote, as themselves or through a token they made
     that acts as them (the writer list of [session reach](../architecture/security.md)).
-    A caller who wrote none of it gets 404, as for a missing session. One who wrote part
-    of it gets 403: a session that holds another writer's turns, or turns from before
-    Loom recorded writers, needs an admin.
+    A caller who wrote none of it gets 404, as for a missing session, unless their own
+    erasure of it is unfinished, which is answered instead. One who wrote part of it gets
+    403: a session that holds another writer's turns, or turns from before Loom recorded
+    writers, needs an admin. Only the turns the caller reads count: a turn
+    drawn from a per-item read that is another reader's neither refuses the delete nor
+    shows, and it is erased with the session.
   - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)
     before it answers, and names it (`erasure_id`, `status`). One that has not finished
     (`in_progress`, `failed`) is retried by the recovery worker, and `erasure.status`
@@ -431,8 +520,9 @@ can resume it.
 | ---------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | `session.brief_save`   | writer | Revise (or start) a brief from `events` (what happened since the last save), from `sections` the agent wrote, or both. |
 | `session.brief_get`    | viewer | Load a brief by `brief_key`, else the newest one a session wrote (`from_session`), else the newest for a `project`.    |
-| `session.brief_list`   | viewer | The namespace's briefs, newest first, one line each (`mine_only` for the caller's).                                    |
+| `session.brief_list`   | viewer | The namespace's briefs, newest first, one line each, filtered by key prefix, state, repository, branch and age.        |
 | `session.brief_delete` | writer | Delete a brief when its writer asks for it to be forgotten.                                                            |
+| `session.brief_close`  | writer | Close a workstream brief (`work/<name>`), or reopen it. A person's act: MCP refuses it.                                |
 
 **Addressing.** An empty `brief_key` becomes `auto/<project>/<branch>`, so every session
 on the same line of work revises the same brief, or `session/<session_id>` when neither
@@ -466,11 +556,56 @@ merge into the stored ones newest first, and files, which a revision from events
 the same way; decisions, dead ends and done items accumulate. Every revision is kept in
 `loom.session_brief_revisions`; `revision=N` on `brief_get` reads one. A save that
 repeats the previous save's session and `event_cursor` is a retry and writes nothing;
-`if_revision` refuses a save (409) when the stored revision is another one.
+`if_revision` refuses a save (409) when the stored revision is another one. Before its
+insert, a save reads the brief again under a claim on that brief, and checks
+`if_revision` and the retry against that read; when another save landed since its first
+read, it is merged onto that save: history sections keep both saves' items, files,
+constraints and pointers merge (a file this save's written `sections.files` left out
+stays out), and a state section this save changed replaces the other's.
+
+**Workstreams.** A brief at `work/<name>` is a workstream: named work that sessions on
+several branches revise. A name is 1 to 60 lower-case letters, digits, `.`, `_` and `-`,
+starting and ending with a letter or digit. `session.brief_close` with `state: "closed"`
+records that a person closed it, and `state: "open"` reopens it. The state is a mark kept
+beside the brief, so no save reopens a closed workstream. A key that is not a workstream
+answers 422 `NOT_A_WORKSTREAM`; a missing or deleted brief, or one outside the caller's
+read scope, answers 404. While a replica still runs a build without workstream marks, the
+op answers 503 `OVERLOADED` with a 30 second retry. Every revision records the repository
+and branch it was saved from: `brief_get` serves `branches` and `repos`, first reached
+first, since the brief was created, and for a workstream `closed_at`, `closed_by` and a
+first line naming the workstream, its state and its branches. A repository is named as
+Loom [reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference),
+so a URL is served without its user info and named once. A name deleted and saved
+again starts open, with no branches from before: its branches and state count only the
+saves and closes stamped at or after its first save, so a save or close of the deleted
+brief stamped in that same millisecond still counts.
+
+**Listing.** `session.brief_list` serves each brief's key, revision, goal, status, who
+saved it and when, the repository of its newest save, and its branches (at most 10, with
+`branches_count` for them all) and repositories (at most 5) since it was created, with
+`closed_at` and `closed_by` for a closed workstream. `mine` is true when the caller saved
+its newest revision, and for every brief on a server without sign-in, where every brief is
+the one user's. Its filters combine: `project`, `mine_only` (the calling agent's briefs),
+`key_prefixes` (at most 4, such as `work/`, each behind the caller's owner prefix, so a
+token bound to one user lists only that user's briefs), `state` (`open` leaves closed
+workstreams out, `closed` keeps only them), `repo` (the newest save's), `branch` and
+`saved_within_days`. The repositories it serves, and the `repo` filter, are read as
+`brief_get` reads them, and the filter matches what the brief stores. With `branch`, a brief is listed when a revision from that branch,
+and from `repo` when given, was saved since the brief was created, within
+`saved_within_days` when given, and `branch_saved_at` is when the newest such revision was
+saved; a name deleted and saved again is not listed for a branch only its earlier life was
+saved from. `branch` matches only revisions that store a branch. A revision written before
+revisions recorded their branch stores none, and `branches` adds the head's own branch, so
+a brief with only such revisions is not listed for a branch its `branches` name. A
+detached checkout's `HEAD` matches, though `branches` never names it. Without `branch`,
+`saved_within_days` bounds the newest save. The list reads the small columns of each
+brief's newest version first, and the sections, branches and marks of the page's briefs
+alone after it.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary
-([change summary and requirements](runs.md#change-summary-and-requirements)). Over MCP
+([change summary and requirements](runs.md#change-summary-and-requirements)); an agent's
+report on a run it does not end [stores none](runs.md#one-close-a-run). Over MCP
 the session's own run is never stamped into a save, so a save that names no run fills
 none.
 
@@ -539,6 +674,7 @@ provider the turns are still recorded.
 | `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY`                                   | The cosine floor of `conversation.search` ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                                     |
 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS`                                    | How much of a turn a search hit or a saved-message listing shows, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).                        |
 | `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`                                   | The most turns the words ranking scores before it reads only the newest months, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).          |
+| `LOOM_CONVERSATION_EMBED_REPAIR_*`                                          | The embedding repair worker's switch, cadence and window ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                      |
 | `LOOM_CONVERSATION_TITLER_*`                                                | The titler worker's switch, cadence, window and per-pass cap ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                  |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS`, `LOOM_TIERING_CONVERSATIONS_WARM_DAYS` | Opt-in TTL and warm-volume move for transcripts ([Retention](../reference/configuration.md#retention), [storage tiering](../reference/configuration.md#storage-tiering)). |
 | `LOOM_SESSION_BRIEF_LLM`, `…_LLM_MODEL`, `…_WINDOW_CHARS`, `…_MAX_WINDOWS`  | How briefs are condensed ([Context](../reference/configuration.md#context)).                                                                                              |
@@ -555,10 +691,18 @@ provider the turns are still recorded.
 - **Briefs are bounded.** A rendered brief stays under about 12,000 characters; each
   list section has a cap (for example 20 decisions, 12 dead ends, 8 next steps), so old
   items fall off.
-- **A brief is not a lock.** Two sessions on the same branch revise the same brief.
-  `if_revision` refuses a save when another save has landed since its read, but two
-  saves that read the same revision at the same moment both store the next revision,
-  and one replaces the other.
+- **Concurrent saves merge.** Two sessions saving the same brief at once each keep their
+  decisions, dead ends and done items; a state section the later save changed replaces
+  the earlier one's. A save that waits more than 10 seconds for another save of the brief
+  to finish answers 503 `OVERLOADED`. One whose insert was sent and not confirmed answers
+  503 with `outcome_unknown: true` and `retry_after_s` 30: the revision may be stored.
+  The coding plugins do not send that save again, so when the revision was not stored,
+  its window is missing from the brief. Another client sending it again after that wait
+  gets `already-saved` when the brief's newest revision holds its session and
+  `event_cursor`; otherwise it is merged again, and items the model words differently
+  are kept twice. A deletion takes no claim and its write is batched: a save that reads
+  the brief again before the deletion has landed writes its revision over it, and the
+  brief is live again with the content it held.
 
 ## Related
 

@@ -1,0 +1,311 @@
+[
+  {
+    "kind": "entity_type",
+    "name": "customer",
+    "description": "A person or company that placed at least one paid order.",
+    "usage_notes": "Excludes test customers (is_test). Count distinct customer ids, never order rows.",
+    "aliases": [
+      "buyer"
+    ],
+    "code_refs": [
+      "orders/models.py#Customer",
+      "db/schema.sql#customers",
+      "prisma/schema.prisma#Customer",
+      "graphql/schema.graphql#Customer"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "order",
+    "description": "A request to ship goods, priced in cents.",
+    "usage_notes": "Totals are in cents; a cancelled order keeps its row with the status cancelled.",
+    "aliases": [],
+    "code_refs": [
+      "orders/models.py#Order",
+      "db/schema.sql#orders",
+      "api/orders.proto#Order"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "payment hold",
+    "description": "An authorization kept on a card until the parcel ships.",
+    "usage_notes": "Money, not stock: it expires after 7 days and is released when the order is cancelled.",
+    "aliases": [],
+    "code_refs": [
+      "orders/models.py#PaymentHold",
+      "db/schema.sql#payment_holds",
+      "billing/ledger.go#HoldPayment",
+      "docs/runbook.md#Payment holds"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "inventory hold",
+    "description": "Stock set aside for an open order.",
+    "usage_notes": "Stock, not money: counted in units per SKU and released when the parcel ships.",
+    "aliases": [],
+    "code_refs": [
+      "orders/models.py#InventoryHold"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "store credit",
+    "description": "A balance a customer can spend on later orders.",
+    "usage_notes": "Never paid out in cash; kept in store_credits.balance_cents and spent before the card is charged.",
+    "aliases": [],
+    "code_refs": [
+      "orders/services.py#apply_store_credit",
+      "db/schema.sql#store_credits",
+      "docs/faq.md"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "credit note",
+    "description": "A document that lowers what one invoice asks for.",
+    "usage_notes": "Always tied to one invoice; its amount is stored negative and it never tops up a balance.",
+    "aliases": [],
+    "code_refs": [
+      "orders/services.py#issue_credit_note"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "net revenue",
+    "description": "Invoiced amounts less refunds and credit notes.",
+    "usage_notes": "Counted when an invoice is settled, in cents, excluding tax.",
+    "aliases": [],
+    "code_refs": [
+      "orders/services.py#net_revenue"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "gross revenue",
+    "description": "Invoiced amounts before refunds.",
+    "usage_notes": "Counted when an invoice is issued, including tax; never used for payouts.",
+    "aliases": [],
+    "code_refs": [
+      "orders/services.py#gross_revenue"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "refund window",
+    "description": "How long after delivery a refund is accepted.",
+    "usage_notes": "30 days from delivery, never from the order date.",
+    "aliases": [],
+    "code_refs": [
+      "orders/services.py#refund_window_days",
+      "docs/runbook.md#Refund window"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "fulfilment window",
+    "description": "How long the warehouse has to ship an order.",
+    "usage_notes": "1 business day for express orders and 3 otherwise, counted from payment.",
+    "aliases": [
+      "fulfillment window"
+    ],
+    "code_refs": [
+      "orders/services.py#fulfilment_window_days"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "settlement run",
+    "description": "The nightly job that closes payout batches.",
+    "usage_notes": "One run per night per currency; a run that fails twice pages the on-call engineer.",
+    "aliases": [],
+    "code_refs": [
+      "billing/ledger.go#SettleBatch",
+      "docs/runbook.md#Escalation"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "invoice settlement",
+    "description": "An invoice marked paid.",
+    "usage_notes": "One invoice at a time, once the paid amount covers it; a partial payment leaves it open.",
+    "aliases": [],
+    "code_refs": [
+      "orders/models.py#Invoice.settle"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "chargeback",
+    "description": "A card payment the issuer took back.",
+    "usage_notes": "Filed by the card issuer; count it on the dispute date, not the order date.",
+    "aliases": [],
+    "code_refs": [],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "relation_verb",
+    "name": "part_of",
+    "description": "A place that lies inside a larger one.",
+    "usage_notes": "Depots sit in zones and zones in regions; a depot belongs to exactly one zone.",
+    "aliases": [],
+    "code_refs": [],
+    "transitive": true,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "billing account",
+    "description": "The billing side of a customer.",
+    "usage_notes": "One per customer; it holds the store credit balance and never the card itself.",
+    "aliases": [],
+    "code_refs": [
+      "orders/models.py#Account"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "ledger entry",
+    "description": "One posted movement of money.",
+    "usage_notes": "Append-only: a mistake is fixed by a reversing entry, never by an edit.",
+    "aliases": [
+      "posting"
+    ],
+    "code_refs": [
+      "billing/ledger.go#LedgerEntry",
+      "db/schema.sql#ledger_entries"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "shipment",
+    "description": "Goods on their way to a customer.",
+    "usage_notes": "Weighed in grams; one order can ship as several shipments.",
+    "aliases": [
+      "parcel"
+    ],
+    "code_refs": [
+      "orders/models.py#Shipment",
+      "api/orders.proto#ShipmentEvent"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "subscription",
+    "description": "A recurring order, billed each term.",
+    "usage_notes": "A term is 30 days; a paused subscription keeps its renewal date.",
+    "aliases": [],
+    "code_refs": [
+      "orders/models.py#Subscription"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "coupon",
+    "description": "A code that takes a percentage off an order.",
+    "usage_notes": "Whole percent only; one coupon per order, applied before tax.",
+    "aliases": [],
+    "code_refs": [
+      "prisma/schema.prisma#Coupon",
+      "orders/pricing.py#apply_discount"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "voucher",
+    "description": "A prepaid code a storefront shopper redeems.",
+    "usage_notes": "Redeemed once, in full; the unspent part becomes store credit.",
+    "aliases": [],
+    "code_refs": [
+      "graphql/schema.graphql#Voucher"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "audit event",
+    "description": "A record of who changed what in the admin tool.",
+    "usage_notes": "Kept for 400 days; the actor is the admin login, never a service account.",
+    "aliases": [],
+    "code_refs": [
+      "db/audit.sql#audit_events"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "stock event",
+    "description": "A change in a warehouse's count of one SKU.",
+    "usage_notes": "The delta is signed; a return arrives as a positive delta.",
+    "aliases": [],
+    "code_refs": [
+      "api/events.proto#StockEvent"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "payout",
+    "description": "Money sent to a merchant in one settlement run.",
+    "usage_notes": "Paid in the merchant's currency; a payout under 10 euros waits for the next run.",
+    "aliases": [],
+    "code_refs": [
+      "billing/payout.go#Payout"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  },
+  {
+    "kind": "entity_type",
+    "name": "warehouse",
+    "description": "A building that stores and ships stock.",
+    "usage_notes": "Capacity is counted in pallets, not in units.",
+    "aliases": [
+      "fulfilment centre"
+    ],
+    "code_refs": [
+      "prisma/schema.prisma#Warehouse"
+    ],
+    "transitive": null,
+    "status": "accepted"
+  }
+]

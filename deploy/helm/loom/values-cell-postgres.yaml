@@ -6,8 +6,16 @@
 #     -f deploy/helm/loom/values-cell.yaml -f deploy/helm/loom/values-cell-postgres.yaml \
 #     --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \
 #     --set postgres.host=... --set settingsFile.document_s3_bucket=...
-# The cell's Postgres sets max_connections to 4000. A ClickHouse-only deployment that holds
+# The cell's Postgres sets max_connections to 5600. A ClickHouse-only deployment that holds
 # many orgs takes values-cell.yaml without this overlay.
+# Compiler-tier upload parts go to the bucket under `<document_s3_prefix>-scip/`: give it a
+# lifecycle rule that expires them 7 days after they are written
+# (docs/operations/backup-and-recovery.md#compiler-tier-upload-parts).
+# The content warehouses run outside the chart, as ClickHouse Cloud warehouses the cell's
+# content directory registers, each in two roles: a read-write writer service of two
+# replicas, which takes every insert, merge, masking pass, compaction and mutation of its
+# shards, and a read-only search service, which takes every search statement and merges
+# nothing (docs/operations/cell-administration.md#size-a-content-warehouses-services).
 
 # One web Deployment serves every op and /mcp, two processes a pod. The HPA's 30% of the
 # pod's 1-CPU request is 0.15 of each process's CPU, and a process's main thread at most 15%
@@ -35,13 +43,15 @@ cache:
   sizeLimit: 2Gi
 
 postgres:
-  # 7 connections a web process: a pool of 2, the 2 the tenant reserve adds, one short and
-  # one long session and the retirement proof. A call that needs the process's one short
-  # session while another call holds it waits LOOM_PG_ACQUIRE_WAIT_MS, then answers 503
-  # OVERLOADED.
+  # 10 connections a web process: a pool of 2, the 2 the tenant reserve adds, the latch proof
+  # and heartbeat connections, one short and one long session, the retirement proof and the
+  # listen session.
+  # A call that needs the process's one short session while another call holds it waits
+  # LOOM_PG_ACQUIRE_WAIT_MS, then answers 503 OVERLOADED.
   poolMaxSize: 2
   dedicatedMax: 1
   dedicatedLongMax: 1
-  # 1.25 x 422 web processes x 7 + 50 for the workers pods, a hook Job, the workers
-  # election's session and operator commands, under max_connections 4000.
-  connectionBudget: 3743
+  # 1.25 x 422 web processes x 10 + 50 for the workers pods, a hook Job, the workers
+  # election's session and operator commands + 32 for the SQL surface's role, under
+  # max_connections 5600.
+  connectionBudget: 5357

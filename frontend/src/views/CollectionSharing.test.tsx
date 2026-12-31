@@ -11,8 +11,8 @@ import { repeatedTitles } from "../lib/collections";
 import { useStore } from "../lib/state";
 import { PHONE_QUERY } from "../lib/useMedia";
 import { axeViolations } from "../test/axe";
-import { entry } from "../test/libraryCollections";
-import { type ReadAt, ShareButton, useCollectionSharing, whoCanSee } from "./CollectionSharing";
+import { entry, settle } from "../test/libraryCollections";
+import { type ReadAt, ShareButton, useAudience, useCollectionSharing, whoCanSee } from "./CollectionSharing";
 
 const api = vi.hoisted(() => ({
   listGrants: vi.fn(),
@@ -22,6 +22,12 @@ const api = vi.hoisted(() => ({
   isAuthDisabled: vi.fn(() => false),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
+// The org's public grants switch (`org.public_grants`), read by the header for an org admin.
+const guardrails = vi.hoisted(() => ({ getOrgPublicGrants: vi.fn() }));
+vi.mock("../api/guardrails", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/guardrails")>()),
+  ...guardrails,
+}));
 // A person is added through grants.invite; a principal through grants.create.
 const invites = vi.hoisted(() => ({
   invite: vi.fn(async (_id: unknown, subject: string, role: string) => ({
@@ -33,6 +39,7 @@ const invites = vi.hoisted(() => ({
     url: "",
     expires_at: null,
     emailed: false,
+    signs_up: false,
   })),
 }));
 vi.mock("../api/invites", async (importOriginal) => ({
@@ -68,7 +75,7 @@ describe("who can see a collection, in words", () => {
 
   it("says no one is named, without repeating it, when no grant names anyone", () => {
     expect(words([{ namespace: "col-a", rows: [] }])).toEqual({
-      who: "No one is named on it",
+      who: "No members listed",
       how: "",
       onlyYou: false,
     });
@@ -78,7 +85,7 @@ describe("who can see a collection, in words", () => {
     const rows = ["bob", "group:eng", "agent:helper", "carol", "dan"].map((s) => grant(s));
     expect(words([{ namespace: "col-a", rows: [grant("ada"), ...rows] }])).toEqual({
       who: "You, group eng, bob and 3 more",
-      how: "4 people, 1 group and 1 agent here",
+      how: "4 people, 1 group and 1 agent granted here",
       onlyYou: false,
     });
   });
@@ -106,6 +113,56 @@ describe("who can see a collection, in words", () => {
     expect(above).toMatchObject({ who: "Everyone in acme", how: "Inherited from top" });
   });
 
+  it("is readable outside the org when the public holds a grant on it, and not through a parent", () => {
+    const grants = [
+      { namespace: "col-a", rows: [grant("ada"), grant("public"), grant("everyone")] },
+      { namespace: "col-top", rows: [grant("bob")] },
+    ];
+    const here = words(grants, { publicSwitch: "on" });
+    expect(here).toEqual({ who: "Public: readable outside the org", how: "", onlyYou: false });
+    // A grant to the public opens its own collection alone.
+    const above = words(
+      [
+        { namespace: "col-a", rows: [grant("ada")] },
+        { namespace: "col-top", rows: [grant("public")] },
+      ],
+      { publicSwitch: "on" },
+    );
+    expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
+  });
+
+  it("says the grant serves only while the org's public grants are on, when the switch was not read", () => {
+    // A caller who is no org admin is not told the switch, and an admin's read can fail.
+    const IF_ON = "Public: readable outside the org while the org's public grants are on";
+    const grants = [{ namespace: "col-a", rows: [grant("ada"), grant("public")] }];
+    expect(words(grants)).toEqual({ who: IF_ON, how: "", onlyYou: false });
+    expect(words(grants, { publicSwitch: "unread" })).toEqual({ who: IF_ON, how: "", onlyYou: false });
+  });
+
+  it("names who reads it, beside a note, while the org's public grants are off", () => {
+    const OFF = "Its grant readable outside the org serves nothing while public grants are off";
+    const off = words(
+      [
+        { namespace: "col-a", rows: [grant("ada"), grant("public"), grant("bob")] },
+        { namespace: "col-top", rows: [] },
+      ],
+      { publicSwitch: "off" },
+    );
+    // The public is no person counted here.
+    expect(off).toEqual({ who: "You and bob", how: `2 people granted here · ${OFF}`, onlyYou: false });
+    const alone = words([{ namespace: "col-a", rows: [grant("ada"), grant("public")] }], { publicSwitch: "off" });
+    expect(alone).toEqual({ who: "Only you", how: `Not shared with anyone · ${OFF}`, onlyYou: true });
+    // A grant on a parent opens nothing here, so it says nothing of the switch.
+    const above = words(
+      [
+        { namespace: "col-a", rows: [grant("ada")] },
+        { namespace: "col-top", rows: [grant("public")] },
+      ],
+      { publicSwitch: "off" },
+    );
+    expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
+  });
+
   it("says which parents the access comes from, and a parent the person cannot read", () => {
     const w = words(
       [
@@ -115,7 +172,7 @@ describe("who can see a collection, in words", () => {
       { above: "Hidden" },
     );
     expect(w.who).toBe("You, bob and user u1");
-    expect(w.how).toBe("2 people here · Inherited from top · Also everyone who can see Hidden");
+    expect(w.how).toBe("2 people granted here · Inherited from top · Also everyone who can see Hidden");
   });
 
   it("leaves out pending requests, and counts a person's other spellings as them", () => {
@@ -130,13 +187,13 @@ describe("who can see a collection, in words", () => {
 
   it("says anything added to an empty collection is shared with them", () => {
     const w = words([{ namespace: "col-a", rows: [grant("ada"), grant("bob")] }], { empty: true });
-    expect(w.how).toBe("2 people here · Anything added here is shared with them");
+    expect(w.how).toBe("2 people granted here · Anything added here is shared with them");
   });
 
   it("counts a service account as an agent and names it as one", () => {
     const w = words([{ namespace: "col-a", rows: [grant("ada"), grant("sa:reporter-a1b2c3"), grant("bob")] }]);
     expect(w.who).toBe("You, bob and Reporter bot");
-    expect(w.how).toBe("2 people and 1 agent here");
+    expect(w.how).toBe("2 people and 1 agent granted here");
   });
 
   it("concludes nothing from a read cut short: no Only you, and counts or more", () => {
@@ -144,13 +201,13 @@ describe("who can see a collection, in words", () => {
     expect(cut.onlyYou).toBe(false);
     expect(cut.who).toBe("You and more");
     const some = words([{ namespace: "col-a", rows: [grant("ada"), grant("bob")], cut: true }]);
-    expect(some).toMatchObject({ who: "You, bob and more", how: "2 people here, or more" });
+    expect(some).toMatchObject({ who: "You, bob and more", how: "2 people granted here, or more" });
   });
 
   it("counts the person among the people", () => {
     expect(words([{ namespace: "col-a", rows: [grant("ada"), grant("bob")] }])).toMatchObject({
       who: "You and bob",
-      how: "2 people here",
+      how: "2 people granted here",
     });
   });
 
@@ -162,7 +219,7 @@ describe("who can see a collection, in words", () => {
     expect(w.onlyYou).toBe(false);
     expect(w).toMatchObject({
       who: "You",
-      how: "1 person here · Also everyone who can see top, whose members couldn't be read",
+      how: "1 person granted here · Also everyone who can see top, whose members couldn't be read",
     });
   });
 
@@ -199,7 +256,7 @@ describe("who can see a collection, in words", () => {
       { namespace: "col-a", rows: [grant("ADA"), grant("bob")] },
       { namespace: "col-top", rows: [grant("bob@example.com", { also: ["bob"] })] },
     ]);
-    expect(w).toMatchObject({ who: "You and bob", how: "2 people here" });
+    expect(w).toMatchObject({ who: "You and bob", how: "2 people granted here" });
   });
 
   it("counts the reader once when a parent holds only another of their spellings", () => {
@@ -207,7 +264,7 @@ describe("who can see a collection, in words", () => {
       { namespace: "col-a", rows: [grant("ada", { also: ["ada@example.com"] }), grant("bob")] },
       { namespace: "col-top", rows: [grant("ada@example.com")] },
     ]);
-    expect(w).toMatchObject({ who: "You and bob", how: "2 people here" });
+    expect(w).toMatchObject({ who: "You and bob", how: "2 people granted here" });
     // The parent's row comes first: still the reader.
     const reversed = whoCanSee({
       grants: [
@@ -218,7 +275,7 @@ describe("who can see a collection, in words", () => {
       org: "acme",
       titleOf: (ns) => ns,
     });
-    expect(reversed).toMatchObject({ who: "You and bob", how: "2 people here" });
+    expect(reversed).toMatchObject({ who: "You and bob", how: "2 people granted here" });
   });
 
   it("never counts across places, where nothing ties a person's two spellings", () => {
@@ -227,7 +284,7 @@ describe("who can see a collection, in words", () => {
       { namespace: "col-a", rows: [grant("ada")] },
       { namespace: "col-top", rows: [grant("ada@example.com")] },
     ]);
-    expect(w).toMatchObject({ who: "You and ada@example.com", how: "1 person here · Inherited from top" });
+    expect(w).toMatchObject({ who: "You and ada@example.com", how: "1 person granted here · Inherited from top" });
     expect(w.onlyYou).toBe(false);
     expect(w.how).not.toMatch(/2 people/);
   });
@@ -239,7 +296,7 @@ describe("who can see a collection, in words", () => {
       org: "acme",
       titleOf: (ns) => ns,
     });
-    expect(w).toMatchObject({ who: "You and bob", how: "1 person and 1 agent here" });
+    expect(w).toMatchObject({ who: "You and bob", how: "1 person and 1 agent granted here" });
   });
 
   it("counts the rest past three with fmtInt", () => {
@@ -252,7 +309,7 @@ describe("who can see a collection, in words", () => {
       { namespace: "col-a", rows: [grant("ada"), grant("bob")] },
       { namespace: "col-top", rows: [], failed: true, refused: true },
     ]);
-    expect(w.how).toBe("2 people here · Who can see top isn't shown to you");
+    expect(w.how).toBe("2 people granted here · Who can see top isn't shown to you");
   });
 
   it("names the parent when no grant the person reads names anyone", () => {
@@ -279,7 +336,7 @@ function Header(props: {
   });
   return (
     <main id="main">
-      <h1>Library</h1>
+      <h1>Documents</h1>
       {line}
       {button}
       {dialog}
@@ -305,7 +362,7 @@ describe("the collection header", () => {
     api.listGrants.mockResolvedValue({ rows: [grant("ada", { role: "admin" }), grant("group:eng")] });
     const { container } = render(<Header collection={entry("col-a")} />);
     expect(await screen.findByText("You and group eng")).toBeInTheDocument();
-    expect(line()).toHaveTextContent("You and group eng · 1 person and 1 group here");
+    expect(line()).toHaveTextContent("You and group eng · 1 person and 1 group granted here");
     expect(screen.getByRole("button", { name: "Share" })).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -328,7 +385,7 @@ describe("the collection header", () => {
     render(<Header collection={mid} byName={byName} />);
     expect(await screen.findByText("You and group eng")).toBeInTheDocument();
     expect(line()).toHaveTextContent(
-      "You and group eng · 1 person here · Inherited from Engineering · Also everyone who can see a collection you can't open",
+      "You and group eng · 1 person granted here · Inherited from Engineering · Also everyone who can see a collection you can't open",
     );
     expect(line()).not.toHaveTextContent("col-secret");
     expect(api.listGrants.mock.calls.map((c) => c[0].namespace)).toEqual(["col-a", "col-top"]);
@@ -425,7 +482,7 @@ describe("the collection header", () => {
     expect(await screen.findByText("You and bob")).toBeInTheDocument();
     expect(api.listGrants).toHaveBeenCalledTimes(2);
     // Retry left with the error line: focus is on the page's heading, not the body.
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Library" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Documents" }));
   });
 
   it("says a second failure with no request id in a fresh alert, after the placeholder", async () => {
@@ -644,7 +701,9 @@ describe("the collection header", () => {
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("ada");
     fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "bob" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /login handle, email/i }), {
+      target: { value: "bob" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(invites.invite).toHaveBeenCalled());
     let answer: (v: unknown) => void = () => {};
@@ -686,7 +745,15 @@ describe("the collection header", () => {
         "approval",
         async (dialog) => {
           fireEvent.click(within(dialog).getByRole("button", { name: /^Approve as/ }));
-          await waitFor(() => expect(api.approveGrant).toHaveBeenCalledWith(expect.anything(), "carol", "approve"));
+          await waitFor(() =>
+            expect(api.approveGrant).toHaveBeenCalledWith(
+              { org: "acme", namespace: "col-a" },
+              "carol",
+              "approve",
+              undefined,
+              {},
+            ),
+          );
         },
       ],
       [
@@ -727,7 +794,9 @@ describe("the collection header", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     let dialog = await screen.findByRole("dialog");
     fireEvent.click(await within(dialog).findByRole("button", { name: "Add member" }));
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "bob" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /login handle, email/i }), {
+      target: { value: "bob" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(invites.invite).toHaveBeenCalled());
     const through = await within(dialog).findByRole("region", { name: "Also can see it, through Engineering" });
@@ -757,13 +826,121 @@ describe("the collection header", () => {
   });
 });
 
+describe("the header's words for a grant to the public", () => {
+  const IF_ON = "Public: readable outside the org while the org's public grants are on";
+  const OFF = "Its grant readable outside the org serves nothing while public grants are off";
+  const signIn = (roles: string[]) =>
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles } });
+  const switchReads = (enabled: boolean) =>
+    guardrails.getOrgPublicGrants.mockResolvedValue({
+      enabled,
+      reason: "",
+      updated_by: "",
+      updated_at: null,
+      collections: 1,
+      repositories: 0,
+    });
+  beforeEach(() => signIn(["org_admin"]));
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  /** The header's line as `useAudience` words it, the collection's parents in `byName`. */
+  function Audience({
+    collection,
+    byName = new Map([[collection.namespace, collection]]),
+    inheritedOnly = false,
+  }: {
+    collection: CollectionEntry;
+    byName?: Map<string, CollectionEntry>;
+    inheritedOnly?: boolean;
+  }) {
+    const { line } = useAudience({
+      org: "acme",
+      collection,
+      byName,
+      repeated: repeatedTitles([...byName.values()]),
+      inheritedOnly,
+    });
+    return <>{line}</>;
+  }
+
+  const line = () => screen.getByRole("group", { name: "Who can see it" });
+
+  it("reads the switch for an org admin of a collection granted to the public, and names it readable outside the org once on", async () => {
+    switchReads(true);
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public")] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    expect(guardrails.getOrgPublicGrants).toHaveBeenCalledTimes(1);
+    expect(guardrails.getOrgPublicGrants.mock.calls[0][0]).toBe("acme");
+  });
+
+  it("tells an org admin who read the switch off that the grant serves nothing", async () => {
+    switchReads(false);
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public"), grant("bob")] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText("You and bob")).toBeInTheDocument();
+    expect(line()).toHaveTextContent(`You and bob · 2 people granted here · ${OFF}`);
+    expect(line()).not.toHaveTextContent("readable outside the org while");
+  });
+
+  it("reads no switch for a grant to the public on a parent or one awaiting approval", async () => {
+    const top = entry("col-top", { title: "Engineering" });
+    const mid = entry("col-a", { parent: "col-top" });
+    api.listGrants.mockImplementation(async ({ namespace }: { namespace: string }) => ({
+      rows: namespace === "col-top" ? [grant("public")] : [grant("ada")],
+    }));
+    render(
+      <Audience
+        collection={mid}
+        byName={
+          new Map([
+            [mid.namespace, mid],
+            [top.namespace, top],
+          ])
+        }
+      />,
+    );
+    expect(await screen.findByText("Only you")).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+    cleanup();
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public", { status: "pending" })] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText("Only you")).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+  });
+
+  it("reads no switch for a child's preview, which inherits no grant to the public", async () => {
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public")] });
+    render(<Audience collection={entry("col-a")} inheritedOnly />);
+    expect(await screen.findByText("Only you")).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+    expect(line()).not.toHaveTextContent("readable outside the org");
+  });
+
+  it("names it readable outside the org while the public grants are on to anyone but an org admin, reading no switch", async () => {
+    signIn(["admin"]);
+    api.listGrants.mockResolvedValue({ rows: [grant("ada"), grant("public")] });
+    render(<Audience collection={entry("col-a")} />);
+    expect(await screen.findByText(IF_ON)).toBeInTheDocument();
+    await settle();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+    expect(screen.getByText(IF_ON)).toBeInTheDocument();
+  });
+});
+
 describe("ShareButton", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
   });
 
-  it("is its icon alone with the label as its tooltip on a phone", async () => {
+  it("names the Share action visibly beside the audience on a phone", () => {
     vi.stubGlobal("matchMedia", (q: string) => ({
       matches: q === PHONE_QUERY,
       addEventListener: () => {},
@@ -771,9 +948,7 @@ describe("ShareButton", () => {
     }));
     render(<ShareButton collection={entry("col-a")} onOpen={() => {}} />);
     const button = screen.getByRole("button", { name: "Share" });
-    expect(button).not.toHaveTextContent("Share");
-    fireEvent.focus(button);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Share");
+    expect(button).toHaveTextContent("Share");
   });
 
   it("is Share for an admin and See who for anyone else, each opening the dialog", () => {

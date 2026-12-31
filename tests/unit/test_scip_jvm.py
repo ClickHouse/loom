@@ -4,7 +4,7 @@ qualified names spelled like the fast tier's Java lane (the document's path dott
 extension dropped, then the type/member chain), signatures are the descriptor chain on
 rows and edge endpoints alike (the full symbol string rides in scip_symbol), definitions
 keep their own module's scope while a cross-spelling reference falls back to the chain's
-first definer, and only chains the index itself defines become edges."""
+definer only where it has one, and only chains the index itself defines become edges."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ import importlib.util
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -177,14 +179,14 @@ def _source(root: Path, rel: str, text: str) -> str:
     return str(root)
 
 
-def _at(text: str, token: str, nth: int = 0) -> list[int]:
+def _at(text: str, token: str, nth: int = 0) -> tuple[int, int, int]:
     """The SCIP range ([line, start, end], 0-based) of the `nth` `token` in `text`."""
     start = -1
     for _ in range(nth + 1):
         start = text.index(token, start + 1)
     line = text.count("\n", 0, start)
     col = start - (text.rfind("\n", 0, start) + 1)
-    return [line, col, col + len(token)]
+    return line, col, col + len(token)
 
 
 def _edges(rel: str, occurrences, root: str | None) -> list[dict]:
@@ -391,9 +393,9 @@ def test_a_scala_reference_resolves_a_java_definition_across_spellings(tmp_path:
 def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: Path):
     """Two modules may define the same package/type/member chain (a split
     package, a duplicated name): each definition's row carries its OWN
-    document's scope — the exact map resolves the full symbol string — while
-    a bare cross-module reference falls back to the chain map's first
-    definer, the documented ambiguity."""
+    document's scope — the exact map resolves the full symbol string — and the
+    chain leaves the chain map, so a reference spelled apart from both
+    definitions picks neither."""
     m1 = [
         _occ("semanticdb maven maven/com.example/one 0.1.0 example/App#main().", 3, 6, 11, 1),
     ]
@@ -417,15 +419,37 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: 
             0,
         ),
     ]
+    # a caller in module three, which defines no App: its reference carries module
+    # three's coordinate, so neither the exact map nor the chain map holds it
+    caller = (
+        "package example;\n\nclass Caller {\n    void call() {\n        App.main();\n    }\n}\n"
+    )
+    _source(tmp_path, "three/src/main/java/example/Caller.java", caller)
+    m3_caller = [
+        _occ(
+            "semanticdb maven maven/com.example/three 0.1.0 example/Caller#call().",
+            *_at(caller, "call"),
+            1,
+        ),
+        _occ(
+            "semanticdb maven maven/com.example/three 0.1.0 example/App#main().",
+            *_at(caller, "main"),
+            0,
+        ),
+    ]
     data = _index(
         _document("one/src/main/java/example/App.java", m1),
         _document("two/src/main/java/example/App.java", m2_app),
         _document("two/src/main/java/example/Driver.java", m2_driver),
+        _document("three/src/main/java/example/Caller.java", m3_caller),
     )
     run = c._prepare(
         data, pb, source_root=root, exclude_generated=False, path_prefix="", skips=c._Skips()
     )
-    assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
+    called = c._convert_document(
+        _document("three/src/main/java/example/Caller.java", m3_caller), run
+    )
+    assert called["edges"] == []
     out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
     rows = {s["qualified_name"]: s for s in out["symbols"]}
     assert (
@@ -462,6 +486,209 @@ def test_scip_java_scheme_names_a_maven_package_symbol(tmp_path: Path):
     symbol = "scip-java maven maven/com.acme/lib 1.0 " + _SCIP_JAVA_GREET
     assert _greet_rows(tmp_path, symbol) == [
         ("src.main.java.com.acme.Greeter::Greeter.greet", _SCIP_JAVA_GREET)
+    ]
+
+
+# the package of the sbt project at the repository root: sbt/<its directory, percent-encoded>
+_SBT = "scip maven sbt/. 0 "
+
+
+@pytest.mark.parametrize(
+    ("rel", "descriptor", "name"),
+    [
+        (
+            "scala-mod/src/main/scala/example/User.scala",
+            "example/User#greet().",
+            "scala-mod.src.main.scala.example.User::User.greet",
+        ),
+        (
+            "src/main/scala/com/acme/billing/Folio.scala",
+            "com/acme/billing/Folio.blank().",
+            "src.main.scala.com.acme.billing.Folio::Folio.blank",
+        ),
+        (
+            "src/main/scala/com/acme/billing/package.scala",
+            "com/acme/billing/package.toPence().",
+            "src.main.scala.com.acme.billing.package::package.toPence",
+        ),
+        # Scala 3 wraps a file's top-level definitions in `<File>$package`, which the fast
+        # tier never names
+        (
+            "src/main/scala/example/Util.scala",
+            "example/Util$package.helper().",
+            "src.main.scala.example.Util::helper",
+        ),
+        ("Build.scala", "Build.x().", "/.Build::Build.x"),
+        # Java keeps its undotted root-level scope, as the fast tier's Java lane has it
+        ("App.java", "App#main().", "App::App.main"),
+    ],
+    ids=["class", "object", "package-object", "scala3-top-level", "root-scala", "root-java"],
+)
+def test_scala_names(tmp_path: Path, rel: str, descriptor: str, name: str) -> None:
+    """A Scala definition is named as the fast tier's Scala lane names it: the document's
+    `dotted_scope` (`/.` before an undotted one), then the chain joined by `.`."""
+    (entry,) = _converted(tmp_path, _document(rel, [_occ(_SBT + descriptor, 0, 0, 1, 1)]))
+    assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [(name, descriptor)]
+
+
+_SBT_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/scip_jvm"
+_KIND = pb.SymbolInformation.Kind
+# Three sbt fixture sources' definitions as semanticdb_to_scip.py writes them: scalac's
+# descriptors under the root project's package, with their kinds, by fixture and path, each
+# (descriptor, kind, line, start, end). A primary constructor and Scala 3's `<File>$package`
+# object, which no source text names, sit at an empty range.
+_SCALA_DEFS = {
+    ("sbt2", "src/main/scala/example/User.scala"): [
+        ("example/User#", _KIND.Class, 2, 6, 10),
+        ("example/User#`<init>`().", _KIND.Constructor, 2, 10, 10),
+        ("example/User#`<init>`().(name)", _KIND.Parameter, 2, 11, 15),
+        ("example/User#greet().", _KIND.Method, 3, 6, 11),
+    ],
+    ("sbt2", "src/main/scala/com/acme/billing/package.scala"): [
+        ("com/acme/billing/package.", _KIND.Object, 2, 15, 22),
+        ("com/acme/billing/package.toPence().", _KIND.Method, 3, 6, 13),
+        ("com/acme/billing/package.toPence().(pounds)", _KIND.Parameter, 3, 14, 20),
+    ],
+    ("sbt3", "src/main/scala/example/Util.scala"): [
+        ("example/Util$package.", _KIND.Object, 2, 0, 0),
+        ("example/Util$package.helper().", _KIND.Method, 2, 4, 10),
+    ],
+}
+
+
+def test_scala_names_fold_with_the_fast_tier(tmp_path: Path) -> None:
+    """The sbt fixtures' User.scala (a Scala 2 class), package.scala (a Scala 2 package
+    object) and Util.scala (a Scala 3 top-level `def`) as the converter reads them, against
+    the fast tier's Scala lane over the same sources: every name the lane gives a file is a
+    compiler row of that file. The primary constructor is named for its class and the
+    package object is a class named `package`; the parameters and the `$package` object get
+    no row."""
+    pytest.importorskip("tree_sitter_scala")
+    from server.code.app.index.ingest_parse import parse_for_ingest
+
+    documents = (
+        _document(
+            rel,
+            [_occ(_SBT + d, line, start, end, 1) for d, _, line, start, end in defs],
+            [(_SBT + d, kind) for d, kind, *_ in defs],
+        )
+        for (_, rel), defs in _SCALA_DEFS.items()
+    )
+    rows = {
+        e["path"]: {(s["qualified_name"], s["kind"], s["line_start"]) for s in e["symbols"]}
+        for e in _converted(tmp_path, *documents)
+    }
+    user, billing = "src.main.scala.example.User", "src.main.scala.com.acme.billing.package"
+    assert rows == {
+        "src/main/scala/example/User.scala": {
+            (f"{user}::User", "class", 3),
+            (f"{user}::User.User", "function", 3),
+            (f"{user}::User.greet", "function", 4),
+        },
+        "src/main/scala/com/acme/billing/package.scala": {
+            (f"{billing}::package", "class", 3),
+            (f"{billing}::package.toPence", "function", 4),
+        },
+        "src/main/scala/example/Util.scala": {
+            ("src.main.scala.example.Util::helper", "function", 3)
+        },
+    }
+    for fixture, rel in _SCALA_DEFS:
+        pf, err = parse_for_ingest(rel, (_SBT_FIXTURES / fixture / rel).read_bytes())
+        assert pf is not None and not err, err
+        lane = {symbol.qualified_name for symbol in pf.symbols}
+        assert lane, rel
+        assert lane <= {name for name, _, _ in rows[rel]}, rel
+
+
+def test_a_scala_3_top_level_reference_resolves_to_the_file_scope(tmp_path: Path) -> None:
+    """A call from a `def` in another file to a Scala 3 top-level `def` is an edge to
+    the row the definition converts to, in its file's scope."""
+    helper = "example/Util$package.helper()."
+    util = "package example\n\ndef helper(): Int = 1\n"
+    user = "package example\n\nobject User {\n  def greet(): Int =\n    helper()\n}\n"
+    _source(tmp_path, "src/main/scala/example/Util.scala", util)
+    root = _source(tmp_path, "src/main/scala/example/User.scala", user)
+    greet = _occ(_SBT + "example/User.greet().", *_at(user, "greet"), 1)
+    greet.enclosing_range.extend([3, 2, 4, 12])  # `def greet` to the end of its body
+    entries = _converted(
+        tmp_path,
+        _document(
+            "src/main/scala/example/Util.scala", [_occ(_SBT + helper, *_at(util, "helper"), 1)]
+        ),
+        _document(
+            "src/main/scala/example/User.scala",
+            [greet, _occ(_SBT + helper, *_at(user, "helper"), 0)],
+        ),
+        root=root,
+    )
+    edges = {e["path"]: e["edges"] for e in entries}
+    assert edges["src/main/scala/example/Util.scala"] == []
+    (edge,) = edges["src/main/scala/example/User.scala"]
+    assert edge["from_qualified_name"] == "src.main.scala.example.User::User.greet"
+    assert edge["to_qualified_name"] == "src.main.scala.example.Util::helper"
+    assert edge["to_signature"] == helper
+
+
+def test_each_sbt_project_keeps_its_own_definition_of_one_name(tmp_path: Path) -> None:
+    """Two projects of one sbt root that each define `app/Main.` convert under their own
+    packages, `sbt/a` and `sbt/b`: each definition keeps its own document's name, and a
+    call in project `b` binds to `b`'s row, not to `a`'s. A reference carries its own
+    project's package, so a call in project `c` names neither definition and binds no
+    edge rather than one to either twin."""
+    main = "package app\n\nobject Main {\n  def run(): Int = 1\n}\n"
+    caller = "package app\n\nobject Driver {\n  def go(): Int =\n    Main.run()\n}\n"
+    for project in ("a", "b"):
+        _source(tmp_path, f"{project}/src/main/scala/app/Main.scala", main)
+    for project in ("b", "c"):
+        _source(tmp_path, f"{project}/src/main/scala/app/Driver.scala", caller)
+
+    def defines(project: str):
+        pkg = f"scip maven sbt/{project} 0 "
+        return _document(
+            f"{project}/src/main/scala/app/Main.scala",
+            [
+                _occ(pkg + "app/Main.", *_at(main, "Main"), 1),
+                _occ(pkg + "app/Main.run().", *_at(main, "run"), 1),
+            ],
+        )
+
+    def drives(project: str):
+        pkg = f"scip maven sbt/{project} 0 "
+        return _document(
+            f"{project}/src/main/scala/app/Driver.scala",
+            [
+                _occ(pkg + "app/Driver.go().", *_at(caller, "go"), 1),
+                _occ(pkg + "app/Main.", *_at(caller, "Main"), 0),
+                _occ(pkg + "app/Main.run().", *_at(caller, "run"), 0),
+            ],
+        )
+
+    documents = (defines("a"), defines("b"), drives("b"), drives("c"))
+    entries = _converted(tmp_path, *documents, root=str(tmp_path))
+    by_path = {e["path"]: e for e in entries}
+    for project in ("a", "b"):
+        rows = by_path[f"{project}/src/main/scala/app/Main.scala"]["symbols"]
+        scope = f"{project}.src.main.scala.app.Main::"
+        assert [s["qualified_name"] for s in rows] == [scope + "Main", scope + "Main.run"]
+    (edge,) = by_path["b/src/main/scala/app/Driver.scala"]["edges"]
+    assert edge["from_qualified_name"] == "b.src.main.scala.app.Driver::Driver.go"
+    assert edge["to_qualified_name"] == "b.src.main.scala.app.Main::Main.run"
+    c_driver = by_path["c/src/main/scala/app/Driver.scala"]
+    assert [s["qualified_name"] for s in c_driver["symbols"]] == [
+        "c.src.main.scala.app.Driver::Driver.go"
+    ]
+    assert c_driver["edges"] == []
+
+
+def test_sbt_package_with_a_space(tmp_path: Path) -> None:
+    """The sbt root `my dir` names its package `sbt/my%20dir`, version `0`: the symbol
+    keeps its five fields, so the name and signature come from the descriptor."""
+    symbol = "scip maven sbt/my%20dir 0 example/User#greet()."
+    rel = "my dir/src/main/scala/example/User.scala"
+    (entry,) = _converted(tmp_path, _document(rel, [_occ(symbol, 0, 0, 1, 1)]))
+    assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [
+        ("my dir.src.main.scala.example.User::User.greet", "example/User#greet().")
     ]
 
 
@@ -507,7 +734,7 @@ def test_scip_java_version_is_not_in_the_identity(tmp_path: Path):
     assert one == two == [("src.main.java.com.acme.Greeter::Greeter.greet", _SCIP_JAVA_GREET)]
 
 
-def _typed(symbol: str, rng: list[int], roles: int, span: list[int] | None = None):
+def _typed(symbol: str, rng: Sequence[int], roles: int, span: list[int] | None = None):
     """An occurrence with typed ranges only, as scip-java writes it: a three-element
     `rng` is a single-line range, a four-element one a multi-line range; `span` is a
     single-line enclosing range."""
@@ -525,11 +752,8 @@ def _typed(symbol: str, rng: list[int], roles: int, span: list[int] | None = Non
     return o
 
 
-def test_a_typed_range_is_read_and_a_typed_enclosing_range_is_not(tmp_path: Path):
-    """scip-java writes typed ranges only: they give the rows their lines and the
-    fallback its columns. Its typed enclosing ranges are not read: each of the two
-    one-line methods' spans covers the whole line, so by line alone both calls would
-    bind to the last method, where the fallback binds each to the body holding it."""
+def test_typed_ranges_and_same_line_methods_use_the_enclosing_body(tmp_path: Path):
+    """Both enclosing ranges cover the line. Each call belongs to its own method."""
     rel = "src/main/java/example/A.java"
     src = (
         "package example;\n\nclass A {\n"
@@ -617,13 +841,15 @@ def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
     nearest-preceding-definition fallback must not attribute it to the method
     defined above — a JVM call edge is compiler-exact only when the enclosing
     callable is known."""
+    src = "class A { void before() {} int prefix = target(); int target() { return 1; } }"
     occs = [
-        _occ(_JAVA + "example/A#before().", 1, 6, 12, 1),
-        _occ(_JAVA + "example/A#prefix.", 4, 6, 12, 1),
-        _occ(_JAVA + "example/A#target().", 4, 20, 26, 0),
-        _occ(_JAVA + "example/A#target().", 8, 6, 12, 1),
+        _occ(_JAVA + "example/A#before().", *_at(src, "before"), 1),
+        _occ(_JAVA + "example/A#prefix.", *_at(src, "prefix"), 1),
+        _occ(_JAVA + "example/A#target().", *_at(src, "target"), 0),
+        _occ(_JAVA + "example/A#target().", *_at(src, "target", 1), 1),
     ]
     doc = _document("src/main/java/example/A.java", occs)
+    doc.text = src
     data = _index(doc)
     run = c._prepare(
         data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
@@ -786,7 +1012,8 @@ def test_without_the_source_a_jvm_reference_binds_no_call_edge(tmp_path: Path):
         _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
     ]
     assert _edges(rel, occs, "") == []
-    assert _edges(rel, occs, str(tmp_path)) == []  # the root holds no such file
+    with pytest.raises(ValueError, match="missing source"):
+        _edges(rel, occs, str(tmp_path))
     (edge,) = _edges(rel, occs, _source(tmp_path, rel, src))
     assert edge["from_qualified_name"].endswith("::Main.helper")
 
@@ -797,10 +1024,11 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     """A JVM document whose source the root does not hold carries no fallback call
     edge, so a conversion that read any says so once on stderr, with their count and
     the root. The root may exist and hold none of them: one module's index converted
-    with `--path-prefix core` against the repository checkout reads
-    `<checkout>/src/...`, not `<checkout>/core/src/...`. No readable root (`''`, an
-    index whose project_root the host does not hold) warns the same way. The module
-    directory, named or as the index's project_root, holds them: edges, no warning."""
+    with `--path-prefix core` against the repository checkout without checkout mode
+    reads `<checkout>/src/...`, not `<checkout>/core/src/...`, whereas checkout mode
+    reads `<checkout>/core/src/...`. No readable root (`''`, an index whose project_root
+    the host does not hold) warns the same way. The module directory, named or as the
+    index's project_root, holds them: edges, no warning."""
     rels = {name: f"src/main/java/example/{name}.java" for name in ("Main", "Other")}
     checkout = tmp_path / "checkout"
     module = checkout / "core"
@@ -815,13 +1043,24 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
         ]
         documents.append(_document(rel, occs))
 
-    def converted(project_root: Path, root: str | None) -> tuple[int, list[str]]:
+    def converted(
+        project_root: Path, root: str | None, *, source_root_is_checkout: bool = False
+    ) -> tuple[int, list[str]]:
         index = pb.Index()
         index.metadata.project_root = project_root.as_uri()
         index.documents.extend(documents)
         path = tmp_path / "index.scip"
         path.write_bytes(index.SerializeToString())
-        delta = c.convert(str(path), None, [], "c" * 40, "", source_root=root, path_prefix="core")
+        delta = c.convert(
+            str(path),
+            None,
+            [],
+            "c" * 40,
+            "",
+            source_root=root,
+            source_root_is_checkout=source_root_is_checkout,
+            path_prefix="core",
+        )
         err = capsys.readouterr().err.splitlines()
         return sum(len(f["edges"]) for f in delta["files"]), [
             line for line in err if c.NO_SOURCE_WARNING in line
@@ -835,6 +1074,7 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     ):
         edges, (warning,) = converted(project_root, root)
         assert edges == 0 and f": 2 with no source under {where} (" in warning
+    assert converted(elsewhere, str(checkout), source_root_is_checkout=True) == (2, [])
     assert converted(elsewhere, str(module)) == (2, [])
     assert converted(module, None) == (2, [])
 
@@ -858,15 +1098,17 @@ def test_a_document_holding_a_break_javac_does_not_count_binds_no_call_edge(
         _occ(_JAVA + "example/Main#run().", *_at(src, "run"), 0),
         _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
     ]
-    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
-    # the same break inside a body this document's lines bound: still no edge
+    with pytest.raises(ValueError, match="cannot align"):
+        _edges(rel, occs, _source(tmp_path, rel, src))
+    # The same break inside a body also prevents a complete conversion.
     inside = _INSIDE_A_BODY.replace("run();", f"run();{brk}")
     occs = [
         _occ(_JAVA + "example/Main#helper().", *_at(inside, "helper"), 1),
         _occ(_JAVA + "example/Main#run().", *_at(inside, "run"), 0),
         _occ(_JAVA + "example/Main#run().", *_at(inside, "run", 1), 1),
     ]
-    assert _edges(rel, occs, _source(tmp_path, rel, inside)) == []
+    with pytest.raises(ValueError, match="cannot align"):
+        _edges(rel, occs, _source(tmp_path, rel, inside))
 
 
 def _stray(brk: str) -> str:
@@ -906,7 +1148,8 @@ def test_a_scala_document_holding_a_line_end_producers_disagree_on_binds_no_call
         _occ(_SCALA + "example/Main#run().", *_at(at, "run"), 0),
         _occ(_SCALA + "example/Main#run().", *_at(at, "run", 1), 1),
     ]
-    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
+    with pytest.raises(ValueError, match="cannot align"):
+        _edges(rel, occs, _source(tmp_path, rel, src))
 
 
 def _utf16(prefix: str) -> int:
@@ -970,7 +1213,11 @@ def test_a_scala_document_whose_columns_count_apart_from_its_code_points_binds_n
         _occ(_SCALA + "example/Main#run().", *_at_cols(src, "run", width=width), 0),
         _occ(_SCALA + "example/Main#run().", *_at_cols(src, "run", 1, width=width), 1),
     ]
-    assert _edges(rel, occs, str(tmp_path)) == []
+    if case in {"utf-16", "iso-2022-jp"}:
+        with pytest.raises(ValueError, match="cannot align"):
+            _edges(rel, occs, str(tmp_path))
+    else:
+        assert _edges(rel, occs, str(tmp_path)) == []
 
 
 @pytest.mark.parametrize(("comment", "encoding"), [("\U0001f680", "utf-8"), ("中中中", "gbk")])
@@ -1007,13 +1254,19 @@ class _ReadCount(list):
 
 
 def test_a_body_s_lines_are_read_once_however_many_references_it_holds():
-    """The bound below a definition depends on its line alone, so a document finds it
-    once: 400 references in one body read each of its lines once, not once a
-    reference below it."""
-    lines = _ReadCount(["    void run() {", *["        step();"] * 400, "    }"])
-    ends: dict[int, int] = {}
-    assert all(c._jvm_in_body(lines, 1, 9, n, 8, ends) for n in range(2, 402))
-    assert not c._jvm_in_body(lines, 1, 9, 402, 4, ends)
+    """Locating a reference must not scan the file's declarations or the entire body."""
+    from scripts.scip_harness.scip_sites import Sites
+
+    lines = _ReadCount(["class A {", "    void run() {", *["        step();"] * 400, "    }", "}"])
+    sites = Sites(lines, "java", 2)
+    owner = ("A.run", "()")
+    sites.define(_occ(_JAVA + "example/A#run().", 1, 9, 12, 1), owner)
+    for row in range(2, 402):
+        token = sites.token([row, 8, 12])
+        assert token is not None
+        result = sites.reference(token, type_ref=False)
+        assert result is not None and result[0] == owner
+    assert sites.token([402, 4, 5]) is None
     assert lines.taken < 3 * len(lines)
 
 
@@ -1109,3 +1362,283 @@ def test_a_retired_java_path_loses_its_compiler_rows_and_keeps_the_fast_tier_s()
         ("code_symbols", "scip"),
     ]
     assert all(row["tombstoned_at"] is not None for _, row in repo.inserted)
+
+
+# ---- Kotlin -------------------------------------------------------------------------------
+
+# scip-java 0.14.2's scheme for the gradle fixture's sources, a package it does not know
+_KT = "scip-java maven . . "
+_ITEM_KT = "app/src/main/kotlin/com/acme/Item.kt"
+_UTIL_KT = "app/src/main/kotlin/com/acme/Util.kt"
+_ITEM_SCOPE = "app.src.main.kotlin.com.acme.Item"
+_GRADLE_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/scip_jvm/gradle"
+# the definitions scip-java 0.14.2 wrote for the fixture's Item.kt, at their ranges
+_ITEM_DEFS = [
+    ("com/acme/Item#", 2, 6, 10),
+    ("com/acme/Item#`<init>`().", 2, 6, 10),
+    ("com/acme/Item#`<init>`().(id)", 2, 15, 17),
+    ("com/acme/Item#id.", 2, 15, 17),
+    ("com/acme/Item#getId().", 2, 15, 17),
+    ("com/acme/Item#`<init>`(+1).", 3, 4, 27),
+    ("com/acme/Item#price().", 5, 8, 13),
+    ("com/acme/Item#Companion#", 7, 4, 13),
+    ("com/acme/Item#Companion#`<init>`().", 7, 4, 13),
+    ("com/acme/Item#Companion.", 7, 4, 13),
+    ("com/acme/Item#Companion#of().", 8, 12, 14),
+    ("com/acme/Item#Companion#of().(id)", 8, 15, 17),
+]
+# and for Util.kt: its top-level function under the package, with no `UtilKt` facade
+_UTIL_DEFS = [("com/acme/helper().", 2, 4, 10)]
+
+
+def _kt_document(rel: str, defs):
+    """A Kotlin document of the definitions `defs`, each (descriptor, line, start, end)."""
+    return _document(rel, [_occ(_KT + d, line, start, end, 1) for d, line, start, end in defs])
+
+
+def _kotlin_rows(tmp_path: Path, rel: str, defs) -> list[tuple[str, str, int]]:
+    """(qualified name, kind, line) of each row the definitions in a Kotlin document
+    convert to."""
+    (entry,) = _converted(tmp_path, _kt_document(rel, defs))
+    return [(s["qualified_name"], s["kind"], s["line_start"]) for s in entry["symbols"]]
+
+
+def test_kotlin_names_fold_with_the_fast_tier(tmp_path: Path):
+    """The fixture's Item.kt and Util.kt as scip-java 0.14.2 indexes them, against the
+    fast tier's Kotlin lane over the same sources: every name the lane gives a file is a
+    compiler row of that file. Item's rows are the class, its constructors named for it,
+    its members and its companion's under the class, joined with `::`; the constructor
+    property `id` and its getter, which the lane does not name, keep their rows, so a
+    Java `getId()` call binds. The companion's own class, instance field and constructor
+    get no row."""
+    pytest.importorskip("tree_sitter_kotlin")
+    from server.code.app.index.ingest_parse import parse_for_ingest
+
+    defs = {_ITEM_KT: _ITEM_DEFS, _UTIL_KT: _UTIL_DEFS}
+    entries = _converted(tmp_path, *(_kt_document(rel, ds) for rel, ds in defs.items()))
+    rows = {
+        e["path"]: {(s["qualified_name"], s["kind"], s["line_start"]) for s in e["symbols"]}
+        for e in entries
+    }
+    assert rows[_ITEM_KT] == {
+        (f"{_ITEM_SCOPE}::Item", "class", 3),
+        (f"{_ITEM_SCOPE}::Item::Item", "function", 3),
+        (f"{_ITEM_SCOPE}::Item::id", "field", 3),
+        (f"{_ITEM_SCOPE}::Item::getId", "function", 3),
+        (f"{_ITEM_SCOPE}::Item::Item", "function", 4),
+        (f"{_ITEM_SCOPE}::Item::price", "function", 6),
+        (f"{_ITEM_SCOPE}::Item::of", "function", 9),
+    }
+    for rel in defs:
+        pf, err = parse_for_ingest(rel, (_GRADLE_FIXTURE / rel).read_bytes())
+        assert pf is not None and not err, err
+        lane = {symbol.qualified_name for symbol in pf.symbols}
+        assert lane, rel
+        assert lane <= {name for name, _, _ in rows[rel]}, rel
+
+
+@pytest.mark.parametrize("descriptor", ["com/acme/UtilKt#helper().", "com/acme/helper()."])
+def test_kotlin_top_level_function_in_either_shape(tmp_path: Path, descriptor: str):
+    """A top-level function under the file's `UtilKt` facade or directly under the package
+    (scip-java 0.14.2's shape) is the file's member."""
+    rows = _kotlin_rows(tmp_path, _UTIL_KT, [(descriptor, 2, 4, 10)])
+    assert rows == [("app.src.main.kotlin.com.acme.Util::helper", "function", 3)]
+
+
+@pytest.mark.parametrize(
+    ("rel", "descriptor", "want"),
+    [
+        ("Main.kt", "MainKt#main().", "/.Main::main"),
+        ("Main.kt", "main().", "/.Main::main"),
+        # kotlinc's facade name: the first character upper-cased, each but a letter or
+        # digit as `_`, and `_` before a leading digit
+        (
+            "app/src/main/kotlin/com/acme/main.kt",
+            "com/acme/MainKt#helper().",
+            "app.src.main.kotlin.com.acme.main::helper",
+        ),
+        (
+            "app/src/main/kotlin/com/acme/build-utils.kt",
+            "com/acme/Build_utilsKt#helper().",
+            "app.src.main.kotlin.com.acme.build-utils::helper",
+        ),
+        ("1util.kt", "_1utilKt#helper().", "/.1util::helper"),
+        # kotlinc upper-cases any first letter
+        ("über.kt", "ÜberKt#helper().", "/.über::helper"),
+        # the limits: names the fast tier spells otherwise, kept as the descriptor has them
+        (_ITEM_KT, "com/acme/ItemKt#slug().", f"{_ITEM_SCOPE}::slug"),
+        (
+            _UTIL_KT,
+            "com/acme/Utils#helper().",
+            "app.src.main.kotlin.com.acme.Util::Utils::helper",
+        ),
+        (_ITEM_KT, "com/acme/Item#Factory#of().", f"{_ITEM_SCOPE}::Item::Factory::of"),
+        # a facade only by its file's name: UtilKt in Item.kt is a class of its own
+        (_ITEM_KT, "com/acme/UtilKt#helper().", f"{_ITEM_SCOPE}::UtilKt::helper"),
+        # the suffix in capitals is Kotlin too
+        (
+            "app/src/main/kotlin/com/acme/Up.KT",
+            "com/acme/Up#go().",
+            "app.src.main.kotlin.com.acme.Up::Up::go",
+        ),
+    ],
+)
+def test_kotlin_names(tmp_path: Path, rel: str, descriptor: str, want: str):
+    assert _kotlin_rows(tmp_path, rel, [(descriptor, 0, 4, 8)])[0][0] == want
+
+
+def test_a_symbol_two_files_define_names_no_row_and_binds_no_edge(tmp_path: Path):
+    """scip-java names a Kotlin top-level member under its package, so a `private val log`
+    and a `private fun fmt()` that two files of `com/acme` each declare are one symbol in
+    both: neither file's scope is the symbol's, so neither file gets a row named for it,
+    and B.kt's call to `fmt()` binds no edge. B.kt's own class keeps its row."""
+    a_rel = "app/src/main/kotlin/com/acme/A.kt"
+    b_rel = "app/src/main/kotlin/com/acme/B.kt"
+    a = "package com.acme\n\nprivate val log = 1\nprivate fun fmt() = log\n"
+    b = (
+        "package com.acme\n\nprivate val log = 2\nprivate fun fmt() = log\n\n"
+        "class B {\n    fun run(): Int { return fmt() }\n}\n"
+    )
+    _source(tmp_path, a_rel, a)
+    root = _source(tmp_path, b_rel, b)
+    shared = [(_KT + "com/acme/log.", "log"), (_KT + "com/acme/fmt().", "fmt")]
+    a_doc = _document(a_rel, [_occ(symbol, *_at(a, token), 1) for symbol, token in shared])
+    b_doc = _document(
+        b_rel,
+        [
+            *(_occ(symbol, *_at(b, token), 1) for symbol, token in shared),
+            _occ(_KT + "com/acme/B#", *_at(b, "B {"), 1),
+            _occ(_KT + "com/acme/B#run().", *_at(b, "run"), 1),
+            _occ(_KT + "com/acme/fmt().", *_at(b, "fmt", 1), 0),
+        ],
+    )
+    entries = {e["path"]: e for e in _converted(tmp_path, a_doc, b_doc, root=root)}
+    b_scope = "app.src.main.kotlin.com.acme.B"
+    assert [s["qualified_name"] for s in entries[a_rel]["symbols"]] == []
+    assert sorted(s["qualified_name"] for s in entries[b_rel]["symbols"]) == [
+        f"{b_scope}::B",
+        f"{b_scope}::B::run",
+    ]
+    assert entries[b_rel]["edges"] == []
+
+
+@pytest.mark.parametrize(
+    "descriptor",
+    [
+        "com/acme/UtilKt#",  # the facade class itself
+        "com/acme/Item#Companion#",
+        "com/acme/Item#Companion.",
+        "com/acme/Item#Companion#`<init>`().",
+    ],
+)
+def test_kotlin_symbols_naming_nothing_in_the_source_are_none(descriptor: str):
+    assert c._parse_jvm_chain(descriptor, "kotlin", "UtilKt") is None
+
+
+def test_a_java_companion_or_facade_named_class_keeps_its_name():
+    """The Kotlin rules read Kotlin documents alone: a Java class named `Companion` or
+    `UtilKt` keeps its entry, joined with `.`."""
+    assert c._parse_jvm_chain("com/acme/Item#Companion#of().", "java", "UtilKt") == (
+        "Item.Companion.of",
+        "function",
+    )
+    assert c._parse_jvm_chain("com/acme/UtilKt#helper().") == ("UtilKt.helper", "function")
+
+
+def test_a_root_level_scala_file_takes_the_top_level_scope():
+    """Scala's lane spells an undotted scope with the top level's name `/` and a `.` in
+    front, as Kotlin's does, and as the fast tier's `dotted_scope` does, so the two tiers'
+    rows of a top-level file fold; Java's keeps it bare."""
+    from server.code.domain.extract.lane_units import dotted_scope
+
+    for rel in ("Build.scala", "Main.kt", "root/Main.kt"):
+        assert c._jvm_scope(rel) == dotted_scope(rel)
+    assert c._jvm_scope("Build.scala") == "/.Build"
+    assert c._jvm_scope("Main.kt") == "/.Main"
+    assert c._jvm_scope("App.java") == "App"
+    assert c._jvm_scope("Main.kt", "mod") == "mod.Main"
+
+
+def test_a_java_reference_to_kotlin_resolves_the_kotlin_definition(tmp_path: Path):
+    """Legacy.java calls Item's constructor and `price`: the edges reach the Kotlin rows
+    under their Kotlin names."""
+    legacy_rel = "app/src/main/java/com/acme/Legacy.java"
+    legacy = (
+        "package com.acme;\n\npublic class Legacy {\n\n    public long cost() {\n"
+        "        return new Item(1).price();\n    }\n}\n"
+    )
+    root = _source(tmp_path, legacy_rel, legacy)
+    item = _kt_document(_ITEM_KT, _ITEM_DEFS)
+    calls = [
+        _occ(_KT + "com/acme/Legacy#", *_at(legacy, "Legacy"), 1),
+        _occ(_KT + "com/acme/Legacy#cost().", *_at(legacy, "cost"), 1),
+        _occ(_KT + "com/acme/Item#`<init>`().", *_at(legacy, "Item"), 0),
+        _occ(_KT + "com/acme/Item#price().", *_at(legacy, "price"), 0),
+    ]
+    entries = _converted(tmp_path, item, _document(legacy_rel, calls), root=root)
+    [java] = [e for e in entries if e["path"] == legacy_rel]
+    assert sorted((e["from_qualified_name"], e["to_qualified_name"]) for e in java["edges"]) == [
+        ("app.src.main.java.com.acme.Legacy::Legacy.cost", f"{_ITEM_SCOPE}::Item::Item"),
+        ("app.src.main.java.com.acme.Legacy::Legacy.cost", f"{_ITEM_SCOPE}::Item::price"),
+    ]
+
+
+# a Kotlin file whose `price` calls `helper()` in its one-line body
+_KT_BODY = (
+    "package com.acme\n\nclass Item {\n    fun price(): Long { return helper().toLong() }\n"
+    "    val after = helper()\n}\n"
+)
+
+
+def _kt_delta(tmp_path: Path, src: str, nth: int = 0) -> dict[str, Any]:
+    occs = [
+        _occ(_KT + "com/acme/Item#", *_at(src, "Item"), 1),
+        _occ(_KT + "com/acme/Item#price().", *_at(src, "price"), 1),
+        _occ(_KT + "com/acme/helper().", *_at(src, "helper", nth), 0),
+    ]
+    helper = _kt_document(_UTIL_KT, _UTIL_DEFS)
+    root = _source(tmp_path, _ITEM_KT, src)
+    index = tmp_path / "index.scip"
+    index.write_bytes(_index(_document(_ITEM_KT, occs), helper))
+    delta: dict[str, Any] = c.convert(
+        str(index), None, [], "c" * 40, "", source_root=root, delta_version=3
+    )
+    return delta
+
+
+def _kt_edges(tmp_path: Path, src: str, nth: int = 0) -> list[tuple[str, str]]:
+    entries = _kt_delta(tmp_path, src, nth)["files"]
+    [item] = [e for e in entries if e["path"] == _ITEM_KT]
+    return [(e["from_qualified_name"], e["to_qualified_name"]) for e in item["edges"]]
+
+
+def test_kotlin_reference_inside_a_body_binds(tmp_path: Path):
+    assert _kt_edges(tmp_path, _KT_BODY) == [
+        (f"{_ITEM_SCOPE}::Item::price", "app.src.main.kotlin.com.acme.Util::helper")
+    ]
+
+
+def test_kotlin_reference_after_the_body_binds_nothing(tmp_path: Path):
+    """`val after = helper()` on the class level, after `price`'s closing `}`."""
+    assert _kt_edges(tmp_path, _KT_BODY, nth=1) == []
+
+
+def test_kotlin_non_ascii_definition_line_binds_nothing(tmp_path: Path):
+    """kotlinc counts columns in UTF-16 units, as javac does: a definition line with a
+    character other than ASCII is not read."""
+    src = _KT_BODY.replace(
+        "fun price(): Long { return helper().toLong() }",
+        "fun price(): Long { return helper() + cœur() }",
+    )
+    assert _kt_edges(tmp_path, src) == []
+
+
+def test_kotlin_document_with_a_lone_cr_binds_nothing(tmp_path: Path):
+    """kotlinc ends a line at a lone CR, which the lines read here may number apart: the
+    document binds no fallback edge."""
+    src = _KT_BODY.replace("\n\nclass Item", "\n\rclass Item", 1)
+    assert "\r\n" not in src
+    delta = _kt_delta(tmp_path, src)
+    assert delta["skipped_files"] == [_ITEM_KT]
+    assert delta["delta_version"] == 3
+    assert [e["path"] for e in delta["files"]] == [_UTIL_KT]

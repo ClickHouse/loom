@@ -23,7 +23,6 @@ diversifying graph expansion and naming a namespace's topics. A hierarchy
 from __future__ import annotations
 
 import asyncio
-import bisect
 import json
 import logging
 import time
@@ -31,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
-from server.core import org_registry
+from server.core import governance_journal, label_scope, org_registry, pg_registry
 from server.core.datetimes import naive_utc_now
 from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
@@ -199,15 +198,18 @@ async def _opted_in_namespaces(
 ) -> list[tuple[str, str]]:
     where, params = _scope_where(cfg, "e")
     # The namespaces that asked for offline consolidation
-    # are the ones whose outline and profile fold read communities.
-    sql = (
-        "SELECT DISTINCT e.org AS org, e.namespace AS namespace "
-        "FROM loom.entity_edges AS e "
-        "INNER JOIN loom.namespaces AS n FINAL ON e.org = n.org AND e.namespace = n.namespace "
-        f"WHERE n.active = true AND n.consolidation_enabled = true AND {' AND '.join(where)} "
-        "ORDER BY org, namespace"
-    )
-    rows = await ch.query_all(sql, params=params)
+    # are the ones whose outline and profile fold read communities. An org owing a
+    # registry delivery waits for a later pass.
+    with pg_registry.skipping("n.org") as registry:
+        left_out = await registry.term(params)
+        sql = (
+            "SELECT DISTINCT e.org AS org, e.namespace AS namespace "
+            "FROM loom.entity_edges AS e "
+            "INNER JOIN loom.namespaces AS n FINAL ON e.org = n.org AND e.namespace = n.namespace "
+            f"WHERE n.active = true AND n.consolidation_enabled = true AND {' AND '.join(where)}"
+            f"{left_out} ORDER BY org, namespace"
+        )
+        rows = await ch.query_all(sql, params=params)
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
@@ -219,16 +221,18 @@ async def _walked_namespaces(ch: _CHClient, cfg: EntityCommunitiesConfig) -> lis
     thousand namespaces of events stays under 100 ms)."""
     where, params = _scope_where(cfg, "a")
     params.update({"days": int(cfg.walked_days), "ops": list(WALK_OPERATIONS)})
-    sql = (
-        "SELECT DISTINCT a.org AS org, a.namespace AS namespace "
-        f"FROM {MASKED_EVENTS} AS a "
-        "INNER JOIN loom.namespaces AS n FINAL ON a.org = n.org AND a.namespace = n.namespace "
-        "WHERE a.ts >= now() - INTERVAL {days:UInt32} DAY "
-        "AND a.operation IN {ops:Array(String)} AND a.success = true "
-        f"AND n.active = true AND {' AND '.join(where)} "
-        "ORDER BY org, namespace"
-    )
-    rows = await ch.query_all(sql, params=params)
+    with pg_registry.skipping("n.org") as registry:  # an owing org waits for a later pass
+        left_out = await registry.term(params)
+        sql = (
+            "SELECT DISTINCT a.org AS org, a.namespace AS namespace "
+            f"FROM {MASKED_EVENTS} AS a "
+            "INNER JOIN loom.namespaces AS n FINAL ON a.org = n.org AND a.namespace = n.namespace "
+            "WHERE a.ts >= now() - INTERVAL {days:UInt32} DAY "
+            "AND a.operation IN {ops:Array(String)} AND a.success = true "
+            f"AND n.active = true AND {' AND '.join(where)}{left_out} "
+            "ORDER BY org, namespace"
+        )
+        rows = await ch.query_all(sql, params=params)
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
@@ -295,10 +299,12 @@ async def retire_passes(ch: _CHClient, org: str, ns: str) -> None:
     the namespace found none a live row names. The rows are the pass's own and name
     entities only. It waits for the delete: the pass is no request, and a read after it
     lists none of them."""
-    await ch.execute(
-        "DELETE FROM loom.entity_communities WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": ns},
-    )
+    with governance_journal.not_journalled("store.derived"):
+        await ch.execute(
+            "DELETE FROM loom.entity_communities "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": ns},
+        )
 
 
 async def _remove_unnamed(
@@ -409,22 +415,14 @@ def rows_for_namespace(
             "size": by_id[cid].size,
             "degree": int(degree.get(n, 0)),
             "computed_at": computed_at,
+            # A community is clustered over the namespace's whole graph and carries no
+            # removal of its own: its readers withhold it instead (`served_condition`).
+            "label_set_id": 0,
+            "reach_removed": [],
         }
         for n, cid in sorted(assignment.items())
     ]
     return rows, comms
-
-
-def _walk_from(
-    pairs: list[tuple[str, str]], after: tuple[str, str] | None
-) -> list[tuple[str, str]]:
-    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
-    walk. A namespace no longer selected still places the start: the next one in order."""
-    if after is not None:
-        rest = pairs[bisect.bisect_right(pairs, after) :]
-        if rest:
-            return rest
-    return pairs
 
 
 async def run_entity_communities(
@@ -447,7 +445,7 @@ async def run_entity_communities(
     if refused is None:  # a shut cell gate: nothing may be taken
         return result
     pairs = sorted(await _namespaces_with_edges(ch, cfg))
-    walk = _walk_from(pairs, pass_context.resume_pair())
+    walk = pass_context.walk_from(pairs, pass_context.resume_pair())
     for i, (org, ns) in enumerate(walk):
         pass_context.check_stop()
         if stop_at is not None and time.monotonic() >= stop_at:
@@ -609,55 +607,68 @@ def _partition(
 # ------------------------------------------------------------------- readers
 
 
+async def served_condition(
+    params: dict[str, Any], *, org: str, namespaces: list[str]
+) -> str | None:
+    """The namespace condition of a read of communities for the current request, its values
+    bound in `params`; None when the graph of any of `namespaces` is withheld from the
+    request (`graph_support.withheld`): a community names entities of its namespace's
+    whole graph, so none is read."""
+    if await graph_support.withheld(org, namespaces):
+        return None
+    return await label_scope.where(params, org=org, targets=namespaces)
+
+
 async def fetch_communities(
     ch: _CHClient, *, org: str, namespace: str, top_n: int = 12, members_per: int = 8
 ) -> list[dict[str, Any]]:
     """Largest communities of the latest pass with their top members
-    (degree-descending). Empty when the worker has never run.
+    (degree-descending). Empty when the worker has never run, or when the request's label
+    scope leaves out rows of the namespace (`served_condition`).
 
     Two statements, no FINAL. A pass writes one row per entity at one `computed_at`, so
     `computed_at = latest` is already one row per entity — FINAL would only merge every
     pass's rows first (tens of thousands of rows read for a dozen communities). The
     first statement ranks community ids by size on two small columns; the second reads
     the members of the ids it keeps."""
+    params: dict[str, Any] = {"org": org, "lim": int(top_n)}
+    names = await served_condition(params, org=org, namespaces=[namespace])
+    if names is None:
+        return []
     ids = await ch.query_all(
-        """
+        f"""
         WITH (
             SELECT max(computed_at) FROM loom.entity_communities
-            WHERE org = {org:String} AND namespace = {ns:String} AND level = 0
+            WHERE org = {{org:String}} AND {names} AND level = 0
         ) AS latest
         SELECT community_id, any(size) AS size, latest AS computed_at
         FROM loom.entity_communities
-        WHERE org = {org:String} AND namespace = {ns:String} AND level = 0
+        WHERE org = {{org:String}} AND {names} AND level = 0
           AND computed_at = latest
         GROUP BY community_id
         ORDER BY size DESC, community_id ASC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": int(top_n)},
+        params=params,
     )
     if not ids:
         return []
     latest = ids[0].get("computed_at")
     order = [int(r["community_id"]) for r in ids]
+    # The same condition, over the parameters it bound.
+    params.update(mp=int(members_per), latest=latest, ids=order)
     members = await ch.query_all(
-        """
+        f"""
         SELECT community_id, any(label) AS label, any(size) AS size,
                arraySlice(arrayMap(x -> x.2, arrayReverseSort(x -> x.1,
-                   groupArray((degree, entity)))), 1, {mp:UInt32}) AS top_entities
+                   groupArray((degree, entity)))), 1, {{mp:UInt32}}) AS top_entities
         FROM loom.entity_communities
-        WHERE org = {org:String} AND namespace = {ns:String} AND level = 0
-          AND computed_at = {latest:DateTime}
-          AND community_id IN {ids:Array(UInt32)}
+        WHERE org = {{org:String}} AND {names} AND level = 0
+          AND computed_at = {{latest:DateTime}}
+          AND community_id IN {{ids:Array(UInt32)}}
         GROUP BY community_id
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "mp": int(members_per),
-            "latest": latest,
-            "ids": order,
-        },
+        params=params,
     )
     by_id = {int(r["community_id"]): r for r in members}
     out: list[dict[str, Any]] = []
@@ -677,29 +688,55 @@ async def fetch_communities(
     return out
 
 
+async def outline_communities(
+    ch: _CHClient, *, org: str, namespace: str, limit: int
+) -> list[dict[str, Any]]:
+    """The largest `limit` communities of the namespace's latest pass, each with its label,
+    size and pass time (`last_computed`), for `memory.outline`; none when the request's
+    label scope leaves out rows of the namespace (`served_condition`)."""
+    params: dict[str, Any] = {"o": org, "lim": limit}
+    names = await served_condition(params, org=org, namespaces=[namespace])
+    if names is None:
+        return []
+    return await ch.query_all(
+        "SELECT community_id, any(label) AS label, max(size) AS size, "
+        "toString(max(computed_at)) AS last_computed FROM loom.entity_communities "
+        f"WHERE org = {{o:String}} AND {names} AND level = 0 "
+        "AND computed_at = (SELECT max(computed_at) FROM loom.entity_communities "
+        f"WHERE org = {{o:String}} AND {names}) "
+        "GROUP BY community_id ORDER BY size DESC, community_id LIMIT {lim:UInt32}",
+        params,
+    )
+
+
 async def community_assignment(
     ch: _CHClient, *, org: str, namespaces: list[str], entities: list[str]
 ) -> dict[str, int | None]:
     """entity -> community id (latest pass, first namespace that knows the
-    entity). Entities the graph has not clustered map to None."""
+    entity). Entities the graph has not clustered map to None, as does every entity when
+    the request's label scope leaves out rows of a namespace (`served_condition`)."""
     if not entities:
         return {}
+    out: dict[str, int | None] = {e: None for e in entities}
+    params: dict[str, Any] = {"org": org, "ents": list(entities)}
+    names = await served_condition(params, org=org, namespaces=list(namespaces))
+    if names is None:
+        return out
     rows = await ch.query_all(
-        """
+        f"""
         SELECT entity, community_id
         FROM loom.entity_communities FINAL
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND level = 0
-          AND entity IN {ents:Array(String)}
+        WHERE org = {{org:String}} AND {names} AND level = 0
+          AND entity IN {{ents:Array(String)}}
           AND (namespace, computed_at) IN (
               SELECT namespace, max(computed_at) FROM loom.entity_communities
-              WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND level = 0
+              WHERE org = {{org:String}} AND {names} AND level = 0
               GROUP BY namespace
           )
         ORDER BY namespace
         """,
-        params={"org": org, "nss": list(namespaces), "ents": list(entities)},
+        params=params,
     )
-    out: dict[str, int | None] = {e: None for e in entities}
     for r in rows:
         e = str(r["entity"])
         if out.get(e) is None:

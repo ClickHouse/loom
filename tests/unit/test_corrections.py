@@ -48,11 +48,13 @@ from server.knowledge.app import corrections as corrections_app
 from server.knowledge.app import record_writes, report_refs
 from server.knowledge.app.report_refs import Inspected, RefRead
 from server.knowledge.domain import corrections as rules
+from server.knowledge.domain.corrections import CorrectionPage
 from server.knowledge.store import corrections as corrections_store
 from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import CURATOR_ACTOR
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.test_knowledge_reports import _Fleet
 
@@ -98,7 +100,7 @@ class _Store:
         are its own and run as SQL in test_corrections_list_sql.py."""
         self.listings.append(asked)
         rows = sorted(self.rows.values(), key=lambda r: r["correction_id"], reverse=True)
-        return [{**r, "interrupted": False} for r in rows][: asked["limit"]]
+        return CorrectionPage([{**r, "interrupted": False} for r in rows][: asked["limit"]])
 
     async def read_each(
         self, scope: dict[str, Any], refs: list[str], *, admin: bool, person: str | None
@@ -135,6 +137,11 @@ class _Store:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    return installed_store(monkeypatch)
+
+
+def installed_store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+    """A `_Store` in place of the store, the leases and the reference reads."""
     s = _Store()
     for name in ("latest", "newest_attempt", "insert_version", "list_corrections"):
         monkeypatch.setattr(corrections_store, name, getattr(s, name))
@@ -546,11 +553,13 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
     live = SimpleNamespace(
         version=9,
         value="The plan is $10.",
+        value_text='"The plan is $10."',
         agent="cli",
         user_id="carol",
         session_id="-",
         status="active",
         requires_review=False,
+        source_trace="correction:c1:price",
         sensitivity="",
         expires_at=None,
     )
@@ -567,6 +576,10 @@ def test_a_memory_is_read_by_id_without_being_served(monkeypatch: pytest.MonkeyP
     found = asyncio.run(handlers.readable_by_id(ORG, NS, "live"))
     assert found is not None and (found.version, found.user_id) == (9, "carol")
     assert found.content_sha256 == served_content_sha256(live.value)
+    # The provenance pointer a correction plan's read matches its own write by, and the
+    # hash the row's write took of the value its stored text holds.
+    assert found.source_trace == "correction:c1:price"
+    assert found.written_sha256 == served_content_sha256(live.value)
     # A tombstoned or absent row, and a `high` row past its retention, read as nothing.
     assert asyncio.run(handlers.readable_by_id(ORG, NS, "absent")) is None
     assert asyncio.run(handlers.readable_by_id(ORG, NS, "expired")) is None
@@ -1568,7 +1581,8 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     assert found == {ids[0]: 7}
     ((sql, params),) = asked
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
-    assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
+    assert (params["org"], params["lk_n"], params["ids"]) == (ORG, [NS], ids)
+    assert params["ls_t0"] == NS and "HAVING (namespace = {ls_t0:String})" in sql
 
 
 def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
@@ -1624,7 +1638,8 @@ def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
 
     async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
         record = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
-        return {**record, **head, "content_sha256": "", "row": pg_memory.encode_row(head)}
+        row = sealed(pg_memory.encode_row(head))
+        return {**record, **head, "content_sha256": "", "row": row, "content_key": CONTENT_KEY}
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [
@@ -1742,8 +1757,8 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     async def promoted(*_: Any, **__: Any) -> Any:
         return SimpleNamespace(promotion_event="p1")
 
-    async def resolved(*_: Any, **__: Any) -> None:
-        return None
+    async def resolved(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"resolution_revision": "2"}
 
     monkeypatch.setattr(record_writes, "require_rollout", ready)
     monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
@@ -1751,7 +1766,7 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     monkeypatch.setattr(corrections_store, "latest", gone)
     monkeypatch.setattr(audit, "emit", emit)
     monkeypatch.setattr(promote, "handle_memory_promote", promoted)
-    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", resolved)
+    monkeypatch.setattr(reports_app, "updated_report", resolved)
     body = KnowledgeCorrectionsApplyInput(
         org=ORG, namespace=NS, correction_id="cor-" + "0" * 20 + "-01", approved_sha256="a" * 64
     )

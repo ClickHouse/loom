@@ -1,20 +1,24 @@
 """The question task: the kind `question.ask` alone posts, the inbox it waits in, its brief,
 how its status and an answer's choice read, and when an earlier decision settles it.
 
-A question is posted by `question.ask` alone. Its brief and poster are never edited and it
-is never moved to another inbox (`task.update`, `task.unblock`, `task.reopen` and
-`task.reassign` refuse it), so every row version of a question holds the one brief it was
-posted with: the computed `q_` columns of `loom.tasks` read it, and user erasure deletes the
-task by it (`server.erasure.store.predicates.QUESTION_PEOPLE`).
+A question is posted by `question.ask` alone. Its brief, poster and readers are never
+edited and it is never moved to another inbox (`task.update`, `task.unblock`,
+`task.wont_do`, `task.reopen` and `task.reassign` refuse it), so every row version of a
+question holds the one brief it was posted with: the computed `q_` columns of `loom.tasks`
+read it, and user erasure deletes the task by it, its poster and the people its readers
+name (`server.erasure.store.predicates.QUESTION_PEOPLE`), and blanks in place an answer
+kept for the user (`QUESTION_KEPT_FOR`).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from server.core.datetimes import to_naive_utc
@@ -26,9 +30,9 @@ from server.memory.domain.trust import fold_principal
 QUESTION_KIND: Final = "question"
 # Every question waits in an inbox whose name starts with this.
 QUESTION_INBOX_PREFIX: Final = "questions-"
-# The `created_by` of a default inbox `question.ask` registers. A token's actor is
-# `human:` or `process:` (`trust.actor_for`), so no token is this one and no principal
-# owns the inbox (`owner_subject`).
+# The `created_by` of a default inbox `question.ask` registers. A token's actor is `human:`,
+# `process:` or `platform:` (`principals.actor_in`), so no token is this one and no
+# principal owns the inbox (`owner_subject`).
 QUESTION_INBOX_CREATOR: Final = "system:question_inbox"
 # The `owner_agent` of a default inbox: no agent pulls it, a person answers.
 QUESTION_INBOX_AGENT: Final = "questions"
@@ -41,8 +45,9 @@ RESERVED_CHOICES: Final = frozenset({"other", "recommended"})
 # The precedents a brief and an answer name.
 SHOWN_PRECEDENTS: Final = 3
 # The actor of an answered question's `done` event and its row's `last_actor`: the
-# answerer is named in the decision alone, so the task holds no answerer. No token's
-# actor either, as QUESTION_INBOX_CREATOR.
+# answerer is named in the decision, and an answer kept for its answerer names only the
+# identity it is kept for (`KEPT_FOR`), so no event or `last_actor` names who answered. No
+# token's actor either, as QUESTION_INBOX_CREATOR.
 ANSWER_ACTOR: Final = "system:question_answer"
 # What an answered question's `outcome` holds: the choice and the decision record version
 # the answer wrote, never the answer's text, its note or who gave it. A settled question's
@@ -56,6 +61,27 @@ ANSWER_OUTCOME_KEYS: Final = (
     "answered_at",
     "noted",
 )
+# What an answer that carries items holds instead (`question.answer` records no decision
+# for it, since a decision carries no per-item line): the choice, its text and note, kept
+# on the question's row under the row's line. An answer whose line is not the row's names
+# its item set (`ANSWER_SET`), and the identity it is kept for (`KEPT_FOR`) when it is
+# kept for another identity than the question's. Its `done` event names these keys.
+HELD_OUTCOME_KEYS: Final = (
+    "choice",
+    "text",
+    "note",
+    "answered_via",
+    "answered_at",
+    "noted",
+)
+# The identity an answer kept for another identity than its question's is read by.
+KEPT_FOR: Final = "kept_for"
+# The item set of an answer whose line the row does not take: one kept for another
+# identity, served to that identity alone, or one that carries items the question's line
+# does not, served to a reader whose check admits the set.
+ANSWER_SET: Final = "answer_set"
+# An answer a reader is not served, as that reader reads it: no choice, text, note or time.
+PRIVATE_ANSWER: Final[Mapping[str, Any]] = MappingProxyType({"answered_privately": True})
 SETTLED_OUTCOME_KEYS: Final = (
     "settled_by_precedent",
     "decision_key",
@@ -80,6 +106,43 @@ _DISMISSED = frozenset({"cancelled", "wont_do", "failed"})
 def is_question(task: Mapping[str, Any]) -> bool:
     """Whether the task row is a question."""
     return task.get("kind") == QUESTION_KIND
+
+
+def held_answer(outcome: Mapping[str, Any]) -> bool:
+    """Whether a question's `outcome` is an answer kept on the question
+    (`HELD_OUTCOME_KEYS`) rather than recorded as a decision."""
+    return "text" in outcome and not outcome.get("decision_key")
+
+
+# The `q_` columns of a task row and the brief keys they hold.
+QUESTION_COLUMNS: Final = {
+    "q_run_namespace": "run_namespace",
+    "q_run_id": "run_id",
+    "q_addressed_to": "addressed_to",
+}
+
+
+def question_columns(kind: str, brief: str) -> dict[str, str]:
+    """The `q_` columns of a task with `kind` and the JSON `brief`, as ClickHouse's
+    JSONExtractString computes them: each key's string, another value as compact JSON, ''
+    for a key the brief lacks or holds as null, and '' for every one on a task of another
+    kind or a brief that is no JSON object."""
+    values = dict.fromkeys(QUESTION_COLUMNS, "")
+    if kind != QUESTION_KIND:
+        return values
+    try:
+        parsed = json.loads(brief)
+    except ValueError:
+        return values
+    if not isinstance(parsed, dict):
+        return values
+    for column, key in QUESTION_COLUMNS.items():
+        value = parsed.get(key)
+        if isinstance(value, str):
+            values[column] = value
+        elif value is not None:
+            values[column] = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return values
 
 
 def default_inbox(namespace: str) -> str:

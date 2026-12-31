@@ -1,0 +1,7 @@
+{
+  "links": [
+    { "id": "fixed_by", "field": "fixed_by", "relation": "fixed_by" },
+    { "id": "parent", "field": "parent", "relation": "child_of", "template": "https://tracker.example.com/acme/{value}" }
+  ],
+  "trust": [{ "id": "own_fields", "rule": "fixed_by" }]
+}

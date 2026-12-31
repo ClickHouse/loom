@@ -1,0 +1,82 @@
+{
+  "edits": [
+    {"n": 1, "op": "insert", "path": "orders/store.py", "find": "def open_store(path):", "text": "def memory_store():\n    \"\"\"A store that ends with the process.\"\"\"\n    return open_store(\":memory:\")\n\n\n"},
+    {"n": 2, "op": "move", "path": "orders/pricing.py", "find": "def round_cents(amount):\n    \"\"\"Half a cent goes up.\"\"\"\n    return int(amount + 0.5)\n\n\n", "text": "def discounted("},
+    {"n": 3, "op": "insert", "path": "web/api.ts", "find": "/** One request, sent again", "text": "/** Whether another try may help. */\nexport function isBusy(status: number): boolean {\n  return status === 503 || status === 429;\n}\n\n"},
+    {"n": 4, "op": "rename", "path": "web/format.ts", "find": "formatPrice", "text": "formatMoney"},
+    {"n": 5, "op": "insert", "path": "orders/service.py", "find": "def place_order(", "text": "def has_order(conn, order_id):\n    \"\"\"Whether an order has this id.\"\"\"\n    return find_order(conn, order_id) is not None\n\n\n"},
+    {"n": 6, "op": "delete", "path": "orders/store.py", "find": "\n\ndef drop_order(conn, order_id):\n    \"\"\"Remove an order. True when there was one.\"\"\"\n    if find_order(conn, order_id) is None:\n        return False\n    conn.execute(\"DELETE FROM orders WHERE id = ?\", (order_id,))\n    conn.commit()\n    return True\n"},
+    {"n": 7, "op": "replace", "path": "orders/service.py", "find": "    \"\"\"The lines of the daily mail.\"\"\"\n    shipped = load_orders(conn, \"shipped\")\n    total = sum(order[\"cents\"] for order in shipped)\n    waiting = count_orders(conn, \"new\")\n    return [f\"shipped: {len(shipped)}, {total} cents\", f\"waiting: {waiting}\"]\n", "text": "    \"\"\"The lines of the daily mail.\"\"\"\n    counts = {status: count_orders(conn, status) for status in (\"new\", \"shipped\")}\n    lines = [f\"{status}: {count}\" for status, count in counts.items()]\n    return [\"Orders today\", *lines]\n"},
+    {"n": 8, "op": "delete", "path": "web/api.ts", "find": "/** Whether another try may help. */\nexport function isBusy(status: number): boolean {\n  return status === 503 || status === 429;\n}\n\n"},
+    {"n": 9, "op": "insert", "path": "web/format.ts", "find": "/** \"today\", \"yesterday\"", "text": "export function isToday(date: Date, now: Date): boolean {\n  return daysBetween(date, now) === 0;\n}\n\n"},
+    {"n": 10, "op": "create", "path": "orders/report.py", "text": "\"\"\"The figures of the monthly report.\"\"\"\n\nfrom orders.pricing import round_cents\nfrom orders.store import find_order, load_orders\n\n\ndef average_cents(conn):\n    \"\"\"The mean price of a shipped order.\"\"\"\n    shipped = load_orders(conn, \"shipped\")\n    if not shipped:\n        return 0\n    return round_cents(sum(order[\"cents\"] for order in shipped) / len(shipped))\n\n\ndef customer_of(conn, order_id):\n    \"\"\"Who placed an order, \"\" for one that is gone.\"\"\"\n    order = find_order(conn, order_id)\n    return order[\"customer\"] if order else \"\"\n"},
+    {"n": 11, "op": "insert", "path": "orders/pricing.py", "find": "def order_cents(", "text": "def gift_wrap_cents(cents):\n    \"\"\"Wrapping, two percent of the goods.\"\"\"\n    return round_cents(cents * 0.02)\n\n\n"},
+    {"n": 12, "op": "insert", "path": "web/api.ts", "find": "export async function fetchOrders(", "text": "export async function fetchCustomer(order: Order): Promise<{ email: string }> {\n  return requestJson<{ email: string }>(`/customers/${encodeURIComponent(order.customer)}`);\n}\n\n"},
+    {"n": 13, "op": "replace", "path": "web/format.ts", "find": "const DAY_MS = 86_400_000;\n", "text": "const DAY_MS = 86_400_000;\n\n"},
+    {"n": 14, "op": "rename", "path": "orders/store.py", "find": "load_orders", "text": "orders_in"},
+    {"n": 15, "op": "move", "path": "orders/service.py", "find": "def ship_all(conn):\n    \"\"\"Ship each new order, oldest first.\"\"\"\n    return [ship_order(conn, order[\"id\"]) for order in orders_in(conn, \"new\")]\n\n\n", "text": "def ship_order("},
+    {"n": 16, "op": "delete", "path": "orders/pricing.py", "find": "\n\ndef refund_cents(cents, share):\n    \"\"\"What is paid back for a part of an order.\"\"\"\n    if not 0 < share <= 1:\n        raise ValueError(\"share is above 0 and at most 1\")\n    return round_cents(cents * share)\n"},
+    {"n": 17, "op": "replace", "path": "orders/pricing.py", "find": "    goods = discounted(basket_cents(lines), percent)\n    return with_vat(goods + shipping_cents(goods))\n", "text": "    goods = basket_cents(lines)\n    if percent:\n        goods = discounted(goods, percent)\n    return round_cents((goods + shipping_cents(goods)) * (1 + VAT))\n"},
+    {"n": 18, "op": "move", "path": "web/page.ts", "find": "export function emptyNotice(status: string): string {\n  return `<p>No ${status} orders</p>`;\n}\n\n", "text": "export function orderRow("},
+    {"n": 19, "op": "insert", "path": "web/page.ts", "find": "export async function orderPage(", "text": "export function priceList(orders: Order[]): string {\n  return orders.map((order) => `<li>${formatMoney(order.cents)}</li>`).join(\"\");\n}\n\n"},
+    {"n": 20, "op": "insert", "path": "orders/service.py", "find": "def ship_order(", "text": "# The warehouse reads this word off the label.\nSHIPPED = \"shipped\"\n\n\n"}
+  ],
+  "callers": {
+    "callers load_orders": {
+      "0": [["orders/service.py", 45], ["orders/service.py", 50], ["orders/store.py", 41]],
+      "1": [["orders/service.py", 45], ["orders/service.py", 50], ["orders/store.py", 46]],
+      "5": [["orders/service.py", 50], ["orders/service.py", 55], ["orders/store.py", 46]],
+      "10": [["orders/report.py", 9], ["orders/service.py", 50], ["orders/store.py", 46]],
+      "20": []
+    },
+    "callers round_cents": {
+      "0": [["orders/pricing.py", 25], ["orders/pricing.py", 37], ["orders/pricing.py", 50]],
+      "1": [["orders/pricing.py", 25], ["orders/pricing.py", 37], ["orders/pricing.py", 50]],
+      "5": [["orders/pricing.py", 25], ["orders/pricing.py", 37], ["orders/pricing.py", 50]],
+      "10": [["orders/pricing.py", 25], ["orders/pricing.py", 37], ["orders/pricing.py", 50], ["orders/report.py", 12]],
+      "20": [["orders/pricing.py", 25], ["orders/pricing.py", 37], ["orders/pricing.py", 42], ["orders/pricing.py", 50], ["orders/report.py", 12]]
+    },
+    "callers find_order": {
+      "0": [["orders/service.py", 13], ["orders/store.py", 46]],
+      "1": [["orders/service.py", 13], ["orders/store.py", 51]],
+      "5": [["orders/service.py", 13], ["orders/service.py", 21], ["orders/store.py", 51]],
+      "10": [["orders/report.py", 17], ["orders/service.py", 13], ["orders/service.py", 21]],
+      "20": [["orders/report.py", 17], ["orders/service.py", 13], ["orders/service.py", 21]]
+    },
+    "callers requestJson": {
+      "0": [["web/api.ts", 29], ["web/api.ts", 33], ["web/api.ts", 38]],
+      "1": [["web/api.ts", 29], ["web/api.ts", 33], ["web/api.ts", 38]],
+      "5": [["web/api.ts", 34], ["web/api.ts", 38], ["web/api.ts", 43]],
+      "10": [["web/api.ts", 29], ["web/api.ts", 33], ["web/api.ts", 38]],
+      "20": [["web/api.ts", 29], ["web/api.ts", 33], ["web/api.ts", 37], ["web/api.ts", 42]]
+    },
+    "callers formatPrice": {
+      "0": [["web/page.ts", 11], ["web/page.ts", 31], ["web/page.ts", 37]],
+      "1": [["web/page.ts", 11], ["web/page.ts", 31], ["web/page.ts", 37]],
+      "5": [],
+      "10": [],
+      "20": []
+    },
+    "impact save_order": {
+      "0": [["orders/service.py", 23], ["orders/service.py", 31], ["orders/service.py", 39]],
+      "1": [["orders/service.py", 23], ["orders/service.py", 31], ["orders/service.py", 39]],
+      "5": [["orders/service.py", 28], ["orders/service.py", 36], ["orders/service.py", 44]],
+      "10": [["orders/service.py", 28], ["orders/service.py", 36], ["orders/service.py", 44]],
+      "20": [["orders/service.py", 28], ["orders/service.py", 45], ["orders/service.py", 53]]
+    },
+    "impact refund_cents": {
+      "0": [["orders/service.py", 40]],
+      "1": [["orders/service.py", 40]],
+      "5": [["orders/service.py", 45]],
+      "10": [["orders/service.py", 45]],
+      "20": [["orders/service.py", 54]]
+    },
+    "impact formatDay": {
+      "0": [["web/format.ts", 35], ["web/page.ts", 26]],
+      "1": [["web/format.ts", 35], ["web/page.ts", 26]],
+      "5": [["web/format.ts", 35], ["web/page.ts", 26]],
+      "10": [["web/format.ts", 39], ["web/page.ts", 26]],
+      "20": [["web/format.ts", 40], ["web/page.ts", 26]]
+    }
+  }
+}

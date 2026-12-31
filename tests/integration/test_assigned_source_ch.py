@@ -18,7 +18,12 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
+from tests.integration._resources import (
+    past_rate_limit,
+    past_rate_limit_sync,
+    seed_namespaces,
+    unique_org,
+)
 from tests.integration._sources import seed_source
 
 WORKER = "sa:fleet:scout"
@@ -33,6 +38,7 @@ def _row(org: str, source_id: str = "11111111-2222-4333-8444-555555555555") -> A
         AssignedSourceConfig,
         encode_assigned_source,
     )
+    from server.knowledge.domain.sources import NAMESPACE_ACCESS
 
     return encode_assigned_source(
         org=org,
@@ -41,6 +47,7 @@ def _row(org: str, source_id: str = "11111111-2222-4333-8444-555555555555") -> A
         source_id=source_id,
         worker_subject=WORKER,
         registrant=HOST,
+        access=NAMESPACE_ACCESS,
         config=AssignedSourceConfig(
             version=1,
             reader="pages",
@@ -185,22 +192,24 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
     org = worker_source_org(unique_org("assigned-op"))
     # The agent's home as its first exchange leaves it (`provision_account`): the
     # directory row and the agent's own admin grant.
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",
         [[org, HOME, WORKER, "admin", WORKER, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = {
         "org": org,
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -215,7 +224,9 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
     refused = _post(control_plane_url, worker, op, body)
     assert refused.status_code == 403, refused.text[:300]
     assert refused.json()["detail"]["code"] == "SOURCE_WORKER_SELF_ASSIGNED"
-    elsewhere = mint_test_token(org=org, namespaces=["team-docs"], roles=["admin"], subject=HOST)
+    elsewhere = mint_test_token(
+        org=org, namespaces=["team-docs"], roles=["admin"], subject=HOST, is_service_account=False
+    )
     refused = _post(control_plane_url, elsewhere, op, {**body, "namespace": "team-docs"})
     assert refused.status_code == 422, refused.text[:300]
     assert refused.json()["detail"]["code"] == "SOURCE_WORKER_NAMESPACE"
@@ -300,16 +311,21 @@ def test_a_namespace_claimed_at_sign_up_is_refused_as_a_persons_own_place(
     claimed = "agent-quill"
     # An agent's home as its trust leaves it, and a namespace as agent sign-up and its
     # claim leave it: its own owner, carrying the claim's mark.
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]], [org, claimed, claimed, [CLAIMED_TAG]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [
+            {"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]},
+            {"org": org, "namespace": claimed, "owner_email": claimed, "tags": [CLAIMED_TAG]},
+        ],
     )
-    host = mint_test_token(org=org, namespaces=[HOME, claimed], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME, claimed], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = {
         "org": org,
         "name": "guide",
         "worker_subject": "sa:docs-sync",
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "docs-1",
         "generation": 1,
@@ -331,10 +347,9 @@ def test_a_namespace_claimed_at_sign_up_is_refused_as_a_persons_own_place(
 def _agent_home(ch_client: Any, org: str) -> None:
     """The agent's home as its first exchange leaves it: the directory row and the
     agent's own admin grant."""
-    ch_client.insert(
-        "loom.namespaces",
-        [[org, HOME, WORKER, ["machine:fleet"]]],
-        column_names=["org", "namespace", "owner_email", "tags"],
+    seed_namespaces(
+        ch_client,
+        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",
@@ -349,6 +364,7 @@ def _assignment(org: str) -> dict[str, Any]:
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -409,7 +425,9 @@ async def test_removal_leaves_no_live_copy_and_no_hit(
     org = worker_source_org(unique_org("assigned-removal"))
     _agent_home(ch_client, org)
     at = {"org": org, "namespace": HOME}
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     op = "knowledge.source.worker_assign"
@@ -470,6 +488,8 @@ async def test_removal_leaves_no_live_copy_and_no_hit(
             "documents_pending": 0,
             "documents_on_hold": 0,
             "copies": "retiring",
+            "documents_withheld": False,
+            "change_id": "",
         }
         # No read answers a copy once the call returned; the member's document stays.
         assert not set(copies) & hits() and not any(held(uri) for uri in copies)
@@ -639,7 +659,9 @@ def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
     org = worker_source_org(unique_org("assigned-erasure"))
     _agent_home(ch_client, org)
     at = {"org": org, "namespace": HOME}
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     worker = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     made = _post(control_plane_url, host, "knowledge.source.worker_assign", _assignment(org))
@@ -775,6 +797,13 @@ def _statements(ch_client: Any, op: str, request_id: str) -> list[tuple[str, lis
     return [(str(kind), [str(t) for t in tables]) for kind, tables in rows]
 
 
+def _signed_in(url: str, host: str, org: str) -> None:
+    """A first call of `host`: it creates the person's account and personal collection
+    under leases, which a preview sent first would take."""
+    listed = _send(url, host, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.status_code == 200, listed.text[:300]
+
+
 def _inserts(statements: list[tuple[str, list[str]]], table: str) -> int:
     """How many of the statements insert into `table`."""
     return sum(1 for kind, tables in statements if kind == "Insert" and table in tables)
@@ -789,9 +818,12 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
     takes a row from this caller, and that the query log shows a lease being taken."""
     org = worker_source_org(unique_org("assigned-preview-rows"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     run = uuid.uuid4().hex[:8]
     body = _assignment(org)
+    _signed_in(control_plane_url, host, org)
 
     empty = _written(ch_client, org)
     assert empty == {"registry": [], "state": [], "audit": [], "replay": []}
@@ -817,7 +849,11 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
 
     stored = wait_until(audited, description="the assignment's and the sync's audit rows")
     assert [row[0] for row in stored["registry"]] == ["notes"]
-    assert stored["state"] and stored["replay"] == [("knowledge.source.sync_now",)]
+    # Both keyed writes leave a replay row: the assignment's and the sync's.
+    assert stored["state"] and stored["replay"] == [
+        ("knowledge.source.sync_now",),
+        (ASSIGN,),
+    ]
     assert (ASSIGN, f"as-{run}") in stored["audit"]
 
     change = {**body, "items": [{"id": "page-0"}, {"id": "page-9"}]}
@@ -832,11 +868,13 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
 
     # Every statement of the three previews is a read, and none names the lease table;
     # the assignment's statements do, so a preview that took the lease would show here.
+    # The keyed assignment takes two leases: its key's in-progress claim and the sources
+    # lease.
     previews = _statements(ch_client, PREVIEW, f"pv-{run}-")
     assert previews and {kind for kind, _tables in previews} == {"Select"}, previews
     assert not [tables for _kind, tables in previews if LOCK_TABLE in tables]
     assigned = _statements(ch_client, ASSIGN, f"as-{run}")
-    assert _inserts(assigned, LOCK_TABLE) == 1, assigned
+    assert _inserts(assigned, LOCK_TABLE) == 2, assigned
     assert _inserts(assigned, "loom.knowledge_sources") == 1, assigned
 
 
@@ -857,7 +895,9 @@ def test_a_preview_answers_the_rule_the_stored_source_then_shows(
     disagrees with that rule and the items the source then shows."""
     org = worker_source_org(unique_org("assigned-preview-rule"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = {**_assignment(org), "selection": selection, "items": [{"id": i} for i in items]}
     seen = _send(control_plane_url, host, PREVIEW, body)
     assert seen.status_code == 200, seen.text[:300]
@@ -868,7 +908,11 @@ def test_a_preview_answers_the_rule_the_stored_source_then_shows(
     shown = _send(control_plane_url, host, "knowledge.source.inspect", named).json()
 
     rule = shown["access_rule"]
-    assert preview["access_rule"] == rule
+    # Who declared the upstream's rights, and when, is the stored source's alone.
+    declared = {"upstream_rights_at", "upstream_rights_by"}
+    assert {k: v for k, v in preview["access_rule"].items() if k not in declared} == {
+        k: v for k, v in rule.items() if k not in declared
+    }
     assert rule["reader_policy"] == "collection_wide"
     assert preview["stores_copy"] is rule["stores_copy"] is True
     assert preview["includes_later_matches"] is rule["later_matches"] is (selection == "listed")
@@ -884,7 +928,9 @@ def test_a_preview_of_a_change_says_what_would_change(
     again reads as a change."""
     org = worker_source_org(unique_org("assigned-preview-change"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = _assignment(org)
 
     def preview(sent: dict[str, Any]) -> tuple[Any, ...]:
@@ -913,16 +959,33 @@ def test_a_preview_of_a_change_says_what_would_change(
 def test_the_assignment_answer_is_unchanged(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when the assignment's answer gains one of the preview's fields."""
+    """Fails when the assignment's answer gains one of the preview's fields other than
+    `switch`, which says what the call did, or carries a contract for a call that sets no
+    contract field."""
     org = worker_source_org(unique_org("assigned-answer"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     for created in (True, False):
         made = _send(control_plane_url, host, ASSIGN, _assignment(org))
         assert made.status_code == 200, made.text[:300]
         answer = made.json()
-        assert set(answer) == {"name", "source_id", "created", "changed"}
+        assert set(answer) == {
+            "name",
+            "source_id",
+            "created",
+            "changed",
+            "switch",
+            "contract",
+            "applied",
+            "mining_origin",
+        }
         assert (answer["name"], answer["created"], answer["changed"]) == ("notes", created, created)
+        assert (answer["switch"], answer["contract"]) == ("", None)
+        # The one setting applied is the default that keeps mining off, set at creation.
+        applied = [(a["field"], a["served"]) for a in answer["applied"]]
+        assert applied == ([("mine_decisions", False)] if created else [])
 
 
 @dataclasses.dataclass
@@ -935,6 +998,7 @@ class _Stage:
     org: str
 
     def token(self, subject: str = HOST, role: str = "admin", **claims: Any) -> str:
+        claims = {"is_service_account": False, **claims}
         return str(
             self.mint(org=self.org, namespaces=[HOME], roles=[role], subject=subject, **claims)
         )
@@ -945,6 +1009,12 @@ class _Stage:
     def assign(self) -> None:
         made = _send(self.base, self.token(), ASSIGN, self.body())
         assert made.status_code == 200, made.text[:300]
+        # Its audit row follows the answer: a caller counts what a later call wrote.
+        wait_until(
+            lambda: _written(self.ch, self.org)["audit"],
+            max_wait=30.0,
+            description="the assignment audited",
+        )
 
 
 def _lent(stage: _Stage) -> tuple[str, dict[str, Any]]:
@@ -1126,7 +1196,10 @@ async def test_previews_beside_assignments_write_only_the_assignments(
     or when a preview's statement is a write or names the lease table."""
     org = worker_source_org(unique_org("assigned-preview-load"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
+    _signed_in(control_plane_url, host, org)
     run = uuid.uuid4().hex[:8]
     # Ten lists that differ, so each assignment writes a row; and one no assignment sends.
     lists = [[{"id": f"page-{n}"} for n in range(size)] for size in range(1, 11)]

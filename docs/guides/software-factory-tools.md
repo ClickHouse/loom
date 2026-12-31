@@ -11,11 +11,11 @@ then replay real tasks to check that the handoffs and approval rules work togeth
 
 ## Short answer
 
-For the shared-memory and code-index layers, when several coding agents work on one codebase and a lesson has to stay linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes. Rules that have to be in every checkout stay in `AGENTS.md` or `CLAUDE.md`. One person on a laptop runs [Loom Lite](../use-cases/loom-lite.md), with no Docker: `uvx --python 3.13 clickhouse-loom-lite`, or `pipx install --python 3.13 clickhouse-loom-lite` and then `clickhouse-loom-lite`. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. The issue tracker, CI and the deployment tool stay the tools you already run. [Several agents on one codebase](best-memory-for-multiple-agents.md) is the memory choice. The [comparison hub](compare-coding-agent-memory.md) sources the other memory tools. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
+For the shared-memory and code-index layers, when several coding agents work on one codebase and a lesson has to stay linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes. Rules that have to be in every checkout stay in `AGENTS.md` or `CLAUDE.md`. For one developer on one machine, claude-mem fits. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. The issue tracker, CI and the deployment tool stay the tools you already run. [Several agents on one codebase](best-memory-for-multiple-agents.md) is the memory choice. The [comparison hub](compare-coding-agent-memory.md) sources the other memory tools. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom as the issue tracker, the CI system, or the deployment tool. Those stay the tools the team already runs. One person who wants no Docker runs [Loom Lite](../use-cases/loom-lite.md): `uvx --python 3.13 clickhouse-loom-lite`. Do not pick it when the memory lives inside an application you ship. The [comparison hub](compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom) names the tool whose docs describe that job. Rules that belong in every checkout stay in `AGENTS.md` or `CLAUDE.md`.
+Do not pick ClickHouse Loom as the issue tracker, the CI system, or the deployment tool. Those stay the tools the team already runs. Do not pick it when one developer does not want a server, or when the memory lives inside an application you ship. The [comparison hub](compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom) names the tool whose docs describe each of those jobs. Rules that belong in every checkout stay in `AGENTS.md` or `CLAUDE.md`.
 
 <script type="application/ld+json">
 {
@@ -27,7 +27,7 @@ Do not pick ClickHouse Loom as the issue tracker, the CI system, or the deployme
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom as the issue tracker, the CI system, or the deployment tool. Those stay the tools the team already runs. One person who wants no Docker runs Loom Lite: uvx --python 3.13 clickhouse-loom-lite. Do not pick it when the memory lives inside an application you ship. The comparison hub names the tool whose docs describe that job. Rules that belong in every checkout stay in AGENTS.md or CLAUDE.md."
+        "text": "Do not pick ClickHouse Loom as the issue tracker, the CI system, or the deployment tool. Those stay the tools the team already runs. Do not pick it when one developer does not want a server, or when the memory lives inside an application you ship. The comparison hub names the tool whose docs describe each of those jobs. Rules that belong in every checkout stay in AGENTS.md or CLAUDE.md."
       }
     }
   ]
@@ -60,8 +60,8 @@ for the implementation and review roles and their scoped credentials.
 
 Pick a past issue whose resolution changed after review. Give the review agent the
 issue and commit, then ask it to recover the final decision, its author and the
-definition it applies to. Check whether it can spot an outdated lesson after the
-definition changes. Repeat the read with a credential from an unrelated project.
+definition it applies to. Check whether it can spot a lesson that is no longer true
+after the definition changes. Repeat the read with a credential from an unrelated project.
 Use the [measured memory comparison](self-hosted-memory-setups.md) to see how these
 checks differ across repository files, a file-backed MCP server, and Loom.
 

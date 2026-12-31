@@ -16,13 +16,21 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { automaticPerItemSetting } from "./automatic-reads.mjs";
+import {
+  claudeEndpoint,
+  claudeEndpointOrNull,
+  EndpointError,
+  INVALID_PER_ITEM,
+  parseEndpoint,
+} from "./mcp-endpoint.mjs";
 
 import { hookClient } from "./hook-client.mjs";
 import {
   agentMode,
   claudeEntryInUse,
   envSwitch,
+  loomConfig,
   loomConfigPath,
   loomTokenPath,
   MODES,
@@ -35,6 +43,7 @@ import {
   readConfigFile,
   redactSecrets,
   resolveServerUrl,
+  tokenRefusal,
   useHooksBase,
   writeConfigMerged,
 } from "./loom-client.mjs";
@@ -68,17 +77,12 @@ export function sessionContextOn(env = process.env) {
   return claudeEntryInUse(env) && planeEnabled("code", env) && envSwitch("LOOM_MCP_CODE_SCOPE", true, env);
 }
 
-/** Whether the headers helper names the checkout's repository (X-Loom-Repo):
- *  Claude Code's plugin entry with the memory plane on, whatever the code
- *  scope says. Code mode lists no memory tool, so nothing would be hidden. */
-export function repoContextOn(env = process.env) {
-  return claudeEntryInUse(env) && planeEnabled("memory", env);
-}
-
-/** Whether SessionStart publishes the checkout context and the headers helper
- *  waits for it: for the code scope or for the repository header. */
+/** Whether SessionStart publishes the checkout context, the headers helper
+ *  waits for it and names the checkout's repository (X-Loom-Repo): for the
+ *  memory plane, whatever the code scope says, and for the code scope, so the
+ *  server can answer that a checkout has no index. */
 export function projectContextOn(env = process.env) {
-  return sessionContextOn(env) || repoContextOn(env);
+  return sessionContextOn(env) || (claudeEntryInUse(env) && planeEnabled("memory", env));
 }
 
 /** The Codex plugin ships a fixed MCP entry (`plugin-defaults.json`), which
@@ -124,8 +128,9 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
  *  prompt's context off leaves the answer as it is), the `prompt_context`,
- *  `prompt_recall`, `native_memory`, `capture_review` and `local_first`
- *  options as written, and whether Claude Code ran the hook as its plugin's.
+ *  `prompt_recall`, `error_recall`, `no_recall_agents`, `native_memory`,
+ *  `capture_review`, `local_first`, `pr_decisions` and `working_tree` options as
+ *  written, and whether Claude Code ran the hook as its plugin's.
  *  A session whose Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
@@ -148,9 +153,13 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     pointers: promptPointersSetting(env),
     context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
+    errorRecall: String(env.CLAUDE_PLUGIN_OPTION_ERROR_RECALL || ""),
+    noRecallAgents: String(env.CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS || ""),
     native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
     review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
     localFirst: String(env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || ""),
+    prDecisions: String(env.CLAUDE_PLUGIN_OPTION_PR_DECISIONS || ""),
+    workingTree: String(env.CLAUDE_PLUGIN_OPTION_WORKING_TREE || ""),
   });
 }
 
@@ -169,6 +178,32 @@ export function endpointModeNotice(env = process.env) {
   return (
     `Loom: LOOM_MODE=${asked} does not change this Claude Code install, whose MCP endpoint selects ${mode}; ` +
     "set the mode in server_url instead (`schema_profile=plugin&mode=memory` or `mode=code`, no mode for both)."
+  );
+}
+
+/** The line of a Claude Code install whose MCP endpoint asks other per-item
+ *  content than its `automatic_per_item` setting, or names a value that reads as
+ *  none of `own`, `false` and `true` (the words parseEndpoint takes for each):
+ *  the plugin cannot change the URL the client connects to, so the person sets it
+ *  there. A URL that names none asks `own`. "" where they agree, for an invalid
+ *  endpoint and for any other entry. */
+export function endpointPerItemNotice(env = process.env, config = loomConfig()) {
+  if (!claudeEntryInUse(env)) return "";
+  const endpoint = claudeEndpointOrNull(env);
+  if (!endpoint) return "";
+  const { value } = automaticPerItemSetting(env, config);
+  const fix = `set include_per_item=${value} in server_url`;
+  if (endpoint.includePerItem === INVALID_PER_ITEM)
+    return (
+      "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true " +
+      "(on, yes or 1 for true; off, no or 0 for false); " +
+      `${fix}, as automatic_per_item asks.`
+    );
+  const asked = endpoint.includePerItem ?? "own";
+  if (asked === value) return "";
+  return (
+    `Loom: automatic_per_item is ${value}, but this install's MCP endpoint asks ${asked}; ` +
+    `${fix} so the MCP connection asks the same.`
   );
 }
 
@@ -201,6 +236,16 @@ export function installRecall({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).recall || "");
 }
 
+/** The saved `error_recall` option, "" when no session saved one. */
+export function installErrorRecall({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).errorRecall || "");
+}
+
+/** The saved `no_recall_agents` option, "" when no session saved one. */
+export function installNoRecallAgents({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).noRecallAgents || "");
+}
+
 /** The saved `native_memory` option, "" when no session saved one. */
 export function installNative({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).native || "");
@@ -214,6 +259,32 @@ function installCaptureReview({ tmp } = {}) {
 /** The saved `local_first` option, "" when no session saved one. */
 export function installLocalFirst({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).localFirst || "");
+}
+
+/** The saved `pr_decisions` option, "" when no session saved one. */
+export function installPrDecisions({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).prDecisions || "");
+}
+
+/** The saved `working_tree` option, "" when no session saved one. */
+export function installWorkingTree({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).workingTree || "");
+}
+
+/** Whether the coding plugins offer a PR's decisions block after `gh pr
+ *  create` or `gh pr edit` on this install, and which switch says so:
+ *  LOOM_PR_DECISIONS, then `pr_decisions` in ~/.loom/config.json, then the
+ *  `pr_decisions` plugin option; on by default. A value that is no on or off
+ *  word is left to the next. */
+export function prDecisionsSetting(env = process.env, config = loomConfig()) {
+  for (const [on, source] of [
+    [envSwitch("LOOM_PR_DECISIONS", null, env), "LOOM_PR_DECISIONS"],
+    [envSwitch("pr_decisions", null, config), "~/.loom/config.json"],
+    [envSwitch("CLAUDE_PLUGIN_OPTION_PR_DECISIONS", null, env), "plugin option"],
+  ]) {
+    if (on !== null) return { on, source };
+  }
+  return { on: true, source: "default" };
 }
 
 /** The environment a script in the agent's shell reads capture review's
@@ -327,25 +398,33 @@ export function helperToken(configToken, fileToken = readTokenFile(loomTokenPath
 /** The primer line when Claude Code's MCP header helper will not send the
  *  token the session was given. With that token in LOOM_API_KEY, or in the
  *  file LOOM_API_KEY_FILE names, and not saved (`plan.helperFinds`), the
- *  helper sends another saved token or none, and the fix is to save that
- *  token. Otherwise, when the config's token was saved for another server
+ *  helper sends another saved token, no bearer for a saved one that is not
+ *  printable ASCII, or none, and the fix is to save that token, once it is
+ *  corrected when no header carries it (`plan.givenRefused`). Otherwise,
+ *  when the config's token was saved for another server
  *  than the MCP entry calls, which refuses it: no notice when this hook has
- *  just written the config's token itself, or when the config names no
- *  server. That remedy depends on whether anything named the entry's server:
- *  when nothing did, the entry fell back to localhost and the fix is to name
- *  the config's server. Pure; never holds a token. */
+ *  just written the config's token itself, when the config names no server,
+ *  or when no header carries that token (`plan.configRefused`), which the
+ *  helper sends to no server. That remedy depends on whether anything named
+ *  the entry's server: when nothing did, the entry fell back to localhost and
+ *  the fix is to name the config's server. Pure; never holds a token. */
 export function installTokenNotice(plan, env = process.env) {
   if (plan.helperFinds) {
     const config = loomConfigPath(env);
     const name = String(env.LOOM_API_KEY || "").trim() ? "LOOM_API_KEY" : "LOOM_API_KEY_FILE";
-    const found = plan.helperFinds === "another" ? "send another token saved there" : "find no token there";
+    const found = {
+      another: "send another token saved there",
+      refused: "send no bearer: the token saved there is not printable ASCII",
+      no: "find no token there",
+    }[plan.helperFinds];
+    const fix = plan.givenRefused ? `correct the ${name} token, then save it` : `save the ${name} token`;
     return redactSecrets(
       `Loom: the hooks use ${name}, which Claude Code does not pass to the loom MCP tools. The tools ` +
-        `read ${config}, then ${loomTokenPath({})}, and ${found}. Tell the user once: save the ` +
-        `${name} token as \`token\` in ${config} and restart Claude Code.`,
+        `read ${config}, then ${loomTokenPath({})}, and ${found}. Tell the user once: ${fix} ` +
+        `as \`token\` in ${config} and restart Claude Code.`,
     );
   }
-  if (plan.write || !plan.configHasToken) return "";
+  if (plan.write || !plan.configHasToken || plan.configRefused) return "";
   const saved = String(plan.configUrl || "").trim();
   const inUse = mcpServerUrl(env);
   if (!saved || sameServer(saved, inUse)) return "";
@@ -384,17 +463,23 @@ export function applyPluginOptions(env = process.env, paths = {}, { envHidden = 
     envHidden,
   });
   plan.configUrl = String(existing.url || "").trim();
-  plan.configHasToken = Boolean(String(existing.token || "").trim());
+  const configToken = String(existing.token || "").trim();
+  plan.configHasToken = Boolean(configToken);
+  // No header carries the config's token: the helper sends it to no server.
+  plan.configRefused = Boolean(tokenRefusal(configToken, "config"));
   // For the notice, the token the helper is not given: LOOM_API_KEY, else the
   // named file's unless the option outranks it for the hooks. "another" token
-  // is what the helper sends in its place, or "no" token.
+  // is what the helper sends in its place, a "refused" one is saved there and
+  // no header carries it, or "no" token. `givenRefused`: no header carries
+  // the hooks' own token either, so the notice asks for a corrected one.
   const key = String(env.LOOM_API_KEY || "").trim();
   const option = String(env.CLAUDE_PLUGIN_OPTION_TOKEN || "").trim();
   const hidden = envHidden ? key || (option ? "" : keyFileToken) : "";
   const sends = helperToken(existing.token, fileToken);
   let finds = "";
-  if (hidden && sends !== hidden) finds = sends ? "another" : "no";
-  if (!plan.write) return { ...plan, helperFinds: finds };
+  if (hidden && sends !== hidden) finds = !sends ? "no" : tokenRefusal(sends, "config") ? "refused" : "another";
+  const told = { helperFinds: finds, givenRefused: Boolean(tokenRefusal(hidden, "env")) };
+  if (!plan.write) return { ...plan, ...told };
   try {
     // The token goes in beside the server named for it, over a url another
     // install left: the notice and the status check read them as a pair. A
@@ -404,6 +489,6 @@ export function applyPluginOptions(env = process.env, paths = {}, { envHidden = 
     writeConfigMerged(configPath, patch);
     return { ...plan, path: configPath };
   } catch (e) {
-    return { write: false, reason: `write failed: ${e && e.code ? e.code : "error"}`, helperFinds: finds };
+    return { write: false, reason: `write failed: ${e && e.code ? e.code : "error"}`, ...told };
   }
 }

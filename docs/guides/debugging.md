@@ -20,12 +20,12 @@ flowchart TD
 
 Every HTTP response carries:
 
-| Header                            | Meaning                                                                                                                                                                                                                                                                                              |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                                                                             |
-| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                                                                               |
-| `Server-Timing`                   | `app` (the request's time from the outermost ASGI layer), `handler` (the handler's part of it), `provider` (its waits on model providers, which its budget leaves out of `app`), `ch` (ClickHouse time, statement count, bytes read) and `pg` (pooled Postgres time and statement count) on success. |
-| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                                                                                   |
+| Header                            | Meaning                                                                                                                                                                                                                                            |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                           |
+| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                             |
+| `Server-Timing`                   | `app` measures the whole request, `handler` the handler and its audit write, and `provider` the wait for models and live sources. `ch` gives ClickHouse time, statement count and bytes read. `pg` gives pooled Postgres time and statement count. |
+| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                                 |
 
 ```bash
 curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -33,6 +33,36 @@ curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_K
   -d '{"org":"acme","namespace":"support","agent":"bot","query":"refund window"}' \
   | grep -iE '^(x-request-id|x-trace-id|server-timing)'
 ```
+
+Database counts are available to a request that can read the whole namespace and is not
+[marked](../architecture/live-broker.md#marked-requests). Loom omits the database details
+if the request finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
+outside a private check or a lookup such as `memory.get_by_id` clears the row's namespace to
+report a missing ID. Loom also omits them for `audit.list` when the filters allow
+`memory.sensitive_read`, even if the page is empty, for `memory.list` with
+`instruction_state` and for `memory.instructions_sync`, whose statements depend on
+instruction-file refs of memories the caller is not served, for
+`memory.instructions_plan`, whose statements depend on rules the caller is not served,
+for `memory.delete_version` when the key moved on after the caller's read, its recovery
+reads the key's head or the key holds no head the caller is served, for a delete of one
+version of a key of a searchable type (`memory.delete_version`, and the deletes
+`memory.apply` and `memory.set_from_messages` make at the version they read), whose
+put-back of the chunks that version shares reads rows the caller may not be served, for
+a blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also
+removes matches its caller cannot read, and for `cost.summary` with `compute` among its
+`measures`, as a second guard behind the private work its compute read runs as, should a
+statement of that read count on the request: what it leaves out is the figures of the
+summary's ledger reads in the caller's scope, and its row makes a later compute read leave
+the summary out. They are omitted too for a read by key, id or working-memory block, at a
+past time too, and for the read of the document `knowledge.get` serves at an address (in
+`knowledge.get`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
+`knowledge.citations.check`, among others), under a label scope that can leave a row there
+out, and, in an org that may hold a labelled row, for every such read, a write's read of a key's head or
+versions and a change request's settling included, or a knowledge write by address: a
+namespace's rows share storage granules with the rows of the names sorted beside it, a
+labelled shadow's among them
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). A missing run
+in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a
@@ -44,9 +74,40 @@ much larger than `handler` points at the time before the handler: a busy event l
 calls (embedding, rerank, LLM), which count in `app` but not against the budget. A large
 `handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
 which runs in Loom's process, or at a Postgres connection outside the pool, such as a source
-write waiting for its source's lock. A call over MCP gets no header; every request's ledger
-row carries the same figures as `out_provider_wait_ms`, `out_ch_*`, `out_pg_statements` and
-`out_pg_elapsed_ms`.
+write waiting for its source's lock. A large `handler` with a small `ch` can also be the
+request's private work, such as the measure, source-name and grouped `idp_group` reads of
+`cost.summary`, or a read that fills a process cache of state past the caller's scope, such
+as an org's vector index state, when the request finds it expired. Private work counts in no
+`ch` or `pg` part and no `out_ch_*` or `out_pg_*` figure ([query
+attribution](../architecture/clickhouse.md#query-attribution)). A call over MCP gets no
+header, and a request that reads below the whole namespace (a token pinned to a user, or
+an `own_user` or `own_session`
+[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
+[marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
+ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
+request and of a marked one carries the same figures as `out_provider_wait_ms`, `out_ch_*`,
+`out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+
+A request that Loom omits the database details for because of a live mirror, a cleared
+namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
+a blacklist sweep, a compute summary, a label scope, or a read at a key or a knowledge
+write by address in an org that may hold a labelled row (above) is a held request, over
+HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+`out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+`out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
+refused statement and each connection checkout adds to the last two, so they grow with
+the statements. An admin of the namespace reads that row through `erasure.export`, and
+its bytes read would count rows its caller may not be admitted to. `latency_ms`,
+`out_provider_wait_ms`, the stage timings (`out_stage_ms`), `out_ch_share_wait_ms` and
+`out_ch_share_peak` stay. The row's `args` hold `store_parts_withheld = "true"`, even
+when the request ran no statement, and `cost.summary` counts the request's compute only
+for an org admin
+([compute](../features/observability/cost-and-usage.md#storage-index-memory-and-compute)).
+An operator finds a held request's statements in `system.query_log` by its request id
+([below](#2-join-the-request-across-systems)). A compute summary's measure reads are
+private work, so their statements carry `cost.summary` in `log_comment` and no request id:
+an operator finds them by that comment within the request's time window. An absent entry
+reads as not recorded, never as 0.
 
 ## 2. Join the request across systems
 
@@ -71,14 +132,19 @@ ORDER BY Timestamp;
 ```
 
 The `log_comment` tags are listed in
-[query attribution](../operations/monitoring.md#logs-traces-and-query-attribution).
+[query attribution](../operations/monitoring.md#logs-traces-and-query-attribution). The
+`LIKE` above misses the request's private work, which carries no request id
+([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)): what
+runs under `ch.op_named` sends `log_comment = '<op>'`, found near the request's time.
 Spans go to `default.otel_traces` (in `LOOM_CLICKSTACK_DATABASE` when it is set) when
 `LOOM_OTEL_EXPORTER` resolves to `ch`, or to the OTLP endpoint. With Langfuse configured they also go to
 [Langfuse](../features/integrations/langfuse.md).
 
 > **Note:** the ledger never stores query text. `loom.agent_events` replaces every
-> free-text argument with a `sha256:<16 hex>/<length>` shape. To see what was asked, use
-> the search trace log below or your own client log.
+> free-text argument with a `sha256:<16 hex>/<length>` shape, and keeps only the length,
+> under `_withheld`, of a document's text, a memory value or a text that reads as high
+> ([security](../architecture/security.md#secrets)). To see what was asked, use the search
+> trace log below or your own client log.
 
 ## 3. Explain a search answer
 
@@ -88,7 +154,8 @@ to each served hit: the ranking signals and, after a reranker, its move (`rerank
 (`rank_score_pre_rerank`). A row moved down because its linked code changed carries the
 places it moved (`code_changed_places`). A key's newest row served in the place of a
 better-ranked row of that key carries `newest_of_key` and, in `newest_of_key_lift`, how
-far the place's score is above its own.
+far the place's score is above its own. A replaced fact served directly behind the fact
+that replaced it carries `replaced_lift`, how far that place's score is above its own.
 
 ```python
 out = await agent.call("memory.search", {"query": "refund window", "explain": True})
@@ -116,17 +183,21 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 | `calibration_explanation`                 | Which similarity gates were in force (calibrated from the embedder, or the scalar fallbacks).                                              |
 | `degraded`                                | What this read fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
 | `pending_extraction`                      | Deferred `set_from_messages` batches not yet extracted; above 0, an empty answer is not proof of absence.                                  |
-| `namespaces_searched`, `candidates_total` | Whether the search reached the namespaces and rows you expected.                                                                           |
+| `namespaces_searched`, `candidates_total` | Whether the search's scope and its candidates held the namespaces and rows you expected.                                                   |
 
-`calibration.get` shows the thresholds in effect for a namespace and which tier
-(namespace, cluster, scalar) produced them.
+`calibration.get` shows the thresholds calibration gives a namespace and which tier
+(namespace, cluster, scalar) produced them; a search's `min_similarity`, or the
+namespace's default for it, outranks the noise floor shown.
 [Retrieval and ranking](../concepts/retrieval-and-ranking.md) explains each term.
 
 **What did an agent search, over time?** Needs `LOOM_SEARCH_TRACE_LOG_ENABLED=true`
 (default off). `memory.search_trace_log(since_hours=, agent=, run_id=)` returns one row
 per search: `returned_keys`, `returned_scores`, `abstain`, `retrieval_risk`,
 `latency_ms`, and the `query` when `LOOM_LANGFUSE_CAPTURE_IO_LEVEL` is not `off` (its
-default is `off`, so by default the rows carry keys and scores without the question).
+default is `off`, so by default the rows carry keys and scores without the question). A
+query Loom composed from stored records is logged only when none of them may be a
+rolling source's copy, so the search `memory.ask` runs to follow an entity always logs an
+empty `query` ([rolling sources](../architecture/source-governance.md#rolling-sources)).
 An empty answer names its reason in `empty_reason`: `log_off` when the deployment does
 not record searches, `own_rows_only` when the caller is not an admin of the namespace
 and so sees only its own searches.
@@ -210,8 +281,54 @@ retrieval. Successful delivery does not establish relevance or correct use.
 - **The audit trail.** `audit.list(event_type=, since=)` reads `loom.audit_log`: who
   changed what, with a per-row content hash. Every write that creates or changes memory
   leaves a hash-only row ([audit](../features/observability/audit.md)).
-- **A run's view.** `run.get(run_id)` returns what a run recalled (`recalled_keys`), what
+- **A run's view.** `run.get(run_id)` returns what a run was served (`recalled_keys`), what
   it wrote, its turns and its cost ([trace and resume](trace-and-resume.md)).
+- **Where its time went.** `loom.write_trace` holds a row per write and per step the write
+  ran after its answer ([below](#where-a-writes-time-went)).
+
+### Where a write's time went
+
+A request has a row in `loom.write_trace` once its durable write of a memory or its shared
+copy, a record, a working memory entry or a conversation message returns. Each step it ran
+after its answer has a row of its own, with `step` set, under the request's `request_id`,
+operation, org and namespace.
+
+| Column          | A request's row                                                                                                                 | A step's row                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `latency_ms`    | Its answer's latency.                                                                                                           | The step's run.               |
+| `accepted_ms`   | From its start to the return of its first durable write.                                                                        | 0                             |
+| `lag_ms`        | 0                                                                                                                               | From its queueing to its end. |
+| `span_ms`       | The wall of each traced span it ran and of its fences' admission and release (`fence.admit`, `fence.release`), summed per name. | The step's own spans.         |
+| `ch_statements` | Its own ClickHouse statements; `loom.agent_events` also counts those its steps sent before its row.                             | The step's own.               |
+| `provider_ms`   | Its wait on model providers.                                                                                                    | The step's own.               |
+| `failed`        | It failed after its durable write.                                                                                              | It raised.                    |
+
+- `accepted_ms` ends when its first durable write returns, so a `memory.set` that then
+  supersedes the peers it refines is accepted when its own row landed.
+- `ch_statements` leaves out the request's private work, as `loom.agent_events` and
+  `Server-Timing` do, such as its reads of a derived shadow's document heads by address
+  ([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)).
+- Spans nest and run concurrently, so the walls in `span_ms` overlap. The trace waterfall
+  does not show the fence spans.
+- A span a write did not run has no key in `span_ms`, and a missing key reads as 0: filter
+  with `mapContains`, as below, to count only the rows that hold it.
+- A step that catches its own errors, as the graph projection does, logs them and does not
+  set `failed`.
+- The rows hold no content or caller; `request_id` joins `loom.agent_events`.
+- A [marked request](../architecture/live-broker.md#marked-requests) has no row, and neither
+  does a write refused before its durable write, such as one whose fence admission failed:
+  `loom.agent_events` holds the refused ones.
+- `LOOM_WRITE_TRACE_ENABLED=false` writes no rows; it is on by default.
+
+```sql
+SELECT operation, count() AS writes,
+       quantile(0.5)(latency_ms) AS p50_ms, quantile(0.5)(accepted_ms) AS accepted_p50_ms,
+       quantileIf(0.5)(span_ms['memory.write.insert'],
+                       mapContains(span_ms, 'memory.write.insert')) AS insert_p50_ms
+FROM loom.write_trace
+WHERE org = 'acme' AND step = '' AND ts > now() - INTERVAL 1 HOUR
+GROUP BY operation ORDER BY writes DESC
+```
 
 ## Related
 

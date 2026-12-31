@@ -3,12 +3,21 @@
 //   loom: off-record    the rest of this session is kept out of Loom
 //   loom: on-record     back on the record from this prompt
 //   loom: no-recall     this prompt (or the next, typed alone) gets no recall
+//   loom: save          this session's turns go to Loom now, with its brief
+//   loom: save "<text>" that text is kept as written, said by the person
+//   loom: work          lists the open workstreams
+//   loom: work <name>   this session continues the named workstream
+//   loom: work new <name>, loom: work close
+//                       starts one and binds the session; closes the bound one
 //   loom: help          what the switches do and where this session stands
 //
 // also as the user-only skill (`/clickhouse-loom:loom-switch off-record`,
 // Codex `$loom-switch off-record`). The prompt hook applies a switch to the
 // session record (lib/session-lineage.mjs) and answers with one line for the
-// person and one for the agent; no op and no tool sets it.
+// person and one for the agent; no op and no tool sets it. A switch that
+// sends something (`save`, `work`, and `help` in a session bound to a
+// workstream) is settled here only where it sends nothing: the hook runs its
+// action (lib/switch-actions.mjs), which answers the lines.
 //
 // The filters here keep what an off span covers out of every send: a turn
 // whose time falls in a span, a turn after an `off-record` line in the same
@@ -16,18 +25,28 @@
 // a compaction summary written over a span. They run on every send, also in
 // a session that never went off, and drop the switch lines themselves.
 //
-// Imports only node: modules, tmp-state, attention and the other
-// off-the-record modules (lib/loom-client.mjs imports the send gate).
+// A session that saw a mirrored answer (lib/session-protection.mjs) reads off
+// in `offView`, so every hook sends it what it sends an off session; the
+// agent's own calls go on (hooks/loom-tool-hold.mjs reads the record alone).
+//
+// Imports only node: modules, tmp-state, attention, end-strip, the session
+// rule and the other off-the-record modules (lib/loom-client.mjs imports the
+// send gate).
 
 import crypto from "node:crypto";
 
-import { compose } from "./attention.mjs";
+import { compose, onceNotice } from "./attention.mjs";
 import { durablePath, updateDurable } from "./durable-state.mjs";
+import { withoutTrailing } from "./end-strip.mjs";
+import { failedLine } from "./save-report.mjs";
+import { PROTECTED_LINE, payloadProtection, protectedNotice } from "./session-protection.mjs";
 import {
+  boundWorkName,
   capSpans,
   keepCloses,
   mergeSpans,
   newRecord,
+  normalizeWorkName,
   offholdPath,
   sessionView,
   writeOffhold,
@@ -54,6 +73,21 @@ const SWITCH_HEAD = /^((?:off|on)(?:[-\s]+(?:the[-\s]+)?record)?|no[-\s]+recall|
 // A switch row stamped up to this long before the end its hook wrote is that end's own.
 const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
+// The switch words a single 3 to 5 letter word one edit from is refused, typed alone.
+const SHORT_FORMS = ["save", "work"];
+// `save` alone, then only punctuation: `save-as`, `saved` and `saving` are other words.
+const SAVE_ARG = /^save(?![\w-])(.*)$/i;
+const BARE_TAIL = /^[\s,:;.!?—–-]*$/;
+// `save "<text>"`: the text from the first quote to the last, so it may hold quotes.
+const VERBATIM = /^save\s+["“](.*)["”]\s*$/i;
+/** The most a verbatim save keeps, in code points, as Python's len counts them. */
+export const VERBATIM_MAX = 2_000;
+// `work` not run into another word (`worked`, `work-in-progress`), then the rest of its line.
+const WORK_ARG = /^work(?![\w-])(.*)$/i;
+// What a work form holds after the word: one word, `new` and one word before it.
+const WORK_TAIL = /^\s+(?:(new)\s+)?(\S+)\s*$/i;
+// The clients whose prompt hook hands a window save off: elsewhere no hand-off serves one.
+const SAVE_CLIENTS = ["claude-code", "codex"];
 // The forms whose near miss holds the text after it on its line (`heldForm`).
 const HELD_FORMS = ["offrecord", "offtherecord"];
 // The on-record forms a held form must be no nearer to: `onrecord fix this` runs.
@@ -100,8 +134,13 @@ const A_OFF_NOW =
 const A_STILL = "Loom: off the record (still); no Loom tool calls or memory saves until `loom: on-record`.";
 const A_NR = "Loom: recall and file context skipped for this prompt; no Loom lookups for it.";
 const A_ON = "Loom: back on the record from this prompt; Loom tools work again.";
+const A_ON_PROTECTED = "Loom: Loom tools work again; this session still keeps nothing automatically.";
 const T_DURABLE =
   " Loom could not record this durably; it stays off until this session ends or the temp directory is cleared.";
+// A work switch that changed nothing for a request that failed, or a plugin
+// error: the prompt hook answers it too when the action's library does not load.
+export const WORK_UNREACHABLE =
+  "Loom could not reach the server, so this session's workstream did not change. Try again.";
 const UNREAD = "Loom cannot read ~/.loom/state, so every session is off the record until it can; fix its permissions.";
 const AUTO_MEMORY = {
   "claude-code": " Claude Code auto memory is not paused.",
@@ -141,6 +180,8 @@ function offText(ctx) {
   return parts.join("");
 }
 
+const SWITCH_LIST = "Switches: off-record, on-record, no-recall, save, work, help.";
+
 const TEXTS = {
   "T-OFF": offText,
   "T-DOUBLE": () =>
@@ -152,6 +193,17 @@ const TEXTS = {
     "Loom: still off the record: Loom could not record the switch; nothing changed. Check that ~/.loom/state and the temp directory are writable, then type `loom: on-record` again.",
   "T-STILL": () => "Loom: still off the record; `loom: on-record` resumes.",
   "T-STILL-NR": () => "Loom: still off the record; recall is paused anyway. `loom: on-record` resumes.",
+  "T-STILL-SAVE": () => "Loom: still off the record; nothing was saved. loom: on-record resumes.",
+  "T-NO-SAVE": () => "Loom: save is not available in this client; nothing was saved.",
+  "T-REFUSE-SAVE": () =>
+    'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone. To keep one sentence as written, type loom: save "<sentence>".',
+  "T-TOO-LONG": () => "Loom: a verbatim save holds at most 2,000 characters; nothing was kept.",
+  "T-STILL-WORK": () =>
+    "Loom: still off the record, so Loom can't look up or change workstreams; nothing changed. loom: on-record resumes.",
+  "T-REFUSE-WORK": () =>
+    'Loom: "work …" is not a switch; nothing changed. Use loom: work, loom: work <name>, loom: work new <name> or loom: work close. Names are up to 60 letters, digits, ".", "_" and "-", start and end with a letter or digit, and are not new or close.',
+  // A prompt hook that runs no switch action (Cline's) cannot look a workstream up.
+  "T-NO-WORK": () => "Loom couldn't look up or change workstreams (not available in this client). Nothing changed.",
   "T-NR": () => "Loom: recall and file context skipped for this prompt; memories shown earlier stay in context.",
   "T-NR-NEXT": () =>
     "Loom: recall and file context skipped for the next prompt; memories shown earlier stay in context.",
@@ -159,12 +211,14 @@ const TEXTS = {
     "Loom: recall and file context skipped for this prompt's own lookup; Loom could not record it, so its tool calls may still get file context.",
   "T-NR-FAIL": () =>
     "Loom: no-recall not applied: Loom could not save it, so your next prompt gets recall as usual. Put the prompt on the same line: `loom: no-recall <prompt>`.",
-  "T-REFUSE": (ctx) =>
-    `Loom: "${ctx.typed || ""}" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.`,
+  "T-REFUSE": (ctx) => `Loom: "${ctx.typed || ""}" is not a switch; nothing changed. ${SWITCH_LIST}`,
   "T-HELP": (ctx) =>
     "Loom switches: `loom: off-record` keeps the rest of this session out of Loom; `loom: on-record` resumes; `loom: no-recall` answers one prompt without recall. " +
+    `Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. ${SWITCH_LIST} ` +
     `In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: ${ctx.state || "on the record"}.`,
   "T-UNREAD": () => `Loom: still off the record: ${UNREAD}`,
+  "T-PROTECTED": () => PROTECTED_LINE,
+  "T-ON-PROTECTED": () => PROTECTED_LINE,
   "T-UNREAD-OFF": () =>
     `Loom: off the record from this prompt on. ${UNREAD} This session stays off after that, until \`loom: on-record\` or until the temp directory is cleared.`,
   "T-UNREAD-DOUBLE": () =>
@@ -177,14 +231,46 @@ const AGENT_LINES = {
   "T-UNREAD-OFF": A_OFF_NOW,
   "T-STILL": A_STILL,
   "T-STILL-NR": A_STILL,
+  "T-STILL-SAVE": A_STILL,
+  "T-STILL-WORK": A_STILL,
   "T-ON-FAIL": A_STILL,
   "T-UNREAD": A_STILL,
   "T-UNREAD-DOUBLE": A_STILL,
   "T-ON": A_ON,
+  "T-ON-PROTECTED": A_ON_PROTECTED,
   "T-NR": A_NR,
   "T-NR-NEXT": A_NR,
   "T-NR-PART": A_NR,
 };
+
+/** Ends the line of a verbatim save with more lines after it: they are held
+ *  back, since the host cannot keep the quoted text from the model otherwise. */
+export const REST_HELD = " Your other lines were not run; send them again without the save line.";
+
+/** HELP-STATE: the session's record, then the workstream it is bound to. */
+export const workState = (record, name) => (name ? `${record}, workstream ${name}` : record);
+
+/** The line for an action (applyPromptSwitch's) that threw or whose library
+ *  did not load: help names the workstream the session `view` is bound to in
+ *  the hook's scope (`scopeOf()`, resolveScope's), as the action does, and
+ *  none where that scope cannot be read, without asking whether it is closed;
+ *  a work switch changed nothing, a verbatim save kept nothing, and a window
+ *  save's turns are tried again. */
+export function actionFailedLine({ kind, sw }, { view, scopeOf } = {}) {
+  if (kind === "help") {
+    let name = "";
+    try {
+      name = boundWorkName(view, scopeOf());
+    } catch {
+      /* no scope: a binding that may be another namespace's is not named */
+    }
+    return confirmationText("T-HELP", { state: workState("on the record", name) });
+  }
+  if (kind === "work") return WORK_UNREACHABLE;
+  return sw.mode === "verbatim"
+    ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}`
+    : failedLine("plugin error");
+}
 
 /** The person's line for a switch's `outcome` (a T- id). `ctx`: {client,
  *  serverUrl, namespace, sessionId, runId, priorPrompt, recording, shared,
@@ -214,9 +300,9 @@ export const SWITCHES_NOTICE = {
   priority: 4,
   key: "switches",
   once: true,
-  version: 1,
+  version: 2,
   machine: true,
-  text: "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
+  text: "Keep what was just agreed: loom: save. Name the work a session belongs to: loom: work <name>. Keep the rest of a session out of Loom: loom: off-record.",
 };
 
 /** The primer's line at every start where the client applies switches: the
@@ -227,15 +313,25 @@ export const SWITCHES_LINE =
   "# Loom: asked not to save or recall something, give the user the line to type, which you cannot set yourself: `loom: off-record` keeps the rest of the session out of Loom, `loom: no-recall` skips recall for one prompt.";
 
 /** The start of an off session, which sends nothing: the agent's slot-1 line
- *  and the person's notice, `compose`d (lib/attention.mjs). */
-export function offStartAnswer(view, { systemMessage = false } = {}) {
-  const text = view.unreadable
+ *  and the person's notice, `compose`d (lib/attention.mjs). `notice` is the
+ *  session rule's line where its state could not be kept, which stands for its
+ *  flagged line and follows the off-the-record one, so a session the person
+ *  switched off still says why. `also`, a further notice, comes at a start of a
+ *  session the rule alone holds once its flagged line is said: the off-the-record
+ *  line and `notice` are said at every start, so no other notice is due beside them. */
+export function offStartAnswer(view, { systemMessage = false, notice, also = null } = {}) {
+  // The session rule alone: the agent's own calls go on, so the agent gets no line.
+  if (view.protected && !view.offRecord)
+    return compose({ notices: notice ? [notice] : [protectedNotice(view.session), also], systemMessage });
+  const off = view.unreadable
     ? UNREAD_NOTICE
     : view.durableFail
       ? DURABLE_NOTICE
       : view.carried === "clear"
         ? "Loom: still off the record after /clear; `loom: on-record` resumes."
         : STILL_NOTICE;
+  // One notice a start: the two lines go as one.
+  const text = notice ? `${off} ${notice.text}` : off;
   return compose({
     items: [{ slot: 1, key: "off-record", line: A_OFF, noun: "off-the-record session" }],
     notices: [{ priority: 2, key: "off-record", always: true, text }],
@@ -260,7 +356,7 @@ function editDistance(a, b, max) {
 }
 
 /** Optimal string alignment distance: an adjacent transposition is one edit. */
-function osaDistance(a, b) {
+export function osaDistance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
   for (let j = 0; j <= b.length; j++) d[0][j] = j;
   for (let i = 1; i <= a.length; i++) {
@@ -282,6 +378,7 @@ const nearForm = (norm) => nearest(norm.replaceAll(" ", ""), NEAR_FORMS) <= 2;
 /** A switch word mistyped closely enough that it must not reach the model as text. */
 function nearMiss(norm) {
   if (norm.split(" ").length <= 3 && norm.length <= 24 && nearForm(norm)) return true;
+  if (/^[a-z]{3,5}$/.test(norm) && SHORT_FORMS.some((form) => osaDistance(norm, form) === 1)) return true;
   return /^[a-z]{2,5}$/.test(norm) && norm !== "on" && ["off", "help"].some((form) => osaDistance(norm, form) <= 1);
 }
 
@@ -314,12 +411,18 @@ const PUNCTUATION = /[,:;.!?—–]/;
 
 /**
  * The switch a prompt's first non-blank line names:
- * {kind: "off-record" | "on-record" | "no-recall" | "help" | "refused" | null,
- *  typed, rest, skill}. `rest` is what follows the switch: the rest of its
- * line after any punctuation, then the lines after it. A one-word form (`off`,
- * `on`, `help`) with text after it on its line is refused, since that line
- * may be ordinary text, and so is a near miss (`nearMiss`), or, with text after
- * it on its line, a held near miss in the first one to three words before any
+ * {kind: "off-record" | "on-record" | "no-recall" | "help" | "save" | "work" | "refused" | null,
+ *  typed, rest, skill}, with `mode: "window"` for a save, or `mode: "verbatim"`
+ * and its quoted `text` for `save "<text>"`, and for a work form `op` ("list",
+ * "new", "continue" or "close") and the `name` of new and continue, as
+ * normalizeWorkName keeps it. `rest` is what follows the switch: the rest of
+ * its line after any punctuation, then the lines after it; a verbatim save's
+ * text is never in it. A one-word form (`off`, `on`, `help`, `save`) with text
+ * after it on its line is refused, since that line may be ordinary text (a
+ * refused save says `usage: "save"`, or `"save-long"` for a quoted text over
+ * VERBATIM_MAX), and so is `work` followed by anything but a name, `new` and a
+ * name, or `close` (`usage: "work"`), a near miss (`nearMiss`), or, with text
+ * after it on its line, a held near miss in the first one to three words before any
  * punctuation (`heldNearMiss`). A `loom:` line that names no switch and is no near miss is
  * null: pasted text such as `loom: Node.js 18+ is required` passes through.
  */
@@ -348,6 +451,28 @@ export function parseSwitch(prompt) {
           .replace(/\r\n/g, "\n")
           .trim();
   const typed = quotable(arg);
+  // Read before SWITCH_HEAD, which would take the text after the word as the switch's rest.
+  const save = SAVE_ARG.exec(arg);
+  if (save) {
+    if (BARE_TAIL.test(save[1])) return { kind: "save", mode: "window", typed: "save", rest: after, skill };
+    const quoted = VERBATIM.exec(arg);
+    const text = quoted?.[1].trim() ?? "";
+    const chars = [...text].length;
+    if (chars > VERBATIM_MAX) return { kind: "refused", usage: "save-long", typed: "save …", rest: after, skill };
+    if (chars) return { kind: "save", mode: "verbatim", text, typed: 'save "…"', rest: after, skill };
+    return { kind: "refused", usage: "save", typed: "save …", rest: after, skill };
+  }
+  const work = WORK_ARG.exec(arg);
+  if (work) {
+    if (BARE_TAIL.test(work[1])) return { kind: "work", op: "list", typed: "work", rest: after, skill };
+    const m = WORK_TAIL.exec(work[1]);
+    if (m && !m[1] && withoutTrailing(m[2], /[.,;:!?]/).toLowerCase() === "close") {
+      return { kind: "work", op: "close", typed: "work close", rest: after, skill };
+    }
+    const name = m ? normalizeWorkName(m[2]) : null;
+    if (!name) return { kind: "refused", usage: "work", typed: "work …", rest: after, skill };
+    return { kind: "work", op: m[1] ? "new" : "continue", name, typed: "work …", rest: after, skill };
+  }
   const head = SWITCH_HEAD.exec(arg);
   if (head) {
     const form = head[1].toLowerCase().replace(/[-\s]+/g, " ");
@@ -442,11 +567,27 @@ export function unrecordedLines(turns, view) {
  *  (`loom_off_record`) and replayed later, is off before or whatever its
  *  record says, and any other prompt reads as stored, so a hook beside a
  *  failed or not yet written `on-record` stays off. */
-export function offView(payload, { env = process.env, now = Date.now() } = {}) {
-  const view = sessionView(String(payload?.session_id ?? ""), { env });
+export function offView(payload, { env = process.env, now = Date.now(), protection = true } = {}) {
+  const stored = sessionView(String(payload?.session_id ?? ""), { env });
   const off = payload?.loom_off_record === true || parseSwitch(String(payload?.prompt ?? "")).kind === "off-record";
-  if (!off || view.off) return view;
-  return { ...view, off: true, everOff: true, spans: [...view.spans, [now, null]] };
+  const view =
+    !off || stored.off ? stored : { ...stored, off: true, everOff: true, spans: [...stored.spans, [now, null]] };
+  return protection ? protectedView(view, payloadProtection(payload, { env }).protected) : view;
+}
+
+/** `view` of a session the session rule flags (`flagged`): off for the whole
+ *  session, `protected`, and `offRecord` saying whether the person's own switch
+ *  holds it off too. Else `view` as it is. */
+export function protectedView(view, flagged) {
+  if (!flagged) return view;
+  return { ...view, off: true, everOff: true, spans: [[0, null]], protected: true, offRecord: view.off };
+}
+
+/** The session rule's once-said line at a prompt of a session `view` reads flagged,
+ *  as onceNotice gives it (`options`), else null. A switch that answered with that
+ *  line marked it said (applyPromptSwitch), so it is null then too. */
+export function protectedPromptNotice(view, sessionId, options) {
+  return view.protected ? onceNotice(protectedNotice(sessionId), options) : null;
 }
 
 /** "" for blank text, else the first 16 hex of sha1 of it with whitespace folded. */
@@ -641,10 +782,13 @@ export function noteLineSpans(sessionId, turns, view, { env = process.env } = {}
 
 /** Whether recall and file context skip `event` of this payload: a
  *  `loom: no-recall` prompt, a switch-only prompt, the prompt a pending
- *  no-recall is bound to, and the tool calls before the next prompt. */
+ *  no-recall is bound to, and the tool calls before the next prompt. The
+ *  launcher hands a prompt on without its switch line and says so
+ *  (`loom_no_recall`). */
 export function noRecallNow(payload, view, event) {
   const nr = view.noRecall;
   if (event === "UserPromptSubmit") {
+    if (payload?.loom_no_recall === true) return true;
     const sw = parseSwitch(payload?.prompt);
     if (sw.kind === "no-recall" || (sw.kind && !sw.rest)) return true;
     if (sw.kind) return false;
@@ -654,17 +798,26 @@ export function noRecallNow(payload, view, event) {
 }
 
 const CLEARED = { turn: "", at_ms: 0 };
+// The refusals that say how to type a switch.
+const USAGE_OUTCOMES = { save: "T-REFUSE-SAVE", "save-long": "T-TOO-LONG", work: "T-REFUSE-WORK" };
 
 /**
  * Apply the switch on a UserPromptSubmit payload. `client` is the caller's
- * `hookClient()`; `context()` gives what T-OFF names (`confirmationText`) and
- * is called only for it. Returns {sw, view, person, agent, block, stripped}:
- * the person's and the agent's lines ("" for none), whether the prompt is not
- * run (a switch with nothing after it, and an `off-record` written nowhere,
+ * `hookClient()`; `runsActions` is false for a prompt hook that runs no
+ * action (Cline's, `promptSwitchAnswer`); `context()` gives what T-OFF names
+ * (`confirmationText`) and is called only for it. Returns {sw, view, person,
+ * agent, block, stripped, action?}: the person's and the agent's lines (""
+ * for none), whether the prompt is not run (a switch with nothing after it;
+ * a verbatim save, even one too long to keep, whose quoted text the model
+ * must not get, where the hook runs actions; an `off-record` written nowhere,
  * whose prompt's later events would read the session on), the payload with
  * the switch line removed, and the session as it now stands, read as
- * `offView` reads it: the prompt that carries an `off-record` is off
- * whatever could be written, as the hooks beside a Codex writer read it.
+ * `offView` reads it: the prompt that carries an `off-record` is off whatever
+ * could be written, as the hooks beside a Codex writer read it. A save or work
+ * form that can run, and help in an on-record session bound to a workstream,
+ * is `action` ({kind: "save" | "work" | "help", sw}), with both lines "" for
+ * the caller's runSwitchAction to answer; this makes no request. A held
+ * verbatim save's line with more lines after it ends with REST_HELD.
  * Without a switch, a pending no-recall is bound to this prompt or cleared,
  * and an off session's agent line is A-OFF on every host but Claude Code,
  * the one whose hold surely runs and lets the agent go on: Codex runs it only
@@ -672,11 +825,15 @@ const CLEARED = { turn: "", at_ms: 0 };
  */
 export function applyPromptSwitch(
   payload,
-  { client = "", env = process.env, now = Date.now(), context = () => ({}) } = {},
+  { client = "", runsActions = true, env = process.env, now = Date.now(), context = () => ({}) } = {},
 ) {
   const sid = String(payload?.session_id ?? "");
   const sw = parseSwitch(payload?.prompt);
   const view = sessionView(sid, { env });
+  // A session the session rule flags keeps it whatever is typed: nothing is saved
+  // or bound to a workstream from it. `on-record` lifts only the person's own
+  // switch, which holds the agent's Loom tools, and answers with the rule's line.
+  const flagged = payloadProtection(payload, { env }).protected;
   const file = sid ? durablePath("sessions", sid, { env }) : "";
   const key = promptKey(payload);
   const nr = view.noRecall;
@@ -705,11 +862,14 @@ export function applyPromptSwitch(
     return { sw, view, person: "", agent, block: false, stripped: payload };
   }
   let outcome;
+  let action;
   let durableFail = false;
   if (view.unreadable) {
     if (sw.kind === "off-record")
       outcome = view.durableFail || writeOffhold(payload, now) ? "T-UNREAD-OFF" : "T-UNREAD-DOUBLE";
     else outcome = sw.kind === "help" ? "T-HELP" : "T-UNREAD";
+  } else if (flagged && (sw.kind === "save" || sw.kind === "work" || (sw.kind === "on-record" && !view.off))) {
+    outcome = "T-PROTECTED";
   } else if (sw.kind === "off-record") {
     if (view.off) outcome = "T-STILL";
     else {
@@ -733,20 +893,34 @@ export function applyPromptSwitch(
         no_recall: CLEARED,
       }));
       // An offhold that cannot be removed still holds the session off.
-      outcome = done && removeFile(offholdPath(sid)) ? "T-ON" : "T-ON-FAIL";
+      outcome = !done || !removeFile(offholdPath(sid)) ? "T-ON-FAIL" : flagged ? "T-ON-PROTECTED" : "T-ON";
     }
   } else if (sw.kind === "no-recall") {
     if (view.off) outcome = "T-STILL-NR";
     else if (write(() => ({ no_recall: { turn: sw.rest ? key : "next", at_ms: now } })))
       outcome = sw.rest ? "T-NR" : "T-NR-NEXT";
     else outcome = sw.rest ? "T-NR-PART" : "T-NR-FAIL";
-  } else outcome = sw.kind === "help" ? "T-HELP" : "T-REFUSE";
+  } else if (sw.kind === "save") {
+    if (view.off) outcome = "T-STILL-SAVE";
+    // Either form needs a hook that runs its action, and the window form a hand-off too.
+    else if (!runsActions || (sw.mode === "window" && !SAVE_CLIENTS.includes(client))) outcome = "T-NO-SAVE";
+    else action = { kind: "save", sw };
+  } else if (sw.kind === "work") {
+    if (view.off) outcome = "T-STILL-WORK";
+    else if (!runsActions) outcome = "T-NO-WORK";
+    // The client names a session record the binding starts, where there is none.
+    else action = { kind: "work", sw, client };
+  } else if (sw.kind === "help" && runsActions && view.work && !view.off && !flagged) {
+    // Whether the bound workstream is closed is the server's to say: the action asks.
+    action = { kind: "help", sw };
+  } else outcome = sw.kind === "help" ? "T-HELP" : (USAGE_OUTCOMES[sw.usage] ?? "T-REFUSE");
   if (noRecall && !wrote && !view.unreadable) write(() => ({}));
   const state = view.unreadable
     ? "off the record because ~/.loom/state cannot be read"
-    : view.off
-      ? "off the record"
-      : "on the record";
+    : workState(
+        view.off ? "off the record" : flagged ? "keeping nothing automatically" : "on the record",
+        view.work?.name,
+      );
   const ctx = {
     client,
     durableFail,
@@ -754,12 +928,19 @@ export function applyPromptSwitch(
     state,
     ...(outcome === "T-OFF" ? context() : {}),
   };
+  // A hook that runs no action (Cline's) holds nothing: its model has the whole prompt and nothing was kept.
+  const held = runsActions && (sw.mode === "verbatim" || sw.usage === "save-long");
+  const person = confirmationText(outcome, ctx);
+  // An answer that is the session rule's line says it: marked said here, so no later
+  // prompt says it again, also where the prompt was only the switch and nothing else runs.
+  if (person === PROTECTED_LINE) onceNotice(protectedNotice(sid));
   return {
     sw,
     view: offView(payload, { env, now }),
-    person: confirmationText(outcome, ctx),
+    person: person && held && sw.rest ? person + REST_HELD : person,
     agent: agentLine(outcome),
-    block: !sw.rest || outcome === "T-DOUBLE",
+    block: !sw.rest || held || outcome === "T-DOUBLE",
     stripped: { ...payload, prompt: sw.rest },
+    ...(action && { action }),
   };
 }

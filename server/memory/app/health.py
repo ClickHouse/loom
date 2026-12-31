@@ -4,10 +4,11 @@ Reports coverage by type, top recalled entries, silent entries (no recall credit
 served to an agent in the last `silent_after_days`) and the staleness of live rows, so a
 namespace where most rows are never read shows it. One query over loom.memory FINAL joined
 to the summed loom.memory_usage_totals and to loom.memory_served_daily's last
-`silent_after_days` days, scoped to (org, namespace); the served side maps the rows served
-in that window to their keys. A row counts as read on its own recall credit or a served row
-in that window on any live copy of its key: a read lands on one copy of the key only (the
-newest inside the reader's scope), which may not be an active one.
+`silent_after_days` days, scoped to the org and the request's namespace condition
+(`label_scope`); the served side maps the rows served in that window to their keys. A row
+counts as read on its own recall credit or a served row in that window on any live copy of
+its key: a read lands on one copy of the key only (the newest inside the reader's scope),
+which may not be an active one.
 
 Beside the scan it counts the out-of-date memories, those naming a PR or issue as
 unfinished that merged or closed since, and the coverage of the repositories they name
@@ -15,8 +16,8 @@ unfinished that merged or closed since, and the coverage of the repositories the
 saved over the runs closed in the same window (`store_writes`, `health_store_writes`);
 `events_only` reports the out-of-date memories alone. It also reports the conflicted
 rows in the caller's read scope (`conflicted`): the count the session primer's conflicts
-line and the Review queue badge read, cached per read scope for
-`settings.memory_conflicts_count_ttl_s`, and the weekly rate of user corrections
+line reads, and `total` beside the Review queue's `open_conflicts`, cached per read
+scope for `settings.memory_conflicts_count_ttl_s`, and the weekly rate of user corrections
 (`user_corrections`, `user_corrections_ops.user_corrections_rate`), and, under
 `events_only` too, the memories resting on a memory that changed after they were written
 or last confirmed (`staleness.upstream_*`, `upstream_worklist.count_upstream_flagged`): one
@@ -32,8 +33,10 @@ from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final
 
+from server.core import label_scope
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_admin import (
     MemoryHealthIdentity,
@@ -50,7 +53,7 @@ from server.memory.app.user_corrections_ops import user_corrections_rate
 from server.memory.domain.entity_redecide import WORKER as IDENTITY_PASS
 from server.memory.domain.entity_redecide import Cursor, Summary, furthest
 from server.memory.domain.request_repo import current_request_repo
-from server.memory.store import entity_identity
+from server.memory.store import entity_identity, served
 from server.observability import degradations
 from server.settings import settings
 from server.workers import status_store
@@ -60,7 +63,20 @@ log = logging.getLogger(__name__)
 # not a setting: seconds of the op's budget the pass state may take, before the latency multiplier
 HEALTH_IDENTITY_S: Final = 0.05
 
-_LIVE = """
+
+def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
+    """The namespace's live rows the request may read (`label`'s namespace condition,
+    rendered for `loom.memory`, so the caller's own rows count, its values bound in
+    `params`) joined to their usage and to their key's served reads (`served.by_key_sql`).
+    The ledgers hold no label column, so they take the namespace names alone, and the usage
+    joins a row by its name and id together: one id can be live under the target and in its
+    shadow, under labels the reader does not hold."""
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    keys = label_scope.key_sql(label, params, table="loom.memory")
+    # per key, over every live copy: a read lands on the newest copy, which may be one the
+    # active rows leave out (rejected, a duplicate)
+    served_per_key = served.by_key_sql(label, params, "")
+    return f"""
     SELECT m.memory_id AS memory_id, m.memory_key AS memory_key,
            m.memory_type AS memory_type, m.created_at AS created_at,
            m.expires_at AS expires_at, m.valid_to AS valid_to,
@@ -71,41 +87,24 @@ _LIVE = """
            coalesce(u.used_count, 0) AS used_count,
            coalesce(u.harm_count, 0) AS harm_count,
            u.last_recalled_at AS last_recalled_at,
-           coalesce(s.served_count, 0) AS served_count
+           coalesce(s.served, 0) AS served_count
     FROM (
-        SELECT memory_id, memory_key, memory_type, created_at,
+        SELECT namespace, memory_id, memory_key, memory_type, created_at,
                expires_at, valid_to, invalid_at, pinned, last_reinforced_at,
                length(value) AS value_chars
         FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND {names}
           AND tombstoned_at IS NULL AND status = 'active'
     ) AS m
     LEFT JOIN (
-        SELECT memory_id, sum(recall_count) AS recall_count, sum(used_count) AS used_count,
-               sum(harm_count) AS harm_count,
+        SELECT namespace, memory_id, sum(recall_count) AS recall_count,
+               sum(used_count) AS used_count, sum(harm_count) AS harm_count,
                max(last_recalled_at) AS last_recalled_at
         FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace = {ns:String}
-        GROUP BY memory_id
-    ) AS u ON u.memory_id = m.memory_id
-    LEFT JOIN (
-        -- per key, over every live copy: a read lands on the newest copy, which may be
-        -- one the active rows above leave out (rejected, a duplicate)
-        SELECT k.memory_key AS memory_key, sum(d.served) AS served_count
-        FROM loom.memory_served_daily AS d
-        INNER JOIN (
-            SELECT memory_id, memory_key
-            FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-              AND memory_id IN (
-                  SELECT memory_id FROM loom.memory_served_daily
-                  WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}
-              )
-        ) AS k ON k.memory_id = d.memory_id
-        WHERE d.org = {org:String} AND d.namespace = {ns:String}
-          AND d.day > {since:Date}
-        GROUP BY k.memory_key
-    ) AS s ON s.memory_key = m.memory_key
+        WHERE org = {{org:String}} AND {keys}
+        GROUP BY namespace, memory_id
+    ) AS u ON u.namespace = m.namespace AND u.memory_id = m.memory_id
+    LEFT JOIN ({served_per_key}) AS s ON s.memory_key = m.memory_key
 """
 
 
@@ -251,9 +250,11 @@ async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, An
     `events_only`."""
     if input.events_only:
         return []
-    rows = await get_client().query_all(
-        _LIVE, {"org": input.org, "ns": input.namespace, "since": since}
-    )
+    params: dict[str, Any] = {"org": input.org, "since": since}
+    # A version an open publication request lets the caller read is no live row of the
+    # namespace for its holder: the request asks that it be shown, not that it be counted.
+    label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
+    rows = await get_client().query_all(_live_sql(label, params), params)
     return [dict(r) for r in rows]
 
 

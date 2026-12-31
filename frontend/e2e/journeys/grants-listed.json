@@ -1,0 +1,14 @@
+{
+  "op": "grants.list",
+  "answer": {
+    "rows": [
+      {
+        "subject": "e2e@example.com",
+        "role": "admin",
+        "status": "active",
+        "granted_at": "2026-12-01T08:00:00Z",
+        "granted_by": "e2e@example.com"
+      }
+    ]
+  }
+}

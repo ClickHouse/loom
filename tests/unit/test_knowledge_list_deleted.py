@@ -26,18 +26,25 @@ from server.knowledge.store import deletions, documents, source_exclusions
 from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
+from server.observability import degradations
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
 
 
 def doc(
-    uri: str, *, at: datetime = AT, tags: tuple[str, ...] = (), doc_id: str = ""
+    uri: str,
+    *,
+    at: datetime = AT,
+    tags: tuple[str, ...] = (),
+    doc_id: str = "",
+    source_class: str = "",
 ) -> dict[str, Any]:
     return {
         "namespace": "eng",
         "source_uri": uri,
         "title": uri.removesuffix(".md"),
+        "source_class": source_class,
         "description": "",
         "tags": list(tags),
         "ingested_at": at - timedelta(days=1),
@@ -49,6 +56,10 @@ def doc(
         "original_filename": "",
         "source_link": "",
         "source_modified_at": "",
+        "source_item_type": "",
+        "ingested_format": "",
+        "source_kind": "",
+        "source_created_at": "",
     }
 
 
@@ -62,6 +73,7 @@ class _World:
         self.retirements: list[dict[str, Any]] = []
         self.counts: dict[str, RestorableCounts] = {}
         self.writer = True
+        self.readable: set[str] = set()  # the other namespaces the caller reads
         self.page_calls: list[dict[str, Any]] = []
         self.retirement_reads = 0
 
@@ -84,8 +96,8 @@ class _World:
         async def counts(org: str, ns: str, deleted: Any) -> Any:
             return {u: self.counts[u] for u in deleted if u in self.counts}
 
-        async def events(org: str, ns: str, uris: Any, since: Any) -> Any:
-            return {u: self.events[u] for u in uris if u in self.events}
+        async def events(org: str, ns: str, deleted_at: Any) -> Any:
+            return {u: self.events[u] for u in deleted_at if u in self.events}
 
         async def list_sources(org: str, ns: str, **kw: Any) -> list[Any]:
             return list(self.sources)
@@ -97,8 +109,8 @@ class _World:
             self.retirement_reads += 1
             return [r for r in self.retirements if r["source_name"] in names]
 
-        async def in_scope(org: str, ns: str, role: Any, **kw: Any) -> bool:
-            return self.writer
+        async def in_scope(org: str, ns: str, role: Any = None, **kw: Any) -> bool:
+            return self.writer if ns == "eng" else ns in self.readable
 
         monkeypatch.setattr(deleted_documents, "readable_namespaces", readable)
         monkeypatch.setattr(copy_freshness, "withheld", withheld)
@@ -158,6 +170,47 @@ async def test_a_persons_delete_names_them_to_a_writer_only(world: _World) -> No
     assert row["deleted_by"] == ""
 
 
+async def test_a_copied_deleted_document_names_its_class(world: _World) -> None:
+    """Fails when a deleted document copied from outside Loom is listed with no class, so
+    the MCP fence cannot reach its title and preview, or when one that stores no class, or
+    a class Loom does not know, names the stored class as it is."""
+    world.rows = [
+        doc("q4.md", source_class="imported"),
+        doc("notes.md", source_class="asserted"),
+        doc("old.md"),
+        doc("odd.md", source_class="mirrored"),
+    ]
+    rows = (await world.page()).rows
+    assert {r["source_uri"]: r["source_class"] for r in rows} == {
+        "q4.md": "imported",
+        "notes.md": "asserted",
+        "old.md": "imported",
+        "odd.md": "imported",
+    }
+
+
+async def test_a_moved_document_offers_no_decisions_to_restore(world: _World) -> None:
+    """Fails when a moved document's retired decisions are offered to a restore, which the
+    server refuses for a moved document: its decisions come back with a move back."""
+    world.rows = [doc("q4.md")]
+    world.events = {
+        "q4.md": RemovalEvent("knowledge.move", "human:ana", AT.replace(tzinfo=UTC), "col-q3")
+    }
+    world.counts = {
+        "q4.md": RestorableCounts(
+            retired=4, restorable=3, until=NOW + timedelta(days=12), ids=("m1",)
+        )
+    }
+    (row,) = (await world.page()).rows
+    assert (row["deleted_reason"], row["moved_to"]) == ("moved", "")
+    assert (row["decisions_retired"], row["decisions_restorable"]) == (4, 0)
+    assert (row["decisions_restorable_until"], row["decisions_restorable_ids"]) == (None, [])
+    # Where it went, the one place it is restored from, when the caller reads it.
+    world.readable = {"col-q3"}
+    (row,) = (await world.page()).rows
+    assert row["moved_to"] == "col-q3"
+
+
 async def test_a_document_removed_for_privacy_is_not_listed(world: _World) -> None:
     world.rows = [doc("gone.md", doc_id="d1"), doc("kept.md")]
     world.records = {"gone.md": [_privacy("gone.md", "d1")]}
@@ -214,17 +267,6 @@ async def test_a_copy_with_no_event_matches_its_sources_retirement(world: _World
     assert (row["deleted_reason"], row["deleted_source"]) == ("copy_expired", "drive")
 
 
-async def test_an_event_older_than_the_tombstone_is_an_earlier_deletion(world: _World) -> None:
-    world.rows = [doc("q4.md")]
-    world.events = {
-        "q4.md": RemovalEvent(
-            "knowledge.move", "human:ana", (AT - timedelta(hours=1)).replace(tzinfo=UTC)
-        )
-    }
-    (row,) = (await world.page()).rows
-    assert row["deleted_reason"] == ""
-
-
 async def test_the_cursor_continues_after_the_last_row(world: _World) -> None:
     world.rows = [doc(f"{i}.md", at=AT - timedelta(minutes=i)) for i in range(3)]
     first = await world.page(limit=2)
@@ -253,3 +295,95 @@ async def test_the_page_reads_inside_the_restore_window(world: _World) -> None:
         <= call["window_start"]
         <= datetime.now(UTC) - timedelta(days=89)
     )
+
+
+def _thirty_days(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The active recording source `calls`, with a 30-day retention."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import source_controls as controls_store
+
+    sid = "11111111-2222-4333-8444-555555555555"
+    world.sources = [
+        KnowledgeSource(org="acme", namespace="eng", name="calls", kind="recording", source_id=sid)
+    ]
+    row = {
+        "source_id": sid,
+        "retention_days": 30,
+        "retention_scope": "",
+        "follow_store": 0,
+        "recording_links": 0,
+        "optout_reaction": "",
+        "secret_policy": "",
+        "secret_allow_patterns": [],
+        "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
+        "disclosure": "",
+        "version": 1,
+    }
+
+    async def read_controls(org: str, ns: str, names: Any) -> dict[str, Any]:
+        return {"calls": row}
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+
+
+async def test_a_copy_past_its_sources_retention_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _thirty_days(world, monkeypatch)
+    old = (NOW - timedelta(days=40)).isoformat()
+    young = (NOW - timedelta(days=3)).isoformat()
+    world.rows = [
+        doc("old.md", tags=("source:calls",)) | {"source_modified_at": old},
+        doc("young.md", tags=("source:calls",)) | {"source_modified_at": young},
+    ]
+    rows = {r["source_uri"]: r for r in (await world.page()).rows}
+    assert (rows["old.md"]["past_retention"], rows["old.md"]["retention_days"]) == (True, 30)
+    assert not rows["young.md"]["past_retention"]
+
+
+async def test_a_meetings_copy_is_past_retention_by_the_meetings_start(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the warning dates a meeting's copy by its transcript's completion while
+    governance dates it by the meeting's start: a meeting that started before the cut-off
+    and finished its transcript after it would be restored and deleted again unwarned. A
+    copy that names no kind dates by its last change."""
+    _thirty_days(world, monkeypatch)
+    started = (NOW - timedelta(days=31)).isoformat()
+    finished = (NOW - timedelta(days=29)).isoformat()
+    straddles = {"source_created_at": started, "source_modified_at": finished}
+    world.rows = [
+        doc("meeting.md", tags=("source:calls",)) | straddles | {"source_kind": "recording"},
+        doc("unnamed.md", tags=("source:calls",)) | straddles,
+    ]
+    rows = {r["source_uri"]: r for r in (await world.page()).rows}
+    meeting = rows["meeting.md"]
+    assert (meeting["past_retention"], meeting["retention_days"]) == (True, 30)
+    assert not rows["unnamed.md"]["past_retention"]
+
+
+async def test_an_unread_retention_answers_without_the_warning_and_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import source_controls as controls_store
+
+    sid = "11111111-2222-4333-8444-555555555555"
+    world.sources = [
+        KnowledgeSource(org="acme", namespace="eng", name="calls", kind="recording", source_id=sid)
+    ]
+    old = (NOW - timedelta(days=40)).isoformat()
+    world.rows = [doc("old.md", tags=("source:calls",)) | {"source_modified_at": old}]
+
+    async def down(org: str, ns: str, names: Any) -> dict[str, Any]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(controls_store, "read_controls", down)
+    with degradations.scoped() as notes:
+        [row] = (await world.page()).rows
+    assert (row["past_retention"], row["retention_days"]) == (False, 0)
+    assert notes == ["knowledge.list: retention_unread (RuntimeError)"]

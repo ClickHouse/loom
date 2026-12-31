@@ -10,6 +10,11 @@ The same layout records where each turn sits in that text (`layout_transcript`),
 turn map (`discussion.TurnMap`) sits beside the text without changing a character of
 it. A recognized Meet export keeps its text as exported and gets a map from its time
 markers (`drive_export_turn_map`).
+
+A meeting stopped and started has one transcript file per recording, each playing from
+0:00 (`merge_transcript_files`). Its cues are laid out on the first file's timeline,
+which orders them and heads the sections, while each turn keeps its offsets in its own
+file and a speaker run ends where the file changes.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
 
@@ -26,12 +32,20 @@ from server.knowledge.domain.discussion import Participant, Turn, TurnMap, norma
 SECTION_SECONDS = 300  # not a setting: a property of the conversion, the same for every source
 # Words of a section's first line its heading repeats.
 HEADING_WORDS = 8  # not a setting: a property of the conversion
+# The speaker label of a person on a namespace's attribution opt-out list: never tied to a
+# participant (`speaker_ref`), so a real participant of that name is not taken for them.
+OPTED_OUT_LABEL = "Participant"
 
-# A cue's timing line: `[hh:]mm:ss.ttt --> [hh:]mm:ss.ttt`, then cue settings.
-_TIME = r"(?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3}"
+# A cue's timing line: `[hh:]mm:ss.ttt --> [hh:]mm:ss.ttt`, then cue settings. A field may
+# be unpadded, as Microsoft Graph documents a Teams transcript's times (`0:0:5.320`).
+_TIME = r"(?:\d+:)?\d{1,2}:\d{1,2}[.,]\d{1,3}"
 _CUE_TIME = re.compile(rf"^({_TIME})\s+-->\s+({_TIME})")
 # A cue line that names its speaker: `Name: text`.
 _SPEAKER = re.compile(r"^([^:<>]{1,80}):\s+(.*)$")
+# WhisperX's `[SPEAKER_00]: ` label: its diarizer's speaker in brackets. Only that shape
+# loses them: a Zoom participant may be named `[Guest]`, and `speaker_ref` ties a speaker
+# to a participant by the name as written.
+_DIARIZER_LABEL = re.compile(r"\[(SPEAKER_\d+)\]")
 # A WebVTT voice span names its speaker: `<v Name>text`. A class holds no blank,
 # so a run of tabs is not split between the class and the blanks after it.
 _VOICE = re.compile(r"^<v(?:\.[^\s>]*)?\s+([^>]{1,80})>(.*)$")
@@ -80,11 +94,20 @@ def _opens_cue(lines: list[str], i: int) -> bool:
     return bool(following) and lines[i].strip().isdigit()
 
 
+def _prefix_speaker(label: str) -> str:
+    """The speaker a cue's `Name: ` label names: WhisperX's `[SPEAKER_00]` without its
+    brackets, so its `.vtt` names a speaker as its JSON does, else the label."""
+    label = label.strip()
+    diarized = _DIARIZER_LABEL.fullmatch(label)
+    return diarized.group(1) if diarized else label
+
+
 def parse_vtt(text: str) -> list[Entry]:
     """The cues of a WebVTT file, in order. A cue's speaker is its `<v Name>` span,
-    or a leading `Name: ` when most of the file's cues start that way (so a line
-    like `Note: ...` in a file without speakers stays text). A cue whose timing
-    cannot be read is skipped, and so is one with no text."""
+    or a leading `Name: ` (WhisperX's `[SPEAKER_00]: ` without its brackets) when most
+    of the file's cues start that way (so a line like `Note: ...` in a file without
+    speakers stays text). A cue whose timing cannot be read is skipped, and so is one
+    with no text."""
     return vtt_entries(text)[0]
 
 
@@ -122,7 +145,7 @@ def vtt_entries(text: str) -> tuple[list[Entry], int]:
     for start, end, speaker, body in cues:
         named = _SPEAKER.match(body) if use_prefix and not speaker else None
         if named is not None:
-            speaker, body = named.group(1).strip(), named.group(2)
+            speaker, body = _prefix_speaker(named.group(1)), named.group(2)
         entries.append(Entry(start, end, speaker, body))
     return entries, blank
 
@@ -175,20 +198,32 @@ def _sections(entries: Sequence[Entry]) -> list[list[int]]:
     return sections
 
 
-def _speaker_runs(entries: Sequence[Entry], section: list[int]) -> list[list[int]]:
+def _speaker_runs(
+    entries: Sequence[Entry], section: list[int], files: Sequence[int] | None
+) -> list[list[int]]:
+    """The section's entries cut into runs of one speaker, a run also ending where the
+    recording file changes."""
     runs: list[list[int]] = []
     for i in section:
-        if runs and entries[runs[-1][0]].speaker == entries[i].speaker:
+        last = runs[-1][0] if runs else -1
+        if (
+            runs
+            and entries[last].speaker == entries[i].speaker
+            and (files is None or files[last] == files[i])
+        ):
             runs[-1].append(i)
         else:
             runs.append([i])
     return runs
 
 
-def layout_transcript(entries: Sequence[Entry]) -> TranscriptLayout:
+def layout_transcript(
+    entries: Sequence[Entry], files: Sequence[int] | None = None
+) -> TranscriptLayout:
     """The transcript's sections in time order, each a `# mm:ss–mm:ss: <first words>`
     heading then one paragraph per run of one speaker (`<speaker>: <texts>`), with the
-    span of every run and entry in that text."""
+    span of every run and entry in that text. `files`: each entry's 1-based recording
+    file, where a run also ends; None for one file."""
     parts: list[str] = []
     pos = 0
 
@@ -207,7 +242,7 @@ def layout_transcript(entries: Sequence[Entry]) -> TranscriptLayout:
             put("\n\n")
         words = " ".join(first.text.split()[:HEADING_WORDS])
         put(f"# {clock(first.start)}–{clock(max(entries[i].end for i in section))}: {words}")
-        for run in _speaker_runs(entries, section):
+        for run in _speaker_runs(entries, section, files):
             speaker = entries[run[0]].speaker
             said = " ".join(entries[i].text for i in run)
             body = f"{speaker}: {said}" if speaker else said
@@ -236,10 +271,15 @@ def transcript_markdown(entries: list[Entry]) -> str:
     return layout_transcript(entries).text
 
 
+_OPTED_OUT_KEY = normalize_name(OPTED_OUT_LABEL)
+
+
 def speaker_ref(speaker: str, participants: Sequence[Participant]) -> int:
     """The index of the one participant whose name is the speaker's, -1 for none or
-    several: a name never decides between two people."""
+    several: a name never decides between two people. The opt-out label ties no one."""
     key = normalize_name(speaker)
+    if key == _OPTED_OUT_KEY:
+        return -1
     found = [i for i, p in enumerate(participants) if key and normalize_name(p.name) == key]
     return found[0] if len(found) == 1 else -1
 
@@ -249,35 +289,78 @@ def _turns(
     *,
     recording_start: datetime | None,
     participants: Sequence[Participant],
+    files: Sequence[int] | None = None,
+    file_shifts_ms: Sequence[int] = (),
 ) -> tuple[Turn, ...]:
     """A turn per speaker run: the whole paragraph, its first entry's start and its
-    latest end; said at the recording's start plus the offset when that is known."""
-    return tuple(
-        Turn(
-            turn_id=n,
-            speaker=speaker,
-            speaker_ref=speaker_ref(speaker, participants),
-            offset_start_ms=start_ms,
-            offset_end_ms=end_ms,
-            said_at=(
-                recording_start + timedelta(milliseconds=start_ms)
-                if recording_start is not None
-                else None
-            ),
-            char_start=char_start,
-            char_end=char_end,
-            permalink="",
-            asr_confidence=None,
-            recording_file=1,
+    latest end, counted from the start of the run's own recording file; said at the
+    first file's start plus the run's start on that file's timeline, when known."""
+    turns = []
+    for n, (char_start, char_end, speaker, start_ms, end_ms, indexes) in enumerate(layout.runs, 1):
+        file = files[indexes[0]] if files is not None else 1
+        shift = file_shifts_ms[file - 1] if file_shifts_ms else 0
+        turns.append(
+            Turn(
+                turn_id=n,
+                speaker=speaker,
+                speaker_ref=speaker_ref(speaker, participants),
+                offset_start_ms=start_ms - shift,
+                offset_end_ms=end_ms - shift,
+                said_at=(
+                    recording_start + timedelta(milliseconds=start_ms)
+                    if recording_start is not None
+                    else None
+                ),
+                char_start=char_start,
+                char_end=char_end,
+                permalink="",
+                asr_confidence=None,
+                recording_file=file,
+            )
         )
-        for n, (char_start, char_end, speaker, start_ms, end_ms, _) in enumerate(layout.runs, 1)
-    )
+    return tuple(turns)
 
 
 def transcript_markdown_with_turns(entries: list[Entry]) -> tuple[str, list[Turn]]:
     """`transcript_markdown(entries)` and its turns, with offsets and no time of day."""
     layout = layout_transcript(entries)
     return layout.text, list(_turns(layout, recording_start=None, participants=()))
+
+
+@dataclass(frozen=True, slots=True)
+class MergedTranscript:
+    """The cues of a meeting's transcript files on the first file's timeline."""
+
+    recording_start: datetime | None  # the first file's
+    entries: list[Entry]
+    files: tuple[int, ...] | None  # each entry's 1-based file, by recording start; None: one
+    shifts_ms: tuple[int, ...]  # per file, ms from the first file's start to its own
+
+
+def merge_transcript_files(
+    files: Sequence[tuple[datetime | None, list[Entry]]],
+) -> MergedTranscript:
+    """One file's cues as they are; several files', each with its recording start, ordered
+    by start (ties in the given order), numbered from 1 in that order, and shifted onto
+    the first file's timeline. ValueError for several files when one has no start."""
+    if len(files) == 1:
+        start, entries = files[0]
+        return MergedTranscript(start, list(entries), None, ())
+    if any(start is None for start, _ in files):
+        raise ValueError("every file of a merged transcript needs its recording start")
+    ordered = sorted(files, key=lambda f: cast(datetime, f[0]))
+    first = cast(datetime, ordered[0][0])
+    shifts = tuple(
+        round((cast(datetime, start) - first).total_seconds() * 1000) for start, _ in ordered
+    )
+    merged: list[Entry] = []
+    numbers: list[int] = []
+    for n, ((_, entries), shift) in enumerate(zip(ordered, shifts, strict=True), 1):
+        merged += [
+            Entry(e.start + shift / 1000, e.end + shift / 1000, e.speaker, e.text) for e in entries
+        ]
+        numbers += [n] * len(entries)
+    return MergedTranscript(first, merged, tuple(numbers), shifts)
 
 
 def recording_turn_map(
@@ -288,11 +371,21 @@ def recording_turn_map(
     topic: str = "",
     participants: Sequence[Participant] = (),
     recording_link: str = "",
+    files: Sequence[int] | None = None,
+    file_shifts_ms: Sequence[int] = (),
 ) -> tuple[str, TurnMap]:
     """A recording's transcript (`transcript_markdown`) and its turn map, at `turn`
-    precision from one recording file."""
-    layout = layout_transcript(entries)
-    turns = _turns(layout, recording_start=recording_start, participants=participants)
+    precision. `files` and `file_shifts_ms` (`merge_transcript_files`) place each turn in
+    its own recording file and count the files, a file with no cues among them; without
+    them the transcript is one file."""
+    layout = layout_transcript(entries, files)
+    turns = _turns(
+        layout,
+        recording_start=recording_start,
+        participants=participants,
+        files=files,
+        file_shifts_ms=file_shifts_ms,
+    )
     return layout.text, TurnMap(
         kind="meeting",
         item_type="meeting_transcript",
@@ -305,7 +398,7 @@ def recording_turn_map(
         turns=turns,
         low_confidence=(),
         confidence_available=False,
-        recording_files=1,
+        recording_files=len(file_shifts_ms) or 1,
     )
 
 
@@ -371,6 +464,7 @@ def drive_export_turn_map(text: str, *, item_time: datetime | None = None) -> Tu
     title = _DRIVE_TITLE.fullmatch(text[paras[0][0] : paras[0][1]])
     attendees = text[paras[2][0] : paras[2][1]]
     participants: dict[str, Participant] = {}
+    # An export names its attendees and no account: nothing identifies them.
     for name in (n.strip() for n in attendees.split(",")):
         if name:
             participants.setdefault(normalize_name(name), Participant(name, "", ""))
@@ -415,12 +509,15 @@ def drive_export_turn_map(text: str, *, item_time: datetime | None = None) -> Tu
 __all__ = [
     "Entry",
     "HEADING_WORDS",
+    "OPTED_OUT_LABEL",
     "SECTION_SECONDS",
+    "MergedTranscript",
     "TranscriptLayout",
     "clock",
     "drive_export_turn_map",
     "is_drive_transcript_markdown",
     "layout_transcript",
+    "merge_transcript_files",
     "parse_time",
     "parse_vtt",
     "recording_turn_map",

@@ -8,7 +8,7 @@ setup contract:
 
 Loom runs on the user's machine as a Docker Compose stack (the Loom server, its document
 extractor and ClickHouse) and serves MCP over streamable HTTP. A coding agent connects on
-`http://localhost:7777/mcp?toolset=coding`. Loom needs no API key and no account.
+`http://localhost:7777/mcp?toolset=coding&schema_profile=compact`. Loom needs no API key and no account.
 
 Do not use `sudo`, install or upgrade system packages, or change Docker's setup. When a
 command fails, or a step below says to stop, stop and show the user the command's last
@@ -41,6 +41,13 @@ The installer reads `LOOM_*` environment variables, which can point it at anothe
 ClickHouse, port or directory. If `env | grep '^LOOM_'` prints any, stop and ask the user
 whether to keep them.
 
+Adoption telemetry is on unless `LOOM_ADOPTION_TELEMETRY_ENABLED=false` is in front of
+`sh`. The server sends ClickHouse a usage report from its first start. The report carries
+counts and the email domains of namespace contact addresses, which the public adoption page
+lists. Before you run the command, tell the user and ask whether to leave it on, and wait for
+the answer: once the command has run, the first report has gone out. Pass
+`LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of `sh` if they want it off.
+
 The command runs the installer from the user's home directory:
 
 ```bash
@@ -69,7 +76,7 @@ The stock install is single-user: it has no sign-in and needs no token. To check
 tools without one:
 
 ```bash
-curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}\n' -X POST 'http://localhost:7777/mcp?toolset=coding' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}\n' -X POST 'http://localhost:7777/mcp?toolset=coding&schema_profile=compact' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
 `200` means no token is needed. `401` means sign-in is on: ask the user for a token from
@@ -88,14 +95,14 @@ The entry:
   "mcpServers": {
     "loom": {
       "type": "streamableHttp",
-      "url": "http://localhost:7777/mcp?toolset=coding"
+      "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
     }
   }
 }
 ```
 
 The Cline CLI: run
-`cline mcp add loom 'http://localhost:7777/mcp?toolset=coding' --transport http --yes`, or
+`cline mcp add loom 'http://localhost:7777/mcp?toolset=coding&schema_profile=compact' --transport http --yes`, or
 add this entry to `~/.cline/data/settings/cline_mcp_settings.json`:
 
 ```json
@@ -104,7 +111,7 @@ add this entry to `~/.cline/data/settings/cline_mcp_settings.json`:
     "loom": {
       "transport": {
         "type": "streamableHttp",
-        "url": "http://localhost:7777/mcp?toolset=coding"
+        "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
       }
     }
   }

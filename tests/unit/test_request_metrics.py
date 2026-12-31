@@ -18,10 +18,11 @@ from pydantic import BaseModel
 from server.auth import revocation
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, mint_token
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.observability import ledger, metrics, otel, otel_exporters
+from server.observability import invocation, ledger, metrics, otel, otel_exporters
 from server.operations.base import OP_BUDGETS_P99_MS, Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport._common import sli_columns
+from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
 _DURATION_KEYS = {"loom.operation", "loom.transport", "loom.slo_class", "loom.status_class"}
@@ -62,7 +63,13 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> Any:
     meter = MeterProvider(metric_readers=[memory]).get_meter("test")
     for name in ("_request_counter", "_request_duration", "_request_errors"):
         monkeypatch.setattr(otel, name, None)
-    for name in ("_auth_refusals", "_agents_provisioned", "_process_refusals", "_paid_errors"):
+    for name in (
+        "_auth_refusals",
+        "_agents_provisioned",
+        "_process_refusals",
+        "_paid_errors",
+        "_read_audience",
+    ):
         monkeypatch.setattr(metrics, name, None)
     otel.init_request_instruments(meter)
     metrics._init_auth_instruments(meter)
@@ -180,7 +187,7 @@ def test_refusals_before_dispatch_tick_as_their_rows_do(reader: Any, emitter: _E
         error_code="UNKNOWN_ARGUMENT",
         request_id="r",
     )
-    row = routes._Row(eve, "acme", "shop")
+    row = routes._Row(eve, "acme", "shop", "rid-1", invocation.OpenCall(None, None, {}))
     row.write(None)
     assert len(emitter.rows) == 3
     assert sorted(
@@ -289,6 +296,33 @@ def _mcp_failure(error: Exception, op: Operation) -> str:
     return str(answer["result"]["structuredContent"]["code"])
 
 
+def _raised_on_both_transports(monkeypatch: pytest.MonkeyPatch, raise_: Any) -> str:
+    """One handler failure answered over HTTP and then over MCP, as the code MCP's caller
+    reads. `raise_` builds the handler's exception, a new one for each transport."""
+    from server.transport import http, mcp_outcome
+
+    async def _handler(_: _In) -> _Out:
+        raise raise_()
+
+    op = Operation(
+        name="probe.codes",
+        input_model=_In,
+        output_model=_Out,
+        handler=_handler,
+        idempotent=False,
+        required_role=Role.VIEWER,
+    )
+    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
+    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 500)
+    monkeypatch.setattr(http.settings, "auth_required", False)
+    monkeypatch.setattr(type(http.settings), "auth_actually_required", lambda self: False)
+    app = FastAPI()
+    app.add_api_route(op.http_path, http._make_endpoint(op), methods=["POST"])
+    TestClient(app, raise_server_exceptions=False).post(op.http_path, json={})
+    monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
+    return _mcp_failure(raise_(), op)
+
+
 _RAISED = [
     (lambda: _coded(403, "AUTH_INSUFFICIENT"), "AUTH_INSUFFICIENT", "client", "HANDLER_HTTP_ERROR"),
     (lambda: _coded(404, "NOT_FOUND"), "NOT_FOUND", "client", "HANDLER_HTTP_ERROR"),
@@ -316,28 +350,7 @@ def test_both_transports_record_one_code_for_one_failure(
     status_class: str,
     row_code: str,
 ) -> None:
-    from server.transport import http, mcp_outcome
-
-    async def _handler(_: _In) -> _Out:
-        raise raise_()
-
-    op = Operation(
-        name="probe.codes",
-        input_model=_In,
-        output_model=_Out,
-        handler=_handler,
-        idempotent=False,
-        required_role=Role.VIEWER,
-    )
-    monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
-    monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 500)
-    monkeypatch.setattr(http.settings, "auth_required", False)
-    monkeypatch.setattr(type(http.settings), "auth_actually_required", lambda self: False)
-    app = FastAPI()
-    app.add_api_route(op.http_path, http._make_endpoint(op), methods=["POST"])
-    TestClient(app, raise_server_exceptions=False).post(op.http_path, json={})
-    monkeypatch.setattr(mcp_outcome, "_span_identity", lambda *a, **k: {})
-    assert _mcp_failure(raise_(), op) == code
+    assert _raised_on_both_transports(monkeypatch, raise_) == code
     errors = sorted(
         (a["loom.transport"], a["loom.error_code"], a["loom.status_class"])
         for a, _ in _points(reader, "loom.request.errors")
@@ -350,6 +363,60 @@ def test_both_transports_record_one_code_for_one_failure(
     ]
     assert not any("loom.error_code" in a for a, _ in _points(reader, "loom.requests"))
     assert not any("loom.error_code" in a for a, _ in _points(reader, "loom.request.duration"))
+
+
+_KEY = "payroll-2031"
+_NOTED = [
+    # A dict's other values can be the caller's, as the key this refusal names is.
+    (
+        {"code": "BLACKLISTED", "message": "the writer's rule refuses it", "memory_key": _KEY},
+        "422: BLACKLISTED",
+    ),
+    # A dict with no code is the status alone, never the dict as printed.
+    ({"message": "it's refused", "memory_key": _KEY}, "422:"),
+    # Nor is a list printed: its values can be the caller's too.
+    ([{"loc": ["body", _KEY], "input": 12345}], "422:"),
+    # A string's quoted spans are replaced before any cut, so a long one leaves none open.
+    ("x" * 70 + f" '{_KEY}' is locked", "422: " + "x" * 70 + " '…' is locked"),
+    # Its lines are joined: a span on a later line is replaced, and so is one that
+    # crosses a line break.
+    (f"locked\nby '{_KEY}'", "422: locked by '…'"),
+    (f"locked '{_KEY}\nmore' now", "422: locked '…' now"),
+    # The text is bounded once: an apostrophe before a span pairs with nothing.
+    (f'it\'s "{_KEY}" here', "422: it's '…' here"),
+]
+
+
+@pytest.mark.parametrize(("detail", "error"), _NOTED)
+def test_both_transports_record_a_handler_s_refusal_by_the_same_text(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, detail: Any, error: str
+) -> None:
+    """Fails when the ledger row of a handler's refusal reads differently on the two
+    transports, holds a value of a dict or a list detail beside its status and code, or
+    keeps the quoted span of one of these string details."""
+    _raised_on_both_transports(monkeypatch, lambda: HTTPException(422, detail))
+    assert [(e.transport, e.args["error_class"], e.args["error"]) for e in emitter.rows] == [
+        ("http", "HTTPException", error),
+        ("mcp", "HTTPException", error),
+    ]
+
+
+def test_both_transports_record_a_refusal_no_check_verified_as_the_server_s(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the ledger's note of a handler's refusal loses the cause that marks it
+    unverified: the row would then count a failed read against the caller."""
+
+    def _refused() -> HTTPException:
+        marked = PermissionError("no grant could be read")
+        marked.unverified = True  # type: ignore[attr-defined]
+        return _chained(403, marked)
+
+    _raised_on_both_transports(monkeypatch, _refused)
+    assert [(e.transport, e.status_class) for e in emitter.rows] == [
+        ("http", "server"),
+        ("mcp", "server"),
+    ]
 
 
 def test_a_paid_failure_counts_by_op_alone(reader: Any) -> None:
@@ -430,23 +497,122 @@ async def test_an_unloaded_revocation_list_refuses_op_calls_as_server_faults(
     assert _fault_ratio(reader) == 1.0
 
 
-def test_refusal_counters_hold_a_zero_for_every_attribute_set(reader: Any) -> None:
-    def _all(name: str) -> list[dict[str, Any]]:
-        data = reader.get_metrics_data()
+async def test_a_bots_flag_refusals_count_under_their_own_reasons(
+    reader: Any, monkeypatch: pytest.MonkeyPatch, emitter: _Emitter
+) -> None:
+    """Fails when a bot refused for its flags is counted as a bad or an unchecked token, the
+    latter a server fault: a flag this server does not enforce, a grants-only bot's call
+    (the person erasure's included) and its content read each have their own reason."""
+    from starlette.requests import Request
+
+    from server.auth.bearer import verify_bearer_header
+    from server.auth.bot_flags import BotFlagRefusal
+    from server.auth.jwt import verify_token
+    from server.transport import gates, http
+
+    monkeypatch.setattr(revocation, "_loaded", True)
+    pending = mint_token("sa:bot", "acme", ["shop"], ["viewer"], bot_flags={"later": True})
+    headers = [(b"authorization", f"Bearer {pending}".encode())]
+    with pytest.raises(HTTPException) as e:
+        await http._extract_auth(Request({"type": "http", "headers": headers}))
+    assert (e.value.status_code, e.value.detail["reason"]) == (503, "bot_flags_pending")
+    granter = mint_token("sa:granter", "acme", ["shop"], ["admin"], bot_flags={"grants_only": True})
+    with pytest.raises(HTTPException) as e:  # a route outside the op endpoint
+        await verify_bearer_header(f"Bearer {granter}")
+    assert (e.value.status_code, e.value.detail["reason"]) == (403, "grants_only")
+    auth = verify_token(granter)
+    target = gates.Target("acme", "shop", "shop", "shop")
+    for name in ("memory.search", "ops.capabilities", "erasure.speaker_preview"):
+        with pytest.raises(BotFlagRefusal):
+            gates.bot_flags_gate(OPERATIONS_BY_NAME[name], auth, target, transport="mcp")
+    for reason, surface, n in (
+        ("bot_flags_pending", "op", 1),
+        ("grants_only", "other", 1),
+        ("grants_only", "op", 2),
+        ("grants_only_read", "op", 1),
+        ("unavailable", "op", 0),
+        ("invalid", "op", 0),
+    ):
+        where = {"reason": reason, "loom.surface": surface}
+        assert _total(reader, "loom.auth.refusals", where) == n, where
+    assert emitter.rows == []
+
+
+async def test_a_delegation_token_that_no_longer_holds_is_the_callers_refusal(
+    reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delegation token whose bot, person or setting ended is counted as a
+    bad token or as the server's fault: it has its own reason, out of both terms."""
+    from starlette.requests import Request
+
+    from server.settings import settings
+    from server.transport import http
+
+    monkeypatch.setattr(revocation, "_loaded", True)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", False)
+    token = delegation_token(ns_roles={"shop": "viewer"})
+    headers = [(b"authorization", f"Bearer {token}".encode())]
+    with pytest.raises(HTTPException) as e:
+        await http._extract_auth(Request({"type": "http", "headers": headers}))
+    assert (e.value.status_code, e.value.detail["reason"]) == (401, "delegation_inactive")
+    where = {"reason": "delegation_inactive", "loom.surface": "op"}
+    assert _total(reader, "loom.auth.refusals", where) == 1
+    assert _total(reader, "loom.auth.refusals", {"reason": "invalid"}) == 0
+    assert _total(reader, "loom.auth.refusals", {"reason": "unavailable"}) == 0
+
+
+def test_a_refused_post_counts_as_op_refusals_only_its_calls_that_carry_an_id(
+    reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `tools/call` with no `id` runs nothing and files no row, so a refused POST that
+    holds no other call is one `other` refusal; with ids, each call is one `op` refusal."""
+    from types import SimpleNamespace
+
+    from server.transport import mcp_auth
+
+    monkeypatch.setattr(mcp_auth, "_bearer_challenge", lambda *a, **k: "Bearer")
+    call = {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "loom_x"}}
+    expired = {"reason": "expired", "loom.transport": "mcp"}
+
+    def _refused(batch: list[dict[str, Any]]) -> list[float]:
+        """The `op` and `other` refusals counted so far, once `batch` was refused."""
+        request, response = SimpleNamespace(headers={}), SimpleNamespace(headers={})
+        mcp_auth._token_refused(request, response, batch, TokenError("expired", reason="expired"))
         return [
-            dict(p.attributes)
-            for rm in data.resource_metrics
-            for sm in rm.scope_metrics
-            for m in sm.metrics
-            if m.name == name
-            for p in m.data.data_points
+            _total(reader, "loom.auth.refusals", {**expired, "loom.surface": surface})
+            for surface in ("op", "other")
         ]
 
-    auth = _all("loom.auth.refusals")
+    assert _refused([call, call, call]) == [0, 1]
+    assert _refused([{**call, "id": i} for i in range(3)]) == [3, 1]
+
+
+def _series(memory: Any, name: str) -> list[dict[str, Any]]:
+    """The attributes of every point of `name`, zeros included."""
+    data = memory.get_metrics_data()
+    return [
+        dict(p.attributes)
+        for rm in data.resource_metrics
+        for sm in rm.scope_metrics
+        for m in sm.metrics
+        if m.name == name
+        for p in m.data.data_points
+    ]
+
+
+def test_refusal_counters_hold_a_zero_for_every_attribute_set(reader: Any) -> None:
+    auth = _series(reader, "loom.auth.refusals")
     assert len(auth) == len(metrics.AUTH_REFUSAL_REASONS) * 3 * 2
-    process = _all("loom.process.refusals")
+    process = _series(reader, "loom.process.refusals")
     assert len(process) == len(metrics.PROCESS_REFUSAL_CODES) * 3 * 2
     assert {a["loom.error_code"] for a in process} == set(metrics.PROCESS_REFUSAL_CODES)
+
+
+def test_the_audience_counter_holds_a_zero_for_every_outcome(reader: Any) -> None:
+    """An alert on an outcome no read has ticked yet (`unreadable`, `groups_capped`)
+    still has its series."""
+    audience = _series(reader, "loom.read.audience")
+    assert sorted(a["outcome"] for a in audience) == sorted(metrics.READ_AUDIENCE_OUTCOMES)
 
 
 # ---------------------------------------------------------------- process refusals
@@ -498,7 +664,7 @@ def test_a_process_that_refuses_its_traffic_counts_each_refusal(
     if code == "AUTH_UNAVAILABLE":
         monkeypatch.setattr(cell, "gate_reason", lambda: "the cell's rows are unread")
     elif code == "CONFIG_DRIFT":
-        monkeypatch.setattr(deployment_config, "drift", lambda: ["embedder"])
+        monkeypatch.setattr(deployment_config, "drifted", lambda: True)
     else:
         refusal = "off the gateway" if code == "GATEWAY_REQUIRED" else ""
         client.gate.close("t", refusal=refusal)  # type: ignore[attr-defined]
@@ -632,5 +798,7 @@ def test_every_op_on_both_transports_stays_in_its_bound(reader: Any, emitter: _E
 
 def test_no_transport_ticks_the_request_metrics() -> None:
     ticking = {"server/observability/otel.py", "server/observability/ledger.py"}
-    callers = [path for path, text in _server_sources().items() if "record_op(" in text]
+    # The function by its own name: `handle_decision_record_op(` is another one.
+    named = re.compile(r"\brecord_op\b")
+    callers = [path for path, text in _server_sources().items() if named.search(text)]
     assert sorted(callers) == sorted(ticking)

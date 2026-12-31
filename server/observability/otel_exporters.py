@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from datetime import UTC
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, Never, TypedDict
 
 from server.core.ch_names import NamedClient, otel_database, otel_table
 from server.core.hashing import as_valid_unicode
@@ -458,8 +458,8 @@ def _make_clickhouse_log_exporter(service_name: str) -> Any:
     active span's trace_id + span_id, so HyperDX can click-through from
     a trace to its emitted logs.
     """
-    from opentelemetry.sdk._logs import ReadableLogRecord
-    from opentelemetry.sdk._logs.export import LogRecordExporter, LogRecordExportResult
+    from opentelemetry.sdk.logs import ReadableLogRecord
+    from opentelemetry.sdk.logs.export import LogRecordExporter, LogRecordExportResult
 
     class ClickHouseLogExporter(LogRecordExporter):
         def __init__(self) -> None:
@@ -490,7 +490,7 @@ def _make_clickhouse_log_exporter(service_name: str) -> Any:
                 log.exception("ClickHouseLogExporter.export failed (%d logs dropped)", len(batch))
                 return LogRecordExportResult.FAILURE
 
-        def shutdown(self) -> None:
+        def shutdown(self, timeout_millis: float = 30_000, **_kwargs: Never) -> None:
             try:
                 self._client.close()
             except Exception:  # noqa: BLE001 — close at shutdown is best-effort

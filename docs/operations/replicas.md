@@ -25,15 +25,17 @@ LOOM_CH_HOST=...                 # the one ClickHouse service
 LOOM_CH_PORT=8443
 LOOM_CH_USER=...
 LOOM_CH_PASSWORD=...
-LOOM_JWT_SECRET=...              # the same root secret on every replica
+LOOM_JWT_SECRET=...              # the same signing root on every replica
+LOOM_SEALING_SECRET=...          # the same sealing root on every replica
 LOOM_EMBEDDING_MODEL=...         # the same model and width on every replica
 LOOM_EMBEDDING_DIM=...
 OPENAI_API_KEY=...               # each replica makes its own provider calls
 LOOM_TRUSTED_PROXIES=...         # the load balancer, so per-client limits see the client
 ```
 
-`LOOM_JWT_SECRET` signs as kid `default` and seals every other signing key and
-every stored credential, so with one value every token works on every replica.
+`LOOM_JWT_SECRET` signs as kid `default`, so with one value every token works on every
+replica, and `LOOM_SEALING_SECRET` seals every other signing key and every stored
+credential, so with one value every replica opens them.
 Signing keys, revocations, grants and service accounts are rows in the shared
 service; a rotation or a revoke reaches every replica within
 `LOOM_JWT_KEYRING_REFRESH_SECONDS` and `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`.
@@ -53,14 +55,20 @@ compares itself with that snapshot at boot and on every heartbeat. A different r
 secret (its tokens and stored credentials would not open elsewhere) or a
 different MUST_MATCH value (its vectors would be in another space) is drift:
 the process is not ready, so the load balancer sends it nothing, and
-`/v1/health` reports the `config_drift` problem with what differs. Not-ready
+`/v1/health` reports the `config_drift` problem with what differs. A
+`LOOM_EMBEDDING_BASE_URL` value names a host, so only a platform admin's answer carries
+it; anyone else's, the readiness reason in `/v1/health/ready` and the workers lease's
+reason name the setting alone. `loom deployment publish --check`, run with a replica's env,
+prints every value that differs, and the server log carries them too. Not-ready
 only stops new connections, so the process also answers every API, MCP and
 sign-in call with `503 CONFIG_DRIFT` and closes the connection: a client's
 retry lands on a replica that agrees. The values
 compared are the env's: a model switch from the dashboard is the deployment's
 (every replica reads it from ClickHouse), so it is no drift, and a replica
 started with the same env after it is ready.
-`/v1/health` `deployment_config` shows the last check and the live hosts.
+`/v1/health` `deployment_config` shows the last check and how many live hosts serve, and,
+in a platform admin's answer, who published the snapshot (`loom deployment publish`
+stamps its host name).
 
 The lease holder never publishes over a snapshot it drifts from: a replica
 with the wrong root secret or embedding model that wins the lease stays not
@@ -104,6 +112,17 @@ rewrite of the one table that holds every org's skills and answers before the re
 runs, so every copy keeping the configured burst would pile up rewrites until ClickHouse
 delays, then refuses, every org's next one.
 
+A bot's daily request bucket divides its capacity too, never under one token: its
+capacity is the whole day's requests, so copies that each kept it would admit that many
+requests a copy. A client pinned to one replica is refused after that copy's share
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
+The `identity.members_in` bucket, one per caller in an org, divides its capacity too,
+never under one token. It makes probing for groups cost something, so the setting bounds
+the burst across the copies rather than at each: a caller whose calls all reach one copy,
+over a kept-alive connection, is refused once that copy's share is spent, and a setting
+below the number of copies still gives each copy one token.
+
 ## Code repositories
 
 Every process re-reads `loom.code_repos` every `LOOM_CODE_REPOS_REFRESH_SECONDS`
@@ -142,7 +161,9 @@ process's recorded PID namespace, such as the container that still runs. Once
 `docker kill` stopped that container, or `docker compose up -d --force-recreate` or
 `docker run` removed or replaced it, run it as root from the host's initial PID
 namespace before the host reboots, which proves that no process of the old container
-is left:
+is left. A recreated container usually gets the old container's PID namespace number;
+the command tells them apart because the new namespace's first process started after
+the recorded process:
 
 ```bash
 cat > retire-from-host.yaml <<'EOF'
@@ -161,9 +182,34 @@ docker compose -f compose.yaml -f retire-from-host.yaml run --rm --no-deps \
 for this one-off container only; the running `loom` service is not changed. Pass the same
 `-f` files the stack starts with, then `retire-from-host.yaml` last.
 
+A data-plane `loom` command run on the host, outside the containers, is a participant too,
+and a server in a container cannot prove it stopped. When one is killed before its shutdown
+finishes, a later such command on that host retires its row once its own work has returned:
+it spends up to 7 s retiring the rows it proves gone and leaves the rest to the commands
+after it. Run as root, it also retires the rows of killed Compose containers, with the same
+check as the override above. `loom participant retire` on that host retires one at once.
+
 After a reboot the command cannot verify the process and its row still blocks provider
 reconfiguration; see
 [where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired).
 For an inaccessible host holding unknown legacy identities, positively terminate
 or fence the exact runtime before the documented
 [quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline).
+
+A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
+`LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
+before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)). While a
+ClickHouse replica is down or restarting, searches read no document vector index graph: each
+is cold until the replica answers and an index build pass has loaded the graph on it, and
+searches read each namespace's fallback meanwhile: its coded copy, through its clusters
+once they are verified, or the exact scan where its fallback says `exact`
+([warm-up and fallback](../features/document-vector-search.md#warm-up-and-fallback)).
+
+The class run's `failover` leg measures what a deployment shape keeps through these stops:
+a Loom server, a source worker, a ClickHouse replica and then a whole zone stopped while
+reads and writes run, revocations and grants raced against a zone loss on the asynchronous
+shapes, read receipts required with a replica stopped, or on three zones its whole zone
+(served on a shared or three-zone shape, refused on two replicas), and restrictive changes
+on two replicas with a three-node Keeper. It runs once per memory authority, and its row
+is `legs.failover.leg` of the class report
+([class run legs](../benchmarks/running.md#class-run-failover-labelled-and-governance-legs)).

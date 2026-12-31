@@ -409,7 +409,7 @@ curl -s -XPOST http://localhost:7777/v1/ops.health -H "Authorization: Bearer $AD
   본문에 네임스페이스가 없는 범위 지정 토큰이 반환하는 `IDENTITY_INCOMPLETE`는
   버그가 아니라 권한 부여 문제입니다([토큰과 권한 부여](https://github.com/ClickHouse/loom/blob/main/docs/guides/tokens-and-grants.md#namespace-access)).
   임시 디렉터리에 남아 있는 `loom-flush-*.json` 파일은 서버에 도달하지 못한 플러그인 캡처입니다
-  ([헤드리스 봇](https://github.com/ClickHouse/loom/blob/main/docs/guides/headless-bots.md#5-when-the-bot-is-quiet)).
+  ([헤드리스 봇](../guides/headless-bots.md#5-when-the-bot-is-quiet)).
 - **MCP 도구가 목록에 없습니다.** 목록은 호출자가 아니라 MCP URL의
   `?toolset=`에 따라 달라집니다. `all`에서는 core나
   atomic 로스터 어디에도 없는 실험적 op가 목록에서 제외되지만, 이름으로 또는

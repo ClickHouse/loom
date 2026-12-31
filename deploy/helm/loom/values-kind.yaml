@@ -1,7 +1,8 @@
 # A local cluster (kind, k3d, minikube): ClickHouse inside the release, the
 # fake embedder, small pods. Not for production.
 #   helm install loom deploy/helm/loom -f deploy/helm/loom/values-kind.yaml \
-#     --set secrets.jwtSecret=$(openssl rand -hex 32)
+#     --set secrets.jwtSecret=$(openssl rand -hex 32) \
+#     --set secrets.sealingSecret=$(openssl rand -hex 32)
 
 publicBaseUrl: http://localhost:7777
 

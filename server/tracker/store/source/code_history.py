@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.settings import settings
+from server.tracker.domain.contract import REL_CAUSED_BY, REL_REVERTS
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.conventions import code_path_sql, code_prefixes_for
 from server.tracker.store.source.rows import ch_datetime, split_source, str_list, upstream_dt
@@ -45,6 +46,19 @@ _SCAN_META_TITLE_RE = r"(?i)changelog|version_date|\bcontributors\b|\bbump\b"
 class CodeHistoryReads(SourceBase):
     """Window scans over the merged PRs, keyed by the code they touched."""
 
+    def _pr_edge_target(self, param: str, spellings: list[str], from_table: str) -> str:
+        """Whether the PR row is the to-end of an edge spelt one of `spellings` (bound as
+        `param`) from a row of `from_table` the namespace reads, each end matched under
+        every form an edge end names its row by; false when the registry spells none of
+        the relation."""
+        if not spellings:
+            return "0"
+        edges = (
+            f"SELECT to_id FROM {self.db}.edges WHERE rel_type IN {{{param}:Array(String)}}"
+            f" AND from_id IN ({self._readable_ids(from_table)})"
+        )
+        return self._end_in("github_prs", edges)
+
     def _code_prefixes(self) -> list[str]:
         """This tracker's source-code path prefixes, or []."""
         cfg = getattr(self, "cfg", None)
@@ -66,15 +80,13 @@ class CodeHistoryReads(SourceBase):
         it shares with the draft (`hit_paths`). One array-membership scan of
         the PR table (121 ms live on 65k rows); the fix a PR names is read
         from the graph by the caller."""
-        repos = self.repos()
         wanted = [str(x).strip() for x in paths if str(x).strip()][:40]
-        if not repos or not wanted:
+        if not wanted or not (repos := await self.repos()):
             return []
         lim = max(1, min(int(limit), 100))
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""
         params: dict[str, Any] = {
             "paths": wanted,
-            "repos": repos,
             "lim": lim,
             "days": max(1, int(days)),
         }
@@ -87,9 +99,8 @@ class CodeHistoryReads(SourceBase):
                    arrayFilter(x -> has({{paths:Array(String)}}, x), affected_file_paths)
                        AS hit_paths
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}hasAny(affected_file_paths, {{paths:Array(String)}})
+            WHERE {self._item_scope()}hasAny(affected_file_paths, {{paths:Array(String)}})
               AND created_at > now() - INTERVAL {{days:UInt32}} DAY {wall}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY is_merged ASC, created_at DESC
             LIMIT {{lim:UInt32}}
             """,
@@ -123,8 +134,7 @@ class CodeHistoryReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Merged PRs of the window whose file list has a path under
         `path_prefix`, newest first — "what changed here lately"."""
-        repos = self.repos()
-        if not repos or not path_prefix:
+        if not path_prefix or not (repos := await self.repos()):
             return []
         sql = f"""
             SELECT source_id, pr_number, url, title, author, primary_component, has_test,
@@ -132,10 +142,9 @@ class CodeHistoryReads(SourceBase):
                    arrayFilter(p -> startsWith(p, {{prefix:String}}), affected_file_paths)
                        AS touched
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND {ORIGINAL_PR_PRED}
+            WHERE {self._item_scope()}is_merged = 1 AND {ORIGINAL_PR_PRED}
               AND closed_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
               AND arrayExists(p -> startsWith(p, {{prefix:String}}), affected_file_paths)
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY closed_at DESC
             LIMIT {{limit:UInt32}}
         """
@@ -143,7 +152,7 @@ class CodeHistoryReads(SourceBase):
         rows = await self._rows(
             "prs_prefix",
             sql,
-            {"prefix": path_prefix, "days": self._window(days), "repos": repos, "limit": lim},
+            {"prefix": path_prefix, "days": self._window(days), "limit": lim},
             cache_key=[path_prefix, days, repos, lim],
             budget_ms=self._text_budget(),
         )
@@ -193,7 +202,6 @@ class CodeHistoryReads(SourceBase):
         header: the change lands inside that function). Ranked coarsely upstream — frames,
         then the IDF weight of the patterns added (`pattern_weights`, 1.0 each when absent)
         — and the caller re-ranks."""
-        repos = self.repos()
         want_paths = sorted({str(p) for p in paths if p})[:64]
         want_versions = sorted({str(v) for v in versions if v})[:24]
         names = sorted({str(x) for x in (symbols or []) if x})[:32]
@@ -201,7 +209,11 @@ class CodeHistoryReads(SourceBase):
         want_dirs = sorted({str(d) for d in (dirs or []) if d})[:16]
         scope_pats = sorted({str(x) for x in (scope_patterns or []) if x})[:12]
         bounded = bool(want_versions or before)
-        if not repos or not bounded or not (want_paths or want_dirs or scope_pats):
+        if (
+            not bounded
+            or not (want_paths or want_dirs or scope_pats)
+            or not (repos := await self.repos())
+        ):
             return []
         # Releases bound the scan when the caller has them;
         # otherwise merge time does.
@@ -255,11 +267,10 @@ class CodeHistoryReads(SourceBase):
                                multiMatchAllIndices(diff, {{hunk_res:Array(String)}})))
                        AS hunk_symbols
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND is_backport_pr = 0 AND is_cherrypick_pr = 0
+            WHERE {self._item_scope()}is_merged = 1 AND is_backport_pr = 0 AND is_cherrypick_pr = 0
               AND is_sync_pr = 0 AND NOT startsWith(title, 'Backport')
               AND {window_sql}
               AND {scope}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY length(matched_symbols) DESC, added_weight DESC,
                      length(matched_patterns) DESC, length(matched_paths) DESC, closed_at DESC
             LIMIT {{limit:UInt32}}
@@ -276,7 +287,6 @@ class CodeHistoryReads(SourceBase):
             "dirs": want_dirs,
             "scope_pats": scope_pats or ["\x00loom-no-needle"],
             "meta_title_re": _SCAN_META_TITLE_RE,
-            "repos": repos,
             "limit": lim,
             "before": ch_datetime(before) if before else "1970-01-01 00:00:00",
             "after": ch_datetime(after) if after else "1970-01-01 00:00:00",
@@ -342,9 +352,8 @@ class CodeHistoryReads(SourceBase):
         time, files, the changelog line and the body head (
         the fusion's corpus, 6,878 rows / 0.2–0.3 s live for six minors).
         Releases bound it when given, else the merge-time window."""
-        repos = self.repos()
         want_versions = sorted({str(v) for v in versions if v})[:24]
-        if not repos or not (want_versions or before):
+        if not (want_versions or before) or not (repos := await self.repos()):
             return []
         conds = [
             "is_merged = 1",
@@ -352,7 +361,6 @@ class CodeHistoryReads(SourceBase):
             "is_cherrypick_pr = 0",
             "is_sync_pr = 0",
             "NOT startsWith(title, 'Backport')",
-            "splitByChar('#', source_id)[1] IN {repos:Array(String)}",
         ]
         if want_versions:
             conds.append("minor_version IN {versions:Array(String)}")
@@ -364,13 +372,12 @@ class CodeHistoryReads(SourceBase):
             SELECT pr_number, title, author, closed_at, minor_version, url,
                    affected_file_paths, left(changelog_entry, 300) AS cl, left(body, 500) AS body
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}{" AND ".join(conds)}
+            WHERE {self._item_scope()}{" AND ".join(conds)}
             LIMIT {{limit:UInt32}}
         """
         wall = ch_datetime(before) if before else "1970-01-01 00:00:00"
         floor = ch_datetime(after) if after else "1970-01-01 00:00:00"
         params = {
-            "repos": repos,
             "versions": want_versions,
             "before": wall,
             "after": floor,
@@ -418,9 +425,8 @@ class CodeHistoryReads(SourceBase):
         directory every PR touches says nothing). `[{dir, prs, lift}]`, most
         touched first, at most `limit`; one aggregate per component, kept
         `LOOM_TRACKER_BISECT_COMPONENT_TTL_S`."""
-        repos = self.repos()
         comp = str(component or "").strip()
-        if not repos or not comp:
+        if not comp or not (repos := await self.repos()):
             return []
         pred = self._trunk_pr_pred() + " AND closed_at >= now() - INTERVAL {days:UInt32} DAY"
         hit = "(primary_component = {c:String} OR has(src_components, {c:String}))"
@@ -447,7 +453,6 @@ class CodeHistoryReads(SourceBase):
         lim = max(1, min(int(limit), 32))
         params = {
             "c": comp,
-            "repos": repos,
             "days": max(30, min(int(days), 730)),
             "min_lift": float(min_lift),
             "limit": lim,
@@ -481,34 +486,35 @@ class CodeHistoryReads(SourceBase):
         """Every merged original PR of the window with the three facts the
         risk calibration fits on and its label: author,
         lines added, files changed, merge time, and whether the record says
-        it was reverted (`is_reverted`, or the target of a `reverts` edge)
-        or an issue was traced to it (`caused_by`). One statement, oldest
-        first; the label subqueries are keyed reads on `edges`' first key
-        column. A pass-time read for the weekly refit, budgeted as a scan
-        (12,821 rows in 160–180 ms live)."""
-        repos = self.repos()
+        it was reverted (`is_reverted`, or the target of a `reverts` edge
+        from a PR the namespace reads) or an issue it reads was traced to it
+        (`caused_by`). One statement, oldest first; the label subqueries are
+        keyed reads on `edges`' first key column, each beside the ids of the
+        PRs or issues the namespace reads. A pass-time read for the weekly
+        refit, budgeted as a scan."""
+        repos = await self.repos()
         if not repos:
             return []
         span = max(1, min(int(months), 36))
         lim = max(100, min(int(limit), 50000))
+        reverts = await self._spellings(REL_REVERTS)
+        caused_by = await self._spellings(REL_CAUSED_BY)
+        revert_edge = self._pr_edge_target("reverts", reverts, "github_prs")
+        caused_edge = self._pr_edge_target("caused_by", caused_by, "github_issues")
         sql = f"""
             SELECT pr_number, author, additions, changed_files_count, closed_at, is_reverted,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'reverts')
-                       AS revert_edge,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'caused_by')
-                       AS caused_edge
+                   {revert_edge} AS revert_edge, {caused_edge} AS caused_edge
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND {ORIGINAL_PR_PRED}
+            WHERE {self._item_scope()}is_merged = 1 AND {ORIGINAL_PR_PRED}
               AND closed_at >= now() - INTERVAL {{months:UInt32}} MONTH
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY closed_at
             LIMIT {{limit:UInt32}}
         """
         rows = await self._rows(
             "pr_outcomes",
             sql,
-            {"months": span, "repos": repos, "limit": lim},
-            cache_key=[span, repos, lim],
+            {"months": span, "limit": lim, "reverts": reverts, "caused_by": caused_by},
+            cache_key=[span, repos, lim, reverts, caused_by],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=3600.0,
         )

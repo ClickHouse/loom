@@ -44,6 +44,7 @@ from server.memory.domain import (
     query_planner,
     retrieval_calibration,
 )
+from server.observability import event_args
 from server.storage import frontend_assets
 from server.tracker.api.models import (
     MAX_FRAME_CHARS,
@@ -84,6 +85,11 @@ def _findall(module: Any, name: str) -> Callable[[str], object]:
 def _then(read: Callable[[str], object], tail: str) -> Callable[[str], object]:
     """`read` on the run followed by `tail`: the text that makes the match fail late."""
     return lambda s: read(s + tail)
+
+
+def _quoted(s: str) -> object:
+    # Not `bounded_error`: it never raises, so it would swallow the cap's TimeoutError.
+    return event_args._without_quoted(s, identifiers=False)
 
 
 def _amounts(s: str) -> object:
@@ -153,11 +159,14 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("prompts._AMOUNT_RE commas", _finditer(prompts, "_AMOUNT_RE"), "", "1,,"),
     ("conflicts._PARENTHETICAL_RE", _sub(conflicts, "_PARENTHETICAL_RE", ""), "", "\t"),
     ("value_updates._WORD_RE", _findall(value_updates, "_WORD_RE"), "", "1"),
-    ("identifiers._TECH_FILE_RE", _finditer(identifiers, "_TECH_FILE_RE"), "", "a-"),
+    ("query_planner._TECH_FILE_RE", _finditer(query_planner, "_TECH_FILE_RE"), "", "a-"),
     ("scim_groups._EQ", _sub(scim_groups, "_EQ", " eq ", 1), "", " "),
     ("observe_replay._RESULT_LINE", _search(observe_replay, "_RESULT_LINE"), "", "\n"),
     ("activity_facts._PATHLIKE_RE word", _sub(activity_facts, "_PATHLIKE_RE"), "", "é"),
     ("activity_facts._PATHLIKE_RE ticks", _sub(activity_facts, "_PATHLIKE_RE"), "", "a`"),
+    ("activity_facts._WORK_RE dashes", _search(activity_facts, "_WORK_RE"), "", "a-"),
+    ("activity_facts._WORK_RE digits", _search(activity_facts, "_WORK_RE"), "", "1,"),
+    ("activity_facts._WORK_RE slashes", _search(activity_facts, "_WORK_RE"), "", " /a"),
     ("activity_facts._TOOL_SUBJECT_RE dashes", _match(activity_facts, "_TOOL_SUBJECT_RE"), "", "-"),
     (
         "activity_facts._TOOL_SUBJECT_RE topic",
@@ -189,8 +198,8 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
         "A",
     ),
     (
-        "identifiers._TECH_PASCAL_RE",
-        _then(_finditer(identifiers, "_TECH_PASCAL_RE"), "_"),
+        "query_planner._TECH_PASCAL_RE",
+        _then(_finditer(query_planner, "_TECH_PASCAL_RE"), "_"),
         "Aa",
         "A",
     ),
@@ -255,11 +264,29 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("facets.extract_code_facets hex runs", facets.extract_code_facets, "", "deadbee "),
     ("prompts.amount_candidates", _amounts, "", "Ab 1 km "),
     ("bisect.report_text unclosed comments", bisect.report_text, "", "<!--"),
+    ("bisect.report_text empty comments", bisect.report_text, "", "<!-->"),
+    ("bisect.report_text bang closes", bisect.report_text, "", "<!-- a --!>"),
     ("bisect.report_text unpaired markers", bisect.report_text, "", "<!-- a -->"),
     ("bisect.report_text unpaired start markers", bisect.report_text, "", "<!-- a:start -->"),
     ("forget_requests.forget_sentences", _forget, "", "forget that I like jazz. "),
     ("definitions._untemplated nested lists", _nested_lists, "", "Q<"),
     ("definitions._nouns namespaces", _constructor, "", "a::"),
+    ("event_args._without_quoted quoted spans", _quoted, "", "x 'a' "),
+    ("event_args._without_quoted words' apostrophes", _quoted, "", "can't "),
+    ("event_args._without_quoted marks after a word", _quoted, "", "ab'cd "),
+    ("event_args._without_quoted escaped marks", _quoted, "", "\\' "),
+    (
+        "event_args._without_quoted backslashes in a span",
+        _then(_quoted, "' y"),
+        "x '",
+        "\\",
+    ),
+    (
+        "event_args._without_quoted backslashes before a lone mark",
+        _then(_quoted, "' y"),
+        "x ",
+        "\\",
+    ),
 ]
 
 

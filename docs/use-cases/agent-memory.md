@@ -30,7 +30,7 @@ tests save and recall through separate client sessions.
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs [Loom Lite](loom-lite.md). Install `clickhouse-loom-lite`.
+Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs [Loom Lite](loom-lite.md).
 
 <script type="application/ld+json">
 {
@@ -50,7 +50,7 @@ Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay 
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs Loom Lite. Install `clickhouse-loom-lite`."
+        "text": "Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs Loom Lite."
       }
     }
   ]
@@ -172,8 +172,9 @@ below with repeatable `--namespace-role` options. [Tokens and grants](../guides/
 | Rules maintainer        | Access refused | Access refused | Writer       |
 
 For plugin capture, set `LOOM_PROJECT_SCOPE=namespace` and match the project name to
-its repository namespace. Set `LOOM_PROJECT_NAME` when the checkout directory has a
-different name. In the default `tag` mode, project tags label rows in the configured
+its repository namespace. The plugin lowercases the folder's name and turns each run of
+other characters into one hyphen. Set `LOOM_PROJECT_NAME`, which the plugin takes as given,
+when the checkout directory has a different name. In the default `tag` mode, project tags label rows in the configured
 namespace. Namespace roles enforce access. [Plugin configuration](../features/integrations/claude-code.md#configuration)
 
 Pass `namespace` and `memory_key` explicitly in each tool call. The org comes from the token.
@@ -212,6 +213,9 @@ Pass `namespace` and `memory_key` explicitly in each tool call. The org comes fr
 - **Memories linked to the code they are about.** A coding agent's lessons follow the
   definitions they name through renames and edits, and appear when an agent reads that
   code. [Memory linked to code](memory-linked-to-code.md)
+- **A lesson reviewed before a session is served it.** A team skill stays a draft until
+  a person publishes it, and a namespace can require a proposal or a second administrator.
+  [How do you stop AI agents from trusting stale memory?](../guides/stop-ai-agents-from-trusting-stale-memory.md)
 - **Per-user memory for your own agent.** The Python and TypeScript SDKs write and read
   memory per end user. [Your first agent](../getting-started/first-agent.md)
 
@@ -231,6 +235,9 @@ sessions also used the plugin's hooks and code search. The benchmark measures th
 | Explain behavior, assess change impact, or trace its history | 24 questions, 3 paired runs each  | Judged answer score 0.78 → 0.84                | $0.212 → $0.170                 |
 | Locate the file that implements a feature                    | 36 questions, 10 paired runs each | Correct file among the top three 91.4% → 96.4% | $0.096 → $0.076                 |
 | Trace bugs to fixes, find tests, or follow call chains       | 24 questions, 3 paired runs each  | Judged answer score 0.72 → 0.76                | $0.423 → $0.396                 |
+
+On file lookup, only the sessions without Loom requested other agents. The logs do not
+establish which requests ran or how the client billed them.
 
 The score measures how well answers cover reference points verified in the code and penalizes
 contradictions. The measured cost covers the coding agent's model bill. Include Loom's server-side

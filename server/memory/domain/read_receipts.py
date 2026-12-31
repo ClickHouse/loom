@@ -10,40 +10,110 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from typing import NamedTuple
+from typing import Final, Literal, NamedTuple
+
+from server.core.hashing import as_valid_unicode, sha256_text
+from server.core.read_envelope import SERVED_STATES
+from server.live.domain.model import LegResult
 
 MEMORY = "memory"
 DOCUMENT = "document"
 # A namespace's skill: the key is its name, the version its revision.
 SKILL = "skill"
+# A catalogue card read from its start at its `catalog://` address: the key is
+# `card_receipt_key`, the version 0. The catalogue section's usage prior counts these.
+CATALOG_CARD = "catalog_card"
 # A person's catch-up position in a code namespace (`code.catch_up` with `remember`): the
 # key is the scope read, the version the position. No read's answer carries one.
 CODE_CATCH_UP = "code_catch_up"
+# A source's copy a fetch served: the key is the address the mirror stores it at.
+SOURCE_COPY = "source_copy"
+# A row of a list read: a listed document's source URI, or a listed memory key.
+LIST_ENTRY = "list_entry"
+# A live leg: the key is its operation id, '' for a source's own search.
+LIVE_OP = "live_op"
+# An item-shaped hit a live leg served: the key is its locator.
+LIVE_ITEM = "live_item"
+# A unit of code a code read served or cited: the key is its id (a chunk's id or a
+# symbol's), the version 0, the hash the unit's body hash when the answer carries one.
+CODE_UNIT = "code_unit"
+# The migration of the release that commits a read's receipts before its reply when
+# `audit_reads_required` covers it: a value other than "off" waits until every live
+# process runs it, since an older one serves those reads with no receipt committed.
+RECEIPT_COMMIT_MIGRATION: Final = 340  # not a setting: the number of the gate migration
+# The migration of the release that receipts the history, grep, live, code, decision,
+# `run.get`, timeline, related and inspect reads, a write's conflict check and a
+# decision's resting documents: an older process serves them with no receipt, so
+# `audit_reads_required` waits on their receipts only once every live process runs it
+# (`records_receipts`' `required_from`).
+RECEIPT_COVERAGE_MIGRATION: Final = 374  # not a setting: the number of the gate migration
+# A locator past this many characters is kept as its digest (`sha256:<hex>`).
+# not a setting: bounds one key, alike on every deployment
+LOCATOR_MAX: Final = 1024
+
+
+def card_receipt_key(card_type: str, name: str) -> str:
+    """The key a catalogue card's receipt names: `<card type>:<card name>`."""
+    return f"{card_type}:{name}"
+
+
+# Where an item was read from: the stored copy, or the upstream at read time.
+LegKind = Literal["indexed", "live"]
+# The credential a live read used; '' on an indexed leg, which uses none upstream.
+CredentialMode = Literal["", "service", "connected", "obo", "none"]
 
 
 class Item(NamedTuple):
     """One item of an answer. `version` is the version the answer carries for it: 0 when
     the read that produced it held none (a passage of the row, not the row), None when
-    the answer names the row without a version."""
+    the answer names the row without a version. `source_id` names the source the item
+    came from; a live operation's leg carries the digest of its operation and parameters
+    (`op_digest`) and the size of its result, never a value, and a mirrored copy a bot's
+    read admitted under a bound group audience carries the digest of the group's member
+    set there (`audience_admission.members_digest`). `sha256` is a content hash
+    the answer itself carries (a code unit's body hash), recorded where no note of the
+    item's version holds one."""
 
     kind: str
     namespace: str
     key: str
     version: int | None = None
     chunk_idx: int = -1
+    source_id: str = ""
+    leg: LegKind = "indexed"
+    credential_mode: CredentialMode = ""
+    op_digest: str = ""
+    rows: int = 0
+    bytes: int = 0
+    sha256: str = ""
+
+
+class ReceiptedDocument(NamedTuple):
+    """A document as its read receipt names it: the namespace and address it is stored at
+    (a source's copy is served at another), its revision, and its source's id, '' for a
+    namespace's own document."""
+
+    namespace: str
+    source_uri: str
+    revision: int
+    source_id: str = ""
 
 
 class Noted(NamedTuple):
     """The revision a read held: a memory row's version and content hash, or a document's
     revision and stored version. An empty hash and a zero version read as not recorded.
     `withheld` marks a hash the read left out on purpose (a redacted or high-sensitivity
-    row): no other note of that version adds it. The mark stays in the notes and is never
-    stored."""
+    row): no other note of that version adds it. `by_version` marks a revision the answer
+    carries as an item with its version, beside the rows it names by key (a search hit
+    whose head was read, another definition a served one's guidance carries): it is the
+    revision of no row named alone, unless a note without the mark holds the same version.
+    Both marks stay in the notes and are never stored."""
 
     version: int = 0
     sha256: str = ""
     doc_version: int = 0
     withheld: bool = False
+    by_version: bool = False
 
 
 # The revisions noted for each (kind, namespace, key), by version: one key can hold a row
@@ -60,7 +130,8 @@ _SEVERAL = -1
 def add_note(notes: Notes, kind: str, namespace: str, key: str, noted: Noted) -> None:
     """Keep `noted` for the item. A second note of the same version adds what the first
     lacked: one leg reads a row's hash and another only its version. A hash either read
-    withheld stays out: the row was redacted or labelled between the two reads."""
+    withheld stays out: the row was redacted or labelled between the two reads. The
+    version stays `by_version` only while every note of it is."""
     held = notes.setdefault((kind, namespace, key), {})
     earlier = held.get(noted.version)
     if earlier is not None:
@@ -69,6 +140,7 @@ def add_note(notes: Notes, kind: str, namespace: str, key: str, noted: Noted) ->
             earlier.sha256 or noted.sha256,
             _agreed(earlier.doc_version, noted.doc_version),
             earlier.withheld or noted.withheld,
+            earlier.by_version and noted.by_version,
         )
     held[noted.version] = noted._replace(sha256="") if noted.withheld else noted
 
@@ -82,23 +154,27 @@ def _agreed(earlier: int, later: int) -> int:
 
 def _stored(noted: Noted) -> Noted:
     """`noted` as a receipt stores it: a stored version the notes disagree on is 0, and
-    the mark of a withheld hash is dropped."""
-    return noted._replace(doc_version=max(noted.doc_version, 0), withheld=False)
+    the marks of a withheld hash and of a revision named by its version are dropped."""
+    return noted._replace(doc_version=max(noted.doc_version, 0), withheld=False, by_version=False)
 
 
 def revision_of(item: Item, notes: Notes) -> Noted | None:
     """The revision of `item`, or None when the answer names a row nobody noted.
 
     An answer that carries the item's version records that version, with what a note of
-    it adds: the hash, or a document's stored version. An answer that names the row alone
-    takes what the notes of its key agree on. One table's version of a row is not
-    another's (a search document is rewritten at its own version), so the notes agree
-    when they all carry one hash; the version is recorded when only one was noted. Notes
-    that do not agree leave the revision not recorded."""
+    it adds: the hash, or a document's stored version; with no note of it, the hash the
+    answer carries for the item (`Item.sha256`), if any. An answer that names the row alone
+    takes what the notes of its key agree on, those of a revision the answer carries by
+    its version left out (`Noted.by_version`): a listed definition whose key another
+    listed definition's guidance carries at a later version keeps the revision the
+    listing read. One table's version of a row is not another's (a search document is
+    rewritten at its own version), so the notes agree when they all carry one hash; the
+    version is recorded when only one was noted. Notes that do not agree leave the
+    revision not recorded."""
     held = notes.get((item.kind, item.namespace, item.key), {})
     if item.version is not None:
-        return _stored(held.get(item.version) or Noted(item.version))
-    rows = [noted for version, noted in held.items() if version]
+        return _stored(held.get(item.version) or Noted(item.version, item.sha256))
+    rows = [noted for version, noted in held.items() if version and not noted.by_version]
     if not rows:
         return NOT_RECORDED if held else None
     if len(rows) == 1:
@@ -118,20 +194,73 @@ def every_noted(notes: Notes) -> list[tuple[Item, Noted]]:
 
 
 def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
-    """Each item of the answer with its revision, once per revision. An item whose
-    revision is not recorded is left out when the answer also carries a recorded revision
-    of it: a passage of a row beside the row itself."""
-    paired: dict[tuple[str, str, str, int, Noted], Item] = {}
+    """Each item of the answer with its revision, once per revision, source and live
+    operation: two legs of one operation with different parameters are two reads, and so
+    are two sources' searches. An item is left out when another of the answer's says all
+    its receipt would: one whose revision is not recorded beside a recorded revision (a
+    passage of a row beside the row itself), and one named without a version beside an
+    item the answer carries at its version with the same hash (a stack's entry beside the
+    search hit of the row)."""
+    paired: dict[tuple[str, str, str, int, str, str, Noted], Item] = {}
+    # The places an item carries at its version, with a hash.
+    carried: set[tuple[str, str, str, int, str, str, Noted]] = set()
     for item in items:
         noted = revision_of(item, notes)
         if noted is not None:
-            paired.setdefault((item.kind, item.namespace, item.key, item.chunk_idx, noted), item)
-    recorded = {place[:4] for place in paired if place[4] != NOT_RECORDED}
+            place = (
+                item.kind,
+                item.namespace,
+                item.key,
+                item.chunk_idx,
+                item.source_id,
+                item.op_digest,
+                noted,
+            )
+            paired.setdefault(place, item)
+            if item.version and noted.sha256:
+                carried.add(place)
+    recorded = {place[:6] for place in paired if place[6] != NOT_RECORDED}
+    hashes = {(place[:6], place[6].sha256) for place in carried}
     return [
-        (item, place[4])
+        (item, place[6])
         for place, item in paired.items()
-        if place[4] != NOT_RECORDED or place[:4] not in recorded
+        if (place[6] != NOT_RECORDED or place[:6] not in recorded)
+        and (place in carried or (place[:6], place[6].sha256) not in hashes)
     ]
+
+
+def live_receipt_items(legs: Iterable[LegResult]) -> list[Item]:
+    """The items of the live legs an answer served from: for each leg that answered, one
+    item of its operation with the rows and bytes it returned, and one item for each
+    item-shaped hit it served, all under the leg's source, credential and digest. A digest
+    names the operation and its parameters, never a value; a leg that answered nothing
+    (refused, skipped, cut off) read nothing."""
+    items: list[Item] = []
+    for leg in legs:
+        if leg.state not in SERVED_STATES:
+            continue
+        read = Item(
+            LIVE_OP,
+            leg.namespace,
+            leg.operation_id,
+            0,
+            source_id=leg.registration_id,
+            leg="live",
+            credential_mode=leg.credential_mode,
+            op_digest=leg.digest,
+        )
+        items.append(read._replace(rows=leg.rows, bytes=leg.bytes))
+        items.extend(read._replace(kind=LIVE_ITEM, key=_locator_key(at)) for at in leg.locators)
+    return items
+
+
+def _locator_key(locator: str) -> str:
+    """A hit's locator as a receipt's key. An upstream id can hold a lone surrogate, which
+    an insert cannot encode, and fails with every row it carries."""
+    locator = as_valid_unicode(locator)
+    if len(locator) <= LOCATOR_MAX:
+        return locator
+    return "sha256:" + sha256_text(locator)
 
 
 class ServedPair(NamedTuple):

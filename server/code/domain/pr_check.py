@@ -18,7 +18,7 @@ Candidates come from loom's own PR ledgers, four legs:
   `hasAny(files, paths)` under its bloom index);
 * merged PRs whose text scores against the draft's title tokens — the
   history leg of code.search (idf over the PR corpus) — and
-  merged PRs that close the same issues (`linked_issues`).
+  merged PRs that close the same issues (their strong `fixes` links).
 
 Every candidate is scored by the SAME pure function, `features` →
 `score`, from what the two ledgers hold:
@@ -50,7 +50,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.domain.extract.tokenize import code_tokens
-from server.code.domain.pr_lexemes import linked_issues, strip_pr_template
+from server.code.domain.pr_lexemes import strip_pr_template
+from server.code.domain.pr_links import closing_numbers
 from server.core import bm25
 from server.memory.domain.pr_block import strip_block
 
@@ -63,7 +64,7 @@ W_ISSUE = 0.30
 # same words in its title.
 BODY_SHARE = 0.6
 
-# `#123` anywhere in the draft (beside the closing-keyword form pr_lexemes reads)
+# `#123` anywhere in the draft (beside the references the closing rule reads)
 _MENTION_RE = re.compile(r"(?<![\w/])#(\d{2,7})\b")
 _BODY_TOKENS_MAX = 200
 _FILES_LISTED = 5
@@ -102,14 +103,17 @@ class Draft:
         symbols: list[str],
         issues: list[int],
         pr_number: int = 0,
+        repo: str = "",
     ) -> Draft:
+        """`repo` is the namespace's `owner/name`: a closing reference to another
+        repository's issue is not one of the draft's issues."""
         # A reference in the Loom decisions block is not one of the draft's issues.
         own = strip_block(body or "")
         clean_body = strip_pr_template(own)
         nums = list(
             dict.fromkeys(
                 [int(n) for n in issues if int(n) > 0]
-                + linked_issues(own)
+                + closing_numbers(own, repository=repo)
                 + [int(m.group(1)) for m in _MENTION_RE.finditer(f"{title}\n{own}")]
             )
         )

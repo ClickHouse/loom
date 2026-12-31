@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
 import {
@@ -16,17 +16,26 @@ import {
 } from "../../api";
 import { DecisionHost, type Decided } from "../../components/entityDecisions";
 import { BackLink } from "../../components/BackLink";
-import { MemoryInspector } from "../../components/MemoryInspector";
+import { MemoryInspector, type RedirectTarget } from "../../components/MemoryInspector";
 import { toast, toastErrorLine } from "../../components/Toast";
 import { Loading } from "../../components/ui";
 import { useAbortableEffect } from "../../lib/hooks";
 import { doneLine } from "../../lib/entityIdentity";
 import { humanizeError } from "../../lib/errorWords";
 import { isRecord } from "../../lib/guards";
+import { notApplied } from "../../lib/notApplied";
 import { useIdentity } from "../../lib/state";
 import { Bar } from "./Bar";
 import { Canvas, HOP_COLORS, HOP_EMPHASIS, type LabelMode } from "./Canvas";
 import { Facets } from "./Facets";
+import {
+  CANNOT_FOLLOW,
+  closureCommand,
+  closureResult,
+  FollowRelation,
+  StoppedLine,
+  type ClosureDirection,
+} from "./FollowRelation";
 import { HiddenNameNotice } from "./IdentitySection";
 import { Inspector } from "./Inspector";
 import { Outline } from "./Outline";
@@ -38,6 +47,7 @@ import {
   childrenIndex,
   emptyFilters,
   expandModel,
+  fromClosure,
   fromPath,
   fromTraverse,
   hasEdgeFilters,
@@ -71,6 +81,9 @@ import {
  * annotated chain, or "no path within N hops" stated), edge selection with the rows
  * behind it, and a full keyboard outline.
  *
+ * The Type facet's picks walk only through nodes of those entity types (`node_types`), and
+ * one pick also filters Expand (`neighbor_type`); path mode takes no type.
+ *
  * Nothing reads before a gesture except a `?seed=` / `?path=` link.
  * Every read carries an AbortSignal and is dropped when its effect moves
  * on. A facet change never clears the selection.
@@ -96,6 +109,8 @@ import {
 
 /** An expand's toast stays 4 s. */
 const EXPAND_TOAST_MS = 4000;
+/** No Type pick: one empty set, so a render without picks reads no new walk. */
+const NO_PICKS: ReadonlySet<string> = new Set();
 
 interface GraphHistoryState {
   graphSeed: string;
@@ -268,6 +283,13 @@ export function Explorer() {
   const [dateCoverage, setDateCoverage] = useState<Coverage | null>(null);
   const [filters, setFilters] = useState<EdgeFilters>(emptyFilters);
   const [memoryTypes, setMemoryTypes] = useState<Set<string>>(new Set());
+  // The Type facet's picks, kept with the namespace they were made in: types are accepted per
+  // namespace, so another namespace starts with none.
+  const scope = `${identity.org}/${identity.namespace}`;
+  const [typePicks, setTypePicks] = useState({ scope, names: new Set<string>() });
+  const nodeTypes = typePicks.scope === scope ? typePicks.names : NO_PICKS;
+  const onNodeTypes = useCallback((names: Set<string>) => setTypePicks({ scope, names }), [scope]);
+  const nodeTypeList = useMemo(() => [...nodeTypes].sort(), [nodeTypes]);
   const [tags, setTags] = useState<Set<string>>(new Set());
   const [model, setModel] = useState<WalkModel | null>(null);
   const [pathRes, setPathRes] = useState<PathResponse | null>(null);
@@ -279,7 +301,19 @@ export function Explorer() {
   const [expanding, setExpanding] = useState<string | null>(null);
   const [notice, setNotice] = useState<ExpandNotice | null>(null);
   const [trail, setTrail] = useState<string[]>([]);
-  const [inspectKey, setInspectKey] = useState<string | null>(null);
+  // A search result can identify the writer without carrying a memory ID.
+  type Target = Omit<RedirectTarget, "memoryId"> & { memoryId?: string };
+  const [inspection, setInspection] = useState<{ scope: string; key: string; target?: Target } | null>(null);
+  const openMemory = useCallback(
+    (key: string, target?: Target) => {
+      // A redirect can identify a blank key. A search result or fact alone cannot.
+      if (key || target?.memoryId) setInspection({ scope, key, target });
+    },
+    [scope],
+  );
+  useEffect(() => {
+    if (inspection && inspection.scope !== scope) setInspection(null);
+  }, [scope, inspection]);
   const [walkedAs, setWalkedAs] = useState<string | null>(null);
   // The walk's identity block, its decisions' count, the canvas read again after a decision
   // and what the decision asks that read to select.
@@ -297,6 +331,17 @@ export function Explorer() {
   const [patterns, setPatterns] = useState<boolean>(initial.patterns);
   const patternsQuery = useRef<PatternsQuery>(initial.pq);
   const expandCtl = useRef<AbortController | null>(null);
+  // Follow one relation: the relation whose read runs, what the last Follow said beside its
+  // result, and the walk Back to the walk restores.
+  const [following, setFollowing] = useState<string | null>(null);
+  const [followStatus, setFollowStatus] = useState<ReactNode>(null);
+  const followCtl = useRef<AbortController | null>(null);
+  const beforeFollow = useRef<{
+    model: WalkModel | null;
+    selection: Selection;
+    pinned: Set<string>;
+    collapsed: Set<string>;
+  } | null>(null);
   // Chips ride the NEXT walk (relations[] / labeled); changing one does not
   // re-walk, so the walk reads them through a ref.
   const filtersRef = useRef(filters);
@@ -417,6 +462,18 @@ export function Explorer() {
     [cancelExpand],
   );
 
+  // A walk or a path replaces a closure: its Follow read and its way back go when the read
+  // starts and again when it lands, since a Follow clicked before the page shows the read
+  // as running would draw the old seed's closure over the new walk.
+  const dropFollow = useCallback(() => {
+    followCtl.current?.abort();
+    followCtl.current = null;
+    beforeFollow.current = null;
+    setFollowing(null);
+    setFollowStatus(null);
+  }, []);
+  useEffect(() => () => followCtl.current?.abort(), []);
+
   const resetViewState = useCallback(() => {
     setPinned(new Set());
     setCollapsed(new Set());
@@ -443,6 +500,7 @@ export function Explorer() {
   useAbortableEffect(
     async (signal, live) => {
       cancelExpand();
+      dropFollow();
       if (mode !== "walk") return;
       if (!seed) {
         replaceModel(null);
@@ -463,6 +521,7 @@ export function Explorer() {
           as_of: asOfInstant(asOf),
           max_nodes: NODE_CAP,
           relations: f.relations.size ? [...f.relations] : undefined,
+          node_types: nodeTypeList,
           signal,
         });
         if (!live()) return;
@@ -480,10 +539,13 @@ export function Explorer() {
         setError(humanizeError(e, { read: true }));
         replaceModel(null);
       } finally {
-        if (live()) setLoading(false);
+        if (live()) {
+          dropFollow();
+          setLoading(false);
+        }
       }
     },
-    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, reread],
+    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, reread, nodeTypeList],
   );
 
   // After a decision the canvas reads the walk or the path again, nodes being keyed by name
@@ -512,6 +574,7 @@ export function Explorer() {
   useAbortableEffect(
     async (signal, live) => {
       cancelExpand();
+      dropFollow();
       if (mode !== "path" || !pathQuery) {
         setPathRes(null);
         return;
@@ -542,7 +605,10 @@ export function Explorer() {
         replaceModel(null);
         setPathRes(null);
       } finally {
-        if (live()) setLoading(false);
+        if (live()) {
+          dropFollow();
+          setLoading(false);
+        }
       }
     },
     [mode, pathQuery?.[0], pathQuery?.[1], hops, perHop, typed, asOf, identity.org, identity.namespace, reread],
@@ -585,6 +651,72 @@ export function Explorer() {
     [patterns, resetViewState],
   );
 
+  // Follow one relation from the walked seed: the closure replaces the picture until Back
+  // to the walk; an error or an older server leaves the picture as it was.
+  const follow = useCallback(
+    async (relation: string, direction: ClosureDirection) => {
+      if (!model) return;
+      followCtl.current?.abort();
+      const ctl = new AbortController();
+      followCtl.current = ctl;
+      setFollowing(relation);
+      setFollowStatus(null);
+      try {
+        const r = await traverseFacts({ org: identity.org, namespace: identity.namespace }, model.seed, {
+          relations: [relation],
+          closure: direction,
+          as_of: asOfInstant(asOf),
+          max_nodes: NODE_CAP,
+          signal: ctl.signal,
+        });
+        if (ctl.signal.aborted) return;
+        // A server a release behind answers a plain walk and names `closure` as ignored.
+        if (notApplied(r, ["closure"]).length) {
+          setFollowStatus(CANNOT_FOLLOW);
+          return;
+        }
+        // Back to the walk goes to the walk before the first Follow.
+        if (!model.closure) beforeFollow.current = { model, selection, pinned, collapsed };
+        const m = fromClosure(r, relation, direction);
+        replaceModel(m);
+        setSelection(null);
+        setPinned(new Set());
+        setCollapsed(new Set());
+        setNotice(null);
+        if (m.truncated) {
+          const command = closureCommand(r.seed, relation, direction, identity.namespace);
+          setFollowStatus(<StoppedLine reached={m.nodes.size} command={command} />);
+        }
+      } catch (e) {
+        if (!ctl.signal.aborted) setFollowStatus(humanizeError(e, { read: true }));
+      } finally {
+        if (followCtl.current === ctl) {
+          followCtl.current = null;
+          setFollowing(null);
+        }
+      }
+    },
+    [model, selection, pinned, collapsed, identity.org, identity.namespace, asOf, replaceModel],
+  );
+
+  // The graph, the selection and the pins from before Follow; the focus on the node that
+  // was selected, else on Follow.
+  const backToWalk = useCallback(() => {
+    const prev = beforeFollow.current;
+    dropFollow();
+    replaceModel(prev?.model ?? null);
+    setSelection(prev?.selection ?? null);
+    setPinned(prev?.pinned ?? new Set());
+    setCollapsed(prev?.collapsed ?? new Set());
+    const entity = prev?.selection?.kind === "node" ? prev.selection.entity : null;
+    window.setTimeout(() => {
+      const row = entity
+        ? document.querySelector<HTMLElement>(`[role="treeitem"][data-entity="${CSS.escape(entity)}"]`)
+        : null;
+      (row ?? document.getElementById("graph-follow"))?.focus();
+    }, 0);
+  }, [dropFollow, replaceModel]);
+
   const pathToHere = useCallback(
     (entity: string) => {
       if (model) pathBetween(model.seed, entity);
@@ -611,6 +743,8 @@ export function Explorer() {
       relatedFacts({ org: identity.org, namespace: identity.namespace }, entity, {
         top_k: perHop,
         as_of: asOfInstant(asOf),
+        // One pick filters the neighbours; `facts.related` takes one type, so more read them all.
+        neighbor_type: nodeTypeList.length === 1 ? nodeTypeList[0] : undefined,
         signal: ctl.signal,
       })
         .then((r) => {
@@ -634,7 +768,7 @@ export function Explorer() {
           if (!ctl.signal.aborted) setExpanding(null);
         });
     },
-    [model, expanding, identity.org, identity.namespace, perHop, asOf, announce],
+    [model, expanding, identity.org, identity.namespace, perHop, asOf, announce, nodeTypeList],
   );
 
   const togglePin = useCallback((entity: string) => {
@@ -703,11 +837,22 @@ export function Explorer() {
   }, [model]);
   const hubsNote = hubsHeld ? `; ${hubsHeld} hub${hubsHeld === 1 ? "" : "s"} held` : "";
 
+  // Counts what the closure reached: a node expanded in place came by co-mention.
+  const closureLine = model?.closure
+    ? closureResult(
+        model.seed,
+        model.closure.relation,
+        model.closure.direction,
+        [...model.nodes.values()].filter((n) => n.origin === "walk").length,
+      )
+    : null;
   const summary =
     model && visible
-      ? mode === "path" && pathRes
-        ? `Path from ${pathRes.entity_a} to ${pathRes.entity_b}: ${pathRes.hops} hop${pathRes.hops === 1 ? "" : "s"}${pathRes.truncated ? " (search trimmed on the way)" : ""}.`
-        : `${visible.nodes.length} entit${visible.nodes.length === 1 ? "y" : "ies"} within ${hops} hop${hops === 1 ? "" : "s"} of ${model.seed}${hopCounts.map(([h, c]) => `; hop ${h}: ${c}`).join("")}${model.truncated ? `; strongest ${NODE_CAP} kept` : ""}${hubsNote}.`
+      ? closureLine
+        ? closureLine
+        : mode === "path" && pathRes
+          ? `Path from ${pathRes.entity_a} to ${pathRes.entity_b}: ${pathRes.hops} hop${pathRes.hops === 1 ? "" : "s"}${pathRes.truncated ? " (search trimmed on the way)" : ""}.`
+          : `${visible.nodes.length} entit${visible.nodes.length === 1 ? "y" : "ies"} within ${hops} hop${hops === 1 ? "" : "s"} of ${model.seed}${hopCounts.map(([h, c]) => `; hop ${h}: ${c}`).join("")}${model.truncated ? `; strongest ${NODE_CAP} kept` : ""}${hubsNote}.`
       : "";
 
   return (
@@ -728,6 +873,20 @@ export function Explorer() {
         patternsAvailable={hasPatterns || patterns}
         patterns={inPatterns || needsSource}
         onPatterns={togglePatterns}
+        follow={
+          mode === "walk" && !inPatterns && !needsSource && !bindingPending && model ? (
+            <FollowRelation
+              identity={identity}
+              seed={model.seed}
+              following={following}
+              drawn={Boolean(model.closure)}
+              status={followStatus}
+              disabled={loading}
+              onFollow={follow}
+              onBack={backToWalk}
+            />
+          ) : null
+        }
       />
 
       <DecisionHost />
@@ -778,6 +937,9 @@ export function Explorer() {
             onLabels={setLabels}
             onWalk={walkFrom}
             patternsNote={binding && binding.kind === "none" ? "Patterns are available on QA-bound namespaces." : null}
+            identity={identity}
+            nodeTypes={nodeTypes}
+            onNodeTypes={onNodeTypes}
           />
 
           <div className="min-w-0 min-h-0 flex flex-col">
@@ -789,7 +951,9 @@ export function Explorer() {
               {model && visible && !loading && !error && (
                 <>
                   <span className="truncate">
-                    {mode === "path" && pathRes ? (
+                    {closureLine ? (
+                      closureLine
+                    ) : mode === "path" && pathRes ? (
                       <>
                         path <span className="font-mono text-text">{pathRes.entity_a}</span> →{" "}
                         <span className="font-mono text-text">{pathRes.entity_b}</span>:{" "}
@@ -888,6 +1052,11 @@ export function Explorer() {
               onSelect={setSelection}
               onExpand={expand}
               onUncollapse={(e) => setCollapse(e, false)}
+              emptyNote={
+                closureLine
+                  ? { title: closureLine, description: "Back to the walk returns to the graph you followed from." }
+                  : null
+              }
             />
             {model && visible && !loading && !error && visible.nodes.length > 0 && (
               <Outline
@@ -937,7 +1106,7 @@ export function Explorer() {
             onExpand={expand}
             onPin={togglePin}
             onCollapse={setCollapse}
-            onOpenMemory={setInspectKey}
+            onOpenMemory={openMemory}
             identityVersion={identityVersion}
             focusDecision={focusDecision}
             onDecisionFocused={() => setFocusDecision(null)}
@@ -947,23 +1116,25 @@ export function Explorer() {
         </div>
       )}
 
-      {inspectKey && (
+      {inspection?.scope === scope && (
         <MemoryInspector
-          // Search hits and fact sources carry no writer agent; "*" reads the
-          // row whichever agent wrote it (memory.get treats it as namespace-wide).
-          identity={inspectIdentity}
-          memoryKey={inspectKey}
-          onClose={() => setInspectKey(null)}
+          // Fact sources and some results carry only the key.
+          identity={inspection.target?.identity ?? inspectIdentity}
+          memoryKey={inspection.key}
+          expectedId={inspection.target?.memoryId}
+          compareVersions={inspection.target?.versions}
+          verifyWriter={!!inspection.target && inspection.target.identity.agent !== "*"}
+          onClose={() => setInspection(null)}
           onChanged={() => {
             /* the graph is a projection of the rows; a re-walk picks changes up */
           }}
           // Already on the Graph: an entity's "Open in Graph" walks from it here.
           onWalkEntity={(entity) => {
-            setInspectKey(null);
+            setInspection(null);
             walkFrom(entity);
           }}
           // Another memory opens in this drawer, not in a second one over it.
-          onInspectMemory={setInspectKey}
+          onInspectMemory={openMemory}
         />
       )}
     </div>

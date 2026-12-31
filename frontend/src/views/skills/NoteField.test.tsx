@@ -7,7 +7,7 @@ import { checkNote, NoteField } from "./NoteField";
 // The note field the save, the import, the fork and the archive share: what names and
 // describes it, and which notes its check lets a dialog send.
 
-const HELPER = "What the fork is for.";
+const HELPER = "What the copy is for.";
 
 function Field() {
   const [note, setNote] = useState("");

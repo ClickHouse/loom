@@ -4,7 +4,7 @@ as restored, and a worker row nothing can verify refuses."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -14,10 +14,11 @@ import pytest
 
 from server.auth import aliases, revocation, scim
 from server.core import ch as ch_module
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.errors import OverloadedError
 from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
+from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import mcp_worker_credentials, mirrors, worker_restore
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.restore import RestoreRefused
@@ -258,8 +259,10 @@ class _Directory:
             "deactivated": None,
         }
         self.erased: list[tuple[str, str, int | None]] = []
+        self.sources_erased: list[tuple[str, str, int | None]] = []
         monkeypatch.setattr(worker_accounts, "owner_identities", self.owners)
         monkeypatch.setattr(worker_accounts, "erase_subject", self.erase)
+        monkeypatch.setattr(accounts, "erase_worker_sources", self.erase_sources)
         monkeypatch.setattr(aliases, "verified_spellings", self.verified)
         monkeypatch.setattr(scim, "deleted_subjects", self.named)
         monkeypatch.setattr(revocation, "cutoffs", self.revoked)
@@ -272,15 +275,18 @@ class _Directory:
         assert org == ORG
         return self.spellings.get(subject, [subject])
 
-    async def named(self, subjects: list[str]) -> set[str]:
+    async def named(self, subjects: list[str], *, org: str = "") -> set[str]:
         return self.deleted.intersection(subjects)
 
-    async def revoked(self, spellings: list[str]) -> dict[str, int | None]:
+    async def revoked(self, spellings: list[str], *, org: str = "") -> dict[str, int | None]:
         return {s: self.cutoffs[s] for s in spellings if s in self.cutoffs}
 
     async def erase(self, org: str, subject: str, *, before: int | None = None) -> int:
         self.erased.append((org, subject, before))
         return 4
+
+    async def erase_sources(self, org: str, subject: str, before: int | None) -> None:
+        self.sources_erased.append((org, subject, before))
 
     async def forbidden(self, *a: Any, **k: Any) -> Any:
         raise AssertionError("a replay asked a worker to delete a token")
@@ -295,7 +301,7 @@ async def test_a_postgres_restore_deletes_again_the_rows_of_deleted_revoked_owne
     directory = _Directory(monkeypatch)
     await world.run("postgres", apply=False)
     assert world.lines == ["worker rows of deleted owners, to delete again: 3 owners"]
-    assert directory.erased == []
+    assert directory.erased == directory.sources_erased == []
 
     world.lines.clear()
     await world.run("postgres", apply=True)
@@ -305,8 +311,142 @@ async def test_a_postgres_restore_deletes_again_the_rows_of_deleted_revoked_owne
         (ORG, "spelled", None),
     ]
     assert world.lines == ["worker rows of deleted owners, deleted again: 12 of 3 owners"]
-    # The live registry is neither read nor written.
-    assert world.calls == []
+    # The registry is a Postgres table, so the owners' worker sources came back too.
+    assert directory.sources_erased == directory.erased
+
+
+async def test_a_postgres_restore_records_each_owners_deletion_before_it_deletes_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The outbox was restored with the rows, so it holds no record of a deletion made
+    after the recovery point: each owner's deletion is recorded again, by the owner and
+    the cutoff, before its rows go, and a refused record deletes nothing."""
+    import json
+
+    from server.core.errors import GovernanceOutboxUnavailable
+    from server.core.store import governance_outbox
+
+    directory = _Directory(monkeypatch)
+    # Each record's kind and body, and the owners deleted when it was written.
+    seen: list[tuple[str, dict[str, Any], list[tuple[str, str, int | None]]]] = []
+
+    async def refused(rows: list[dict[str, Any]], **_: Any) -> None:
+        raise OSError("down")
+
+    async def written(rows: list[dict[str, Any]], **_: Any) -> None:
+        seen.extend((r["kind"], json.loads(r["body"]), list(directory.erased)) for r in rows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(governance_outbox, "insert_pg", refused)
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await world.run("postgres", apply=True)
+    assert directory.erased == directory.sources_erased == []
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", written)
+    await world.run("postgres", apply=True)
+    kind = "source_worker.owner_delete"
+    assert seen == [
+        (kind, {"owner": "outright", "before": None}, []),
+        (kind, {"owner": "cutoff", "before": 700}, [(ORG, "outright", None)]),
+        (
+            kind,
+            {"owner": "spelled", "before": None},
+            [(ORG, "outright", None), (ORG, "cutoff", 700)],
+        ),
+    ]
+    assert directory.sources_erased == directory.erased
+
+
+@pytest.mark.parametrize("watched", [None, "loom.knowledge_sources"], ids=["all", "worker sources"])
+async def test_a_postgres_restore_deletes_a_deleted_owners_rows_inside_the_deletions_journal_path(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    pooled_guard: Callable[[Any], Any],
+    watched: str | None,
+) -> None:
+    """The rows the restore brought back are deleted again inside the removal the owner's
+    deletion deleted them in, as quorum writes: the owner's Postgres worker rows, then the
+    worker source rows of the registry's Postgres head and of the ClickHouse copy. With
+    the registry watched alone, its deletes are held to the path on their own."""
+    erase_subject, erase_sources = worker_accounts.erase_subject, accounts.erase_worker_sources
+    directory = _Directory(monkeypatch)
+    directory.identities = [(ORG, "outright")]
+    monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts, "erase_worker_sources", erase_sources)
+    deletes: list[tuple[str, str, frozenset[str]]] = []
+    quorum: list[bool] = []
+
+    def deleted(store: str, sql: str) -> None:
+        table = sql.split("DELETE FROM ")[1].split()[0]
+        deletes.append((store, table, governance_journal.scope_tables()))
+        quorum.append(ch_module.quorum_writes_var.get())
+
+    class _Pooled:
+        """The restored Postgres, whose statements the guard is shown."""
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+            return [{"namespace": TEAM}]
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            if "DELETE FROM " in sql:
+                deleted("postgres", sql)
+            return ""
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            deleted("postgres", sql)
+            return 1
+
+    pooled = pooled_guard(_Pooled())
+
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[_Pooled]:
+        yield pooled
+
+    async def registry_delete(sql: str, **_kw: Any) -> None:
+        deleted("clickhouse", sql)
+
+    async def namespaces(org: str, owner: str, *, before: int | None) -> list[str]:
+        return [TEAM]
+
+    async def sources(
+        org: str, namespace: str, owner: str, *, before: int | None
+    ) -> list[KnowledgeSource]:
+        return [_registration("handbook")]
+
+    async def no_residue(*a: Any, **k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "execute", pooled.execute)
+    monkeypatch.setattr(world, "execute", registry_delete)
+    census_guard(world)
+    monkeypatch.setattr(source_store, "worker_owner_namespaces", namespaces)
+    monkeypatch.setattr(source_store, "worker_owner_sources", sources)
+    monkeypatch.setattr(erasure_accounts, "worker_source_residue", no_residue)
+    if watched:
+        monkeypatch.setattr(governance_journal, "_census", frozenset({watched}))
+
+    await world.run("postgres", apply=True)
+    assert world.lines == ["worker rows of deleted owners, deleted again: 3 of 1 owners"]
+    assert world.calls == [("queue", "handbook")]
+    assert governance_journal.bypasses() == []
+    path = governance_journal.REMOVAL_PATHS["source_worker.owner_delete"]
+    assert deletes == [
+        ("postgres", "loom.mcp_worker_enrollment_challenges", path.tables),
+        ("postgres", "loom.mcp_worker_accounts", path.tables),
+        ("postgres", "loom.mcp_worker_source_readers", path.tables),
+        ("postgres", "loom.knowledge_sources", path.tables),
+        ("clickhouse", "loom.knowledge_sources", path.tables),
+    ]
+    assert path.cls == "removal" and all(quorum)
+    # Outside the removal the guard refuses the same deletes.
+    with pytest.raises(governance_journal.GovernanceBypass):
+        await accounts.erase_worker_sources(ORG, "outright", None)
+    if not watched:
+        with pytest.raises(governance_journal.GovernanceBypass):
+            await worker_accounts.erase_subject(ORG, "outright")
 
 
 async def test_more_owners_than_the_scan_bound_refuse_a_postgres_restore(

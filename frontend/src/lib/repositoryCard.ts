@@ -1,4 +1,5 @@
-import type { CodeRepoSummary } from "../api";
+import type { CodeRepoSetAccessResult, CodeRepoSummary, InheritanceBlockedBy, InheritancePreview } from "../api";
+import { ApiError } from "./errors";
 import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
   feedUnfilled,
@@ -15,7 +16,7 @@ import {
  * A repository is one card with two facets: its code and its record, so a person looking
  * for "Acme/widgets" meets the repository once, in one vocabulary. This module
  * is the pure part: it joins `code.repos` rows and `tracker.source.list` namespaces on
- * the repository name — a tracker namespace's `repos[]` names the repositories its record
+ * the organization and repository name — a tracker namespace's `repos[]` names the repositories its record
  * covers — into one card per repository, and picks the card's one primary verb. Nothing
  * here reads or renders.
  *
@@ -250,6 +251,10 @@ export function buildRecordFacet(
 export interface RepositoryCard {
   /** The header: `Org/repo` as configured, or as the record declares it. */
   repo: string;
+  /** The card's organization, set where another card has the same repository name. */
+  sharedOrg?: string;
+  /** What the card and its menus are called: `repo`, with `sharedOrg` where set. */
+  name: string;
   code: CodeFacet | null;
   record: RecordFacet | null;
   /** Every facet namespace needs a maintainer's approval (or is closed). */
@@ -263,24 +268,26 @@ export interface RepositoryCard {
 const norm = (repo: string) => repo.trim().toLowerCase();
 
 /**
- * One card per repository. Code rows group by `repo`; a tracker namespace joins
- * every card whose repository its `repos[]` names; a namespace naming no
- * configured repository gets a record-only card headed by the name it
- * declares (or by its source's name when it declares none).
+ * The tracker list belongs to one organization. Code rows can span several.
+ * A tracker gets its own card when its organization has no code for that repository.
  */
 export function buildCards(
+  trackerOrg: string,
   repos: readonly CodeRepoSummary[],
   sources: readonly TrackerSource[],
   delegated = false,
   /** whoami's `namespaces`: the token's claim. */
   claim?: readonly string[],
 ): RepositoryCard[] {
-  const codeBy = new Map<string, { repo: string; rows: CodeRepoSummary[] }>();
+  // By repository name, then by organization.
+  const codeBy = new Map<string, Map<string, CodeRepoSummary[]>>();
   for (const r of repos) {
     const k = norm(r.repo);
-    const e = codeBy.get(k) ?? { repo: r.repo, rows: [] };
-    e.rows.push(r);
-    codeBy.set(k, e);
+    const orgs = codeBy.get(k) ?? new Map<string, CodeRepoSummary[]>();
+    const rows = orgs.get(r.org) ?? [];
+    rows.push(r);
+    orgs.set(r.org, rows);
+    codeBy.set(k, orgs);
   }
   const recordBy = new Map<
     string,
@@ -288,8 +295,7 @@ export function buildCards(
   >();
   const attach = (repo: string, ns: TrackerSourceNamespace, source: TrackerSource) => {
     const k = norm(repo);
-    const head = codeBy.get(k)?.repo ?? repo;
-    const e = recordBy.get(k) ?? { repo: head, entries: [] };
+    const e = recordBy.get(k) ?? { repo, entries: [] };
     if (!e.entries.some((x) => x.ns.namespace === ns.namespace)) e.entries.push({ ns, source });
     recordBy.set(k, e);
   };
@@ -302,27 +308,33 @@ export function buildCards(
   const keys = new Set([...codeBy.keys(), ...recordBy.keys()]);
   const cards: RepositoryCard[] = [];
   for (const k of keys) {
-    const c = codeBy.get(k);
-    const r = recordBy.get(k);
-    const repo = c?.repo ?? r?.repo;
-    if (repo === undefined) continue;
-    const code = c ? buildCodeFacet(c.repo, c.rows, delegated) : null;
-    const record = r ? buildRecordFacet(r.entries, delegated, claim) : null;
-    const joinedCount = (code?.joinedCount ?? 0) + (record?.joined.length ?? 0);
-    const pendingCount = (code?.pendingCount ?? 0) + (record?.pending.length ?? 0);
-    const facets = [code ? code.restricted : null, record ? record.restricted : null].filter(
-      (x): x is boolean => x !== null,
-    );
-    const card: RepositoryCard = {
-      repo,
-      code,
-      record,
-      restricted: facets.length > 0 && facets.every(Boolean),
-      maintained: (code?.maintained ?? false) || (record?.maintained ?? false),
-      joinedCount,
-      pendingCount,
-    };
-    cards.push(card);
+    const orgs = codeBy.get(k) ?? new Map<string, CodeRepoSummary[]>();
+    if (recordBy.has(k) && !orgs.has(trackerOrg)) orgs.set(trackerOrg, []);
+    for (const [org, rows] of orgs) {
+      const r = org === trackerOrg ? recordBy.get(k) : undefined;
+      const repo = rows[0]?.repo ?? r?.repo;
+      if (repo === undefined) continue;
+      const code = rows.length ? buildCodeFacet(repo, rows, delegated) : null;
+      const record = r ? buildRecordFacet(r.entries, delegated, claim) : null;
+      const joinedCount = (code?.joinedCount ?? 0) + (record?.joined.length ?? 0);
+      const pendingCount = (code?.pendingCount ?? 0) + (record?.pending.length ?? 0);
+      const facets = [code ? code.restricted : null, record ? record.restricted : null].filter(
+        (x): x is boolean => x !== null,
+      );
+      const sharedOrg = orgs.size > 1 ? org : undefined;
+      const card: RepositoryCard = {
+        repo,
+        sharedOrg,
+        name: sharedOrg ? `${repo}, organization ${sharedOrg}` : repo,
+        code,
+        record,
+        restricted: facets.length > 0 && facets.every(Boolean),
+        maintained: (code?.maintained ?? false) || (record?.maintained ?? false),
+        joinedCount,
+        pendingCount,
+      };
+      cards.push(card);
+    }
   }
   // Repositories you read first, then the ones you can join at once, then by name.
   return cards.sort(
@@ -343,6 +355,163 @@ interface PrimaryAction {
 function codeTarget(code: CodeFacet, st: JoinState): CodeRepoSummary | undefined {
   if (branchState(code.primary, code.delegated) === st) return code.primary;
   return code.branches.find((b) => branchState(b, code.delegated) === st);
+}
+
+/** Why a branch keeps its own readers, as its inheritance line ends. */
+const KEEPS_OWN_BECAUSE: Record<Exclude<InheritanceBlockedBy, "">, string> = {
+  field: "set not to take them",
+  undecided: "waits for the code-repos refresher to decide it",
+  classification: "classified differently",
+  join_policy: "stricter join rule",
+  unknown: "could not be read; reload",
+  several_trunks: "more than one entry could be the repository's trunk",
+  newer_trunk: "its trunk was added after it",
+};
+
+/** `field` with no value set: a restricted operator entry the rule gives false. */
+const RESTRICTED_BY_RULE = "restricted, and not set to take them";
+
+/**
+ * The line a branch row shows about its trunk's readers, or null on a trunk and on a row
+ * the server sent no inheritance for.
+ */
+export function inheritanceLine(
+  b: Pick<CodeRepoSummary, "inheritance" | "inheritance_blocked_by" | "inherits_trunk_access">,
+): string | null {
+  switch (b.inheritance) {
+    case "inherits":
+      return "Takes the trunk's readers";
+    case "from_upgrade":
+      return "Will take the trunk's readers once the upgrade completes";
+    case "off": {
+      const blocked = b.inheritance_blocked_by;
+      const why =
+        blocked === "field" && b.inherits_trunk_access == null
+          ? RESTRICTED_BY_RULE
+          : blocked
+            ? KEEPS_OWN_BECAUSE[blocked]
+            : "";
+      return why ? `Keeps its own readers: ${why}` : "Keeps its own readers";
+    }
+    default:
+      return null;
+  }
+}
+
+/** Why a branch's Inherit trunk access switch is off and disabled, when a grant would lift
+ *  it: only the `field` block, on a restricted repository. Other blocks have the reason line. */
+export const INHERIT_NEEDS_GRANT = "Only an org admin with a direct admin grant on this branch can turn this on";
+
+/** What a change of the trunk's access reaches, as the trunk's controls say it: every
+ *  branch that takes the trunk's readers, and for a restriction also a branch set to take
+ *  them that a stricter join rule alone keeps apart, which is restricted and keeps its rule
+ *  where that is stricter than the one written. */
+export const TRUNK_CHANGE_REACHES =
+  "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch set to take its readers that only a stricter join rule keeps apart.";
+
+/** The repository's trunk among the listed rows: the one the server names its own
+ *  `trunk_namespace`, whose access change reaches its branches (`TRUNK_CHANGE_REACHES`).
+ *  None where the trunk is not listed, the repository has none or the server does not say:
+ *  each branch then has controls of its own. */
+export function trunkOf(facet: Pick<CodeFacet, "branches">): CodeRepoSummary | undefined {
+  return facet.branches.find((b) => b.readable !== false && !!b.namespace && b.trunk_namespace === b.namespace);
+}
+
+/** The listed branches of the trunk `trunk` that take its readers, which a change of the
+ *  trunk's access reaches. */
+export function takesTrunkReaders(branches: readonly CodeRepoSummary[], trunk: string): CodeRepoSummary[] {
+  return branches.filter(
+    (b) => b.namespace !== trunk && b.trunk_namespace === trunk && !!b.inheritance && b.inheritance !== "off",
+  );
+}
+
+/** The listed branches of the trunk `trunk` that keep their own readers. A change of the
+ *  trunk's access leaves them, except a restriction, which also restricts one set to take
+ *  the trunk's readers that a stricter join rule alone keeps apart. */
+export function keepsOwnReaders(branches: readonly CodeRepoSummary[], trunk: string): CodeRepoSummary[] {
+  return branches.filter((b) => b.namespace !== trunk && b.trunk_namespace === trunk && b.inheritance === "off");
+}
+
+/**
+ * Whether the person may flip a branch's Inherit trunk access switch, and the note a
+ * disabled one carries: off is the branch admin's; on, the branch admin's on a standard
+ * repository and `may_turn_on_inheritance` on a restricted one.
+ */
+export function inheritSwitch(
+  b: Pick<
+    CodeRepoSummary,
+    | "my_role"
+    | "classification"
+    | "inherits_trunk_access"
+    | "inheritance"
+    | "inheritance_blocked_by"
+    | "may_turn_on_inheritance"
+  >,
+): { on: boolean; enabled: boolean; note: string } {
+  const on = b.inheritance === "inherits" || b.inheritance === "from_upgrade";
+  if (b.my_role !== "admin") return { on, enabled: false, note: "" };
+  if (on) return { on, enabled: true, note: "" };
+  if (b.inheritance_blocked_by !== "field") return { on, enabled: false, note: "" };
+  if (b.classification !== "restricted" || b.may_turn_on_inheritance) return { on, enabled: true, note: "" };
+  return { on, enabled: false, note: INHERIT_NEEDS_GRANT };
+}
+
+/** The dialog sentence before a restricted branch takes its trunk's readers. The count is
+ *  of every subject with a direct grant on the trunk, service accounts included. */
+export function inheritancePreviewMessage(branch: string, preview: InheritancePreview, changed: boolean): string {
+  const n = preview.direct_grant_holders;
+  const holders = n === 1 ? "person or account" : "people and accounts";
+  const who = `${n} ${holders} with a direct grant on the trunk ${preview.trunk} would read ${branch}.`;
+  return changed ? `The trunk's readers changed since the last preview. ${who}` : who;
+}
+
+/** A join rule's strictness, least first, as the server ranks it. */
+const JOIN_RANK: Readonly<Record<string, number>> = { open: 0, approval: 1, closed: 2 };
+
+/** What a failed trunk change that opens or loosens access adds to its error: the server
+ *  writes the trunk first, so one it cut short can leave a branch it had not reached
+ *  narrower than the trunk, which then keeps its own readers, and sending the change again
+ *  leaves that branch as it is. */
+export const WIDENING_CUT_SHORT =
+  "Where the trunk changed, a branch the change had not reached now keeps its own readers and is listed apart: change it on its own row.";
+
+/** Whether a trunk change to `classification` and `join_policy` that failed with `e` opened
+ *  or loosened the trunk `trunk` (by its access as listed) and failed on the server's side,
+ *  which may have written the trunk alone. */
+export function wideningCutShort(
+  trunk: Pick<CodeRepoSummary, "classification" | "join_policy">,
+  classification: string,
+  join_policy: string,
+  e: unknown,
+): boolean {
+  if (!(e instanceof ApiError) || e.status < 500) return false;
+  const was = trunk.classification === "restricted" ? "restricted" : "standard";
+  if (was === "restricted" && classification === "standard") return true;
+  const now = JOIN_RANK[String(trunk.join_policy ?? "")];
+  return classification === was && now !== undefined && JOIN_RANK[join_policy] < now;
+}
+
+/** Whether a confirm was refused because the trunk's grants changed since its preview. */
+export function previewChanged(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && e.detail.reason === "preview_changed";
+}
+
+/** The toast after an access change on `b`: a trunk call names how many branches it changed. */
+export function accessChangeSummary(
+  b: Pick<CodeRepoSummary, "repo" | "branch">,
+  out: Pick<CodeRepoSetAccessResult, "classification" | "join_policy" | "applied_to" | "inheritance_turned_off">,
+  trunk: boolean,
+): string {
+  const head = `${b.repo}${trunk ? "" : ` @ ${b.branch}`}: ${out.classification}, ${out.join_policy}`;
+  const follows = "every process follows within a minute";
+  if (out.inheritance_turned_off) return `${head} — ${b.branch} no longer takes its trunk's readers; ${follows}`;
+  if (!trunk) return `${head}; ${follows}`;
+  // A server without branch inheritance changed the trunk alone.
+  if (out.applied_to === undefined) return `${head} — branches were not changed; repeat once the upgrade completes`;
+  const n = out.applied_to.length;
+  // A restriction also changes a branch that keeps its own, stricter join rule.
+  const also = n ? ` and the ${n} ${n === 1 ? "branch" : "branches"} it changed` : "";
+  return `${head} — the trunk${also}; ${follows}`;
 }
 
 /**
@@ -390,7 +559,7 @@ export function retireMessage(
   r: Pick<CodeRepoSummary, "namespace" | "source">,
   again: "branch" | "repository",
 ): string {
-  const base = `The index ${r.namespace} is retired now: its readers are refused from this moment, the index and the memories and documents Loom stores in its namespace are erased in the background (Audit log → Erasures)${r.source === "registry" ? ", and the mirror goes if no other branch uses it" : ""}. This cannot be undone; adding the ${again} again re-indexes from scratch.`;
+  const base = `The index ${r.namespace} is retired now: its readers are refused from this moment, the index and the memories and documents Loom stores in its namespace are erased in the background (Holds and erasures → Erasures)${r.source === "registry" ? ", and the mirror goes if no other branch uses it" : ""}. This cannot be undone; adding the ${again} again re-indexes from scratch.`;
   return r.source === "registry" ? base : `${base} ${CONFIGURED_NOTE}`;
 }
 
@@ -399,7 +568,7 @@ type RetiredBranch = Pick<CodeRepoSummary, "namespace" | "branch" | "source">;
 /** The confirmation of a repository's retirement: it names every branch's namespace. */
 export function retireAllMessage(repo: string, branches: readonly RetiredBranch[]): string {
   const names = branches.map((b) => `${b.namespace} (${b.branch})`).join(", ");
-  const base = `Every branch of ${repo} you maintain is retired now: ${names}. Their readers are refused from this moment, the index and the memories and documents Loom stores in their namespaces are erased in the background (Audit log → Erasures), and a mirror Loom made goes once no branch uses it. This cannot be undone; adding the repository again re-indexes from scratch.`;
+  const base = `Every branch of ${repo} you maintain is retired now: ${names}. Their readers are refused from this moment, the index and the memories and documents Loom stores in their namespaces are erased in the background (Holds and erasures → Erasures), and a mirror Loom made goes once no branch uses it. This cannot be undone; adding the repository again re-indexes from scratch.`;
   const configured = branches.some((b) => b.source !== "registry");
   return configured
     ? `${base} The deployment config lists some of them: the server may refuse one whose namespace is not the index's own, the rest stay retired, and an operator should remove their entries there.`
@@ -428,6 +597,17 @@ export function retiredBy(out: {
   refused: readonly { namespace: string; retired?: boolean }[];
 }): string[] {
   return [...out.removed, ...out.refused.filter((r) => r.retired)].map((r) => r.namespace);
+}
+
+/** The two steps a repository whose documents are in a collection takes before it can be
+ *  removed (`DOCUMENTS_PLACED`): its removal erases its own namespace alone. */
+export const DOCUMENTS_PLACED_STEPS =
+  "Its documents are in a collection. First turn them off on its Documents panel; remove the repository once the panel no longer says they are leaving.";
+
+/** Whether a removal was refused because the repository's documents are in a collection:
+ *  the thrown error's code, or a `refused` entry's. */
+export function documentsPlaced(e: unknown): boolean {
+  return !!e && typeof e === "object" && (e as { code?: unknown }).code === "DOCUMENTS_PLACED";
 }
 
 /** The toast after a repository's retirement: what was retired, then each branch that was not wholly. */

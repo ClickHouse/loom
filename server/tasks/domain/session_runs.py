@@ -9,6 +9,8 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 _SESSION_RUN_ID = re.compile(r"mcp-[0-9a-f]{40}")
@@ -38,12 +40,27 @@ REQUEST_GOAL = "Curator opinions (on demand)"
 SESSION_RUN = "session_run"
 
 
-def session_run_id(org: str, subject: str, session_id: str) -> str:
+@dataclass(frozen=True, slots=True)
+class SessionRun:
+    """A run its client began in a coding session, as the run's newest row holds it."""
+
+    namespace: str
+    run_id: str
+    started_at: datetime
+    completed_at: datetime | None  # None while it is open
+    metadata: Mapping[str, Any]
+
+
+def session_run_id(org: str, subject: str, session_id: str, pinned_user: str = "") -> str:
     """The implicit run of a token's MCP session: the same for every call and web
-    process of the session, and one no other token can make by sending the same
-    session id."""
-    seed = json.dumps([org, subject, session_id])
-    return "mcp-" + hashlib.sha256(seed.encode()).hexdigest()[:40]
+    process of the session, and one no token of another subject can make by sending the
+    same session id. A token pinned to one end user (`pinned_user`) makes an id that no
+    other pin and no token without one makes: the pin is a part of its own in what is
+    hashed, so no session id stands in for it."""
+    parts = [org, subject, session_id]
+    if pinned_user:
+        parts.append(pinned_user)
+    return "mcp-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:40]
 
 
 def is_session_run_id(run_id: str) -> bool:
@@ -73,7 +90,7 @@ def is_curator_run_id(run_id: str) -> bool:
 
 def is_reserved_run_id(run_id: str) -> bool:
     """Whether `run_id` is one the server keeps for itself, an MCP session's run or a
-    curator's row: no caller addresses one, and none has live state."""
+    curator's row: no caller opens or closes one, and none has live state."""
     return is_session_run_id(run_id) or is_curator_run_id(run_id)
 
 

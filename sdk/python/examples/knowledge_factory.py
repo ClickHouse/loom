@@ -55,7 +55,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from loom import Agent, LoomError
+from loom import Agent, LoomError, NotAppliedError
 
 MODE = "deterministic"
 REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
@@ -146,7 +146,10 @@ CANCEL_REASON = "The author amends the proposed text."
 # An id no correction holds: what a reader who may not read a correction is answered.
 NO_CORRECTION = "cor-" + "0" * 20 + "-01"
 PLAN_HASH = re.compile(r"[0-9a-f]{64}")
-OWNER = "kf-example@loom.test"
+# No owner: one of the run's own subjects as owner would make `caller_owns` true for that
+# token, which changes what the run checks, and a server that requires a token refuses
+# an owner who is nobody in the org. "" registers no owner, which it accepts.
+OWNER = ""
 MARKER = "kf-example-run:"
 # The check a run records once the server accepted `role`'s registration: `cleanup`
 # reads from it which namespaces the run made.
@@ -191,8 +194,9 @@ MEMORY_WRITES = (
 # leaves no audit row of its own.
 PERSONAL_COVERS = "reports and memory rows"
 NAMESPACE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
-# What is wrong with a base URL the SDK refuses, which it does when a client is built.
-ADDRESS = "not an http or https URL with a host"
+# What is wrong with a base URL the SDK refuses, which it does when a client is built:
+# a value that is no such URL, and one that holds a `user:password@`.
+ADDRESS = "not an http or https URL with a host and no user:password@"
 # The form of an option's name: the one word of a command line a usage error prints.
 OPTION_NAME = re.compile(r"--[a-z][a-z0-9-]*")
 # Every search: this namespace only, no reranker and no model call, the whole value of
@@ -236,6 +240,7 @@ NEEDS: dict[str, list[str]] = {
         "memory_type",
         "if_match_sha256",
         "proposed",
+        "labels",
     ],
     "memory.get": ["memory_key"],
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
@@ -545,29 +550,35 @@ class Stop(Exception):
 @dataclass(frozen=True)
 class Answer:
     """One call as it ended: the body of a 200, or the status and code of an error.
-    `status` is 0 when no response arrived or the client could not read the one that
-    did, and `code` then says which."""
+    `status` is 0 when no response arrived, the client could not read the one that
+    did, or the SDK refused a 2xx answer that did not apply a sent field
+    (`not_applied` names them), and `code` then says which."""
 
     data: dict[str, Any]
     status: int
     code: str = ""
     request_id: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
+    # The fields a `NotAppliedError` names: sent fields the 2xx answer did not apply.
+    not_applied: tuple[str, ...] = ()
 
     @classmethod
     def of(cls, error: LoomError) -> Answer:
         """An SDK error, as `run` and `cleanup` both hold and print it. An error below
-        400 is an answer the SDK could not read, such as a proxy's page under a 200: the
-        server may have acted, as when no response arrives. The code is the server's
-        own: the SDK names a class for a status that carries none."""
+        400 is an answer the SDK could not read, such as a proxy's page under a 200, or
+        a 2xx it refused for a sent field the server did not apply: the server may have
+        acted, as when no response arrives. The code is the server's own: the SDK names
+        a class for a status that carries none."""
         status = error.status if error.status >= 400 else 0
         code = str(error.detail.get("code") or ("" if status else error.code))
-        return cls({}, status, code, error.request_id, dict(error.detail))
+        fields = error.fields if isinstance(error, NotAppliedError) else ()
+        return cls({}, status, code, error.request_id, dict(error.detail), fields)
 
     @property
     def refused(self) -> bool:
         """Whether the call ended in a refusal, a 4xx: the server did nothing for it.
-        After a 5xx, no response, or an answer the client could not read, it may have acted."""
+        After a 5xx, no response, or an answer the client could not read or refused, it
+        may have acted."""
         return 400 <= self.status < 500
 
     @property
@@ -1420,8 +1431,9 @@ class Factory:
         return out
 
     async def address_misses(self) -> list[dict[str, str]]:
-        """The SDK refuses a malformed address when a client is built, whatever its key:
-        one is built for the address alone, so the miss does not wait for the tokens."""
+        """The SDK refuses a malformed address, and one that holds a `user:password@`,
+        when a client is built, whatever its key: one is built for the address alone, so
+        the miss does not wait for the tokens."""
         if self.args.base_url:
             try:
                 await Agent(base_url=self.args.base_url, api_key="-", **OPTIONS).close()
@@ -1645,9 +1657,11 @@ class Factory:
         )
         self.check("procedure_added", added.get("memory_key") == PROCEDURE_KEY)
         personal = self.fixture["curation.json"]["personal_request"]
-        wrote = await self.call(
-            REPORTER, "memory.set", namespace=self.own, memory_key=PERSONAL_KEY, value=personal
-        )
+        # The one read of the reporter, a service account, so far is preflight's
+        # `namespace.list_mine`, which lists the team namespace: a bot's write declares
+        # what it read, so the request names it.
+        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": [self.team]}
+        wrote = await self.call(REPORTER, "memory.set", value=personal, **mine)
         self.check("personal_request_written", wrote.get("status") == "active")
         read = "memory.get before the first promotion"
         self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read)
@@ -1701,9 +1715,12 @@ class Factory:
             observation = self.fixture["curation.json"][OBSERVATION]
             closing["reflection"] = {"what_failed": [observation], "evidence": [DEFINITION_KEY]}
             self.held.reflected = self.held.reflected or number == 1
+        # Under the run, the reflection's readers follow from what the run read. Without the
+        # label they follow from all the token read, the reporter's own namespace included.
         ended = await self.send(
             REPORTER,
             "run.complete",
+            label_run=label,
             session_id=session,
             run_id=run_id,
             status="completed",
@@ -2517,11 +2534,15 @@ class Factory:
         self.check("team_note_served_once_accepted", decided.get("decided") == 1 and served)
 
     async def review_own_proposal(self) -> None:
-        """A proposal's own writer cannot accept it. The reviewer proposes a note and
-        accepts it with the hash its write answered: the server answers the call,
-        decides nothing and leaves the row proposed. The reviewer then rejects the
-        note with the same hash, which takes no second person and succeeds only for a
-        row still proposed."""
+        """A proposal's own writer never accepts it as a second reader. The reviewer
+        proposes a note and accepts it with the hash its write answered. Where the team
+        namespace's review rule is off, the default, the server decides it and answers
+        `self_accepted`: the row is live and records that no second person read it.
+        Where the rule is `independent`, the server decides nothing and leaves the row
+        proposed, and the reviewer rejects the note with the same hash, which takes no
+        second person and succeeds only for a row still proposed. The run reads no rule,
+        so the check takes either outcome: it fails when the acceptance is decided as a
+        second reader's, unmarked."""
         key, note = REVIEWER_NOTE_KEY, self.fixture["curation.json"]["reviewer_note"]
         wrote = await self.call(REVIEWER, "memory.set", memory_key=key, value=note, proposed=True)
         read = {key: wrote["content_sha256"]}
@@ -2533,19 +2554,23 @@ class Factory:
             approved_sha256=read,
         )
         results = answer.data.get("results") or []
-        kept = [(found.get("decided"), found.get("status")) for found in results]
-        undecided = answer.data.get("decided") == 0 and kept == [(False, "proposed")]
-        reason = "Its proposer cannot accept it."
-        rejected = await self.call(
-            REVIEWER,
-            "memory.proposal_decide",
-            memory_keys=[key],
-            decision="reject",
-            approved_sha256=read,
-            reason=reason,
-        )
-        passed = undecided and rejected.get("decided") == 1
-        name = "reviewer_cannot_accept_its_own_proposal"
+        kept = [
+            (found.get("decided"), found.get("status"), found.get("self_accepted") is True)
+            for found in results
+        ]
+        decided = answer.data.get("decided")
+        passed = decided == 1 and kept == [(True, "active", True)]
+        if not passed and decided == 0 and kept == [(False, "proposed", False)]:
+            rejected = await self.call(
+                REVIEWER,
+                "memory.proposal_decide",
+                memory_keys=[key],
+                decision="reject",
+                approved_sha256=read,
+                reason="Its proposer cannot accept it here.",
+            )
+            passed = rejected.get("decided") == 1
+        name = "reviewer_accepts_its_own_proposal_only_as_its_own"
         self.check(name, passed, answer.text, answer.request_id)
 
     # ---- stage 6: publication ------------------------------------------------------------

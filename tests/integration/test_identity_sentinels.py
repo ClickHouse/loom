@@ -1,8 +1,9 @@
 """The identity sentinel `Agent.call` stamps when a call names no run, user or
 session ("-") reads as unset: memory.search with `run_id: "-"` reads every run's
 rows, memory.update with `user_id` / `session_id` "-" (or `agent: "*"`) resolves
-the key across the namespace, a startup context.pack reads every user's rows, and
-run.begin mints an id of its own. A named value still narrows, except a context.pack's
+the key across the namespace, a startup context.pack reads every user's rows,
+run.begin mints an id of its own, and an op that reads or acts on one run refuses the
+call for its `run_id`. A named value still narrows, except a context.pack's
 session: it names the session that reads, and narrows the pack's memories only under
 `read_scope: own_session`. An empty `user_id` addresses "-", not a row stored under
 the empty string. A `procedure.revise` or `procedure.evolve` that names no session
@@ -497,3 +498,45 @@ async def test_run_begin_with_the_run_sentinel_opens_a_run_of_its_own(
     assert "-" not in (first["run_id"], second["run_id"])
     assert first["run_id"] != second["run_id"]
     assert got["run"]["goal"] == "Pick the deploy window"
+
+
+@pytest.mark.asyncio
+async def test_an_op_that_needs_a_run_refuses_the_run_sentinel(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """No run holds the id "-", so an answer about it would hide that `run_id` is
+    missing: a 404 that says to call run.begin, or `found: false`."""
+    from loom import Agent
+    from loom.errors import ValidationError
+
+    ns = f"rn-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG)
+    needs_a_run = {
+        "run.complete": {"status": "completed"},
+        "run.get": {},
+        "run.progress": {"doing": "Reading the deploy notes"},
+    }
+    async with Agent(
+        org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=tok
+    ) as a:
+        begun = await a.call("run.begin", {"goal": "Pick the deploy window"})
+        for op, body in needs_a_run.items():
+            # `Agent.call` stamps run_id "-" on each of these.
+            with pytest.raises(ValidationError) as refused:
+                await a.call(op, body)
+            [error] = refused.value.detail["errors"]
+            assert error["loc"] == ["run_id"], op
+            assert "run_id names no run" in error["msg"], op
+        with pytest.raises(ValidationError) as refused:
+            await a.call("run.reliance")
+        [error] = refused.value.detail["errors"]
+        assert "send exactly one of run_id and request_id" in error["msg"]
+        # A request beside the stamped "-" is the one label: this one served nothing.
+        by_request = await a.call("run.reliance", request_id=uuid.uuid4().hex)
+        # The refused close left the run open, and its id closes it.
+        still_open = await a.call("run.get", {"run_id": begun["run_id"]})
+        closed = await a.call("run.complete", {"run_id": begun["run_id"], "status": "completed"})
+
+    assert by_request["found"] is False
+    assert still_open["run"]["status"] == "active"
+    assert closed["status"] == "completed"

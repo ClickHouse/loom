@@ -26,6 +26,9 @@ from server.memory.app.search.sql import (
     key_match_sql,
 )
 
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
+
 
 def test_query_stems_drop_stop_words_and_stem() -> None:
     stems = key_match_query_stems("What is the user's task worktree path?")
@@ -110,9 +113,9 @@ def test_fusion_adds_the_key_match_boost_to_the_raw_score() -> None:
 
 def test_prose_abbreviations_and_bare_letters_are_not_code() -> None:
     for text in (
-        "Pedro Pierluisi worked in the city of Washington, D.C.",
-        "Robert A. Heinlein is a citizen of the U.S.A.",
-        "Pakistan International Airlines was founded in Karachi.",
+        "Marcelo Ostrander worked in the city of Washington, D.C.",
+        "Corwin A. Pettigrew is a citizen of the U.S.A.",
+        "Tarnwick International Airlines was founded in Karachi.",
     ):
         assert has_code_signal(text) is False
         assert extract_code_facets(text) == ([], [])
@@ -136,7 +139,7 @@ def test_key_match_statement_filters_keys_in_prewhere_before_the_wide_read() -> 
     shares a stem with the query; every pass merges under FINAL."""
     from server.memory.app.search.sql import KEY_PARTS, key_match_sql
 
-    sql = key_match_sql("e.org = {org:String} AND e.tombstoned_at IS NULL")
+    sql = key_match_sql("e.org = {org:String} AND e.tombstoned_at IS NULL", _NAMES)
     inner = sql[
         sql.index("FROM loom.memory_embeddings FINAL\n            PREWHERE") : sql.index(") AS e")
     ]
@@ -292,6 +295,7 @@ async def _ctx_for(
         namespaces=["n"],
         query_vec=[0.1, 0.2],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape=query_shape,
     )
@@ -322,6 +326,7 @@ async def test_the_read_starts_beside_the_legs_only_when_the_pool_cannot_change_
             namespaces=["n"],
             query_vec=[0.1, 0.2],
             embedder=SimpleNamespace(model_name="m"),
+            type_scope=None,
             endpoint=None,
             query_shape=None,
         )
@@ -369,7 +374,7 @@ async def test_gated_pool_reads_when_the_pool_is_thin_and_always_reads(monkeypat
 
 
 def test_component_statement_reads_no_wide_column_and_is_keyed_to_the_pool() -> None:
-    sql = key_match_component_sql("e.org = {org:String}")
+    sql = key_match_component_sql("e.org = {org:String}", _NAMES)
     assert "memory_key IN {pool_keys:Array(String)}" in sql
     assert "embedding," not in sql and "e.embedding" not in sql and "content_excerpt" not in sql
     assert "cosineDistance" not in sql and "L2Distance" not in sql
@@ -419,6 +424,7 @@ async def test_gated_pool_key_reason_reads_components_only(monkeypatch) -> None:
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -436,13 +442,13 @@ async def test_gated_pool_key_reason_reads_components_only(monkeypatch) -> None:
 
 
 def test_precheck_statement_reads_keys_only_without_final() -> None:
-    sql = key_match_precheck_sql()
+    sql = key_match_precheck_sql(_NAMES)
     assert "FROM loom.memory_embeddings\n" in sql and "FINAL" not in sql
     assert "embedding" not in sql.replace("memory_embeddings", "")  # no vector column
     assert "WHERE matched >= 2 OR (matched >= 1 AND matched = key_parts)" in sql
     assert sql.strip().endswith("LIMIT 1")
     # The wide statement's own qualification, nothing narrower: a raw miss here is a FINAL miss there.
-    assert "(matched >= 2 OR (matched >= 1 AND matched = key_parts))" in key_match_sql("1")
+    assert "(matched >= 2 OR (matched >= 1 AND matched = key_parts))" in key_match_sql("1", _NAMES)
 
 
 class _RecordingCH:
@@ -471,6 +477,7 @@ def _pool_ctx():
         namespaces=["n"],
         query_vec=[0.0] * 8,
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -533,15 +540,134 @@ def test_the_wide_statement_keeps_as_many_rows_of_a_key_as_the_window(
     assert wide["per_key"] == per_key
 
 
-async def test_a_key_match_row_carries_its_version(monkeypatch) -> None:
-    # the folds pick a writer's newest row of a key by version
+@pytest.mark.parametrize("entities", [["vendor"], []])
+def test_exact_key_carries_its_own_entities_privately(entities: list[str]) -> None:
+    from server.memory.app.search.key_match import _key_match_hit
+
+    row = {"memory_key": "billing/review", "entities": entities}
+    hit = _key_match_hit("n", row, 1.0, 0.3, exact_key=True)
+    assert hit._row_entities == tuple(entities)
+    assert not hit.entities
+    assert "_row_entities" not in hit.model_dump()
+
+
+def test_exact_key_keeps_speaker_and_subject_when_the_vector_pool_missed_the_row() -> None:
+    from server.memory.app.search.key_match import _key_match_hit
+
+    row = {"memory_key": "account/preferences", "tags": ["speaker:riley", "about:other"]}
+    hit = _key_match_hit("n", row, 1.0, 0.3, exact_key=True)
+    assert (hit.speaker, hit.about_other) == ("riley", True)
+
+
+async def test_a_pending_replacement_is_applied_before_the_per_key_limit(monkeypatch) -> None:
+    import server.core.ch as ch_mod
+    from server.memory.app.retrieval import gap_leg
+
+    key = "tasks/owner"
+    ctx, _ = await _ctx_for(monkeypatch, mode="always", pool_keys=[])
+    ctx.input.query = key
+    monkeypatch.setattr("server.settings.settings.memory_search_per_key_cap", 1)
+    ctx.overlays = {"n": gap_leg.overlay([], {("a", "u", "s1", key): 4})}
+    head = dict(memory_key=key, agent="a", user_id="u", session_id="s1", version=4, similarity=0.9)
+    other = {**head, "session_id": "s2", "version": 3, "similarity": 0.7}
+
+    class _CH:
+        async def query_all(self, sql, params):
+            return [head, other][: params["per_key"]]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    await _run_key_match_pool(ctx)
+    assert [h.session_id for h in ctx.all_hits] == ["s2"]
+
+
+@pytest.mark.parametrize("read_match", [True, False])
+async def test_a_path_read_replaces_only_the_exact_anchor_it_found(monkeypatch, read_match) -> None:
+    from server.memory.app.search.key_match import _key_match_hit
+
+    key = "tasks/latest"
+    ctx, _ = await _ctx_for(monkeypatch, mode="always", pool_keys=[])
+    ctx.input.query = key
+    identity = {"memory_key": key, "agent": "a", "user_id": "u"}
+    row = {**identity, "session_id": "s1", "version": 4, "strength": 1}
+    first = _key_match_hit("n", row, 0.0, 0.5)
+    second = _key_match_hit("n", {**identity, "session_id": "s2"}, 0.0, 0.5)
+    ctx.all_hits = [first, second]
+
+    async def read(*_):
+        return [("n", [row] if read_match else [], False)]
+
+    monkeypatch.setattr("server.memory.app.search.key_match._key_match_rows", read)
+    await _run_key_match_pool(ctx)
+    assert [(hit.session_id, hit.source) for hit in ctx.all_hits] == [
+        ("s1", "fact" if read_match else "anchor"),
+        ("s2", "anchor"),
+    ]
+    assert ctx.all_hits[1] is second
+    assert not ctx.all_hits[0].score_components.get("key_match")
+    assert ctx.actual_work["key_match_added"] == 0
+
+
+@pytest.mark.parametrize("source", ["fact", "anchor", "chunk"])
+@pytest.mark.parametrize(("pooled", "exact"), [(4, 5), (5, 4), (5, 5)])
+async def test_a_named_key_keeps_the_newest_row_of_each_session(
+    monkeypatch, source, pooled, exact
+) -> None:
+    from server.memory.app.search.key_match import _key_match_hit
+
+    ctx, _ = await _ctx_for(monkeypatch, mode="always", pool_keys=[])
+    ctx.input.query = "tasks/latest"
+    identity = dict(memory_key=ctx.input.query, agent="a", user_id="u", session_id="s1")
+    first = _key_match_hit(
+        "n", {**identity, "version": pooled}, 0.0, 0.5, exact_key=source != "anchor"
+    )
+    if source == "chunk":
+        first.score_components["folded_from_chunk"] = 0.0
+    second = _key_match_hit("n", {**identity, "session_id": "s2", "version": 1}, 0.0, 0.5)
+    ctx.all_hits = [first, second]
+    row = {
+        **identity,
+        "version": exact,
+        "entities": ["vendor"],
+        "strength": 1,
+        "status": "active",
+        "tags": ["speaker:riley", "about:other"],
+    }
+
+    async def read(*_):
+        return [("n", [row], False)]
+
+    monkeypatch.setattr("server.memory.app.search.key_match._key_match_rows", read)
+    await _run_key_match_pool(ctx)
+    kept, other = ctx.all_hits
+    assert kept.version == max(exact, pooled)
+    assert kept._row_entities == (("vendor",) if exact >= pooled else None)
+    assert other is second
+    if exact > pooled or (exact == pooled and source != "fact"):
+        assert (kept.source, kept.status, kept.speaker, kept.about_other) == (
+            "fact",
+            "active",
+            "riley",
+            True,
+        )
+    else:
+        assert kept is first
+    assert ctx.actual_work["key_match_added"] == 0
+
+
+async def test_a_key_match_row_carries_its_version_and_class(monkeypatch) -> None:
+    # the folds pick a writer's newest row of a key by version; a row that stores no class
+    # is fenced as copied text
     import server.core.ch as ch_mod
 
     row = {"memory_key": "task_worktree", "agent": "a", "user_id": "u", "session_id": "s1"}
+    rows = [
+        {**row, "version": 9},
+        {**row, "session_id": "s2", "version": 3, "source_class": "observed", "verified": 1},
+    ]
 
     class _CH:
         async def query_all(self, sql, params=None):
-            return [{"any_key": 1}] if "any_key" in sql else [{**row, "version": 9}]
+            return [{"any_key": 1}] if "any_key" in sql else rows
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     inp = MemorySearchInput(
@@ -554,11 +680,54 @@ async def test_a_key_match_row_carries_its_version(monkeypatch) -> None:
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
     await _run_key_match_pool(ctx)
-    assert [h.version for h in ctx.all_hits] == [9]
+    assert [(h.version, h.source_class, h.verified) for h in ctx.all_hits] == [
+        (9, "imported", False),
+        (3, "observed", True),
+    ]
+
+
+async def test_a_key_match_row_without_dates_is_served_undated(monkeypatch) -> None:
+    # the statement reads a missing date as the epoch
+    import server.core.ch as ch_mod
+
+    row = {"agent": "a", "user_id": "u", "session_id": "s1"}
+
+    def _row(key: str, day: str) -> dict[str, str]:
+        return {**row, "memory_key": key, "temporal_anchor": day, "valid_at": day}
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "any_key" in sql:
+                return [{"any_key": 1}]
+            return [
+                _row("task_worktree", "1970-01-01 00:00:00"),
+                _row("task_branch", "2023-03-01 00:00:00"),
+            ]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(
+            org="o", namespace="n", agent="a", query="task worktree", key_match_mode="always"
+        ),
+        all_hits=[],
+        actual_work={},
+        namespaces=["n"],
+        query_vec=[0.1],
+        embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
+        endpoint=None,
+        query_shape="",
+    )
+    await _run_key_match_pool(ctx)
+    assert [(h.temporal_anchor, h.valid_at) for h in ctx.all_hits] == [
+        ("", ""),
+        ("2023-03-01 00:00:00", "2023-03-01 00:00:00"),
+    ]
 
 
 async def test_a_key_match_row_carries_its_status(monkeypatch) -> None:
@@ -591,6 +760,7 @@ async def test_a_key_match_row_carries_its_status(monkeypatch) -> None:
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )

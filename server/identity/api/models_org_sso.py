@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
+
+from server.operations.base import CREDENTIAL
 
 _ID = "The connection's id, as org.sso.set answered it."
 _ORG = "The org whose connections these are: the caller's own."
@@ -43,6 +45,7 @@ class OrgSsoSetInput(BaseModel):
         max_length=4096,
         repr=False,
         description="The client's secret; required to create, empty keeps the stored one.",
+        json_schema_extra=CREDENTIAL,
     )
     email_domains: list[str] | None = Field(
         default=None,
@@ -71,6 +74,9 @@ class OrgSsoSetInput(BaseModel):
             "is enabled."
         ),
     )
+    # Not on the wire: the connection as the set's own statement wrote it, for its audit
+    # row. Unset until the handler wrote one: a subject read before that raises.
+    _written: OrgSsoConnection = PrivateAttr()
 
 
 class OrgSsoConnection(BaseModel):
@@ -109,6 +115,10 @@ class OrgSsoGetInput(BaseModel):
 class OrgSsoDeleteInput(BaseModel):
     org: str = Field(description=_ORG)
     connection_id: str = Field(min_length=1, max_length=64, description=_ID)
+    # Not on the wire: the id as stored, the issuer and the client id of the connection the
+    # delete removed, None when it removed none, for its audit row. Unset until the handler
+    # ran: a subject read before raises.
+    _removed: tuple[str, str, str] | None = PrivateAttr()
 
 
 class OrgSsoDeleteOutput(BaseModel):

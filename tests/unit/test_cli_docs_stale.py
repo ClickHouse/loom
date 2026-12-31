@@ -1,9 +1,10 @@
 """`loom docs stale` over a scripted server: the header from the check states as served
 with the local trunk's lead and the refresh hint for writers, the counts by trust class,
-each mark's block (a page built from other documents included), the confirm line that a
-shell splits back into the words it was built from and that confirms its own row from
-anywhere, who is offered it, the markers a checkout of the repository adds, the saved
-listing, and exit 2 for an unknown repository and for a server that cannot list."""
+each mark's block (a page built from other documents included, and who changed the
+decision a document rests on), the confirm line that a shell splits back into the words
+it was built from and that confirms its own row from anywhere, who is offered it, the
+markers a checkout of the repository adds, the saved listing, and exit 2 for an unknown
+repository and for a server that cannot list."""
 
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ from tests.unit.docs_cli import (
     token,
     wiring,
 )
+from tests.unit.test_checkout import SENT, reads_alike
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 NOTE = '"<why it still holds>"'
@@ -170,6 +172,11 @@ def trunk_row(my_role: str = "writer") -> dict[str, Any]:
         "my_role": my_role,
         "documents": {"enabled": True, "paths": ["**/*.md"], "repo_id": "r1"},
     }
+
+
+def api_row() -> dict[str, Any]:
+    """The trunk row of the repository the origin `git.example/acme/api` names."""
+    return {**trunk_row("viewer"), "repo": "acme/api", "repo_key": "git.example/acme/api"}
 
 
 def _act_lines(out: str) -> list[str]:
@@ -379,6 +386,151 @@ def _cleared(section: str) -> dict[str, Any]:
     return {"outcome": "updated", "marks_cleared": [ref], "confirm_results": [result]}
 
 
+DECISION = "decision:3f9a0c2e7b1d4a55"
+
+
+def decision_mark(*parts: dict[str, Any]) -> dict[str, Any]:
+    """A document's decision mark as a server serving decision text lists it: document
+    level, no commit, one part per changed decision."""
+    return {
+        "mark_id": "d1",
+        "cause": "decision",
+        "section": "",
+        "section_path": [],
+        "state": "deleted",
+        "change_readable": all(p["decision"]["readable"] for p in parts),
+        "latest_commit": "",
+        "latest_commit_author": "",
+        "changed_at": "2026-12-14T09:00:00Z",
+        "parts": list(parts),
+        "note": "Decision superseded: this document rests on a decision that was superseded",
+        "trust": "possibly_stale",
+        "cannot_check_note": "",
+    }
+
+
+def decision_part(namespace: str, key: str, version_now: int) -> dict[str, Any]:
+    decision = {"readable": True, "namespace": namespace, "key": key, "version_now": version_now}
+    return {
+        "key": f"{namespace}/{key}",
+        "kind": "decision",
+        "state": "deleted",
+        "closed": None,
+        "change_readable": True,
+        "decision": decision,
+    }
+
+
+def test_confirm_line_for_a_decision_mark_runs_as_printed(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the printed line is not a command as the code and source lines are (a
+    prefix or a note placeholder of its own), or when run as printed it does not send the
+    part's decision at the version listed."""
+    rows = [doc("specs/upload.md", decision_mark(decision_part("code-shop", DECISION, 4)))]
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    out = capsys.readouterr().out
+    (printed,) = [ln.strip() for ln in out.splitlines() if "loom docs confirm" in ln]
+    assert printed == (
+        "loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
+        f"code-shop/{DECISION}@4 --note {NOTE}"
+    )
+    words = _shell_words(printed)
+    server = wired(
+        ScriptedServer(
+            knowledge_get=[{"found": True, "revision": 2, "text_owner": {"kind": "loom"}}],
+            knowledge_update_metadata=[_cleared("")],
+        )
+    )
+    assert docs(capsys, "confirm", *words[3:])[0] == 0
+    (body,) = server.sent("knowledge.update_metadata")
+    seen = {"namespace": "code-shop", "key": DECISION, "version": 4}
+    assert body["confirm"] == [{"section": "", "seen_decision": seen}]
+
+
+def test_a_decision_mark_names_who_changed_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The PRD's sample: the mark, its note, who changed the decision and when, then the
+    confirm line; with no change time, no dangling `on`; a part whose changer the server
+    does not name prints no by line."""
+    note = (
+        'Decision superseded: this document rests on "Retry delay for failed upload parts" '
+        f"(code-shop/{DECISION}), superseded on 2026-12-14 by …"
+    )
+    changed = decision_part("code-shop", DECISION, 4)
+    changed["decision"] |= {
+        "change_kind": "superseded",
+        "changed_by": "alice (person)",
+        "changed_at": "2026-12-14T09:00:00Z",
+    }
+    rows = [doc("specs/upload.md", decision_mark(changed) | {"note": note})]
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    first = next(i for i, ln in enumerate(lines) if "specs/upload.md" in ln)
+    assert lines[first + 1 : first + 4] == [
+        f"   {note}",
+        "   superseded by alice (person) on 2026-12-14",
+        "   loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
+        f"code-shop/{DECISION}@4 --note {NOTE}",
+    ]
+    changed["decision"]["changed_at"] = None
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    assert "   superseded by alice (person)\n" in capsys.readouterr().out
+    changed["decision"]["changed_by"] = ""
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    out = capsys.readouterr().out
+    assert "superseded by" not in out and "   by " not in out
+
+
+def test_stale_cause_decision_prints_the_namespace_hint(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A decision mark lists under the namespace of the document resting on the decision:
+    a checkout's repository listing none says where to look."""
+    checkout(tmp_path / "shop", "git@github.com:acme/shop.git", {"a": "1"})
+    monkeypatch.chdir(tmp_path / "shop")
+    shop = trunk_row() | {
+        "namespace": "shop",
+        "primary_namespace": "shop",
+        "repo": "acme/shop",
+        "repo_key": "github.com/acme/shop",
+    }
+    server = wired(ScriptedServer(code_repos=[{"repos": [shop]}], knowledge_list=[page()]))
+    assert docs(capsys, "stale", "--cause", "decision") == (
+        0,
+        "No decision marks on acme/shop's documents; for documents in another namespace: loom "
+        "docs stale --namespace <namespace> --cause decision.\n",
+        "",
+    )
+    assert server.sent("knowledge.list")[0]["cause"] == "decision"
+    wired(ScriptedServer(knowledge_list=[page()]))
+    assert docs(capsys, "stale", "--namespace", "team", "--cause", "decision") == (0, "", "")
+
+
+def test_stale_cause_lists_only_the_marks_of_that_cause(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server lists a document for one open mark of the cause, with all its marks.
+    Fails when a mark of another cause is printed, counted, or kept under --json."""
+    held = decision_mark(decision_part("code-shop", DECISION, 4))
+
+    def listed() -> list[dict[str, Any]]:
+        return [doc("specs/upload.md", mark(), held)]
+
+    wired(ScriptedServer(knowledge_list=[page(*listed())]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--cause", "decision")
+    assert code == 0 and "1 possibly stale sections" in out
+    assert "--seen-decision" in out and "Token validation" not in out
+    wired(ScriptedServer(knowledge_list=[page(*listed())]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--cause", "decision", "--json")
+    assert [r["marks"] for r in json.loads(out)["rows"]] == [[held]]
+
+
 def test_viewer_gets_needs_writer_line(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -535,19 +687,20 @@ def test_default_repo_is_the_checkouts_origin(
     """The checkout's origin names the repository listed; the header adds how far the
     local trunk is past the commit checked."""
     commits = checkout(
-        tmp_path / "widgets", "git@github.com:acme/widgets.git", {"a": "1", "b": "2", "c": "3"}
+        tmp_path / "widgets", "ci@git.example:acme/api.git", {"a": "1", "b": "2", "c": "3"}
     )
     monkeypatch.chdir(tmp_path / "widgets")
+    listed = {"repos": [api_row()]}
     server = wired(
         ScriptedServer(
-            code_repos=[{"repos": [trunk_row("viewer")]}],
-            knowledge_list=[page(checked=[check(checked_commit=commits[0])])],
+            code_repos=[listed],
+            knowledge_list=[page(checked=[check(checked_commit=commits[0], name="acme/api")])],
         )
     )
     code, out, _ = docs(capsys, "stale")
     assert code == 0
     assert out == "Loom has checked widgets up to a1b2c3d4e5f6, your main is 2 commits ahead\n"
-    assert server.sent("code.repos")[0]["repo"] == "git@github.com:acme/widgets.git"
+    assert server.sent("code.repos")[0]["repo"] == "git.example/acme/api"
     assert server.sent("knowledge.list")[0]["repo"] == "widgets"
 
     # A checked commit that is not one is never handed to git, which could read it as an
@@ -555,8 +708,10 @@ def test_default_repo_is_the_checkouts_origin(
     written = tmp_path / "written"
     wired(
         ScriptedServer(
-            code_repos=[{"repos": [trunk_row("viewer")]}],
-            knowledge_list=[page(checked=[check(checked_commit=f"--output={written}")])],
+            code_repos=[listed],
+            knowledge_list=[
+                page(checked=[check(checked_commit=f"--output={written}", name="acme/api")])
+            ],
         )
     )
     assert docs(capsys, "stale")[1] == "Loom has checked widgets up to a1b2c3d4e5f6\n"
@@ -571,17 +726,16 @@ def test_default_repo_is_the_checkouts_origin(
 def test_the_checkouts_repository_is_asked_for_without_its_origins_user_info(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails when the `repo` sent to `code.repos` holds the user info of the origin's
-    URL, or when the repository that URL names is not the one listed."""
-    origin = "https://ci:made-up@github.com/acme/widgets.git"
+    """Fails when `code.repos` is asked for more of the origin than its host and path, or
+    when the repository the origin names is not the one listed."""
+    origin = "https://ci:made-up@git.example/acme/api.git"
     checkout(tmp_path / "widgets", origin, {"a": "1"})
     monkeypatch.chdir(tmp_path / "widgets")
-    server = wired(
-        ScriptedServer(code_repos=[{"repos": [trunk_row("viewer")]}], knowledge_list=[page()])
-    )
+    listed = {"repos": [api_row()]}
+    server = wired(ScriptedServer(code_repos=[listed], knowledge_list=[page()]))
     code, out, err = docs(capsys, "stale")
     assert code == 0
-    assert [b["repo"] for b in server.sent("code.repos")] == ["https://github.com/acme/widgets.git"]
+    assert [b["repo"] for b in server.sent("code.repos")] == ["git.example/acme/api"]
     assert [b["repo"] for b in server.sent("knowledge.list")] == ["widgets"]
     assert not holds_user_info(server, out, err)
 
@@ -609,21 +763,194 @@ class ByOwnerName(NoRepository):
         return httpx.Response(200, json={"repos": [row]})
 
 
+@pytest.mark.parametrize(
+    "origin",
+    ["https://git.example/api.git", "ssh://git.example/api.git", "git@git.example:api.git"],
+)
+@pytest.mark.parametrize(
+    "option", [(), ("--json",), ("--refresh",)], ids=("text", "json", "refresh")
+)
+def test_a_checkout_of_a_repository_with_no_document_address_lists_the_namespace(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+    option: tuple[str, ...],
+) -> None:
+    """In a checkout whose origin names a repository the server lists with an empty
+    repository id, `loom docs stale` sends `knowledge.list` with no `repo` and no
+    `code.refresh`, and exits 0 with the text of the same run on a server that lists no
+    repository. Fails when the two runs differ in exit code, text or `knowledge.list`
+    bodies, when the exit code is not 0, when a body names a `repo`, or when either server
+    is sent `code.refresh`."""
+    checkout(tmp_path / "api", origin, {"docs/a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "api")
+    runs = []
+    for server in (ByOwnerName(), NoRepository()):
+        wired(server)
+        runs.append((docs(capsys, "stale", *option), server.sent("knowledge.list")))
+        assert server.sent("code.refresh") == []
+    assert runs[0] == runs[1]
+    (code, _, _), listed = runs[0]
+    assert code == 0
+    assert listed and not any("repo" in body for body in listed)
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://git.example/team/name@v2.git", "https://made/up@git.example/acme/api.git"]
+)
+def test_a_checkout_whose_origin_has_no_identity_lists_the_namespace(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    origin: str,
+) -> None:
+    """Fails when `loom docs stale` in a checkout whose origin has no repository identity
+    asks `code.repos` for the origin, sends `knowledge.list` with a `repo`, prints a part
+    of the origin, or ends otherwise than with exit 0."""
+    checkout(tmp_path / "api", origin, {"docs/a.md": "# A\n"})
+    monkeypatch.chdir(tmp_path / "api")
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, "stale")
+    assert code == 0 and "git.example" not in out + err
+    assert server.sent("code.repos") == []
+    listed = server.sent("knowledge.list")
+    assert listed and not any("repo" in body for body in listed)
+
+
 def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when `loom docs stale` in a checkout whose origin is an `ssh://` URL with a
     login and a path of one part sends another request, or ends with another exit code or
-    text, than in a checkout whose origin is that URL without the login."""
+    text, than in a checkout whose origin is that URL without the login; or when either
+    asks `code.repos` for an origin that names no `host/owner/name`."""
     bare = "ssh://git.example/api.git"
     runs = []
-    for name, origin in (("login", "ssh://git@git.example/api.git"), ("bare", bare)):
+    for name, origin in (("login", "ssh://ci@git.example/api.git"), ("bare", bare)):
         checkout(tmp_path / name, origin, {"a": "1"})
         monkeypatch.chdir(tmp_path / name)
         server = wired(ByOwnerName())
         runs.append((docs(capsys, "stale"), server.bodies))
     assert runs[0] == runs[1]
-    assert [b["repo"] for b in runs[0][1]["code.repos"]] == [bare]
+    assert runs[0][0][0] == 0 and "code.repos" not in runs[0][1]
+    assert [("repo" in b) for b in runs[0][1]["knowledge.list"]] == [False]
+
+
+NOT_NAMED_LINE = (
+    "loom docs stale: --repo, or without it the origin of this checkout, names no "
+    "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+    "its repo:<id> or its code namespace\n"
+)
+# One that holds `://`, an `@`, a `?` or a `#` and names no `host/owner/name`.
+NOT_NAMED = [
+    "https://made/up@git.example/acme/api.git",
+    "ci:made-up@git.example/api",
+    "ssh://ci@git.example/api.git",
+    "ssh://git.example/api.git",
+    "https://git.example/acme/api.git?name=made-up",
+    "git.example/acme/api#made-up",
+]
+
+
+@pytest.mark.parametrize("reference", NOT_NAMED)
+@pytest.mark.parametrize(
+    "option", [(), ("--json",), ("--refresh",)], ids=("text", "json", "refresh")
+)
+def test_a_typed_repo_that_names_no_host_owner_and_name_is_not_sent_or_printed(
+    wired: Wire, capsys: pytest.CaptureFixture[str], reference: str, option: tuple[str, ...]
+) -> None:
+    """Fails when `loom docs stale --repo` with a value that holds `://`, an `@`, a `?`
+    or a `#` and names no `host/owner/name` sends a request, prints a part of the value
+    on standard output, on standard error or under `--json`, or ends otherwise than with
+    exit 2 and the line that names what `--repo` takes. The server here lists a
+    repository for the `owner/name` of the two `ssh://` values."""
+    server = wired(ByOwnerName())
+    assert docs(capsys, "stale", "--repo", reference, *option) == (
+        2,
+        "",
+        "loom docs stale: --repo, or without it the origin of this checkout, names no "
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace\n",
+    )
+    assert server.bodies == {}
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://ci:made-up@git.example/acme/api.git",
+        "ci:made-up@git.example/acme/api",
+        "ci@git.example:acme/api.git",
+    ],
+)
+@pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
+def test_a_typed_repo_with_a_login_is_asked_for_and_named_by_its_name_alone(
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str, option: tuple[str, ...]
+) -> None:
+    """Fails when `stale --repo` with a value that holds a login sends `knowledge.list`
+    a `repo` other than its `host/owner/name` alone, asks `code.repos` for more than
+    that, or prints, in the note for a repository the server does not know or under
+    `--json`, another part of the value."""
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, "stale", "--repo", typed, *option)
+    assert [b["repo"] for b in server.sent("code.repos")] == ["git.example/acme/api"]
+    assert [b["repo"] for b in server.sent("knowledge.list")] == ["git.example/acme/api"]
+    note = "git.example/acme/api: not checked: unknown to this server, or you cannot read it"
+    assert (code, err) == (2, "")
+    if option:
+        assert [c["note"] for c in json.loads(out)["checked"]] == [note]
+    else:
+        assert out == note + "\n"
+    assert not holds_user_info(server, out, err)
+
+
+@pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
+def test_a_typed_repo_whose_path_has_more_than_two_parts_is_named_by_every_part(
+    wired: Wire, capsys: pytest.CaptureFixture[str], option: tuple[str, ...]
+) -> None:
+    """Fails when `stale --repo` with a value whose path has more than two parts sends
+    `knowledge.list` a `repo` without a part of the path (the server matches a name by
+    its last two parts), asks `code.repos` for another text than that host and path, or
+    prints, in the note for a repository the server does not know or under `--json`,
+    less of the path or a part of the login."""
+    typed = "https://ci:made-up@git.example/acme/platform/api.git"
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, "stale", "--repo", typed, *option)
+    assert [b["repo"] for b in server.sent("code.repos")] == ["git.example/acme/platform/api"]
+    assert [b["repo"] for b in server.sent("knowledge.list")] == ["git.example/acme/platform/api"]
+    note = (
+        "git.example/acme/platform/api: not checked: unknown to this server, or you cannot read it"
+    )
+    assert (code, err) == (2, "")
+    if option:
+        assert [c["note"] for c in json.loads(out)["checked"]] == [note]
+    else:
+        assert out == note + "\n"
+    assert not holds_user_info(server, out, err)
+
+
+@pytest.mark.parametrize(("typed", "sent"), SENT)
+def test_a_typed_repo_is_listed_by_a_text_both_builds_read_as_the_typed_repository(
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str, sent: str | None
+) -> None:
+    """Fails when `stale --repo` with a value written `host:path` whose path holds a `:`
+    sends `knowledge.list` its host and path, a text the two builds that serve during an
+    upgrade read as two repositories, or prints another name in the note for a
+    repository the server does not know: such a value goes as read, and one that holds
+    an `@` is sent nowhere and ends the command with the line that names what `--repo`
+    takes."""
+    server = wired(NoRepository())
+    code, out, err = docs(capsys, "stale", "--repo", typed)
+    if sent is None:
+        assert (code, out, err) == (2, "", NOT_NAMED_LINE) and server.bodies == {}
+        return
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [sent]
+    assert reads_alike(typed, sent)
+    note = f"{sent}: not checked: unknown to this server, or you cannot read it\n"
+    assert (code, out, err) == (2, note, "")
 
 
 def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
@@ -689,6 +1016,7 @@ def test_listing_saved_for_row(
             "seen_commit": COMMIT,
             "seen_sources": [],
             "unavailable": False,
+            "seen_decisions": [],
             "changed_at": "2026-12-01T10:00:00Z",
             "draft_ids": [],
         },
@@ -704,6 +1032,7 @@ def test_listing_saved_for_row(
             "seen_commit": COMMIT,
             "seen_sources": [],
             "unavailable": False,
+            "seen_decisions": [],
             "changed_at": "2026-12-01T10:00:00Z",
             "draft_ids": [],
         },
@@ -721,6 +1050,7 @@ def test_listing_saved_for_row(
                 {"namespace": "kb", "source_uri": "old.md", "revision": 7, "deleted": True}
             ],
             "unavailable": True,
+            "seen_decisions": [],
             "changed_at": "2026-12-01T10:00:00Z",
             "draft_ids": [],
         },

@@ -31,7 +31,7 @@ class LinkReads(SourceBase):
         the average field lengths — `token_stats`'s shape
         over the other table. One read per process per
         `LOOM_TRACKER_SIMILAR_IDF_TTL_S`."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return {}
         ttl = float(settings.tracker_similar_idf_ttl_s)
@@ -45,7 +45,7 @@ class LinkReads(SourceBase):
                         FROM {self.db}.github_prs FINAL
                         WHERE {pred}
                     ) GROUP BY tok HAVING df >= 3""",
-                {"repos": repos},
+                {},
                 cache_key=["links_vocab", repos],
                 budget_ms=self._links_budget(),
                 ttl_s=ttl,
@@ -56,7 +56,7 @@ class LinkReads(SourceBase):
                            avg(length(substring(body, 1, 6000)) / 6) AS avg_lb
                     FROM {self.db}.github_prs FINAL
                     WHERE {pred}""",
-                {"repos": repos},
+                {},
                 cache_key=["links_totals", repos],
                 budget_ms=self._links_budget(),
                 ttl_s=ttl,
@@ -82,7 +82,7 @@ class LinkReads(SourceBase):
         """The issues opened since `since`, newest number first, one page at a
         time (`before_number` continues): title, body head, component,
         created_at, state — the queries of one pass."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         cursor = "AND number < {before:UInt32}" if before_number else ""
@@ -90,13 +90,12 @@ class LinkReads(SourceBase):
             SELECT number, source_id, title, substring(body, 1, 6000) AS body,
                    primary_component, created_at, state_reason, closed_at
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
-              AND created_at >= {{since:DateTime64(3)}} {cursor}
+            WHERE {self._item_scope()}created_at >= {{since:DateTime64(3)}} {cursor}
             ORDER BY number DESC
             LIMIT {{limit:UInt32}}
         """
         lim = max(1, min(int(limit), 1000))
-        params: dict[str, Any] = {"repos": repos, "since": since, "limit": lim}
+        params: dict[str, Any] = {"since": since, "limit": lim}
         if before_number:
             params["before"] = int(before_number)
         rows = await self._rows(
@@ -148,10 +147,9 @@ class LinkReads(SourceBase):
         overlap is `prs_facts(names=…)` on the top rows only."""
         from server.tracker.domain.similar import case_variants
 
-        repos = self.repos()
         toks = [t for t in terms if t]
         n = int(issue_number)
-        if not repos or not toks or n <= 0:
+        if not toks or n <= 0 or not (repos := await self.repos()):
             return []
         variants = sorted({v for t in toks for v in case_variants(t)})
         tfn_t = "({wt:Float64} * ft / (1 - {b:Float64} + {b:Float64} * lt / {avg_lt:Float64}))"
@@ -199,7 +197,6 @@ class LinkReads(SourceBase):
             "idf": [float(x) for x in idf][: len(toks)],
             "variants": variants,
             "numtok": [str(n)],
-            "repos": repos,
             "since": since,
             "until": until,
             "limit": lim,

@@ -1,0 +1,10 @@
+[
+  { "name": "default", "controls": {}, "body": { "links": {} } },
+  { "name": "leads", "controls": { "leads": true }, "body": { "links": { "authority": "all" } } },
+  { "name": "derived", "controls": { "derived": true }, "body": { "links": { "derived": true } } },
+  {
+    "name": "derived_depth_2_leads",
+    "controls": { "depth": 2, "direction": "out", "leads": true, "derived": true },
+    "body": { "links": { "depth": 2, "direction": "out", "authority": "all", "derived": true } }
+  }
+]

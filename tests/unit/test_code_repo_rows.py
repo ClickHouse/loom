@@ -118,6 +118,7 @@ def test_prefer_scip_collapses_file_local_definition_across_tiers() -> None:
     out = _prefer_scip([scip, ts])
     assert [r["tier"] for r in out] == ["scip"]
     assert out[0]["end_line"] == 53  # parser span carried onto the compiler row
+    assert out[0]["parser_name"] == "DB::isEmptyPointWKT"
 
 
 def test_prefer_scip_keeps_distinct_definitions() -> None:

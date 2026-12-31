@@ -18,15 +18,16 @@ import pytest
 
 from server.core import bm25
 from server.core.past_time import record_bound_ns
-from server.core.vectors import quantized_setting
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
+from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import KeptCH, ddl
+from tests.unit.clickhouse_local import COPYING_CHUNKS, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.test_chunk_terms_view import (
     _WORDS,
     _chunks_table,
@@ -40,6 +41,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 MODEL = "m"
+# An assigned source whose copies a case withholds.
+COPY_SOURCE = "11111111-1111-4111-8111-111111111111"
 # The text statement, by the split only it sends.
 TEXT_STATEMENT = "splitByNonAlpha(context_lc)"
 POSTINGS_RANKING = "FROM loom.chunk_terms WHERE org = {org:String} AND namespace IN"
@@ -120,8 +123,9 @@ def _db(
 ) -> _Kept:
     """The chunk table holding `before`, then the postings table and its view, the
     retirements and the state table, then `after`: the first chunks have no posting,
-    the second the view's."""
-    setup = [_chunks_table(), *([_INSERT + ", ".join(before)] if before else [])]
+    the second the view's. Every chunk has its copy row, which holds its vector."""
+    copy = [ddl_less_vector_codec("chunk_ivf"), COPYING_CHUNKS]
+    setup = [_chunks_table(), *copy, *([_INSERT + ", ".join(before)] if before else [])]
     setup += [*postings_schema(), ddl("chunk_supersessions")]
     setup += [ddl("chunk_vector_state")]
     setup += [_INSERT + ", ".join(after)] if after else []
@@ -134,7 +138,7 @@ def _a_process_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     as a plain scan, whose order is exact."""
     index_state.reset_cache()
     knowledge_bm25.reset_cache()
-    monkeypatch.setattr(quantized_setting, "_quantized_codes_supported", False)
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
 
 
 @pytest.fixture
@@ -232,7 +236,8 @@ def _filters() -> list[dict[str, Any]]:
         {"formats": ["sql", ""]},
         {"block_types": ["sql_statement"]},
         {"every_token": ["alpha"]},
-        {"contains": "Beta"},
+        {"docset": DocSetFilter(contains="Beta")},
+        {"docset": DocSetFilter(contains="Beta", contains_whole=True)},
         {"shared_only": True, "uri_prefixes": ["notes/"], "tags": ["blue"]},
     ]
 
@@ -459,7 +464,7 @@ async def test_the_text_statement_is_never_issued_for_a_complete_namespace(
     assert tied_page.hits == nearest.hits
     ch.sent.clear()
     absent = await lexical_leg.rank(_q(["absent"], top_k=3), ch=ch)
-    assert absent == lexical_leg.LexicalPage([], methods=("postings",))
+    assert absent == lexical_leg.LexicalPage([], methods=("postings",), lexical="exhaustive")
     filtered = await lexical_leg.rank(_q(["window"], top_k=3, tags=["red"]), ch=ch)
     assert _keys(filtered.hits) == [("guide", 0, 7)]
     assert len((await lexical_leg.rank(_q(["rollback", "deploy"], top_k=20), ch=ch)).hits) == 10
@@ -588,22 +593,142 @@ async def test_a_hidden_chunk_takes_no_place_of_a_default_ranking(
     assert "hidden = 0" not in ranking and not ch.text_statements()
 
 
-async def test_a_filter_or_a_withheld_source_makes_the_ranking_take_a_key_set(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_filter_or_a_withheld_source_makes_the_ranking_take_a_key_set() -> None:
     """Fails when a request with a filter beside `shared_only`, or one over a namespace
     in which the copies of a source are withheld, ranks its postings with no key set:
-    the window would hold the ids of chunks the request's scope leaves out."""
-    held = [copy_freshness.Withheld()]
+    the window would hold the ids of chunks the request's scope leaves out; or when a
+    request whose only withheld rows are those of namespaces its audience cut, which the
+    ranking does not read, asks for one."""
+    none = copy_freshness.Withheld()
+    assert not await lexical_leg._narrowed(_q(["deploy"]), none)
+    assert not await lexical_leg._narrowed(_q(["deploy"], shared_only=True), none)
+    assert await lexical_leg._narrowed(_q(["deploy"], tags=["team"]), none)
+    assert await lexical_leg._narrowed(_q(["deploy"], uri_prefixes=["guides/"]), none)
+    held = copy_freshness.Withheld(pairs=frozenset({("n", COPY_SOURCE)}))
+    assert await lexical_leg._narrowed(_q(["deploy"]), held)
+    cut = copy_freshness.Withheld(audience=frozenset({"s"}))
+    assert not await lexical_leg._narrowed(_q(["deploy"]), cut), "the ranking never reads them"
+
+
+async def test_a_postings_page_counts_the_withheld_copies_it_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A withheld copy outscores the two documents the page serves. Fails when the
+    page changes, when the copy is not counted once under an open tally, when the copy
+    ranked below a full page's last hit is counted, or when a statement is sent to
+    count without a tally."""
+    from server.knowledge.app import coverage_tally
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    ahead, below = assigned_uri(COPY_SOURCE, "page-1"), assigned_uri(COPY_SOURCE, "page-2")
+    ch = _db(
+        tmp_path,
+        after=[
+            _chunk(ahead, "deploy " * 6),
+            _chunk("doc0", "deploy deploy filler"),
+            _chunk("doc1", "deploy filler filler"),
+            _chunk(below, "deploy " + "filler " * 12),
+        ],
+    )
+    ch.create(_COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
 
     async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
-        return held[0]
+        return copy_freshness.Withheld(pairs=frozenset({("n", COPY_SOURCE)}))
 
     monkeypatch.setattr(copy_freshness, "withheld", withheld)
-    assert not await lexical_leg._narrowed(_q(["deploy"]), None)
-    assert not await lexical_leg._narrowed(_q(["deploy"], shared_only=True), None)
-    assert await lexical_leg._narrowed(_q(["deploy"], tags=["team"]), None)
-    assert await lexical_leg._narrowed(_q(["deploy"], uri_prefixes=["guides/"]), None)
-    source = "11111111-1111-4111-8111-111111111111"
-    held[0] = copy_freshness.Withheld(pairs=frozenset({("n", source)}))
-    assert await lexical_leg._narrowed(_q(["deploy"]), None)
+    plain = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    assert _keys(plain.hits) == [("doc0", 0, 7), ("doc1", 0, 7)]
+    assert not any(" AS stale" in sql for sql, _params in ch.sent)
+    ch.sent.clear()
+    with coverage_tally.collect() as tally:
+        counted = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    assert counted == plain
+    assert tally.withheld == {"unverified_copy": {("n", ahead)}}
+    [count] = [sql for sql, _params in ch.sent if " AS stale" in sql]
+    # Every row it reads is a withheld copy: the ranking's first window, no more.
+    assert "FROM loom.chunks" in count and " AS held" not in count
+    assert count.endswith("LIMIT {window:UInt32}") and "* 2" not in count
+
+
+async def test_a_postings_page_counts_the_cut_namespace_beside_a_ranking_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace the audience cut holds a chunk that outscores the page and one that
+    scores below it. Fails when the page changes, when the chunk ahead is not counted
+    once under `audience` or the one below is, or when a postings ranking reads the cut
+    namespace or takes a key set of loom.chunks for it."""
+    from server.knowledge.app import coverage_tally
+
+    ch = _db(
+        tmp_path,
+        after=[
+            _chunk("doc0", "deploy deploy filler"),
+            _chunk("doc1", "deploy filler filler"),
+            _chunk("ahead", "deploy " * 6, ns="s"),
+            _chunk("below", "deploy " + "filler " * 12, ns="s"),
+        ],
+    )
+    for ns in ("n", "s"):
+        ch.create(_COMPLETE.format(ns=ns))
+    _serve(monkeypatch, ch)
+
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    plain = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    ch.sent.clear()
+    with coverage_tally.collect() as tally:
+        cut = _q(["deploy"], top_k=2, audience_withheld=("s",))
+        counted = await lexical_leg.rank(cut, ch=ch)
+    assert counted == plain
+    assert tally.withheld == {"audience": {("s", "ahead")}}
+    rankings = [sql for sql, _params in ch.sent if POSTINGS_RANKING in sql]
+    assert rankings and not any("loom.chunks" in sql for sql in rankings)
+    assert [params["nss"] for params in ch.rankings()] == [["n"]]
+    [count] = [params for sql, params in ch.sent if " AS aud_held" in sql]
+    assert count["nss"] == ["s"], "the cut namespace alone"
+    assert count["aud_wh"] == ["s", "s~derived"]
+
+
+async def test_a_namespace_the_label_condition_narrows_ranks_its_postings_from_a_key_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chunk carrying a removal entry outscores the two others. Fails when a request
+    whose reader does not hold the entry ranks its postings with no key set of
+    loom.chunks under the label condition (the window would hold the removed chunk's
+    ids), or serves the removed chunk; a reader the condition leaves nothing out of
+    ranks it first."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    removed = _chunk("removed", "deploy " * 6)[:-1] + ", ['r#0:default_label'])"
+    insert = _INSERT.replace(", hidden) VALUES ", ", hidden, reach_removed) VALUES ")
+    ch = _db(tmp_path)
+    ch.create(
+        insert + removed,
+        insert + _chunk("doc0", "deploy deploy filler")[:-1] + ", [])",
+        insert + _chunk("doc1", "deploy filler filler")[:-1] + ", [])",
+    )
+    ch.create(_COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
+    none = copy_freshness.Withheld()
+    assert not await lexical_leg._narrowed(_q(["deploy"]), none)
+    everyone = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    assert _keys(everyone.hits)[0] == ("removed", 0, 7)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": ("r#0:default_label",)})
+
+    label_scope.install(loader)
+    assert await lexical_leg._narrowed(_q(["deploy"]), none)
+    ch.sent.clear()
+    page = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    assert _keys(page.hits) == [("doc0", 0, 7), ("doc1", 0, 7)]
+    [ranking] = [sql for sql, _params in ch.sent if "lexical_bits FROM" in sql]
+    assert (
+        "(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version), "
+        "chunk_idx FROM loom.chunks"
+    ) in ranking
+    assert "hasAny(reach_removed" in ranking

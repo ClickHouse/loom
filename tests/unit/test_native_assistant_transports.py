@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import threading
 from types import SimpleNamespace
@@ -13,17 +14,24 @@ import pytest
 
 from server.assistant.app import routes, tools
 from server.core import request_tail
-from server.core.errors import AssistantUpstreamError
+from server.core.errors import (
+    AssistantUpstreamError,
+    AuthInsufficientError,
+    RateLimitedError,
+    classified,
+)
 from server.llm import agent_http
 from server.llm.agent import Turn
 from server.llm.customer import Customer
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import passing_check, run_answer, tool_call, whole_response
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "local"])
 def test_provider_request_uses_explicit_streaming_tools_without_temperature(monkeypatch, provider):
     seen = []
+    paths = []
     if provider == "anthropic":
         frames = [
             {"type": "message_start", "message": {"usage": {"input_tokens": 100}}},
@@ -45,17 +53,30 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
             },
             {"type": "message_stop"},
         ]
+    elif provider == "openai":
+        frames = [
+            {"type": "response.created", "response": {"status": "in_progress"}},
+            {"type": "response.output_text.delta", "output_index": 0, "delta": "answer"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "usage": {"input_tokens": 100, "output_tokens": 10},
+                },
+            },
+        ]
     else:
         frames = [
             {"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]},
             {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 10}},
         ]
     wire = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
-    if provider != "anthropic":
+    if provider == "local":
         wire += "data: [DONE]\n\n"
 
     def reply(request):
         seen.append(json.loads(request.content))
+        paths.append(request.url.path)
         return httpx.Response(200, content=wire)
 
     async def customer():
@@ -67,8 +88,9 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
     monkeypatch.setattr(agent_http.customer, "require", customer)
     monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
     monkeypatch.setattr(agent_http, "provider_key", lambda _: "fixture-key")
-    for field in ("openai_base_url", "anthropic_base_url", "local_llm_base_url"):
+    for field in ("openai_base_url", "local_llm_base_url"):
         monkeypatch.setattr(settings, field, "https://provider.invalid/v1")
+    monkeypatch.setattr(settings, "anthropic_base_url", "https://provider.invalid")
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
@@ -99,33 +121,321 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
 
     asyncio.run(scenario())
     assert len(seen) == 1 and seen[0]["model"] == "explicit-model" and seen[0]["stream"]
+    assert paths == [
+        {
+            "openai": "/v1/responses",
+            "anthropic": "/v1/messages",
+            "local": "/v1/chat/completions",
+        }[provider]
+    ]
     assert seen[0]["tools"] and "temperature" not in seen[0]
-    assert "reasoning_effort" not in seen[0]
+    assert "reasoning_effort" not in seen[0] and "reasoning" not in seen[0]
+    if provider == "openai":
+        # The Responses API: Chat Completions refuses function tools beside a reasoning
+        # model's default effort.
+        assert seen[0]["instructions"] == "rules" and seen[0]["store"] is False
+        assert seen[0]["input"] == [{"role": "user", "content": "question"}]
+        assert seen[0]["tools"] == [
+            {
+                "type": "function",
+                "name": "loom_memory_get",
+                "description": "read",
+                "parameters": {"type": "object"},
+            }
+        ]
+        assert seen[0]["max_output_tokens"] == 100
+
+
+def test_openai_tool_calls_go_back_as_responses_items():
+    messages = [
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "question"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "loom_memory_search", "arguments": '{"query": "q"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"rows": []}'},
+    ]
+    assert agent_http.responses_input(messages) == [
+        {"role": "user", "content": "question"},
+        {
+            "type": "function_call",
+            "call_id": "call_1",
+            "name": "loom_memory_search",
+            "arguments": '{"query": "q"}',
+        },
+        {"type": "function_call_output", "call_id": "call_1", "output": '{"rows": []}'},
+    ]
+
+
+_OPENED = {
+    "type": "response.output_item.added",
+    "output_index": 0,
+    "item": {"type": "function_call", "call_id": "call_a", "name": "loom_memory_get"},
+}
+_DELTA = {"type": "response.function_call_arguments.delta", "output_index": 0}
+_DONE = [
+    {
+        "type": "response.completed",
+        "response": {"status": "completed", "usage": {"input_tokens": 1, "output_tokens": 1}},
+    }
+]
+
+
+def _responses_turn(frames):
+    turn = Turn()
+    parser = agent_http.ResponsesStream(turn)
+    for frame in frames:
+        turn.text += parser.feed(frame)
+    parser.finish()
+    return turn
+
+
+def test_a_responses_stream_yields_tool_calls_in_output_order_with_usage():
+    call = {"type": "function_call", "call_id": "call_b", "name": "loom_code_search"}
+    turn = _responses_turn(
+        [
+            {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"type": "reasoning"},
+            },
+            {"type": "response.output_item.added", "output_index": 2, "item": call},
+            {
+                "type": "response.output_item.added",
+                "output_index": 1,
+                "item": {**call, "call_id": "call_a", "name": "loom_memory_search"},
+            },
+            {"type": "response.function_call_arguments.delta", "output_index": 1, "delta": '{"q"'},
+            {"type": "response.function_call_arguments.delta", "output_index": 1, "delta": ": 1}"},
+            {
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "usage": {
+                        "input_tokens": 120,
+                        "input_tokens_details": {"cached_tokens": 100},
+                        "output_tokens": 30,
+                        "output_tokens_details": {"reasoning_tokens": 20},
+                    },
+                },
+            },
+            None,  # a gateway's trailing [DONE]
+        ]
+    )
+    assert turn.stop == "tool_calls"
+    assert [(c.id, c.name, c.arguments) for c in turn.calls] == [
+        ("call_a", "loom_memory_search", '{"q": 1}'),
+        ("call_b", "loom_code_search", ""),
+    ]
+    assert (turn.usage.input, turn.usage.cache_read, turn.usage.output) == (20, 100, 30)
+    assert turn.usage.reasoning == 20
 
 
 @pytest.mark.parametrize(
-    ("reply", "said", "logged"),
+    ("frames", "said"),
+    [
+        (
+            [
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "half"},
+                {
+                    "type": "response.incomplete",
+                    "response": {
+                        "status": "incomplete",
+                        "incomplete_details": {"reason": "max_output_tokens"},
+                        "usage": {"input_tokens": 10, "output_tokens": 5},
+                    },
+                },
+            ],
+            "refused or cut",
+        ),
+        ([{"type": "response.failed", "response": {"status": "failed"}}], "failed the answer"),
+        ([{"type": "error", "code": "server_error"}], "stream error"),
+        ([{"type": "response.output_text.delta", "output_index": 0, "delta": "x"}], "terminal"),
+        ([{"type": "response.refusal.delta", "output_index": 0, "delta": "no"}], "refused"),
+        (
+            [{"type": "response.function_call_arguments.delta", "output_index": 3, "delta": "{"}],
+            "unopened tool call",
+        ),
+        ([*_DONE, {"type": "response.output_text.delta", "delta": "x"}], "after its terminal"),
+        ([_OPENED, _OPENED], "repeated or exceeded"),
+        ([{"type": "response.completed", "response": {"status": "completed"}}], "usage"),
+        (
+            [
+                {
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "usage": {
+                            "input_tokens": 1,
+                            "input_tokens_details": {"cached_tokens": 2},
+                            "output_tokens": 1,
+                        },
+                    },
+                }
+            ],
+            "cache usage",
+        ),
+        (
+            [_OPENED, {**_DELTA, "delta": "x" * 20001}],
+            "oversized tool request",
+        ),
+    ],
+)
+def test_a_responses_stream_that_does_not_complete_is_refused(frames, said):
+    with pytest.raises(AssistantUpstreamError, match=said):
+        _responses_turn(frames)
+
+
+def test_a_responses_stream_refuses_more_tool_calls_than_an_answer_may_make(monkeypatch):
+    monkeypatch.setattr(settings, "assistant_max_tool_calls", 2)
+    opened = [
+        {**_OPENED, "output_index": i, "item": {**_OPENED["item"], "call_id": f"call_{i}"}}
+        for i in range(3)
+    ]
+    _responses_turn([*opened[:2], *_DONE])
+    with pytest.raises(AssistantUpstreamError, match="repeated or exceeded"):
+        _responses_turn([*opened, *_DONE])
+
+
+def test_a_provider_refusal_logs_the_refused_field_not_its_message(monkeypatch, caplog):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    def answer(request):
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "Incorrect API key provided: sk-ab***cd",
+                    "type": "invalid_request_error",
+                    "param": "reasoning_effort",
+                    "code": None,
+                }
+            },
+        )
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(agent_http, "provider_key", lambda _: "k")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("openai", "gpt-6-luna")
+            async for _ in model.stream([{"role": "system", "content": "r"}], [], 10, Turn()):
+                pass
+
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(scenario())
+    assert '"param": "reasoning_effort"' in caplog.text and "HTTP 400" in caplog.text
+    assert "sk-ab" not in caplog.text
+
+
+def _refused_by(monkeypatch, response: httpx.Response) -> None:
+    """Ask the `openai` route one question that `response` refuses; its status error is
+    raised within two seconds."""
+
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(agent_http, "provider_key", lambda _: "k")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response)) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("openai", "gpt-6-luna")
+            async with asyncio.timeout(2):
+                async for _ in model.stream([{"role": "system", "content": "r"}], [], 10, Turn()):
+                    pass
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("body", [b"[1, 2]", b"null", b'"busy"', b"<html>busy</html>", b""])
+def test_a_refusal_body_that_names_no_error_object_keeps_the_status_error(
+    monkeypatch, caplog, body
+):
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        _refused_by(monkeypatch, httpx.Response(400, content=body))
+    assert "(HTTP 400) {}" in caplog.text
+
+
+class _ErrorBody(httpx.AsyncByteStream):
+    """An error body that stalls after its headers, or streams far more than its start."""
+
+    def __init__(self, stalled: bool) -> None:
+        self.stalled, self.chunks, self.closed = stalled, 0, False
+
+    async def __aiter__(self):
+        if self.stalled:
+            await asyncio.Event().wait()
+        for _ in range(8):
+            self.chunks += 1
+            yield b"x" * 65536
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("stalled", [True, False])
+def test_a_refusal_body_is_read_only_to_its_start_and_within_its_deadline(
+    monkeypatch, caplog, stalled
+):
+    # The body only names the error: a stalled one never holds the failed answer for the
+    # model timeout, and an endless one is cut at its first bytes.
+    monkeypatch.setattr(agent_http, "_ERROR_BODY_S", 0.05)
+    body = _ErrorBody(stalled)
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        _refused_by(monkeypatch, httpx.Response(400, stream=body))
+    assert "(HTTP 400) {}" in caplog.text and body.closed
+    assert body.chunks == (0 if stalled else 1)
+
+
+# A 404 is a configuration the same request meets again; a server not started yet may be.
+@pytest.mark.parametrize(
+    ("reply", "said", "logged", "retryable"),
     [
         (
             httpx.Response(404, json={"error": {"message": "model 'qwen3:8b' not found"}}),
             "the model server does not serve the configured model LOOM_ASSISTANT_MODEL",
             "ollama pull qwen3:8b",
+            False,
         ),
         (
             # Ollama's answer to a base URL without /v1.
             httpx.Response(404, text="404 page not found"),
             "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint",
             "http://localhost:11434/v1/chat/completions",
+            False,
         ),
         (
             httpx.ConnectError("refused"),
             "no model server answers at LOOM_LOCAL_LLM_BASE_URL",
             "ollama serve",
+            True,
         ),
     ],
 )
 def test_a_local_model_server_that_cannot_answer_names_the_setting(
-    monkeypatch, caplog, reply, said, logged
+    monkeypatch, caplog, reply, said, logged, retryable
 ):
     async def customer():
         return Customer()
@@ -156,6 +466,7 @@ def test_a_local_model_server_that_cannot_answer_names_the_setting(
     # Every Ask AI viewer reads the error; a URL can carry a credential, so only the log has it.
     assert "localhost" not in str(raised.value) and "ollama" not in str(raised.value)
     assert logged in caplog.text and "secret" not in caplog.text
+    assert classified(raised.value.to_detail(), 503)["retryable"] is retryable
 
 
 def test_a_hosted_provider_that_cannot_be_reached_keeps_its_transport_error(monkeypatch):
@@ -195,7 +506,9 @@ def test_a_local_server_is_sent_no_authorization_header(monkeypatch):
     monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
     monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
     model = agent_http.HTTPAgentModel("local", "qwen3:8b")
-    url, headers, _body = asyncio.run(model._request([{"role": "user", "content": "q"}], [], 10))
+    url, headers, _body, _results = asyncio.run(
+        model._request([{"role": "user", "content": "q"}], [], 10, Turn())
+    )
     assert url == "http://localhost:11434/v1/chat/completions"
     # h11 refuses to send an empty bearer: "Illegal header value b'Bearer '".
     assert "Authorization" not in headers
@@ -236,7 +549,11 @@ def test_required_cost_delivery_precedes_done(monkeypatch, fail):
             raise request_tail.RequiredTailError()
 
     monkeypatch.setattr(request_tail, "publish_current", settle)
-    held = SimpleNamespace(close=lambda error: order.append("ledger"), finished=False)
+
+    async def close(error):
+        order.append("ledger")
+
+    held = SimpleNamespace(close=close, finished=False)
 
     async def scenario():
         received = []
@@ -307,11 +624,13 @@ def test_native_tool_uses_authenticated_mcp_and_revocation(monkeypatch):
     async def scenario():
         nonlocal revoked
         native = tools.Tools("acme", "n", "alice", "answer-owned")
-        result = await native.call("loom_memory_get", {"memory_key": "one"}, origin="host_context")
+        result = await tool_call(
+            native, "loom_memory_get", {"memory_key": "one"}, origin="host_context"
+        )
         assert result.result == {"ok": True} and seen == [("acme", "n")]
         revoked = True
         with pytest.raises(AssistantUpstreamError):
-            await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+            await tool_call(native, "loom_memory_get", {"memory_key": "two"}, origin="model_tool")
         assert len(seen) == 1
 
     asyncio.run(scenario())
@@ -370,11 +689,13 @@ def test_an_admitted_answers_tool_call_scans_over_a_full_share(monkeypatch):
         with tenant_slots.hold("acme"):
             tenant_slots.admit_vector_scans("acme")
             tenant_slots._VECTOR_SCANS["acme"] = 1  # another request fills the share
-            await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
+            await tool_call(native, "loom_memory_get", {"memory_key": "one"}, origin="model_tool")
         assert scanned == [2]
         with tenant_slots.hold("acme"):  # not admitted: its tool call's first scan refuses
-            with pytest.raises(AssistantUpstreamError):
-                await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+            with pytest.raises(RateLimitedError):
+                await tool_call(
+                    native, "loom_memory_get", {"memory_key": "two"}, origin="model_tool"
+                )
         assert scanned == [2] and len(entered) == 2  # served, and refused at its scan
 
     asyncio.run(scenario())
@@ -505,8 +826,7 @@ def test_unknown_usage_trace_does_not_invent_zero_tokens():
             self.attrs[key] = value
 
     span = Span()
-    generation = genai._Generation(span, "claude-haiku-4-5")
-    generation.note_attempt()
+    generation = genai._Attempt(span, "claude-haiku-4-5")
     generation.record_accounting(
         usage_status="unknown", price_model="claude-haiku-4-5", estimated_cost=0.01
     )
@@ -560,6 +880,7 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
 
     from server.assistant.app import agent, runtime
     from server.llm import agent as models
+    from server.llm.billing import Usage
     from server.observability.run_context import current_ledger_run
     from server.transport import mcp, mcp_call
     from tests.unit.mcp_probe import _Out, serve_probe
@@ -581,14 +902,17 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
             invoked.append(operation)
             return _Out()
 
+        tool = "loom_" + name.replace(".", "_")
+        # The search's own input model: the reply budget's parker for a search reads it.
         operation = replace(
             mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
             name=name,
+            input_model=mcp_call.TOOLS_BY_NAME[tool].input_model,
             handler=handler,
             idempotent=True,
             required_role=Role.VIEWER,
         )
-        monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_" + name.replace(".", "_"), operation)
+        monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, tool, operation)
 
     async def readable(auth, org, ns):
         assert auth.subject == principal.subject
@@ -614,8 +938,9 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
         async def stream(self, messages, descriptors, maximum, turn):
             assert invoked == ["memory.search", "knowledge.search"]
             assert len([m for m in messages if m["role"] == "tool"]) == 2
-            turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop = models.Usage(100, 10), "stop"
+            turn.mark_sent()
+            turn.usage_complete = True
+            turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
 
@@ -631,6 +956,8 @@ def test_native_host_calls_loom_before_the_first_model_turn(monkeypatch):
                 "viewer",
                 [{"role": "user", "content": "our deployment policy"}],
                 state,
+                reader_digest="reader",
+                check=passing_check,
             )
         ]
 
@@ -720,25 +1047,26 @@ def test_tool_cost_ceiling_survives_authenticated_mcp_context(
     mcp.attach(app)
     monkeypatch.setattr(tools, "_app", app)
 
+    def searched(native: tools.Tools) -> tools.Prepared | tools.CallRecord:
+        return native.prepare(
+            "c1", "loom_memory_search", {"query": "policy"}, origin=origin, wrapped=False
+        )
+
     async def scenario():
         parent = cost_accumulator.begin_op()
         cost_accumulator.report_embed("text-embedding-3-small", 7)
         previous_cost = parent.cost_usd
         native = tools.Tools("acme", "n", "alice", state.run_id)
         if affordable:
-            receipt = await agent._call(
-                native, "loom_memory_search", {"query": "policy"}, origin=origin, state=state
-            )
+            (receipt,) = await agent._send_checked(native, state, [searched(native)])
             assert receipt.result == {"ok": True} and receipt.origin == origin
-            assert len(sent) == 1 and native.receipts == [receipt]
+            assert len(sent) == 1 and native.receipts == [receipt.receipt]
             charge = cost_accumulator.embed_cost_usd("text-embedding-3-small", 1000)
             assert receipt.cost_usd == children[0].cost_usd == charge
             assert state.spent >= initial_spent + charge
         else:
             with pytest.raises(AssistantUpstreamError):
-                await agent._call(
-                    native, "loom_memory_search", {"query": "policy"}, origin=origin, state=state
-                )
+                await agent._send_checked(native, state, [searched(native)])
             assert sent == [] and native.receipts == []
             assert state.spent == initial_spent and children[0].cost_usd == 0
         assert entered == ["policy"] and children[0] is not parent
@@ -796,7 +1124,7 @@ def native_row_reader(monkeypatch):
             raise TokenError("revoked")
         return state.principal
 
-    monkeypatch.setattr(authz, "_creator_grant", creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", creator_grant)
     monkeypatch.setattr(authz, "_check_provisioning", AsyncMock())
     monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", AsyncMock(return_value=False))
@@ -832,7 +1160,8 @@ def test_native_read_descriptors_offer_row_identity_selectors():
 def test_native_row_selectors_reach_authenticated_memory_get(native_row_reader, selectors):
     async def scenario():
         native = tools.Tools("acme", "n", "alice", "answer-row-read")
-        receipt = await native.call(
+        receipt = await tool_call(
+            native,
             "loom_memory_get",
             {"memory_key": "non-sentinel", "agent": "writer", **selectors},
             origin="model_tool",
@@ -851,8 +1180,6 @@ def test_native_row_selectors_reach_authenticated_memory_get(native_row_reader, 
 def test_native_row_selectors_keep_token_and_answer_ceilings(native_row_reader):
     from dataclasses import replace
 
-    from server.core.errors import AuthInsufficientError
-
     state = native_row_reader
     state.principal = replace(state.principal, read_scope="own_user", read_user_id="person-a")
     arguments = {
@@ -864,31 +1191,44 @@ def test_native_row_selectors_keep_token_and_answer_ceilings(native_row_reader):
 
     async def scenario():
         native = tools.Tools("acme", "n", "alice", "answer-row-read")
-        assert (await native.call("loom_memory_get", arguments, origin="host_context")).result[
-            "found"
-        ] is True
+        assert (
+            await tool_call(native, "loom_memory_get", arguments, origin="host_context")
+        ).result["found"] is True
         for changed in ({"org": "other"}, {"namespace": "outside"}):
-            with pytest.raises(AuthInsufficientError):
-                await native.call("loom_memory_get", {**arguments, **changed}, origin="model_tool")
-        with pytest.raises(AuthInsufficientError):
-            await native.call("loom_memory_set", arguments, origin="model_tool")
-        with pytest.raises(AssistantUpstreamError):
-            await native.call(
-                "loom_memory_get", {**arguments, "user_id": "other-user"}, origin="model_tool"
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
+                await tool_call(
+                    native, "loom_memory_get", {**arguments, **changed}, origin="model_tool"
+                )
+        with pytest.raises(AssistantUpstreamError, match="this answer"):
+            await tool_call(native, "loom_memory_set", arguments, origin="model_tool")
+        # An access refusal ends the answer as one, under fixed text.
+        with pytest.raises(AuthInsufficientError, match="this answer's access"):
+            await tool_call(
+                native,
+                "loom_memory_get",
+                {**arguments, "user_id": "other-user"},
+                origin="model_tool",
             )
         for org, namespace in (("acme", "outside"), ("other", "n")):
             outside = tools.Tools(org, namespace, "alice", "answer-outside")
-            with pytest.raises(AssistantUpstreamError):
-                await outside.call("loom_memory_get", arguments, origin="model_tool")
+            with pytest.raises(AuthInsufficientError):
+                await tool_call(outside, "loom_memory_get", arguments, origin="model_tool")
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
-            await tools.Tools("acme", "n", "alice", "answer-grant-lost").call(
-                "loom_memory_get", arguments, origin="model_tool"
+        with pytest.raises(AuthInsufficientError):
+            await tool_call(
+                tools.Tools("acme", "n", "alice", "answer-grant-lost"),
+                "loom_memory_get",
+                arguments,
+                origin="model_tool",
             )
+        # A revoked token is a transport error, never a refusal the model sees.
         state.grant, state.revoked = Role.ADMIN, True
-        with pytest.raises(AssistantUpstreamError):
-            await tools.Tools("acme", "n", "alice", "answer-revoked").call(
-                "loom_memory_get", arguments, origin="model_tool"
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
+            await tool_call(
+                tools.Tools("acme", "n", "alice", "answer-revoked"),
+                "loom_memory_get",
+                arguments,
+                origin="model_tool",
             )
         assert len(state.seen) == 1
 
@@ -937,8 +1277,6 @@ def native_history_reader(native_row_reader, monkeypatch):
 def test_history_read_keeps_authenticated_scope_and_live_delegation(native_history_reader):
     from dataclasses import replace
 
-    from server.core.errors import AuthInsufficientError
-
     state = native_history_reader
     state.principal = replace(state.principal, read_scope="own_user", read_user_id="person-a")
     arguments = {
@@ -955,7 +1293,7 @@ def test_history_read_keeps_authenticated_scope_and_live_delegation(native_histo
         assert descriptor["properties"]["limit"]["minimum"] == 1
         assert descriptor["properties"]["limit"]["maximum"] == 500
         assert not {"org", "namespace", "roles", "read_scope"} & descriptor["properties"].keys()
-        receipt = await native.call("loom_memory_history", arguments, origin="model_tool")
+        receipt = await tool_call(native, "loom_memory_history", arguments, origin="model_tool")
         assert [row["value"]["rate_limit"] for row in receipt.result["rows"]] == [600, 300]
         [inp] = state.history_seen
         assert (inp.org, inp.namespace, inp.agent, inp.user_id, inp.session_id) == (
@@ -966,31 +1304,51 @@ def test_history_read_keeps_authenticated_scope_and_live_delegation(native_histo
             "conversation-a",
         )
         for changed in ({"org": "other"}, {"namespace": "outside"}):
-            with pytest.raises(AuthInsufficientError):
-                await native.call(
-                    "loom_memory_history", {**arguments, **changed}, origin="model_tool"
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
+                await tool_call(
+                    native, "loom_memory_history", {**arguments, **changed}, origin="model_tool"
                 )
+        with pytest.raises(AssistantUpstreamError, match="this answer"):
+            await tool_call(native, "loom_memory_set", arguments, origin="model_tool")
         with pytest.raises(AuthInsufficientError):
-            await native.call("loom_memory_set", arguments, origin="model_tool")
-        for changed in ({"user_id": "other-user"}, {"limit": 0}, {"limit": 501}):
-            with pytest.raises(AssistantUpstreamError):
-                await tools.Tools("acme", "n", "alice", "history-invalid").call(
-                    "loom_memory_history", {**arguments, **changed}, origin="model_tool"
-                )
+            await tool_call(
+                tools.Tools("acme", "n", "alice", "history-invalid"),
+                "loom_memory_history",
+                {**arguments, "user_id": "other-user"},
+                origin="model_tool",
+            )
+        # A limit the op refuses comes back to the model to correct, and runs nothing.
+        for changed in ({"limit": 0}, {"limit": 501}):
+            refused = await tool_call(
+                tools.Tools("acme", "n", "alice", "history-invalid"),
+                "loom_memory_history",
+                {**arguments, **changed},
+                origin="model_tool",
+            )
+            assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
         for org, namespace in (("other", "n"), ("acme", "outside")):
-            with pytest.raises(AssistantUpstreamError):
-                await tools.Tools(org, namespace, "alice", "history-outside").call(
-                    "loom_memory_history", arguments, origin="model_tool"
+            with pytest.raises(AuthInsufficientError):
+                await tool_call(
+                    tools.Tools(org, namespace, "alice", "history-outside"),
+                    "loom_memory_history",
+                    arguments,
+                    origin="model_tool",
                 )
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
-            await tools.Tools("acme", "n", "alice", "history-grant-lost").call(
-                "loom_memory_history", arguments, origin="model_tool"
+        with pytest.raises(AuthInsufficientError):
+            await tool_call(
+                tools.Tools("acme", "n", "alice", "history-grant-lost"),
+                "loom_memory_history",
+                arguments,
+                origin="model_tool",
             )
         state.grant, state.revoked = Role.ADMIN, True
-        with pytest.raises(AssistantUpstreamError):
-            await tools.Tools("acme", "n", "alice", "history-revoked").call(
-                "loom_memory_history", arguments, origin="model_tool"
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
+            await tool_call(
+                tools.Tools("acme", "n", "alice", "history-revoked"),
+                "loom_memory_history",
+                arguments,
+                origin="model_tool",
             )
         assert len(state.history_seen) == 1
 
@@ -1003,10 +1361,13 @@ def test_history_calls_share_the_existing_answer_tool_ceiling(native_history_rea
     async def scenario():
         native = tools.Tools("acme", "n", "alice", "history-budget")
         arguments = {"memory_key": "rate-limit", "agent": "writer", "limit": 2}
-        await native.call("loom_memory_history", arguments, origin="host_context")
+        await tool_call(native, "loom_memory_history", arguments, origin="host_context")
         with pytest.raises(AssistantUpstreamError, match="tool budget"):
-            await native.call(
-                "loom_memory_history", {**arguments, "memory_key": "other"}, origin="model_tool"
+            await tool_call(
+                native,
+                "loom_memory_history",
+                {**arguments, "memory_key": "other"},
+                origin="model_tool",
             )
         assert len(native.receipts) == len(native_history_reader.history_seen) == 1
 
@@ -1017,7 +1378,6 @@ def test_inventory_read_preserves_token_scope_and_private_members(native_row_rea
     from dataclasses import replace
 
     from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError
     from server.identity.api.models_inventory import (
         NamespaceInventoryInput,
         NamespaceInventoryOutput,
@@ -1078,34 +1438,105 @@ def test_inventory_read_preserves_token_scope_and_private_members(native_row_rea
             not {"org", "namespace", "roles", "read_scope", "population_limit"}
             & descriptor["properties"].keys()
         )
-        receipt = await native.call("loom_namespace_inventory", {}, origin="model_tool")
+        receipt = await tool_call(native, "loom_namespace_inventory", {}, origin="model_tool")
         assert receipt.result["scope"]["user_id"] == "person-a"
         members, agents = receipt.result["populations"]
         assert members["total"] is None and not members["top"] and not members["complete"]
         assert [row["name"] for row in agents["top"]] == ["scoped-bot"]
         for changed in ({"org": "other"}, {"namespace": "outside"}):
-            with pytest.raises(AuthInsufficientError):
-                await native.call("loom_namespace_inventory", changed, origin="model_tool")
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
+                await tool_call(native, "loom_namespace_inventory", changed, origin="model_tool")
+        # An input the tool does not offer is outside the plan: refused before any request.
         for changed in (
             {"read_scope": "namespace"},
             {"roles": ["admin"]},
             {"population_limit": 200},
         ):
-            with pytest.raises(AssistantUpstreamError):
-                await native.call("loom_namespace_inventory", changed, origin="model_tool")
+            with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+                await tool_call(native, "loom_namespace_inventory", changed, origin="model_tool")
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
-            await tools.Tools("acme", "n", "alice", "inventory-grant-lost").call(
-                "loom_namespace_inventory", {}, origin="model_tool"
+        with pytest.raises(AuthInsufficientError):
+            await tool_call(
+                tools.Tools("acme", "n", "alice", "inventory-grant-lost"),
+                "loom_namespace_inventory",
+                {},
+                origin="model_tool",
             )
         state.grant, state.revoked = Role.ADMIN, True
-        with pytest.raises(AssistantUpstreamError):
-            await tools.Tools("acme", "n", "alice", "inventory-revoked").call(
-                "loom_namespace_inventory", {}, origin="model_tool"
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
+            await tool_call(
+                tools.Tools("acme", "n", "alice", "inventory-revoked"),
+                "loom_namespace_inventory",
+                {},
+                origin="model_tool",
             )
         assert len(seen) == 1
 
     asyncio.run(scenario())
+
+
+def test_a_source_the_reader_cannot_read_is_refused_as_one_nothing_holds(
+    native_row_reader, monkeypatch
+):
+    """The model reads a refusal's code and message, so a refusal must not tell what the
+    reader cannot read from what does not exist. A search's source filter looks a name up
+    among the readable sources alone, so the same name gets the same refusal, and the
+    model the same result, whether a namespace the reader cannot read holds it or none
+    does. (`memory.get` and `knowledge.get` answer both with `found: false`, no refusal.)"""
+    from dataclasses import replace
+
+    from server.knowledge.app import source_filter
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import _Out
+
+    catalogue = [
+        KnowledgeSource("acme", "n", "team-wiki", "wiki", "s-team"),
+        KnowledgeSource("acme", "outside", "team-wikis", "wiki", "s-outside"),
+    ]
+
+    async def selectable_sources_in(org, namespaces, *, names=(), kinds=()):
+        return [s for s in catalogue if s.namespace in namespaces and s.name in names]
+
+    async def active_names_in(org, namespaces):
+        return sorted({s.name for s in catalogue if s.namespace in namespaces})
+
+    monkeypatch.setattr(source_filter.store, "selectable_sources_in", selectable_sources_in)
+    monkeypatch.setattr(source_filter.store, "active_names_in", active_names_in)
+
+    async def handler(inp):
+        await source_filter.resolve(inp.org, [inp.namespace], sources=inp.sources, kinds=[])
+        return _Out()
+
+    name = "loom_knowledge_search"
+    original = mcp_call.TOOLS_BY_NAME[name]
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, name, replace(original, handler=handler, output_model=_Out)
+    )
+    bodies = []
+    request = tools.Tools._request
+
+    async def recorded(self, tool, arguments):
+        reply, ifc = await request(self, tool, arguments)
+        bodies.append(reply.body)
+        return reply, ifc
+
+    monkeypatch.setattr(tools.Tools, "_request", recorded)
+
+    def searched():
+        native = tools.Tools("acme", "n", "alice", "answer-sources")
+        arguments = {"query": "rollout", "sources": ["team-wikis"]}
+        return asyncio.run(tool_call(native, name, arguments, origin="model_tool"))
+
+    held = searched()
+    catalogue.pop()  # no namespace holds the name now
+    missing = searched()
+    assert bodies[0] == bodies[1] and bodies[0]["reason"] == "unknown_source"
+    assert held.outcome == missing.outcome == "recoverable"
+    shown = {"error": {"code": "VALIDATION_FAILED", "message": bodies[0]["message"]}}
+    assert held.result == missing.result == shown
+    # It names the readable source nearest the name, never the name it refused.
+    assert bodies[0]["nearest"] == ["team-wiki"] and "team-wikis" not in str(shown)
 
 
 @pytest.mark.parametrize("operation", ["code.symbol", "code.search"])
@@ -1115,7 +1546,6 @@ def test_code_reads_resolve_plane_default_under_live_delegated_grants(
     from dataclasses import replace
 
     from server.auth import authz
-    from server.core.errors import AuthInsufficientError
     from server.transport import mcp_call
     from tests.unit.mcp_probe import _Out
 
@@ -1142,8 +1572,8 @@ def test_code_reads_resolve_plane_default_under_live_delegated_grants(
 
     async def call(arguments=None):
         native = tools.Tools("acme", "n", "alice", "answer-code-read")
-        result = await native.call(
-            name, raw if arguments is None else arguments, origin="host_context"
+        result = await tool_call(
+            native, name, raw if arguments is None else arguments, origin="host_context"
         )
         assert result.arguments["org"] == "acme" and "namespace" not in result.arguments
         assert len(native.receipts) == 1
@@ -1158,29 +1588,68 @@ def test_code_reads_resolve_plane_default_under_live_delegated_grants(
         assert await call({**raw, "namespace": "n"})
         assert seen == [("acme", "code-acme")] * 2
         for identity in [{"namespace": "code-acme"}, {"namespace": "other"}, {"org": "other"}]:
-            with pytest.raises(AuthInsufficientError):
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
                 await call({**raw, **identity})
         assert len(seen) == 2
         state.grant = None
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await call()
         state.grant = Role.ADMIN
         state.revoked = True
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AssistantUpstreamError, match="was refused"):
             await call()
         state.revoked = False
         # Restricted code still requires an explicit token claim: the answer's
         # memory-only claim and a creator grant cannot admit this read.
         monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=True))
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await call()
         monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
         state.principal = replace(
             state.principal, creator="", roles=(), ns_roles=(("n", "viewer"),)
         )
         monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
-        with pytest.raises(AssistantUpstreamError):
+        with pytest.raises(AuthInsufficientError):
             await call()
         assert len(seen) == 2
 
     asyncio.run(scenario())
+
+
+def _objects(events: list[object], kind: str) -> list[dict[str, object]]:
+    return [e for e in events if isinstance(e, dict) and e.get("object") == kind]
+
+
+def test_a_live_answer_steps_to_its_writing_before_its_first_text(monkeypatch):
+    answer, events = run_answer(
+        monkeypatch, "When do deploys freeze?", turns=["On Fridays."], progress=True
+    )
+    first = next(
+        i
+        for i, e in enumerate(events)
+        if isinstance(e, dict) and any((c.get("delta") or {}).get("content") for c in e["choices"])
+    )
+    assert events[first - 1]["object"] == "loom.step"
+    assert events[first - 1]["steps"][-1] == {
+        "op": "",
+        "ok": True,
+        "origin": "host",
+        "duration_ms": 0,
+        "phase": "answering",
+        "label": "Writing the answer",
+    }
+    # Each step event holds every step so far, and the checks send the last one's list.
+    lists = [e["steps"] for e in _objects(events, "loom.step")]
+    assert all(later[: len(earlier)] == earlier for earlier, later in itertools.pairwise(lists))
+    assert [c["steps"] for c in _objects(events, "loom.citations")] == [lists[-1]]
+    assert [s["phase"] for s in lists[-1]].count("answering") == 1
+    assert "".join(answer.text) == "On Fridays."
+
+
+def test_a_whole_answer_sends_no_step_event_and_no_writing_step(monkeypatch):
+    answer, events = run_answer(monkeypatch, "When do deploys freeze?", turns=["On Fridays."])
+    assert _objects(events, "loom.step") == []
+    [checked] = _objects(events, "loom.citations")
+    assert checked["steps"] and all(s["origin"] == "host_context" for s in checked["steps"])
+    whole = json.loads(whole_response(answer).body)
+    assert "loom.step" not in json.dumps(whole) and "steps" not in whole

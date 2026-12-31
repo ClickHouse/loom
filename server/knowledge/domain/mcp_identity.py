@@ -8,8 +8,9 @@ import unicodedata
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.sources import mirror_uri
 
 _RESOURCE_ADDRESS = "mcp-resource:"
@@ -27,7 +28,7 @@ def _identifier(value: str) -> str:
     return value
 
 
-class ResourceIdentity(BaseModel):
+class ResourceIdentity(ClosedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
 
     type: Literal["resource"]

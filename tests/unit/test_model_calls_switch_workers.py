@@ -13,7 +13,7 @@ import pytest
 
 from server.llm import customer
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import free_leases, repo_config
 from tests.unit.switch_state import switch_off, switch_stale
 
 
@@ -213,7 +213,7 @@ def test_an_org_switched_off_mid_code_recovery_pass_keeps_its_stubs_and_attempts
     ]
     result = w.CodeEmbedRecoveryResult()
     switch_off("acme")
-    embedded = asyncio.run(
+    embedded, _ = asyncio.run(
         w._embed_rows(
             repo,
             "code_chunks",
@@ -222,6 +222,7 @@ def test_an_org_switched_off_mid_code_recovery_pass_keeps_its_stubs_and_attempts
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            calls=w.OrgCalls(),
             refused=[],
         )
     )
@@ -258,7 +259,10 @@ def test_tracker_embedding_leaves_a_switched_off_orgs_cursor_where_it_is(monkeyp
         reached.append(org)
         raise RuntimeError("stop here: the source is all this test needs")
 
-    namespaces = {"t-a": SimpleNamespace(org="acme"), "t-b": SimpleNamespace(org="beta")}
+    namespaces = [
+        SimpleNamespace(org="acme", namespace="t-a", store="external"),
+        SimpleNamespace(org="beta", namespace="t-b", store="external"),
+    ]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -379,7 +383,7 @@ def test_an_org_switched_off_mid_observe_extract_leaves_its_observations_to_dist
     monkeypatch.setattr(memory_repo, "build_memory_version_row", lambda o, **_k: o)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", insert)
     session = {"org": "acme", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "s"}
-    obs = SimpleNamespace(
+    obs = memory_repo.MemoryRow.model_construct(
         value={"narrative": "ran the tests"}, sensitivity="", tags=[], valid_at=None
     )
     switch_off()
@@ -508,6 +512,7 @@ def test_a_switch_gone_stale_mid_code_recovery_pass_writes_nothing() -> None:
                 text_of=lambda r: r["text"],
                 max_attempts=5,
                 result=result,
+                calls=w.OrgCalls(),
                 refused=[],
             )
         )
@@ -565,8 +570,8 @@ def test_code_backfill_stops_on_a_switched_off_org_and_records_its_pass(monkeypa
 
 def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkeypatch) -> None:
     """The run's model calls are the org's: with no customer header the switch
-    still refuses them, and the run stops with its cursor where it was, its
-    pass compacted and recorded like its other exits."""
+    still refuses them. The structural index is written, and the embedding fill
+    stops before a call, its pass compacted and recorded like its other exits."""
     import argparse
 
     from server.cli import code_backfill
@@ -599,6 +604,23 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
 
         async def name_candidates(self, *a: Any, **k: Any) -> dict[str, Any]:
             return {}
+
+        async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "org": "acme",
+                    "namespace": "code-a",
+                    "path": "a.py",
+                    "chunk_id": "c",
+                    "content": "def f(): pass",
+                }
+            ]
+
+        async def published_chunks_behind(self, *_a: Any, **_k: Any) -> bool:
+            return False
+
+        async def file_identities(self, *_a: Any, **_k: Any) -> list[Any]:
+            return []
 
         def __getattr__(self, name: str) -> Any:
             if not name.startswith("live_") and name != "chunks_full_by_ids":
@@ -641,6 +663,7 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
         git_branch="main",
         path_prefixes=("",),
         embed_reuse_from="",
+        source="config",
     )
     monkeypatch.setattr(
         "server.core.ch.get_client", lambda: SimpleNamespace(connected=False, connect=connect)
@@ -664,6 +687,12 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     monkeypatch.setattr(code_backfill, "_record_manual_pass", record)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", compact)
+
+    async def declared(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(code_backfill, "connect_code_plane", declared)
+    free_leases(monkeypatch)
     assert settings.inference_customer_header == ""
     switch_off("acme")
     args = argparse.Namespace(
@@ -679,8 +708,9 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     )
     assert asyncio.run(code_backfill._backfill(args)) == 1
     assert sent == []  # nothing of the switched-off org's code went out
-    assert "backfill_cursor:index" not in repo.state
-    assert len(compacted) == 1 and [r["phase"] for r in recorded] == ["index"]
+    assert repo.state.get("backfill_cursor:index", "") == ""
+    assert [r["phase"] for r in recorded] == ["index", "embed"]
+    assert len(compacted) == 2
 
 
 def test_a_switch_gone_stale_mid_reembed_stops_the_page_before_its_write() -> None:
@@ -729,6 +759,7 @@ def test_the_period_digest_selects_no_identity_of_a_switched_off_org() -> None:
 
 def test_code_ingest_runs_no_repository_of_a_switched_off_org(monkeypatch) -> None:
     from server.code.app.index import ingest_pass as ip
+    from tests.unit.claims_fake import held_leases
 
     ran: list[str] = []
 
@@ -763,6 +794,7 @@ def test_code_ingest_runs_no_repository_of_a_switched_off_org(monkeypatch) -> No
     monkeypatch.setattr(ip, "prefetch_mirrors", nothing)
     monkeypatch.setattr(ip, "ingest_round_robin", nothing)
     monkeypatch.setattr(ip, "_run_repo", run_repo)
+    held_leases(monkeypatch)
     switch_off("acme")
     result = ip.CodeIngestResult()
     asyncio.run(ip._run(result))
@@ -781,10 +813,10 @@ def test_tracker_links_scores_no_namespace_of_a_switched_off_org(monkeypatch) ->
     async def refit(*a: Any, **k: Any) -> None:
         return None
 
-    namespaces = {
-        "t-a": SimpleNamespace(org="acme", restricted=False),
-        "t-b": SimpleNamespace(org="beta", restricted=False),
-    }
+    namespaces = [
+        SimpleNamespace(org="acme", namespace="t-a", restricted=False, store="external"),
+        SimpleNamespace(org="beta", namespace="t-b", restricted=False, store="external"),
+    ]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -813,7 +845,14 @@ def test_the_retrieval_judge_drops_a_switched_off_orgs_sample(monkeypatch) -> No
     monkeypatch.setattr(
         "server.observability.langfuse_scores.post_score", lambda **k: scored.append(k["name"])
     )
-    item = {"org": "acme", "namespace": "n", "query": "q", "excerpts": ["x"], "trace_id": "t"}
+    item = {
+        "org": "acme",
+        "namespace": "n",
+        "query": "q",
+        "excerpts": ["x"],
+        "carried": [],
+        "trace_id": "t",
+    }
     switch_off("acme")
     asyncio.run(rj._judge_one(item))  # the refusal drops the sample; nothing raises
     assert sent == [] and scored == []

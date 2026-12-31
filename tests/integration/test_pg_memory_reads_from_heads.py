@@ -5,7 +5,9 @@ as the ClickHouse statements filter before `LIMIT 1 BY`. So an id held under two
 namespace restored into itself under another agent keeps its ids) answers as it does
 under ClickHouse: the newest copy that matches answers, not the newest copy. The check of
 an allowed pair's two texts reads the two keys' heads, and answers the fixtures of the
-ClickHouse probe's test (tests/unit/test_conflict_allow_hashes.py) as it does."""
+ClickHouse probe's test (tests/unit/test_conflict_allow_hashes.py) as it does. A key
+read under the wildcard agent answers a served head before a newer retired one, as
+ClickHouse's reads do."""
 
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from server.memory.app import edge_links
 from server.memory.domain.search_types import RowKey
 from server.memory.store import dedup, embeddings, pg_memory
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -74,7 +77,8 @@ async def _head(
     ns: str = "n",
     **over: Any,
 ) -> None:
-    """A head as a commit stores it: the whole row, sparse, at ClickHouse's precision."""
+    """A head as a commit stores it: the whole row, sparse, at ClickHouse's precision,
+    sealed."""
     row = {
         "org": "o",
         "namespace": ns,
@@ -107,6 +111,7 @@ async def _head(
         row["content_sha256"],
         pg_memory.sparse_row(pg_memory.encode_row(row)),
     )
+    await seal_as_boot(conn)
 
 
 async def test_a_high_row_keeps_its_answer_under_a_newer_plain_copy(
@@ -226,3 +231,44 @@ async def test_the_pair_check_finds_one_writer_holding_both_texts(
     flagged = {"status": "conflicted"}
     assert await held(("A", one, "u1", flagged), ("B", two, "u1", flagged))
     assert durable == [True] * 9
+
+
+async def test_a_wildcard_key_read_answers_a_served_head_under_a_newer_retired_one(
+    conn: Any,
+) -> None:
+    """A key read under the `*` agent, alone or in a bulk read: a served head answers
+    before another agent's newer retired one, as ClickHouse's reads order, and with no
+    served head the newest answers."""
+    live, retired, older, newer = (uuid.uuid4() for _ in range(4))
+    await _head(conn, "k", 3, memory_id=live, status="conflicted")
+    await _head(conn, "k", 8, memory_id=retired, agent="b", status="superseded")
+    await _head(conn, "j", 2, memory_id=older, status="superseded")
+    await _head(conn, "j", 5, memory_id=newer, agent="b", status="proposed")
+
+    def picked(head: dict[str, Any] | None) -> tuple[str, str, int, str]:
+        assert head is not None
+        return (str(head["memory_id"]), head["agent"], int(head["version"]), head["status"])
+
+    k = await pg_memory.head_by_key(("o", "n", "*", "u1", "*", "k"), scope=WHOLE_NAMESPACE)
+    j = await pg_memory.head_by_key(("o", "n", "*", "u1", "*", "j"), scope=WHOLE_NAMESPACE)
+    assert picked(k) == (str(live), "a", 3, "conflicted")
+    assert picked(j) == (str(newer), "b", 5, "proposed")
+    # The bulk read picks each key's head the same way.
+    heads = await pg_memory.heads_for_identity(
+        ("o", "n", "*", "u1", "*"), ["k", "j"], scope=WHOLE_NAMESPACE
+    )
+    assert {key: picked(head) for key, head in heads.items()} == {
+        "k": picked(k),
+        "j": picked(j),
+    }
+    # A read of one agent's row is unchanged: that agent's retired head answers.
+    theirs = await pg_memory.head_by_key(("o", "n", "b", "u1", "s1", "k"), scope=WHOLE_NAMESPACE)
+    assert picked(theirs) == (str(retired), "b", 8, "superseded")
+    # A deleted head keeps its status and is no served one: a read that keeps deleted heads
+    # answers another agent's newer live retired head over an older deleted active one.
+    await _head(conn, "d", 5, memory_id=uuid.uuid4(), agent="c", tombstoned_at=UPDATED)
+    await _head(conn, "d", 6, memory_id=retired, agent="b", status="superseded")
+    d = await pg_memory.head_by_key(
+        ("o", "n", "*", "u1", "*", "d"), scope=WHOLE_NAMESPACE, include_tombstoned=True
+    )
+    assert picked(d) == (str(retired), "b", 6, "superseded")

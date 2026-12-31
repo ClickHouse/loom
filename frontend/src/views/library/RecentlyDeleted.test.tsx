@@ -136,4 +136,31 @@ describe("Recently deleted", () => {
     const button = await screen.findByRole("button", { name: "Restore q4" });
     expect(button).toHaveAttribute("aria-disabled", "true");
   });
+
+  // Fails when a copy past its source's retention offers a restore the next retention pass
+  // would delete for good, or when its button does not say why.
+  it("keeps Restore and Let back in unavailable on a copy past its source's retention", async () => {
+    const past = { past_retention: true, retention_days: 30, tags: ["source:board-calls"] };
+    api.listKnowledge.mockReset();
+    api.listKnowledge.mockResolvedValue({
+      rows: [
+        entry("q4.md", { ...past, deleted_reason: "source_retired", deleted_source: "board-calls" }),
+        entry("calls.md", { ...past, deleted_reason: "excluded", deleted_source: "board-calls" }),
+      ],
+      next_cursor: null,
+    });
+    const onRestore = vi.fn(async () => {});
+    view(onRestore);
+    const reason =
+      "Past board-calls's 30-day retention: restoring it would delete it for good at the next retention pass";
+    const restore = await screen.findByRole("button", { name: "Restore q4" });
+    const letIn = screen.getByRole("button", { name: "Let back in calls" });
+    for (const button of [restore, letIn]) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(reason);
+      await userEvent.click(button);
+    }
+    expect(onRestore).not.toHaveBeenCalled();
+    expect(exclusion.sendExclusion).not.toHaveBeenCalled();
+  });
 });

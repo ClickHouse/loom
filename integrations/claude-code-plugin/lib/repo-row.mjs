@@ -52,8 +52,9 @@ export async function heldRow(kind, sessionId, root, scopeOf, keyOf, parse, opti
  * agent that wrote the row), else a first row (`absent`): a row another
  * session wrote since refuses it. The value names no file to the server
  * (`files: []`), its class says a tool measured it, and `tag` names its kind.
- * `entities` are the names the value was composed of: a row stored with none
- * has a model asked for them at every version.
+ * It declares `labels: []`: the value is measured in the checkout, so it holds no
+ * other namespace's content. `entities` are the names the value was composed of: a
+ * row stored with none has a model asked for them at every version.
  */
 export function rowPost(held, value, tag, entities) {
   const body = {
@@ -64,6 +65,7 @@ export function rowPost(held, value, tag, entities) {
     files: [],
     entities,
     source_class: "external",
+    labels: [],
     if_match_sha256: held.row?.sha || "absent",
   };
   return { op: "memory.set", body };

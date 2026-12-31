@@ -1,0 +1,10 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- clusters a derived shadow's copy rows within their label sets and drops a shadow's
+-- clusters on every erasure that reaches its rows (SHADOW_CLUSTERS_MIGRATION in
+-- server/knowledge/domain/vector_copy.py). An older build ranks a shadow's copy rows by
+-- their label sets alone, whatever their cluster, which stays correct, but its erasure
+-- deletes a shadow's copy rows and leaves the shadow's centroids, which can hold the mean
+-- of an erased vector. So a set of `ivf` on the documents scope `derived` is accepted, and
+-- the index worker clusters a shadow (server/knowledge/app/shadow_clusters.py), only
+-- while every live process of every deployment runs this version
+-- (instances.read_below).

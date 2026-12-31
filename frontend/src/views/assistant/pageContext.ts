@@ -1,18 +1,21 @@
 // What a question says about the page it is asked from. Page context is on by default and
 // shown: each new question carries a chip "Includes: <page>", and "Ask about this" adds the
 // item it was pressed on ("Includes: Memories · key user/pref/lang"). Removing the chip
-// sends nothing about the page. The question goes with one leading line the agent's tools
-// can read (`Context: Memories page, memory "user/pref/lang"`); the transcript shows the chip.
+// sends nothing about the page. The question goes with one leading line
+// (`Context: Memories page, memory "user/pref/lang"`); the transcript shows the chip. The model
+// reads the line with the question; the server's first reads leave the page out and search
+// for the item (`asked` in server/assistant/domain/context.py reads this line's shape).
 import { useDock, type AskItem } from "../../lib/assistantDock";
 import { useStore, type View } from "../../lib/state";
 
 /** Each page as its title (or its tab, where one page has several) names it. */
 export const PAGE_NAMES: Record<View, string> = {
   memories: "Memories",
+  "clean-up": "Clean up",
   recall: "Recall",
   "copy-rules": "Copy rules",
   profile: "Profile",
-  knowledge: "Library",
+  knowledge: "Documents",
   skills: "Skills",
   sharing: "Flow",
   sessions: "Conversations",
@@ -28,15 +31,15 @@ export const PAGE_NAMES: Record<View, string> = {
   "admin:health": "Health",
   "admin:guardrails": "Guardrails",
   "admin:policies": "Policies",
-  "admin:legal_holds": "Legal holds",
+  "admin:legal_holds": "Holds and erasures",
   "admin:suites": "Regression suites",
   "admin:activity": "Audit log",
   "admin:usage": "Usage",
-  "admin:agents": "Agents",
   "admin:users": "Users",
   "admin:orgs": "Orgs",
   "admin:settings": "Deployment settings",
   "admin:transfers": "Instance transfers",
+  "admin:deployment": "Stores and moves",
 };
 
 /** What one question carries about the page: the chip's words and the line sent with it. */

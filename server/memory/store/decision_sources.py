@@ -1,34 +1,45 @@
 """Every statement on `loom.decision_sources`, the lineage edges of the extractor's
-decisions (docs/architecture/decision-lineage.md).
+decisions (docs/architecture/decision-lineage.md), but one: the semi-join a decision
+filter adds to a memory read's statement (`server/memory/domain/decision_filters.py`,
+`origin_sql`), whose condition on the edges `keys_of_origin` here shares.
 
 No writer rewrites a stored edge from its own copy: `set_edge_state` and `rewrite_edges`
 land only while the edge's head is still at the version its caller read, at that version
 + 1, and `drop_edges` deletes only up to it. The erasure scrubs stamp above every version
 they read (`server/erasure/store/steps_lineage.py`), so a stale act can neither bring an
-erased quote back nor replace the `erasure` cause, and `drop_edges` never deletes a
-stamped edge. Every list a caller sizes is bound a slice at a time, each within one
-form field (`ch_params`)."""
+erased quote back nor replace the `erasure` cause, and `drop_edges` deletes a stamped edge
+only for the cascade applying a removal's plan, which names each edge to go
+(`any_state`). The one write of an own copy is the extractor's put-back of an edge its
+retire dropped (`decision_extract._put_back`): at the version read, so a stamp written
+since outranks it, and only while the key's newest version is a principal's delete of
+the row, which a namespace erasure or a purge does not leave. Every list a caller sizes
+is bound a slice at a time, each within one form field (`ch_params`)."""
 
 from __future__ import annotations
 
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
-from server.core import ch_params
+from server.core import ch_params, governance_journal, label_scope
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
+from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.domain.decision_filters import edge_rows_sql
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
     EXTRACTOR_AGENT,
+    EXTRACTOR_ROWS_SQL,
+    ORPHANED_CAUSE,
+    PR_ADDRESS_PATTERN,
     LineageEdge,
     MemoryKey,
     citation_prefix,
@@ -46,7 +57,7 @@ _COLUMNS: Final = (
     "namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, memory_id,"
     " source_name, section, doc_revision, origin, item_type, item_time, quotes,"
     " outcome_quote_sha256, check_flags, state, cause, kept_by, pass_id, judged_version,"
-    " doc_user_id, changed_at, version"
+    " doc_user_id, changed_at, version, said_at, speaker, speaker_keys, record_ids, scope, stance"
 )
 # Every column of the table in DDL order: the column list of each INSERT ... SELECT here
 # (tests/unit/test_decision_sources_store.py pins it to the dumped schema).
@@ -77,16 +88,25 @@ _TABLE_COLUMNS: Final = (
     "judged_version",
     "changed_at",
     "version",
+    "said_at",
+    "speaker",
+    "speaker_keys",
+    "record_ids",
+    "scope",
+    "stance",
 )
 # The sort key after its org, and a list of such keys.
 _KEY: Final = "(namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri)"
 _KEY_COLUMNS: Final = _KEY[1:-1]
 _KEY_TYPE: Final = "Tuple(String, String, String, String, String, String, String)"
 _KEYS: Final = f"{{keys:Array({_KEY_TYPE})}}"
-_PREFIX: Final = (
-    "org = {org:String} AND namespace = {ns:String} AND agent = 'loom-decisions'"
-    " AND user_id = '-' AND session_id = '-'"
-)
+# The extractor's team rows; `_PREFIX` of one namespace, and `_SERVED_PREFIX` with the
+# request's label condition in a read that serves rows (`label_scope.fill`): the whole
+# condition on `loom.memory` after FINAL, the names alone on the edges, which hold no
+# label column.
+_PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {EXTRACTOR_ROWS_SQL}"
+_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*label*/ AND {EXTRACTOR_ROWS_SQL}"
+_EDGE_PREFIX: Final = f"org = {{org:String}} AND /*key*/ AND {EXTRACTOR_ROWS_SQL}"
 NIL_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # not a setting: a read of a document's edges that answers more is a defect, not a page.
 _DOCUMENT_EDGES_MAX: Final = 100_000
@@ -134,6 +154,12 @@ def _decode(org: str, r: Mapping[str, Any]) -> LineageEdge:
         judged_version=int(r["judged_version"]),
         doc_user_id=str(r["doc_user_id"]),
         version=int(r["version"]),
+        said_at=r["said_at"],
+        speaker=str(r["speaker"]),
+        speaker_keys=tuple(str(k) for k in r["speaker_keys"]),
+        record_ids=tuple(str(i) for i in r["record_ids"]),
+        scope=str(r["scope"]),
+        stance=str(r["stance"]),
     )
 
 
@@ -172,6 +198,12 @@ def _row(edge: LineageEdge, version: int) -> dict[str, Any]:
         "pass_id": edge.pass_id,
         "judged_version": edge.judged_version,
         "version": version,
+        "said_at": edge.said_at,
+        "speaker": edge.speaker,
+        "speaker_keys": list(edge.speaker_keys),
+        "record_ids": list(edge.record_ids),
+        "scope": edge.scope,
+        "stance": edge.stance,
     }
 
 
@@ -190,19 +222,24 @@ def _read_copies(edges: Sequence[LineageEdge]) -> None:
 
 
 async def write_edges(
-    edges: Sequence[LineageEdge], *, version: int | None = None, ch: _CHClient | None = None
+    edges: Sequence[LineageEdge],
+    *,
+    version: int | None = None,
+    at_read: bool = False,
+    ch: _CHClient | None = None,
 ) -> None:
-    """New edges, one insert of full rows at `version` (`time_ns()` when None); quotes cut
-    and capped. Only for a key with no stored head at the edge's address (none, or only an
-    address-less `deleted` row): a stored edge is rewritten by `set_edge_state` or
-    `rewrite_edges`. A writer that read the absence a while before passes the time of that
-    read, so an edge another writer added since outranks its own under FINAL."""
+    """New edges, one insert of full rows at `version` (`time_ns()` when None), or with
+    `at_read` each at the version it was read at; quotes cut and capped. Only for a key
+    with no stored head at the edge's address (none, or only an address-less `deleted`
+    row): a stored edge is rewritten by `set_edge_state` or `rewrite_edges`. A writer that
+    read the absence a while before passes the time of that read, and one that writes back
+    edges it dropped passes `at_read`, so an edge another writer added since outranks its
+    own under FINAL."""
     if not edges:
         return
     at = time.time_ns() if version is None else version
-    await (ch or _default_client()).insert(
-        TABLE, [_row(e, at) for e in edges], settings=committed_insert_settings()
-    )
+    rows = [_row(e, e.version if at_read else at) for e in edges]
+    await (ch or _default_client()).insert(TABLE, rows, settings=committed_insert_settings())
 
 
 async def edges_of_decisions(
@@ -224,6 +261,16 @@ async def edges_of_decisions(
         edge = _decode(org, r)
         out[edge.key].append(edge)
     return dict(out)
+
+
+async def clock(*, ch: _CHClient | None = None) -> datetime:
+    """The store's clock, which stamps an edge's `changed_at`, as naive UTC to the
+    millisecond."""
+    row = await (ch or _default_client()).query_one("SELECT now64(3, 'UTC') AS now")
+    now = row["now"] if row else None
+    if not isinstance(now, datetime):
+        raise RuntimeError("ClickHouse answered no clock")
+    return to_naive_utc(now)
 
 
 async def edges_of_documents(
@@ -254,6 +301,41 @@ async def edges_of_documents(
             raise RuntimeError(f"more than {_DOCUMENT_EDGES_MAX} edges cite one slice of documents")
         out += [_decode(org, r) for r in rows]
     return out
+
+
+async def edges_of_source(
+    org: str,
+    namespace: str,
+    source_name: str,
+    *,
+    after: tuple[str, str] = ("", ""),
+    limit: int,
+    uri_suffix: str = "",
+    ch: _CHClient | None = None,
+) -> list[LineageEdge]:
+    """The extractor's edges in `namespace` citing `source_name`'s documents of the same
+    namespace whose address ends in `uri_suffix` (a mirrored source's `#<id>`, by which a
+    mirror's documents are its own), any state but `deleted`, in (memory_key, source_uri)
+    order past `after`, at most `limit`: one keyset page over the table's sort-key
+    prefix."""
+    rows = await (ch or _default_client()).query_all(
+        f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
+        WHERE {_PREFIX} AND doc_namespace = {{ns:String}} AND source_name = {{name:String}}
+          AND endsWith(source_uri, {{suffix:String}})
+          AND state != 'deleted' AND (memory_key, source_uri) > ({{key:String}}, {{uri:String}})
+        ORDER BY memory_key, source_uri
+        LIMIT {{lim:UInt32}}""",
+        {
+            "org": org,
+            "ns": namespace,
+            "name": source_name,
+            "suffix": uri_suffix,
+            "key": after[0],
+            "uri": after[1],
+            "lim": limit,
+        },
+    )
+    return [_decode(org, r) for r in rows]
 
 
 def _state_widths(item: tuple[LineageEdge, int]) -> tuple[int, int, int]:
@@ -293,7 +375,13 @@ _STATE_COLUMNS: Final = {
     "changed_at": "if(state != {state:String}, now64(3), changed_at)",
     "version": "version + 1",
 }
-_NO_TEXT: Final = {"quotes": "'[]'", "check_flags": "'[]'"}
+# A speaker and its person keys go with the quotes they label.
+_NO_TEXT: Final = {
+    "quotes": "'[]'",
+    "check_flags": "'[]'",
+    "speaker": "''",
+    "speaker_keys": "[]",
+}
 _NO_ADDRESS: Final = {**_NO_TEXT, "section": "''", "source_uri": "''", "doc_user_id": "''"}
 
 _READ_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, state, cause, kept_by, pass_id,
@@ -358,7 +446,8 @@ async def set_edge_state(
     org = _one_org(edges)
     client = ch or _default_client()
     if state == "deleted" and cause == ERASURE_CAUSE:
-        return await _delete_keys(org, edges, client)
+        with governance_journal.not_journalled("store.derived"):
+            return await _delete_keys(org, edges, client)
     if state == "deleted" and any(e.state == "deleted" for e in edges):
         raise ValueError("a deleted edge is already address-less")
     jvs = _judged(edges, judged_version)
@@ -384,7 +473,11 @@ async def set_edge_state(
         with own_write_reads():
             await client.execute(_rewrite_sql(replaced), bound)
             if state == "deleted":
-                await client.execute(f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound)
+                # a purge's own path (`decision.purge`) does not hold the lineage
+                with governance_journal.not_journalled("store.derived"):
+                    await client.execute(
+                        f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 2", bound
+                    )
                 written += await _deleted_back(client, bound, [e for e, _ in part])
             else:
                 written += await _plain_back(client, bound, part, scrub_text)
@@ -485,15 +578,54 @@ _REWRITTEN: Final = (
     ("pass_id", "String"),
     ("judged_version", "UInt64"),
 )
-_AT: Final = {column: n for n, (column, _type) in enumerate(_REWRITTEN, 1)}
-# `v` is the edge's tuple, picked in the inner read beside `i`, so {vals} is bound once.
-_VALS_ROW: Final = (
-    f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in _REWRITTEN)}))}}, i) AS v"
+# The lineage columns, which a rewrite takes from the caller's edge only once every live
+# server keeps one record per mined decision: before then the stored head keeps them, as
+# an older build's rewrite does, so a placed edge's said time and speaker survive a
+# re-mine made while the gate is closed.
+_LINEAGE: Final = (
+    ("said_at", "Nullable(DateTime64(3, 'UTC'))"),
+    ("speaker", "String"),
+    ("speaker_keys", "Array(String)"),
+    ("scope", "String"),
 )
-_REWRITE_VALUES: Final = {
-    **{column: f"tupleElement(v, {n})" for column, n in _AT.items()},
-    "changed_at": f"if(state != tupleElement(v, {_AT['state']}), now64(3), changed_at)",
-    "version": "version + 1",
+# What an edge supports: the versions and its stance. A placement's rewrite writes the
+# caller's. Any other keeps the stored head's when the head names the caller's row, since
+# a re-mine keeps what its edge supports, which only a placement sets: on its own edge,
+# and on each edge of its target that names no version, pinned first (`pin_edges`); over
+# an earlier incarnation's edge it writes the caller's, as that edge's versions and stance
+# are of a row that is gone.
+_SUPPORT: Final = (("record_ids", "Array(String)"), ("stance", "String"))
+
+
+def _values_rewrite(columns: Sequence[tuple[str, str]], *, placed: bool) -> str:
+    """The rewrite of each head from its edge's tuple of `columns` in {vals}; without
+    `placed`, a head naming the edge's row keeps what it supports (`_SUPPORT`). `v` is the
+    edge's tuple, picked in the inner read beside `i`, so {vals} is bound once."""
+    at = {column: n for n, (column, _type) in enumerate(columns, 1)}
+    row = f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in columns)}))}}, i) AS v"
+    values = {column: f"tupleElement(v, {n})" for column, n in at.items()}
+    if not placed:
+        own = f"memory_id = {values['memory_id']}"
+        values |= {column: f"if({own}, {column}, {values[column]})" for column, _ in _SUPPORT}
+    values |= {
+        "changed_at": f"if(state != {values['state']}, now64(3), changed_at)",
+        "version": "version + 1",
+    }
+    return _rewrite_sql(values, row=row)
+
+
+# What a rewrite takes from the caller's edge: `plain`, the columns every build writes;
+# `lineage`, those and the lineage columns; `placed`, those and what the edge supports,
+# which every form binds (`_SUPPORT`).
+RewriteForm = Literal["plain", "lineage", "placed"]
+_REWRITE_COLUMNS: Final[Mapping[RewriteForm, tuple[tuple[str, str], ...]]] = {
+    "plain": _REWRITTEN + _SUPPORT,
+    "lineage": _REWRITTEN + _LINEAGE + _SUPPORT,
+    "placed": _REWRITTEN + _LINEAGE + _SUPPORT,
+}
+_REWRITES: Final = {
+    form: _values_rewrite(columns, placed=form == "placed")
+    for form, columns in _REWRITE_COLUMNS.items()
 }
 _REWRITE_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, memory_id, state, cause, doc_revision,
     pass_id
@@ -501,10 +633,10 @@ _REWRITE_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, memory_id, state, cau
     WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
 
 
-def _rewritten(edge: LineageEdge) -> tuple[Any, ...]:
-    """The edge's values in `_REWRITTEN`'s order, as stored."""
+def _rewritten(edge: LineageEdge, columns: Sequence[tuple[str, str]]) -> tuple[Any, ...]:
+    """The edge's values of `columns`, in their order, as stored."""
     row = _row(edge, 0)
-    return tuple(row[column] for column, _type in _REWRITTEN)
+    return tuple(row[column] for column, _type in columns)
 
 
 def _rewrite_widths(item: tuple[LineageEdge, int, tuple[Any, ...]]) -> tuple[int, int, int]:
@@ -518,22 +650,30 @@ def _rewrite_widths(item: tuple[LineageEdge, int, tuple[Any, ...]]) -> tuple[int
 
 
 async def rewrite_edges(
-    pairs: Sequence[tuple[LineageEdge, int]], *, ch: _CHClient | None = None
+    pairs: Sequence[tuple[LineageEdge, int]],
+    *,
+    form: RewriteForm = "plain",
+    ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
     """Rewrite the stored edge at each edge's own address with the edge's values (a fresh
     memory id, quotes, revision, section, state), at `over` + 1, only while its head is
-    still at `over`: one INSERT ... SELECT and one read-back per slice. Answers the edges
-    whose rewrite did not land: the head moved since its read (an erasure stamp, or
-    another writer's rewrite). The address is the sort key and is never rewritten: an
-    edge at another address is another row."""
+    still at `over`: one INSERT ... SELECT and one read-back per slice. The `lineage` form
+    (every live server keeps one record per mined decision) also writes the edge's said
+    time, speaker, person keys and scope, which the stored head keeps otherwise; the
+    `placed` form (a placement's edge, made only then) writes those and the versions the
+    edge supports and its stance, which another form writes only over an earlier
+    incarnation's edge (a head naming another row). Answers the edges whose rewrite did
+    not land: the head moved since its read (an erasure stamp, or another writer's
+    rewrite). The address is the sort key and is never rewritten: an edge at another
+    address is another row."""
     if not pairs:
         return []
     if any(over <= 0 for _edge, over in pairs):
         raise ValueError("a rewrite names the version it lands over")
     org = _one_org([e for e, _over in pairs])
     client = ch or _default_client()
-    sql = _rewrite_sql(_REWRITE_VALUES, row=_VALS_ROW)
-    items = [(e, over, _rewritten(e)) for e, over in pairs]
+    columns, sql = _REWRITE_COLUMNS[form], _REWRITES[form]
+    items = [(e, over, _rewritten(e, columns)) for e, over in pairs]
     missed: list[LineageEdge] = []
     for part in ch_params.chunks_multi(items, widths=_rewrite_widths):
         keys = [edge_key(e) for e, _over, _values in part]
@@ -564,26 +704,232 @@ def _landed(head: Mapping[str, Any] | None, edge: LineageEdge, over: int) -> boo
     ) == (over + 1, edge.memory_id, edge.state, edge.cause, edge.doc_revision, edge.pass_id)
 
 
+# The columns `stamp_versions` writes, one tuple per edge in {vals}.
+_STAMPED: Final = (
+    ("quotes", "String"),
+    ("check_flags", "String"),
+    ("speaker", "String"),
+    ("speaker_keys", "Array(String)"),
+    ("cause", "String"),
+)
+_STAMP_VALUES: Final = {
+    **{column: f"tupleElement(v, {n})" for n, (column, _type) in enumerate(_STAMPED, 1)},
+    "version": "version + 1",
+}
+_STAMP_ROW: Final = (
+    f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in _STAMPED)}))}}, i) AS v"
+)
+_STAMP_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, quotes
+    FROM loom.decision_sources FINAL
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
+
+
+def _unstamped(
+    edge: LineageEdge, record_ids: Collection[str], active_id: str | None, cause: str
+) -> tuple[Any, ...] | None:
+    """`edge`'s `_STAMPED` values with every quote whose versions are all of `record_ids`
+    gone, with the check flags on them, and with no speaker once no quote remains or the
+    edge supports no other version; None when the edge supports none of `record_ids` or
+    the stamp would change none of its quotes, flags, speaker and person keys. A quote
+    naming no version supports the edge's versions: its `record_ids`, or the key's active
+    one (`active_id`) on an edge that names none."""
+    gone = set(record_ids)
+    versions = set(edge.record_ids) or ({active_id} if active_id else set())
+    held = [{q.record_id} if q.record_id else versions for q in edge.quotes]
+    supported = versions.union(*held)
+    if supported.isdisjoint(gone):
+        return None
+    dropped = {n for n, of in enumerate(held) if of and of <= gone}
+    kept = [q for n, q in enumerate(edge.quotes) if n not in dropped]
+    moved = {
+        old: new for new, old in enumerate(n for n in range(len(edge.quotes)) if n not in dropped)
+    }
+    flags = [
+        f if f.quote_index is None else replace(f, quote_index=moved[f.quote_index])
+        for f in edge.check_flags
+        if f.quote_index is None or f.quote_index in moved
+    ]
+    labelled = bool(kept) and bool(supported - gone)
+    if not dropped and (labelled or not (edge.speaker or edge.speaker_keys)):
+        return None  # nothing to empty
+    speaker, keys = (edge.speaker, list(edge.speaker_keys)) if labelled else ("", [])
+    return (quotes_to_json(kept), flags_to_json(flags), speaker, keys, cause)
+
+
+def _stamp_widths(item: tuple[LineageEdge, tuple[Any, ...]]) -> tuple[int, int, int]:
+    edge, values = item
+    return (
+        ch_params.rendered_width(edge_key(edge)),
+        ch_params.rendered_width(edge.version),
+        ch_params.rendered_width(values),
+    )
+
+
+async def stamp_versions(
+    org: str,
+    key: MemoryKey,
+    record_ids: Collection[str],
+    *,
+    active_id: str | None,
+    cause: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """Empty, over the version each edge of `key` was read at, the quotes that support only
+    versions of `record_ids` (and the check flags on them), and the speaker and its person
+    keys of an edge left with no quote or supporting no other version; each edge keeps its
+    address, state and `record_ids` and takes `cause`. A quote naming no version supports
+    its edge's versions, the key's active record (`active_id`) on an edge that names none.
+    An edge the stamp would not change is not rewritten. Answers the edges whose stamp
+    landed: an edge rewritten since its read is left for the caller's next read."""
+    if not record_ids:
+        return 0
+    client = ch or _default_client()
+    with own_write_reads():
+        edges = (await edges_of_decisions(org, [key], ch=client)).get(key, [])
+    items = [(e, v) for e in edges if (v := _unstamped(e, record_ids, active_id, cause))]
+    sql = _rewrite_sql(_STAMP_VALUES, row=_STAMP_ROW)
+    written = 0
+    for part in ch_params.chunks_multi(items, widths=_stamp_widths):
+        keys = [edge_key(e) for e, _values in part]
+        bound = {
+            "org": org,
+            "keys": keys,
+            "vers": [e.version for e, _values in part],
+            "vals": [values for _e, values in part],
+        }
+        with own_write_reads():
+            await client.execute(sql, bound)
+            back = await client.query_all(_STAMP_BACK, {"org": org, "keys": keys})
+        heads = {_key_of(r): r for r in back}
+        for edge, values in part:
+            head = heads.get(edge_key(edge))
+            written += head is not None and (int(head["version"]), str(head["quotes"])) == (
+                edge.version + 1,
+                values[0],
+            )
+    return written
+
+
+async def unstamped(
+    org: str,
+    key: MemoryKey,
+    record_ids: Collection[str],
+    *,
+    active_id: str | None,
+    ch: _CHClient | None = None,
+) -> int:
+    """The edges of `key` that a `stamp_versions` of `record_ids` would still change: those
+    a stamp left because they were rewritten since its read."""
+    if not record_ids:
+        return 0
+    with own_write_reads():
+        edges = (await edges_of_decisions(org, [key], ch=ch)).get(key, [])
+    return sum(1 for e in edges if _unstamped(e, record_ids, active_id, "") is not None)
+
+
+_FOLDED: Final = {**_NO_TEXT, "stance": "'folded'", "version": "version + 1"}
+_PINNED: Final = {"record_ids": "{rids:Array(String)}", "version": "version + 1"}
+_HEAD_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, stance, record_ids
+    FROM loom.decision_sources FINAL
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
+
+
+async def _rewrite_heads(
+    org: str,
+    edges: Sequence[LineageEdge],
+    replaced: Mapping[str, str],
+    landed: Callable[[Mapping[str, Any]], bool],
+    ch: _CHClient | None,
+    **params: Any,
+) -> list[LineageEdge]:
+    """Rewrite each edge's stored head with `replaced` at its read version + 1, its state
+    and address kept, only while that head is still at the version read. Answers the
+    edges whose head reads back at that version and `landed`: one rewritten since its
+    read is left for the next call."""
+    if not edges:
+        return []
+    _read_copies(edges)
+    client = ch or _default_client()
+    sql = _rewrite_sql(replaced)
+    out: list[LineageEdge] = []
+    for part in ch_params.chunks_multi(list(edges), widths=_drop_widths):
+        keys = [edge_key(e) for e in part]
+        bound = {"org": org, "keys": keys, "vers": [e.version for e in part], **params}
+        with own_write_reads():
+            await client.execute(sql, bound)
+            back = await client.query_all(_HEAD_BACK, {"org": org, "keys": keys})
+        heads = {_key_of(r): r for r in back}
+        for e in part:
+            head = heads.get(edge_key(e))
+            if head is not None and int(head["version"]) == e.version + 1 and landed(head):
+                out.append(e)
+    return out
+
+
+async def fold_edges(
+    org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
+) -> list[LineageEdge]:
+    """Fold each edge in place: no quotes, check flags, speaker or person keys and stance
+    `folded`, over its read version. Answers the edges folded, read back."""
+    return await _rewrite_heads(org, edges, _FOLDED, lambda h: str(h["stance"]) == "folded", ch)
+
+
+async def pin_edges(
+    org: str, edges: Sequence[LineageEdge], record_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Name `record_id` as the one version each edge supports, on those of `edges` that
+    name none (they support the key's active version, which a new version is about to
+    replace), each over its read version. Answers how many were pinned, read back."""
+    pinned = await _rewrite_heads(
+        org,
+        [e for e in edges if not e.record_ids],
+        _PINNED,
+        lambda h: [str(i) for i in h["record_ids"]] == [record_id],
+        ch,
+        rids=[record_id],
+    )
+    return len(pinned)
+
+
 def _drop_widths(edge: LineageEdge) -> tuple[int, int]:
     return ch_params.rendered_width(edge_key(edge)), ch_params.rendered_width(edge.version)
 
 
 async def drop_edges(
-    org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
-) -> None:
-    """Delete the given `live` edges (others are left), each at the version read and every
-    older one, by its full sort key and no state: an older `kept` version cannot surface
-    under FINAL, and a version written since the read (an erasure stamp) stays. A live
-    edge read with its erasure stamp is left too: the stamp is the mark the cascade
-    purges the key's versions by. Callers pass own edges: an earlier edge is the record
-    of its incarnation."""
+    org: str,
+    edges: Sequence[LineageEdge],
+    *,
+    wait: bool = False,
+    any_state: bool = False,
+    ch: _CHClient | None = None,
+) -> list[LineageEdge]:
+    """Delete edges of `edges`, each at the version read and every older one, by its full
+    sort key and no state: an older `kept` version cannot surface under FINAL, and a
+    version written since the read (an erasure stamp) stays. Only the `live` edges go,
+    and not one read with its erasure stamp: the stamp is the mark the cascade purges the
+    key's versions by. With `any_state` every edge given that is not `deleted` goes, in
+    any state and stamped or not: the cascade applying a removal's plan, which names each
+    edge to go. Callers pass own edges: an earlier edge is the record of its
+    incarnation. Without `wait` the delete applies after the call returns, and a read
+    until then still finds the edges; with it the call returns once it applied, for a
+    caller whose next reader decides on the edges that remain. Answers the edges it asked
+    to delete, whether or not a row was still there."""
     _read_copies(edges)
-    live = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
-    for part in ch_params.chunks_multi(live, widths=_drop_widths):
-        await (ch or _default_client()).execute(
-            f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 0",
-            {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]},
-        )
+    if any_state:
+        dropped = [e for e in edges if e.state != "deleted"]
+    else:
+        dropped = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
+    with governance_journal.not_journalled("store.derived"):
+        for part in ch_params.chunks_multi(dropped, widths=_drop_widths):
+            await (ch or _default_client()).execute(
+                f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = {2 if wait else 0}",
+                {
+                    "org": org,
+                    "keys": [edge_key(e) for e in part],
+                    "vers": [e.version for e in part],
+                },
+            )
+    return dropped
 
 
 def _is_uuid(text: str) -> bool:
@@ -617,18 +963,41 @@ async def kept_edges(
     """The namespace's kept edges of served rows, newest first: own edges only, since a
     kept edge whose row a person deleted is no finding and an earlier edge names a row no
     read serves."""
-    rows = await (ch or _default_client()).query_all(
-        f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
-        WHERE {_PREFIX} AND state = 'kept'
+    params: dict[str, Any] = {"org": org, "decidable": list(DECIDABLE_STATUSES), "limit": limit}
+    sql = f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
+        WHERE {_EDGE_PREFIX} AND state = 'kept'
           AND (memory_key, memory_id) IN (
               SELECT memory_key, memory_id FROM loom.memory FINAL
-              WHERE {_PREFIX} AND memory_type = 'decision' AND tombstoned_at IS NULL
+              WHERE {_SERVED_PREFIX} AND memory_type = 'decision' AND tombstoned_at IS NULL
                 AND status IN {{decidable:Array(String)}})
         ORDER BY changed_at DESC
-        LIMIT {{limit:UInt32}}""",
-        {"org": org, "ns": namespace, "decidable": list(DECIDABLE_STATUSES), "limit": limit},
+        LIMIT {{limit:UInt32}}"""
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
+    rows = await (ch or _default_client()).query_all(sql, params)
     return [_decode(org, r) for r in rows]
+
+
+async def keys_of_origin(
+    org: str, namespace: str, keys: Collection[str], origin: str, *, ch: _CHClient | None = None
+) -> set[str]:
+    """The keys among `keys`, the extractor's decisions in `namespace`, with a source of
+    `origin` (any origin for '' or `recorded`), a live or kept edge that names no proposal:
+    those a decision filter by that origin keeps, and by `recorded` leaves out
+    (`decision_filters.edge_rows_sql`)."""
+    if not keys:
+        return set()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": sorted(set(keys))}
+    edges = edge_rows_sql(origin, params, where="namespace = {ns:String}")
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT DISTINCT memory_key FROM loom.decision_sources FINAL
+        WHERE {edges} AND memory_key IN {{keys:Array(String)}}""",
+        params,
+        "keys",
+    )
+    return {str(r["memory_key"]) for r in rows}
 
 
 async def edge_namespaces(
@@ -671,7 +1040,8 @@ async def document_fingerprints(
 @dataclass(frozen=True, slots=True)
 class CandidateEdge:
     """One edge of a candidate key that is not deleted, with its document as ClickHouse
-    holds it (`present` 0 with no row) and whether it is an earlier incarnation's."""
+    holds it (`present` 0 with no row; a PR's address reads live) and whether it is an
+    earlier incarnation's."""
 
     doc_namespace: str
     source_uri: str
@@ -718,7 +1088,11 @@ FROM
     SELECT e.memory_key AS memory_key, e.memory_id AS memory_id,
            e.doc_namespace AS doc_namespace, e.source_uri AS source_uri, e.state AS state,
            e.cause AS cause, e.kept_by AS kept_by, e.changed_at AS changed_at,
-           e.judged_version AS judged_version, d.present AS present, d.live AS live,
+           e.judged_version AS judged_version, d.present AS present,
+           -- a PR's description never reads gone: its address with no document row and no
+           -- privacy removal recorded there (decision_causes.is_pr_description)
+           (e.pr AND d.present = 0 AND empty(r.removed_ids)) AS pr_description,
+           toUInt8(d.live = 1 OR pr_description) AS live,
            d.superseded_at AS superseded_at, d.doc_id AS doc_id,
            m.row_live AS row_live, m.row_decidable AS row_decidable,
            m.row_version AS row_version,
@@ -729,14 +1103,16 @@ FROM
            (m.row_live = 1 AND m.row_decidable = 0 AND m.row_version <= e.judged_version)
                AS settled,
            -- a privacy removal of this very document; never a deferred record
-           (d.live = 0 AND (has({{privacy:Array(String)}}, e.cause)
-                            OR (notEmpty(r.removed_ids)
-                                AND (d.present = 0 OR has(r.removed_ids, d.doc_id)))))
+           (d.live = 0 AND NOT pr_description
+                AND (has({{privacy:Array(String)}}, e.cause)
+                     OR (notEmpty(r.removed_ids)
+                         AND (d.present = 0 OR has(r.removed_ids, d.doc_id)))))
                AS privacy
     FROM
     (
         SELECT memory_key, toString(memory_id) AS memory_id, doc_namespace, source_uri, state,
-               cause, kept_by, changed_at, judged_version
+               cause, kept_by, changed_at, judged_version,
+               match(source_uri, {{pr:String}}) AS pr
         FROM loom.decision_sources FINAL
         WHERE {_PREFIX} AND state IN ('live', 'refused', 'kept', 'retired')
     ) AS e
@@ -798,6 +1174,8 @@ HAVING
                AND ((row_live = 1 AND NOT settled)
                     OR (row_live = 0 AND live = 1
                         AND changed_at > now64(3) - INTERVAL 14 DAY))) > 0
+       -- the orphaned purge's mark, own or earlier, whatever the head
+    OR countIf(state = 'retired' AND cause = {{orphaned:String}}) > 0
 ORDER BY fresh DESC, sipHash64(memory_key, {{rotation:UInt64}})
 LIMIT {{limit:UInt32}}
 SETTINGS join_use_nulls = 0"""
@@ -831,8 +1209,10 @@ async def candidates(
     ch: _CHClient | None = None,
 ) -> list[Candidate]:
     """The namespace's decision keys the cascade has work for, keys with a fresh gone
-    document first, the rest in an order `rotation` re-seeds, at most `limit`. A missing
-    document reads gone and a missing head reads as none."""
+    document first, the rest in an order `rotation` re-seeds, at most `limit`: a key the
+    orphaned purge marked is selected on every pass until its edges read `deleted`. A
+    missing document reads gone, except a PR's description
+    (`decision_causes.is_pr_description`), and a missing head reads as none."""
     rows = await (ch or _default_client()).query_all(
         _CANDIDATES,
         {
@@ -841,6 +1221,8 @@ async def candidates(
             "doc_nss": sorted(set(doc_namespaces)),
             "privacy": list(PRIVACY_CAUSES),
             "decidable": list(DECIDABLE_STATUSES),
+            "orphaned": ORPHANED_CAUSE,
+            "pr": PR_ADDRESS_PATTERN,
             "rotation": rotation,
             "limit": limit,
         },
@@ -879,33 +1261,64 @@ async def cascade_counts(
     return {str(r["state"]): int(r["n"]) for r in rows}
 
 
+async def cascade_by_sources(
+    org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, int]]:
+    """name → state → edges of the decisions the cascade retired, deleted or kept, citing
+    each named source's documents of the namespace: one statement for each list of names
+    one parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, dict[str, int]] = {}
+    for part in ch_params.chunks(sorted(set(names))):
+        rows = await client.query_all(
+            f"""SELECT source_name, state, count() AS n FROM loom.decision_sources FINAL
+            WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
+              AND source_name IN {{names:Array(String)}} AND state IN {{states:Array(String)}}
+            GROUP BY source_name, state
+            LIMIT {{limit:UInt32}}""",
+            {
+                "org": org,
+                "ns": namespace,
+                "names": part,
+                "states": list(_COUNTED_STATES),
+                "limit": len(part) * len(_COUNTED_STATES),
+            },
+        )
+        for r in rows:
+            out.setdefault(str(r["source_name"]), {})[str(r["state"])] = int(r["n"])
+    return out
+
+
 async def source_decisions(
     org: str, namespace: str, source_name: str, *, ch: _CHClient | None = None
 ) -> tuple[int, int]:
     """(unfrozen, frozen) of the served decisions with a live own edge to the source's
     documents of the namespace: frozen when pinned, attested or with a recorded outcome
     (an edit by a person is not read here)."""
-    rows = await (ch or _default_client()).query_all(
-        f"""SELECT countIf(m.frozen = 0) AS unfrozen, countIf(m.frozen = 1) AS frozen
+    # `ns` names the source's namespace as the edges' document namespace.
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "name": source_name,
+        "outcome": OUTCOME_KNOWN_TAG,
+        "decidable": list(DECIDABLE_STATUSES),
+    }
+    sql = f"""SELECT countIf(m.frozen = 0) AS unfrozen, countIf(m.frozen = 1) AS frozen
         FROM (SELECT DISTINCT memory_key, toString(memory_id) AS memory_id
               FROM loom.decision_sources FINAL
-              WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
+              WHERE {_EDGE_PREFIX} AND doc_namespace = {{ns:String}}
                 AND source_name = {{name:String}} AND state = 'live') AS e
         INNER JOIN (SELECT memory_key, toString(memory_id) AS memory_id,
                            toUInt8(pinned = 1 OR {attested_sql()}
                                    OR has(tags, {{outcome:String}})) AS frozen
                     FROM loom.memory FINAL
-                    WHERE {_PREFIX} AND tombstoned_at IS NULL
+                    WHERE {_SERVED_PREFIX} AND tombstoned_at IS NULL
                       AND status IN {{decidable:Array(String)}}) AS m
-        USING (memory_key, memory_id)""",
-        {
-            "org": org,
-            "ns": namespace,
-            "name": source_name,
-            "outcome": OUTCOME_KNOWN_TAG,
-            "decidable": list(DECIDABLE_STATUSES),
-        },
+        USING (memory_key, memory_id)"""
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
+    rows = await (ch or _default_client()).query_all(sql, params)
     r = rows[0] if rows else {"unfrozen": 0, "frozen": 0}
     return int(r["unfrozen"]), int(r["frozen"])
 
@@ -913,8 +1326,9 @@ async def source_decisions(
 async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
     """namespace → served extractor decisions with a live own edge whose every own
     document is gone: neither retired, deleted nor kept (the cascade's M1 check; a missing
-    document reads gone). Under Postgres `loom.documents` trails the authority by its
-    delivery: read twice a pass interval apart before trusting a count."""
+    document reads gone, except a PR's description, as in `candidates`). Under Postgres
+    `loom.documents` trails the authority by its delivery: read twice a pass interval apart
+    before trusting a count."""
     rows = await (ch or _default_client()).query_all(
         f"""SELECT k.namespace AS namespace, count() AS orphans
         FROM (
@@ -922,18 +1336,29 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
                    e.memory_id AS memory_id
             FROM (
                 SELECT namespace, memory_key, toString(memory_id) AS memory_id,
-                       doc_namespace, source_uri, state
+                       doc_namespace, source_uri, state,
+                       match(source_uri, {{pr:String}}) AS pr
                 FROM loom.decision_sources FINAL
                 WHERE org = {{org:String}} AND agent = '{EXTRACTOR_AGENT}'
                   AND user_id = '-' AND session_id = '-' AND state != 'deleted'
             ) AS e
             LEFT JOIN (
-                SELECT namespace, source_uri, toUInt8(superseded_at IS NULL) AS live
+                SELECT namespace, source_uri, toUInt8(1) AS present,
+                       toUInt8(superseded_at IS NULL) AS live
                 FROM loom.documents FINAL
                 WHERE org = {{org:String}}
             ) AS d ON d.namespace = e.doc_namespace AND d.source_uri = e.source_uri
+            LEFT JOIN (
+                SELECT namespace, source_uri, toUInt8(1) AS removed
+                FROM loom.document_removals FINAL
+                WHERE org = {{org:String}} AND kind = 'privacy'
+                  AND state IN ('removed', 'purged') AND match(source_uri, {{pr:String}})
+                GROUP BY namespace, source_uri
+            ) AS r ON r.namespace = e.doc_namespace AND r.source_uri = e.source_uri
             GROUP BY e.namespace, e.memory_key, e.memory_id
-            HAVING countIf(e.state = 'live') > 0 AND max(d.live) = 0
+            -- a PR's description: no document row and no privacy removal at its address
+            HAVING countIf(e.state = 'live') > 0
+               AND max(toUInt8(d.live = 1 OR (e.pr AND d.present = 0 AND r.removed = 0))) = 0
         ) AS k
         INNER JOIN (
             SELECT namespace, memory_key, toString(memory_id) AS memory_id
@@ -945,7 +1370,7 @@ async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
               AND m.memory_id = k.memory_id
         GROUP BY k.namespace
         SETTINGS join_use_nulls = 0""",
-        {"org": org, "decidable": list(DECIDABLE_STATUSES)},
+        {"org": org, "decidable": list(DECIDABLE_STATUSES), "pr": PR_ADDRESS_PATTERN},
     )
     return {str(r["namespace"]): int(r["orphans"]) for r in rows}
 
@@ -974,6 +1399,7 @@ async def unbacked_keys(
     *,
     after: str = "",
     doc: tuple[str, str] | None = None,
+    exact: bool = False,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The keys after `after` of the namespace's standing extractor rows that cite a
@@ -983,18 +1409,26 @@ async def unbacked_keys(
     (doc_namespace, source_uri), the rows citing that document with no own edge at it:
     the anti-join reads that address alone, which the source_uri bloom filter serves,
     and a row whose own edge is at another document is answered, since a run on `doc`
-    writes it one there."""
+    writes it one there. With `exact`, a row cites `doc` when its citation is the
+    `source_uri` itself, as a PR description's `pr:` citation is."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "after": after, "limit": limit}
     at_doc = ""
+    cites = "startsWith(source_resource_id, {cited:String})"
     if doc is None:
         params["cited"] = "knowledge:"
     else:
-        params |= {"cited": citation_prefix(*doc), "dns": doc[0], "uri": doc[1]}
+        params |= {
+            "cited": doc[1] if exact else citation_prefix(*doc),
+            "dns": doc[0],
+            "uri": doc[1],
+        }
         at_doc = " AND doc_namespace = {dns:String} AND source_uri = {uri:String}"
+        if exact:
+            cites = "source_resource_id = {cited:String}"
     rows = await (ch or _default_client()).query_all(
         f"""SELECT memory_key FROM loom.memory FINAL
         WHERE {_PREFIX} AND memory_key > {{after:String}} AND tombstoned_at IS NULL
-          AND memory_type = 'decision' AND startsWith(source_resource_id, {{cited:String}})
+          AND memory_type = 'decision' AND {cites}
           AND (memory_key, memory_id) NOT IN (
               SELECT memory_key, memory_id FROM loom.decision_sources
               WHERE {_PREFIX} AND state != 'deleted'{at_doc})
@@ -1028,12 +1462,49 @@ async def content_authors(
     return {str(r["memory_key"]): str(r["author"]) for r in rows}
 
 
+@dataclass(frozen=True, slots=True)
+class LastVersion:
+    """A key's newest version: its row, whether it is a tombstone, and its trace."""
+
+    memory_id: str
+    tombstoned: bool
+    trace: str
+
+
+async def last_versions(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, LastVersion]:
+    """key → the newest version of each extractor key; a key with no version is absent.
+    No FINAL: `memory_versions` is the append-only history, and argMax over `version`
+    picks the newest."""
+    if not keys:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT memory_key, toString(argMax(memory_id, version)) AS memory_id,
+            argMax(tombstoned_at IS NOT NULL, version) AS gone,
+            argMax(source_trace, version) AS trace
+        FROM loom.memory_versions
+        WHERE {_PREFIX} AND memory_key IN {{keys:Array(String)}}
+        GROUP BY memory_key""",
+        {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {
+        str(r["memory_key"]): LastVersion(str(r["memory_id"]), bool(r["gone"]), str(r["trace"]))
+        for r in rows
+    }
+
+
 __all__ = [
     "TABLE",
     "Candidate",
     "CandidateEdge",
+    "LastVersion",
+    "RewriteForm",
     "candidates",
     "cascade_counts",
+    "clock",
     "content_authors",
     "document_fingerprints",
     "drop_edges",
@@ -1041,9 +1512,11 @@ __all__ = [
     "edge_namespaces",
     "edges_of_decisions",
     "edges_of_documents",
+    "edges_of_source",
     "extractor_namespaces",
     "kept_edges",
     "kept_ids",
+    "last_versions",
     "orphans",
     "rewrite_edges",
     "set_edge_state",

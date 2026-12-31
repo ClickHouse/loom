@@ -15,7 +15,7 @@ import { asSentence, humanizeError } from "../lib/errorWords";
 import { sentenceCase } from "../lib/format";
 import { ApiError } from "../lib/errors";
 import { isCollectionName, isReferenceKind, NAMESPACE_NAME, roleWord } from "../lib/namespace";
-import { invalidateShared } from "../lib/sharedReads";
+import { forgetShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
 // Letters, digits, `_` and `-`, up to 128: an org as people name one, never a sentence or,
@@ -31,6 +31,19 @@ function person(): Keeper {
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
   return takeInviteLink(person()) ?? keptInviteLink(person());
+}
+
+/** What a joined place is called: a collection by its title, which its new member now reads
+ *  (`collection.list`, read afresh), else, or when the read fails, by its address. */
+async function joinedName(org: string, namespace: string): Promise<string> {
+  if (!isCollectionName(namespace)) return namespace;
+  try {
+    const places = await import("../lib/collectionPlaces");
+    places.invalidateSharedCollections();
+    return places.collectionTitleOf(namespace, (await places.sharedCollections(org)).collections, null);
+  } catch {
+    return namespace;
+  }
 }
 
 /** The invitation link this tab opened, for the signed-in person to accept. */
@@ -95,8 +108,9 @@ export function InvitationCard() {
       const onScreen = shown.current?.secret === current.secret;
       drop(current.secret);
       setLink((s) => (s?.secret === current.secret ? null : s));
-      toast(`Joined ${out.namespace} as ${roleWord(out.kind, out.role)}`, "ok");
-      invalidateShared("mine:");
+      const role = roleWord(out.kind, out.role);
+      void joinedName(current.org, out.namespace).then((name) => toast(`Joined ${name} as ${role}`, "ok"));
+      forgetShared(`mine:${current.org}`);
       if (!onScreen) return;
       // A collection, repository or tracker opens where a notice links it; any other becomes the
       // namespace in use and the saved pick (a tracker is in use for its board, never saved).

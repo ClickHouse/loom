@@ -1,7 +1,7 @@
 ---
 description: Connect Cursor to Loom over MCP. Share project decisions across sessions, use indexed code, and choose a local or team MCP setup.
 seo:
-  title: Shared agent memory for Cursor with MCP
+  title: "Memory MCP for Cursor: shared project memory with ClickHouse Loom"
 ---
 
 # Cursor
@@ -46,10 +46,10 @@ with `https://github.com/ClickHouse/loom`.
 The plugin has one variable, **Loom MCP URL**. A team admin sets it in Cursor's
 dashboard under **Plugins & MCPs**, for every member.
 
-| Server                                     | Loom MCP URL                                             | Sign-in             |
-| ------------------------------------------ | -------------------------------------------------------- | ------------------- |
-| single-user, on each member's machine      | `http://localhost:7777/mcp?toolset=coding` (the default) | none                |
-| team server with `LOOM_OAUTH_ENABLED=true` | `https://<your server>/mcp`                              | browser, per person |
+| Server                                     | Loom MCP URL                                                                    | Sign-in             |
+| ------------------------------------------ | ------------------------------------------------------------------------------- | ------------------- |
+| single-user, on each member's machine      | `http://localhost:7777/mcp?toolset=coding&schema_profile=compact` (the default) | none                |
+| team server with `LOOM_OAUTH_ENABLED=true` | `https://<your server>/mcp`                                                     | browser, per person |
 
 A server with OAuth on takes the bare URL, the resource its protected-resource metadata
 names; tools outside its default toolset run through `loom_op`. The entry sends no
@@ -62,12 +62,12 @@ OAuth details.
 ## MCP tools
 
 A single-user server on the same machine takes MCP calls without a token.
-[Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D)
-adds this entry under `mcpServers.loom`, on the `coding` toolset the dashboard gives
-Cursor. The link's `config` is the entry, base64-encoded:
+[Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nJnNjaGVtYV9wcm9maWxlPWNvbXBhY3QifQ%3D%3D)
+adds this entry under `mcpServers.loom`, on the `coding` toolset and the compact schema
+the dashboard gives Cursor. The link's `config` is the entry, base64-encoded:
 
 ```json
-{ "url": "http://localhost:7777/mcp?toolset=coding" }
+{ "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" }
 ```
 
 The entry points at the default port 7777; on another port, edit `url` in
@@ -95,7 +95,9 @@ Use a project MCP entry to bind code tools to this checkout's indexed repository
 The global `~/.cursor/mcp.json` is shared by every workspace; a static repository scope
 there would send other checkouts to the same index. Cursor merges the project and global
 files, with the project entry taking priority when both use the same server name
-([Cursor configuration](https://cursor.com/help/customization/mcp)).
+([Cursor configuration](https://cursor.com/help/customization/mcp)). What the header
+changes, and the entry for other clients, is in
+[Bind a client to a repository](mcp-clients.md#bind-a-client-to-a-repository).
 
 1. In your signed-in Loom dashboard, open **Settings → Tokens → New token**. Select
    **Only what you choose** and include the repository. Include a memory namespace too
@@ -103,7 +105,7 @@ files, with the project entry taking priority when both use the same server name
    A restricted repository must be named explicitly: `*` does not cover it, and a
    service account does not inherit its creator's direct grant. Minting from your own
    identity writes the token subject's direct grant, capped at your access. If an
-   existing service-account token answers `cannot delegate access on <namespace>`,
+   existing service-account token answers `cannot delegate access on '<namespace>'`,
    use your own dashboard identity to mint the token. See
    [restricted namespaces](../../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 2. Create `.cursor/mcp.json` in the checkout root, or merge this `loom` entry into its
@@ -114,7 +116,7 @@ files, with the project entry taking priority when both use the same server name
    {
      "mcpServers": {
        "loom": {
-         "url": "https://loom.example.com/mcp?toolset=coding",
+         "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=standard",
          "headers": {
            "Authorization": "Bearer <token>",
            "X-Loom-Code-Scope": "acme/code-myrepo"
@@ -138,7 +140,9 @@ files, with the project entry taking priority when both use the same server name
 
    The [code-scope header](../../reference/mcp.md#sessions-and-identity) selects the namespace for
    `code.*` calls that omit it; authorization still checks the token's access there.
-   Memory writes that omit a namespace use the token's save namespace.
+   The standard profile keeps memory and code tools listed together. With this
+   header, the compact profile lists only code tools. Memory writes that omit a
+   namespace use the token's save namespace.
 
 3. Restart Cursor, enable Loom in its MCP settings, and start a fresh chat. For Cursor
    CLI, run these from the checkout root:
@@ -206,8 +210,13 @@ For a custom setup, register the hook by hand:
    ```
 
 4. Give the hook its environment. An app started from the dock does not see your shell
-   profile, so keep the token in `~/.loom/token` (`loom mint-token --save` writes it) and
-   set the rest in a wrapper that `hooks.json` points at:
+   profile, so sign in with `loom login`, or keep a token in `~/.loom/token`
+   (`loom mint-token --save` writes it), and set the rest in a wrapper that `hooks.json`
+   points at. `loom login`, and a run signed by its session, need the Python SDK beside
+   the CLI, which step 1 does not install: `pip install clickhouse-loom` of the same
+   release as the server package (from a clone, `pip install ./sdk/python`). A stored
+   sign-in signs a run only for the server it signed in to, so the wrapper leaves
+   `LOOM_BASE_URL` out or sets it to that address:
 
    ```bash
    #!/usr/bin/env bash
@@ -219,16 +228,21 @@ For a custom setup, register the hook by hand:
    on the dashboard's Conversations page, or `conversation.set_logging`). Until then the
    server accepts the turns and stores none.
 
-| Variable                     | Default                                               | Meaning                                                                                         |
-| ---------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `LOOM_NAMESPACE`             | required                                              | namespace the thread is written to                                                              |
-| `LOOM_API_KEY`               | `~/.loom/config.json`'s `token`, else `~/.loom/token` | the token; the CLI reads it from the environment, so it never appears on the command line       |
-| `LOOM_BASE_URL`              | `http://localhost:7777`                               | Loom server                                                                                     |
-| `LOOM_AGENT`                 | `cursor`                                              | `agent` on the conversation rows                                                                |
-| `LOOM_BIN`                   | `loom`                                                | the CLI to run                                                                                  |
-| `LOOM_CAPTURE_CONVERSATIONS` | `true`                                                | `false` turns the hook into a no-op                                                             |
-| `LOOM_INGEST_MAX_BYTES`      | `16777216`                                            | a larger transcript is skipped, not truncated                                                   |
-| `LOOM_INGEST_TIMEOUT`        | `120`                                                 | seconds the CLI may run (needs `timeout` or `gtimeout`); keep it under the `hooks.json` timeout |
+| Variable                     | Default                 | Meaning                                                                                                                                                                           |
+| ---------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_NAMESPACE`             | required                | namespace the thread is written to                                                                                                                                                |
+| `LOOM_API_KEY`               | resolved by the command | the token, which `loom ingest-transcript` reads from this variable first, never from argv; unset, the command resolves it ([where it runs](../../reference/cli.md#where-it-runs)) |
+| `LOOM_BASE_URL`              | resolved by the command | the Loom server, which `loom ingest-transcript` reads from this variable first; unset, the command resolves it (the same section)                                                 |
+| `LOOM_AGENT`                 | `cursor`                | `agent` on the conversation rows                                                                                                                                                  |
+| `LOOM_BIN`                   | `loom`                  | the CLI to run                                                                                                                                                                    |
+| `LOOM_CAPTURE_CONVERSATIONS` | `true`                  | `false` turns the hook into a no-op                                                                                                                                               |
+| `LOOM_INGEST_MAX_BYTES`      | `16777216`              | a larger transcript is skipped, not truncated                                                                                                                                     |
+| `LOOM_INGEST_TIMEOUT`        | `120`                   | seconds the CLI may run (needs `timeout` or `gtimeout`); keep it under the `hooks.json` timeout                                                                                   |
+
+For every run, `loom` first loads the `.env` of the directory the hook is started in (or
+the file `LOOM_ENV_FILE` names; empty for none) into its environment, without replacing a
+variable already set, so a `LOOM_BASE_URL`, `LOOM_API_KEY` or `LOOM_API_KEY_FILE` in that
+file counts as set for the command, ahead of a stored `loom login` session.
 
 ### What the hook reads
 
@@ -274,8 +288,13 @@ file is skipped with a message on stderr.
 - **Quiet.** Diagnostics are one line on stderr prefixed `loom-cursor-hook:` and name no
   transcript text and no token.
 - **Manual mode.** `cursor-session-hook.sh <transcript>` ingests one file and exits with
-  the CLI's code (`2` configuration, `3` the transcript was skipped, otherwise the
-  CLI's).
+  the CLI's code. `2` is a missing namespace, CLI or `python3`, a `LOOM_INGEST_MAX_BYTES`
+  or `LOOM_INGEST_TIMEOUT` that is not a whole number, a `.env` the CLI cannot load
+  (`✗ cannot load <file>`), or the command's refusal of a run it finds no token for: the
+  hook takes no `--token`, so sign in with `loom login` or set `LOOM_API_KEY`. `3` is a
+  transcript that was skipped. `1` is a transcript the hook could not read, a server that
+  stopped answering part-way, a token that holds a character outside printable ASCII, or a
+  stored `loom login` session that could not give a token. Any other code is the CLI's.
 
 ## Limits
 

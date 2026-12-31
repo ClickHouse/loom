@@ -11,9 +11,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
 import {
+  HELPER_LOOKUP_MS,
   checkoutScope,
   connectionHeaders,
   connectionScope,
+  connectionToken,
   conversationHeader,
   headersFor,
   helperProject,
@@ -22,13 +24,14 @@ import {
   repoDir,
   runHeader,
 } from "../bin/loom-mcp-headers.mjs";
-import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
-import { projectContextOn, repoContextOn, sessionContextOn } from "../lib/plugin-options.mjs";
-import { repoIdentity, resolveServerUrl } from "../lib/loom-client.mjs";
+import { projectContextOn, sessionContextOn } from "../lib/plugin-options.mjs";
+import { loomConfigPath, repoIdentity, resolveServerUrl } from "../lib/loom-client.mjs";
 import { cachePathFor, headerCarries, scopeHeader, writeCache } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { runCitation } from "../lib/run-citation.mjs";
+import { writeRunBegun } from "../lib/run-hook.mjs";
 
 const HELPER = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
 // The Codex plugin's copy, whose plugin-defaults.json makes its entry the fixed one.
@@ -217,18 +220,19 @@ function pluginEntry(mode = "", extra = {}) {
   return { LOOM_CLIENT: "claude-code", CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_CODE_MCP_SERVER_URL: url, ...extra };
 }
 
+const INDEXED = { indexed: true, org: "clickhouse", namespace: "code-example-private" };
+
 /** The headers the helper builds under `env` for a session whose SessionStart
- *  published a checkout of gitRepo()'s repository, which the cached lookup
+ *  published a checkout of gitRepo()'s repository, which the cached `lookup`
  *  finds indexed. In process, with the client's identity given (as above). */
-async function sessionHeaders(env, repo = gitRepo()) {
+async function sessionHeaders(env, repo = gitRepo(), lookup = INDEXED) {
   const { tmp } = sandbox();
   const client = { pid: 10, parent: 1, born: "client", name: "claude" };
   publishProject({ cwd: repo, session_id: "repo" }, { pid: client.pid, identity: () => client, tmp });
   const project = await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 });
-  const indexed = { ts: Date.now(), indexed: true, org: "clickhouse", namespace: "code-example-private" };
   fs.writeFileSync(
     cachePathFor(repo, tmp, { serverUrl: resolveServerUrl(), token: "env.tok" }),
-    JSON.stringify(indexed),
+    JSON.stringify({ ts: Date.now(), ...lookup }),
   );
   return withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: false, env }));
 }
@@ -254,6 +258,7 @@ test("the connection names its session unless LOOM_SHUNT_REPORT is off, and its 
   assert.deepEqual(await sessionHeaders(pluginEntry("code")), {
     ...BEARER,
     ...CODE_SCOPE,
+    ...REPO_HEADER,
     ...CLIENT,
     ...SESSION,
     ...RUN,
@@ -261,6 +266,7 @@ test("the connection names its session unless LOOM_SHUNT_REPORT is off, and its 
   assert.deepEqual(await sessionHeaders(pluginEntry("code", { LOOM_SHUNT_REPORT: "off" })), {
     ...BEARER,
     ...CODE_SCOPE,
+    ...REPO_HEADER,
     ...CLIENT,
     ...RUN,
   });
@@ -276,6 +282,21 @@ test("Claude Code's entry names the session's run as the hooks open it; the fixe
   assert.deepEqual(runHeader(null, { fixed: false }), {});
   // Codex's connection has no session context to name a run from.
   assert.deepEqual(runHeader({ session: "s-1" }, { fixed: true }), {});
+});
+
+test("the helper notes the run it names under the connection's session, so the session's hook writes cite it", async () => {
+  const { tmp } = sandbox();
+  const client = { pid: 10, parent: 1, born: "client", name: "claude" };
+  publishProject({ cwd: gitRepo(), session_id: "s-1" }, { pid: client.pid, identity: () => client, tmp });
+  const project = await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 });
+  const env = pluginEntry("memory");
+  writeRunBegun("s-1", "cc-s-1", { tmp });
+  // The fixed entry names no run and notes none.
+  await withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: true, env }));
+  assert.equal(runCitation("s-1", { tmp, client: "claude-code", env: {} }).run, "");
+  const headers = await withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: false, env }));
+  assert.equal(headers["X-Loom-Run-Id"], "cc-s-1");
+  assert.deepEqual(runCitation("s-1", { tmp, client: "claude-code", env: {} }), { run: "cc-s-1", cause: "" });
 });
 
 test("the helper names no branch and no lineage: it runs once per connection", async () => {
@@ -311,10 +332,28 @@ test("LOOM_MCP_CODE_SCOPE=false keeps X-Loom-Repo", async () => {
   });
 });
 
-test("code mode sends no X-Loom-Repo: its listing holds no memory tool", async () => {
+test("code mode names the repository of a checkout with no index, and none while the lookup is unanswered", async () => {
   const env = pluginEntry("code");
-  assert.equal(repoDir({ cwd: gitRepo() }, { fixed: false, env }), "");
-  assert.deepEqual(await sessionHeaders(env), { ...BEARER, ...CODE_SCOPE, ...CLIENT, ...SESSION, ...RUN });
+  assert.deepEqual(await sessionHeaders(env, gitRepo(), { indexed: false }), {
+    ...BEARER,
+    ...REPO_HEADER,
+    ...CLIENT,
+    ...SESSION,
+    ...RUN,
+  });
+  // The helper waits HELPER_LOOKUP_MS: an entry that had as long stands for it.
+  const unanswered = { indexed: false, unresolved: true, boundMs: HELPER_LOOKUP_MS };
+  for (const mode of ["code", ""]) {
+    assert.deepEqual(await sessionHeaders(pluginEntry(mode), gitRepo(), unanswered), {
+      ...BEARER,
+      ...CLIENT,
+      ...SESSION,
+      ...RUN,
+    });
+  }
+  // The code scope's switch turns both off where nothing else needs the checkout.
+  const off = pluginEntry("code", { LOOM_MCP_CODE_SCOPE: "off" });
+  assert.equal(repoDir({ cwd: gitRepo() }, { fixed: false, env: off }), "");
 });
 
 test("neither repository header without session context", async () => {
@@ -398,14 +437,6 @@ test("the helper waits for a session context only where SessionStart publishes o
   );
   // A hand-wired client: no plugin root and no plugin endpoint.
   assert.equal(sessionContextOn({ LOOM_CLIENT: "claude-code" }), false);
-  // The repository header follows the memory plane, whatever the code scope says.
-  const at = (mode) => `${entry.CLAUDE_CODE_MCP_SERVER_URL}&mode=${mode}`;
-  assert.equal(repoContextOn(entry), true);
-  assert.equal(repoContextOn({ ...entry, LOOM_MCP_CODE_SCOPE: "off" }), true);
-  assert.equal(repoContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("memory") }), true);
-  assert.equal(repoContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code") }), false);
-  assert.equal(repoContextOn({ ...entry, LOOM_CLIENT: "cursor" }), false);
-  assert.equal(repoContextOn({ LOOM_CLIENT: "claude-code" }), false);
 });
 
 test("memory mode publishes the project: SessionStart and the helper's wait follow one predicate", () => {
@@ -426,6 +457,7 @@ test("memory mode publishes the project: SessionStart and the helper's wait foll
   );
   // A hand-wired client runs no SessionStart that publishes one; an invalid endpoint has no plane.
   assert.equal(projectContextOn({ LOOM_CLIENT: "claude-code" }), false);
+  assert.equal(projectContextOn({ ...entry, LOOM_CLIENT: "cursor" }), false);
   assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }), false);
   // The two callers name the one predicate, so they cannot drift apart.
   const hook = fs.readFileSync(fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "utf8");
@@ -676,6 +708,115 @@ test("a known server and no token yet → the helper sends the token the hook sa
     assert.equal(signups, 0);
   } finally {
     srv.close();
+  }
+});
+
+const refusalLine = (source) =>
+  `Loom: the token from ${source} must be printable ASCII: it holds a line break or another character outside printable ASCII`;
+
+test("a saved token that is not printable ASCII → no bearer, nobody signed up, and its file named on standard error", async () => {
+  const http = await import("node:http");
+  let requests = 0;
+  const srv = http.createServer((req, res) => {
+    requests += 1;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ token: "stray.tok", namespace: "agent-x", org: "dev", claim_code: "C" }));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const box = sandbox();
+  const config = path.join(box.home, ".loom", "config.json");
+  fs.mkdirSync(path.join(box.home, ".loom"));
+  fs.writeFileSync(config, JSON.stringify({ token: "sk-made\u0001up-key" }));
+  try {
+    const { execFile } = await import("node:child_process");
+    const { out, err } = await new Promise((resolve, reject) =>
+      execFile(
+        process.execPath,
+        [HELPER],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          cwd: box.cwd,
+          env: hostEnv({
+            PATH: process.env.PATH,
+            HOME: box.home,
+            TMPDIR: box.tmp,
+            LOOM_BASE_URL: `http://127.0.0.1:${srv.address().port}`,
+            LOOM_MCP_CODE_SCOPE: "off",
+          }),
+        },
+        (e, so, se) => (e ? reject(e) : resolve({ out: so, err: se })),
+      ),
+    );
+    assert.equal(out.trim().split("\n").length, 1, "exactly one JSON line on stdout");
+    assert.deepEqual(withoutCallHeaders(JSON.parse(out)), {});
+    assert.equal(err, `${refusalLine(config)}\n`);
+    assert.equal(requests, 0);
+    assert.doesNotMatch(out + err, /sk-made|up-key/);
+    assert.equal(JSON.parse(fs.readFileSync(config, "utf8")).token, "sk-made\u0001up-key");
+  } finally {
+    srv.close();
+  }
+});
+
+test("each reader judges the first token of the sources it is given: beside a token the hooks refuse, a helper given only the saved one sends it", () => {
+  const box = sandbox();
+  fs.mkdirSync(path.join(box.home, ".loom"));
+  fs.writeFileSync(path.join(box.home, ".loom", "config.json"), JSON.stringify({ token: "saved.tok" }));
+  const env = { PATH: process.env.PATH, HOME: box.home, TMPDIR: box.tmp };
+  // A hook is given LOOM_API_KEY: its lookup refuses it, and the saved token does not stand in.
+  const lookup = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { tokenLookup } from ${JSON.stringify(new URL("../lib/loom-client.mjs", import.meta.url).href)};
+       console.log(JSON.stringify(tokenLookup()));`,
+    ],
+    { encoding: "utf8", cwd: box.cwd, env: hostEnv({ ...env, LOOM_API_KEY: "sk-made\tup-key" }), stdio: "pipe" },
+  );
+  assert.deepEqual(JSON.parse(lookup), { token: "", kind: "env", refusal: refusalLine("LOOM_API_KEY") });
+  // Claude Code gives its plugin's helper neither the variable nor the option: it reads the saved token.
+  assert.deepEqual(run({}, box).parsed, { Authorization: "Bearer saved.tok" });
+});
+
+test("the token the hook saves or a sign-up hands back is carried only when it is printable ASCII", async () => {
+  const write = process.stderr.write;
+  const written = [];
+  process.stderr.write = (text) => written.push(String(text)) > 0;
+  const none = () => ({ token: "", kind: "" });
+  const never = async () => assert.fail("asked for a token beside the one found");
+  const odd = "sk-made\u00a0up-key";
+  try {
+    // The lookup's token, carried or refused, decides: nothing is waited for, nobody is signed up.
+    assert.equal(
+      await connectionToken({ lookup: () => ({ token: "env.tok", kind: "env" }), hook: never, signUp: never }),
+      "env.tok",
+    );
+    const refused = { token: "", kind: "file", refusal: "said by the lookup" };
+    assert.equal(await connectionToken({ lookup: () => refused, hook: never, signUp: never }), "");
+    assert.deepEqual(written, []);
+    // No token found: the hook's, then the sign-up's.
+    assert.equal(await connectionToken({ lookup: none, hook: async () => "hook.tok", signUp: never }), "hook.tok");
+    assert.equal(
+      await connectionToken({ lookup: none, hook: async () => "", signUp: async () => "new.tok" }),
+      "new.tok",
+    );
+    assert.equal(await connectionToken({ lookup: none, hook: async () => "", signUp: async () => "" }), "");
+    assert.deepEqual(written, []);
+    // A refused one is a token: no sign-up beside the hook's, and no bearer for either.
+    for (const given of [
+      { hook: async () => odd, signUp: never },
+      { hook: async () => "", signUp: async () => odd },
+    ]) {
+      const token = await connectionToken({ lookup: none, ...given });
+      assert.equal(token, "");
+      assert.equal("Authorization" in headersFor(token), false);
+    }
+    const line = `${refusalLine(loomConfigPath())}\n`;
+    assert.deepEqual(written, [line, line]);
+  } finally {
+    process.stderr.write = write;
   }
 });
 

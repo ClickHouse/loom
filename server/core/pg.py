@@ -9,8 +9,10 @@ the server's standby configuration allows (`server.core.pg_profile` checks that 
 boot): the statement timeout does not cover its standby wait, which ends at the
 standbys' flush or at the client's command timeout, a cancel that leaves the commit on
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
-statement outside one reports it as not committed, so it writes only what a failover
-may lose: a lease, a claim, a counter.
+statement outside one reports it as not committed, which suits what a failover may
+lose: a lease, a claim, a counter. A setting, a credential, a grant or a record belongs
+in a `transaction`, one statement alone through `execute_in_transaction`, or through
+`fetchrow_in_transaction` or `fetchval_in_transaction` when it returns its row.
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.
@@ -19,6 +21,7 @@ down, writes and authoritative reads fail closed, never fall back to ClickHouse.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 import functools
 import json
@@ -30,7 +33,8 @@ import weakref
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
-from typing import Any, Literal
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from server.core import (
@@ -38,11 +42,13 @@ from server.core import (
     request_work,
     retirement,
     tenant_pool,
+    unconfirmed,
     write_deadline,
-    write_stamps,
 )
+from server.core.background import retrieve_task
+from server.core.ch_errors import error_line
 from server.core.error_summary import error_summary
-from server.core.errors import LoomServerError, OverloadedError
+from server.core.errors import BACKEND_NOT_NOW, LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
 from server.settings import settings
 
@@ -103,10 +109,14 @@ def authority_state_present() -> bool:
 class PostgresUnavailableError(LoomServerError):
     """503 — Postgres, the memory authority, could not answer. Retry after
     `retry_after_s`. `outcome_unknown`: a commit was sent and its answer was
-    lost, so the write may have landed; retry with the same idempotency key."""
+    lost, so the write may have landed; retry with the same idempotency key.
+    `org.sso.set` and `org.issuers.set` answer it so too when the read that builds their
+    answer fails after the commit, and `org.scim.issue` adds the `token_id` of the token
+    that may be live."""
 
     code = "POSTGRES_UNAVAILABLE"
     status_code = 503
+    failure_dependency = "store"  # a background pass holds on it, charging no item
 
     def __init__(self, message: str = "", *, outcome_unknown: bool = False) -> None:
         super().__init__(message, outcome_unknown=outcome_unknown, retry_after_s=1)
@@ -145,14 +155,29 @@ class PgSessionBusyError(OverloadedError):
     stayed open for as long as the task may wait (`acquire_wait_s`)."""
 
 
+# A store that cannot answer now, so a later try may: `BACKEND_NOT_NOW` (ClickHouse down or
+# past a statement's deadline, a busy pool, the Postgres busy errors above among them) or
+# Postgres not answering. Not in server.core.errors, which this module imports.
+STORE_NOT_NOW = (*BACKEND_NOT_NOW, PostgresUnavailableError)
+
+
 # not a setting: the connections a web process opens beside pg_pool_max_size for the pool's
 # tenant reserve (`server.core.tenant_pool`), two since one request holds two at once
 RESERVED_CONNECTIONS = 2
+# not a setting: the pooled connection a server process opens beside pg_pool_max_size for
+# its mirror latch proofs (`latch_proof_place`), which take it in turn: a pool full of
+# requests never refuses the proof that admits them
+LATCH_PROOF_CONNECTIONS = 1
+# not a setting: the pooled connection a server process opens beside pg_pool_max_size for
+# its instance heartbeat (`heartbeat_place`): a pool full of requests never ages its row out
+# of the live window (`server.core.instances`)
+HEARTBEAT_CONNECTIONS = 1
 
 
 def _reserved_now() -> int:
-    """The pool's reserved connections in force: none while LOOM_TENANT_POOL_RESERVE is 0,
-    and none in the workers child or a command, where no request runs."""
+    """The pool's reserved connections in force: none where the pools keep no tenant reserve
+    (`tenant_pool.reserve_fraction`): at 0, in the workers child or a command, and in a
+    process that serves no traffic."""
     return RESERVED_CONNECTIONS if tenant_pool.reserve_fraction() > 0 else 0
 
 
@@ -176,6 +201,45 @@ _class_places_by_loop: weakref.WeakKeyDictionary[
 _idle_locks_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, list[_IdleLock]] = (
     weakref.WeakKeyDictionary()
 )
+
+
+class _OwnConnection:
+    """Pooled connections a server process opens beside pg_pool_max_size for one kind of
+    work, which takes them in turn and no request takes. `place()` holds one for the block,
+    waited for as long as it takes (the caller bounds the wait); the block's one pooled
+    connection then takes no request place (`_acquire`). `in_use` counts the places held
+    over every loop (`pool_reading`); the places are per event loop, as the pools are."""
+
+    def __init__(self, name: str, connections: int) -> None:
+        self.connections = connections
+        self.in_use = 0
+        self.held: contextvars.ContextVar[bool] = contextvars.ContextVar(
+            f"loom_pg_{name}_place", default=False
+        )
+        self._places_by_loop: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Semaphore
+        ] = weakref.WeakKeyDictionary()
+
+    @asynccontextmanager
+    async def place(self) -> AsyncIterator[None]:
+        loop = asyncio.get_running_loop()
+        places = self._places_by_loop.get(loop)
+        if places is None:
+            places = self._places_by_loop[loop] = asyncio.Semaphore(self.connections)
+        async with places:
+            self.in_use += 1
+            token = self.held.set(True)
+            try:
+                yield
+            finally:
+                self.held.reset(token)
+                self.in_use -= 1
+
+
+_LATCH_PROOF = _OwnConnection("latch_proof", LATCH_PROOF_CONNECTIONS)
+_HEARTBEAT = _OwnConnection("heartbeat", HEARTBEAT_CONNECTIONS)
+_OWN_CONNECTIONS = (_LATCH_PROOF, _HEARTBEAT)
+
 # Refusals by kind (pool, short, long, proof) since the process started.
 _overloaded: dict[str, int] = {"pool": 0, "short": 0, "long": 0, "proof": 0}
 
@@ -217,10 +281,19 @@ def answer_request() -> None:
     _answering.set(True)
 
 
+def answering() -> bool:
+    """Whether the current context answers a request (`answer_request`)."""
+    return _answering.get()
+
+
 def leave_request(ctx: contextvars.Context) -> contextvars.Context:
-    """`ctx` for a task that outlives its request: background waits, no reservation."""
+    """`ctx` for a task that outlives its request: background waits, no reservation, and
+    no place of a latch proof or the heartbeat, so a task started inside one takes a
+    request place."""
     ctx.run(_answering.set, False)
     ctx.run(_reserved.set, None)
+    for own in _OWN_CONNECTIONS:
+        ctx.run(own.held.set, False)
     return ctx
 
 
@@ -233,6 +306,12 @@ def background_waits() -> Iterator[None]:
         yield
     finally:
         _answering.reset(token)
+
+
+def command_timeout_s() -> float:
+    """The pool's bound on one round trip, on the client: a second past the statement
+    timeout, so a statement the server cancels answers first."""
+    return settings.pg_statement_timeout_ms / 1000 + 1
 
 
 def _holding_reservation() -> bool:
@@ -258,6 +337,31 @@ def _pool_places() -> TenantPool:
     return places
 
 
+def pool_has_room(places: int) -> bool:
+    """Whether `places` more pooled connections are free on this loop with no request
+    waiting for one, or the pool has no bound. For optional work beside a request's own
+    reads, which starts only then, as `ch.pool_has_room` says of a ClickHouse slot. The
+    tenant reserve is not counted as free: optional work leaves it to the orgs it is
+    kept for."""
+    pool = _pool_places()
+    size, reserve, _floor = pool.bounds()
+    return not size or (pool.waiters == 0 and pool.in_use + places <= size - reserve)
+
+
+def latch_proof_place() -> AbstractAsyncContextManager[None]:
+    """The place of a mirror latch proof (`server.knowledge.store.pg_mirror_latch`), held
+    for the block: its one pooled connection counts against this place instead of a
+    request place, so the pool always has it."""
+    return _LATCH_PROOF.place()
+
+
+def heartbeat_place() -> AbstractAsyncContextManager[None]:
+    """The place of this process's instance heartbeat (`server.core.instances`), held for
+    the beat's own statements: its pooled connections count against this place instead of
+    a request place, so a pool full of requests never holds a beat."""
+    return _HEARTBEAT.place()
+
+
 def _class_caps() -> dict[str, int]:
     """The places of each class of dedicated sessions in a process."""
     return {
@@ -265,6 +369,7 @@ def _class_caps() -> dict[str, int]:
         "long": settings.pg_dedicated_long_max_sessions,
         "proof": 1,
         "election": 1,
+        "listen": 1,
     }
 
 
@@ -287,7 +392,10 @@ def pool_reading() -> dict[str, Any]:
     """This process's pooled connections (`in_use`, `idle`, `size`, `max`, `waiters`), its
     dedicated sessions by class (`dedicated`: each class's `in_use`, `max` and `idle_locks`,
     the idle lock sessions inside `in_use`, short only) and its refusals by kind
-    (`overloaded_total`): a snapshot, no store touched."""
+    (`overloaded_total`): a snapshot, no store touched. `latch_proof_in_use` and
+    `latch_proof_max` report the latch proof connection on its own, and `heartbeat_in_use`
+    and `heartbeat_max` the heartbeat connection: `size` counts them, `in_use` and `max` do
+    not."""
     pools = list(_pools.values())
     pooled = list(_pool_places_by_loop.values())
     classes = list(_class_places_by_loop.values())
@@ -299,6 +407,10 @@ def pool_reading() -> dict[str, Any]:
         "idle": sum(p.get_idle_size() for p in pools),
         "size": sum(p.get_size() for p in pools),
         "max": _pool_size(),
+        "latch_proof_in_use": _LATCH_PROOF.in_use,
+        "latch_proof_max": LATCH_PROOF_CONNECTIONS if tenant_pool.serving() else 0,
+        "heartbeat_in_use": _HEARTBEAT.in_use,
+        "heartbeat_max": HEARTBEAT_CONNECTIONS if tenant_pool.serving() else 0,
         "dedicated": {
             name: {
                 "in_use": sum(c[name].in_use for c in classes),
@@ -338,6 +450,117 @@ def unstorable(val: Any) -> bool:
     if isinstance(val, dict):
         return any(unstorable(k) or unstorable(v) for k, v in val.items())
     return False
+
+
+def storable(values: Sequence[str]) -> list[str]:
+    """`values` less those no row can hold, for a statement that matches them."""
+    return [v for v in values if not unstorable(v)]
+
+
+def refuse_unstorable(values: Mapping[str, Any]) -> None:
+    """ValidationError (422) naming, in its message and `field`, the first field of
+    `values` that holds text Postgres cannot store, before any statement."""
+    for name, val in values.items():
+        if unstorable(val):
+            raise ValidationError(
+                f"{name} holds a NUL character or a lone surrogate, which Postgres cannot store",
+                field=name,
+            )
+
+
+class Args:
+    """A statement's parameters, numbered as they are bound: `args(value)` binds `value`
+    and answers its placeholder, `$n`."""
+
+    def __init__(self, *first: Any) -> None:
+        self.values: list[Any] = list(first)
+
+    def __call__(self, value: Any) -> str:
+        self.values.append(value)
+        return f"${len(self.values)}"
+
+
+class Scope(Protocol):
+    """A caller's org scope over `namespace` (`server.auth.context.OrgScopeFilter`) as
+    Postgres terms, each value bound through `bind` (an `Args`)."""
+
+    def pg_terms(self, bind: Callable[[Any], str]) -> list[str]: ...
+
+
+# A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
+# surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
+ENCODED = "$loom_base64"
+
+
+def keep_text(val: Any) -> Any:
+    """`val` as JSON Postgres can store: text it cannot, in a list or an object's values
+    at any depth, goes in base64 (`ENCODED`). An object's keys are left as they are."""
+    if isinstance(val, str) and unstorable(val):
+        return {ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
+    if isinstance(val, list):
+        return [keep_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: keep_text(v) for k, v in val.items()}
+    return val
+
+
+def restore_text(val: Any) -> Any:
+    """`keep_text`'s value back."""
+    if isinstance(val, dict) and set(val) == {ENCODED}:
+        return base64.b64decode(val[ENCODED]).decode("utf-8", "surrogatepass")
+    if isinstance(val, list):
+        return [restore_text(v) for v in val]
+    if isinstance(val, dict):
+        return {k: restore_text(v) for k, v in val.items()}
+    return val
+
+
+# Postgres refuses a btree entry over 2,704 bytes; a key whose text columns stay within this
+# bound leaves room for the entry's headers.
+KEY_MAX_BYTES = 2560  # not a setting: Postgres's btree entry limit fixes it
+
+
+def unstorable_key(parts: Sequence[str]) -> bool:
+    """Whether Postgres cannot store or index a key of these text columns: a NUL or a lone
+    surrogate in one of them, or more than `KEY_MAX_BYTES` in all. No row holds such a
+    key."""
+    return unstorable(parts) or sum(len(p.encode()) for p in parts) > KEY_MAX_BYTES
+
+
+# What `escape_text` rewrites, and what `unescape_text` reads back.
+_UNSTORABLE_CHAR = re.compile("[\x00\x01\ud800-\udfff]")
+_ESCAPE = re.compile("\x01(\x01|0|u[0-9a-f]{4})")
+
+
+def _escaped(m: re.Match[str]) -> str:
+    c = m.group(0)
+    if c == "\x01":
+        return "\x01\x01"
+    if c == "\x00":
+        return "\x010"
+    return f"\x01u{ord(c):04x}"
+
+
+def _unescaped(m: re.Match[str]) -> str:
+    code = m.group(1)
+    if code == "\x01":
+        return "\x01"
+    if code == "0":
+        return "\x00"
+    return chr(int(code[1:], 16))
+
+
+def escape_text(val: str) -> str:
+    """`val` as Postgres can store it, for a table that must keep any text: \\x01 doubled, a
+    NUL as \\x01 then `0`, a lone surrogate as \\x01 then `u` and its four lowercase hex
+    digits. Text holding none of the three, all real text, is returned as it is.
+    `unescape_text` reverses it."""
+    return _UNSTORABLE_CHAR.sub(_escaped, val)
+
+
+def unescape_text(val: str) -> str:
+    """The text `escape_text` stored as `val`."""
+    return _ESCAPE.sub(_unescaped, val) if "\x01" in val else val
 
 
 async def init_connection(conn: Any) -> None:
@@ -443,8 +666,12 @@ async def _pool_connect(*args: Any, **kwargs: Any) -> Any:
 def _note_statement(record: Any) -> None:
     """Count a pooled statement in the bag of the request that ran it. asyncpg calls this
     soon after the statement, in a copy of the caller's context; the release that follows
-    yields to the loop first, so the count is complete once the connection is back."""
+    yields to the loop first, so the count is complete once the connection is back. The
+    governance guard sees the statement in the same context (`observe_pg`)."""
     request_work.note_pg_statement(record.elapsed * 1000)
+    from server.core import governance_journal
+
+    governance_journal.observe_pg(record.query)
 
 
 async def _pool_for_loop() -> Any:
@@ -464,16 +691,23 @@ async def _pool_for_loop() -> Any:
                 pool = await asyncpg.create_pool(
                     settings.pg_dsn,
                     min_size=settings.pg_pool_min_size,
-                    # A server process can open the 2 reserved connections; its places use
-                    # them only while LOOM_TENANT_POOL_RESERVE is above 0.
+                    # A server process can open the 2 reserved connections, which its
+                    # places use only where the tenant reserve is in force
+                    # (`_reserved_now`), one for its latch proofs (`latch_proof_place`) and
+                    # one for its instance heartbeat (`heartbeat_place`), which only a
+                    # server process runs.
                     max_size=settings.pg_pool_max_size
-                    + (RESERVED_CONNECTIONS if tenant_pool.serving() else 0),
+                    + (
+                        RESERVED_CONNECTIONS + LATCH_PROOF_CONNECTIONS + HEARTBEAT_CONNECTIONS
+                        if tenant_pool.serving()
+                        else 0
+                    ),
                     connect=_pool_connect,
                     server_settings={
                         **_session_settings(settings.pg_statement_timeout_ms),
                         **marker_settings(),
                     },
-                    command_timeout=settings.pg_statement_timeout_ms / 1000 + 1,
+                    command_timeout=command_timeout_s(),
                     reset=_keep_session,
                 )
                 try:
@@ -500,16 +734,20 @@ async def _keep_session(conn: Any) -> None:
 async def _acquire(pool: Any) -> AsyncIterator[Any]:
     """A pooled connection. The wait for a free one is bounded by `acquire_wait_s` and
     answers PgPoolBusyError; opening one (connect, codecs) by the statement timeout, and
-    its failure is an outage."""
+    its failure is an outage. A task that holds a `latch_proof_place` or the
+    `heartbeat_place` takes no request place."""
     _check_process()
+    own_place = any(own.held.get() for own in _OWN_CONNECTIONS)
     places = _pool_places()
     key = tenant_pool.current_key()
     started = time.monotonic()
-    if not await places.enter(acquire_wait_s(), key):
+    if not own_place and not await places.enter(acquire_wait_s(), key):
         # A wait that got no connection counts too: it is what an exhausted pool costs.
         request_work.note_pg_wait((time.monotonic() - started) * 1000)
         _overloaded["pool"] += 1
         raise PgPoolBusyError("every pooled Postgres connection of this process is in use")
+    # An own connection's place is its holder's to give back.
+    give: Callable[[], None] = (lambda: None) if own_place else functools.partial(places.give, key)
     conn = None
     try:
         with _opening_scope() as gate:
@@ -526,16 +764,16 @@ async def _acquire(pool: Any) -> AsyncIterator[Any]:
                 with suppress(BaseException):
                     _terminate(conn)
                 with suppress(BaseException):
-                    await _release(pool, conn, places, key)  # gives the place back
+                    await _release(pool, conn, give)  # gives the place back
                 raise
     except BaseException:
         if conn is None:
-            places.give(key)
+            give()
         raise
     try:
         yield conn
     finally:
-        await _release(pool, conn, places, key)
+        await _release(pool, conn, give)
 
 
 # Postgres ends a session whose client vanished within about a minute, idle or
@@ -546,6 +784,12 @@ DEAD_CLIENT_CHECKS = {
     "tcp_keepalives_count": "3",
     "client_connection_check_interval": "10s",
 }
+
+# Every Loom session counts and renders time in UTC, as Loom's ClickHouse sessions do
+# (`ch.py`, `session_timezone`), whatever zone the server, the database or the role
+# names: a day of an interval is then 24 hours, so a bound of N days in a statement is
+# the window a ClickHouse statement counts for it.
+UTC_SESSION = {"TimeZone": "UTC"}
 
 
 def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
@@ -561,6 +805,7 @@ def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
         # take longer than running it, on every execution.
         "jit": "off",
         **DEAD_CLIENT_CHECKS,
+        **UTC_SESSION,
     }
 
 
@@ -575,9 +820,9 @@ def idle_across_ch_read_ms() -> int:
     return idle_across_ch_ms(reads=1)
 
 
-def idle_across_ch_ms(*, reads: int = 0, writes: int = 0) -> int:
-    """How long a transaction may sit idle while `reads` ClickHouse reads and `writes`
-    inserts run one after another: every attempt the client makes of each
+def idle_across_ch_ms(*, reads: int = 0, writes: int = 0, ddls: int = 0) -> int:
+    """How long a transaction may sit idle while `reads` ClickHouse reads, `writes` inserts
+    and `ddls` DDL statements run one after another: every attempt the client makes of each
     (`ch_replica_bound_retries` more after the first, each up to its class's timeout) and
     10 s for its reconnects, never below the pool's own limit; 0 (none) when a class they
     use is unbounded. A process that stops mid-transaction then releases its locks within
@@ -586,7 +831,7 @@ def idle_across_ch_ms(*, reads: int = 0, writes: int = 0) -> int:
 
     attempts = 1 + settings.ch_replica_bound_retries
     total_s = 0.0
-    for cls, calls in (("read", reads), ("write", writes)):
+    for cls, calls in (("read", reads), ("write", writes), ("ddl", ddls)):
         if not calls:
             continue
         timeout_s = class_timeout_s(cls)
@@ -733,6 +978,7 @@ def _raise_if_unavailable(
     if isinstance(e, LoomServerError):
         return  # already the answer, a refusal raised in the block included
     _raise_if_tenancy_refused(e)
+    _raise_if_org_moving(e)
     if lost or is_outage(e):
         raise PostgresUnavailableError(
             "the commit's answer was lost" if outcome_unknown else "Postgres did not answer",
@@ -765,6 +1011,26 @@ def _raise_if_tenancy_refused(e: BaseException) -> None:
             "this cell's Postgres refused a write from a session without the tenancy "
             "marker; see loom doctor, or run with LOOM_CELL set"
         ) from None
+
+
+# The SQLSTATE of `tenancy_fence`, which refuses a write of an org a move has fenced
+# (schemas/pg_migrations/192_org_move.sql).
+ORG_MOVING_SQLSTATE = "LT002"
+
+
+def _raise_if_org_moving(e: BaseException) -> None:
+    """503 ORG_MOVING for a write `tenancy_fence` refused, from the JSON its DETAIL holds."""
+    if getattr(e, "sqlstate", None) != ORG_MOVING_SQLSTATE:
+        return
+    from server.core.errors import OrgMovingError
+
+    try:
+        detail = json.loads(getattr(e, "detail", None) or "{}")
+    except ValueError:
+        detail = {}
+    if not isinstance(detail, dict):
+        detail = {}
+    raise OrgMovingError(str(detail.get("org") or ""), str(detail.get("state") or "")) from None
 
 
 # The setting that marks a session as one that ran the tenancy check: the WHEN of the org
@@ -833,11 +1099,6 @@ def _terminate(conn: Any) -> None:
 
     with suppress(asyncpg.InterfaceError):
         conn.terminate()
-
-
-def retrieve_task(task: asyncio.Task[Any]) -> None:
-    if not task.cancelled():
-        task.exception()
 
 
 def _guarded(
@@ -912,11 +1173,11 @@ async def close_owned(conn: Any, *, end: float) -> None:
     await _wait_owned(closing, end=end, abort=lambda: _terminate(conn))
 
 
-async def _release(pool: Any, conn: Any, places: TenantPool, key: str) -> None:
+async def _release(pool: Any, conn: Any, give: Callable[[], None]) -> None:
     """Back to the pool within a bound (a statement in flight is cancelled and an open
     transaction rolled back, or asyncpg closes the connection), never changing the block's
-    outcome; `key`'s place is given back once the release ends, after a cancel too."""
-    await _finish(_return(pool, conn), functools.partial(places.give, key))
+    outcome; the place is given back (`give`) once the release ends, after a cancel too."""
+    await _finish(_return(pool, conn), give)
 
 
 async def _return(pool: Any, conn: Any) -> None:
@@ -972,33 +1233,49 @@ def may_have_committed(e: BaseException) -> bool:
     return isinstance(e, PostgresUnavailableError) and bool(e.extra.get("outcome_unknown"))
 
 
+def timeout_cut_a_commit(e: TimeoutError) -> bool:
+    """Whether the bound that raised `e` cut a write from its commit on: `asyncio.timeout`
+    raises `e` from the cancel that cut its block, which carries the mark
+    (`mark_commit_in_flight`). A write awaited behind a shield, in a task group or in a
+    `gather` whose sibling ended first is not seen: the cancel that reaches the block is
+    then another one."""
+    return e.__cause__ is not None and may_have_committed(e.__cause__)
+
+
 async def connect_dedicated(
     *,
     statement_timeout_ms: int = 0,
     marked: bool = True,
     bind: Callable[[Any], bool] | None = None,
+    dsn: str = "",
+    extra_settings: Mapping[str, str] | None = None,
 ) -> Any:
     """Initialize a session; an explicit owner binds before initialization can wait.
 
     A successful synchronous bind transfers cleanup, including when it returns False
     to refuse initialization. A bind that raises leaves cleanup with this connector.
     Opening it, the deployment check and its codecs are bounded by the statement
-    timeout together; past it the session is an outage.
+    timeout together; past it the session is an outage. `dsn` names another cell's
+    Postgres (`loom cell move`'s source), which its caller checks by the org's tenancy
+    rows in place of this process's deployment check; `extra_settings` are more startup
+    parameters (the text format settings of a move's copy).
     """
     import asyncpg
 
     with _opening_scope() as gate:
-        _require_dsn()
+        if not dsn:
+            _require_dsn()
         conn = None
         owned = False
         try:
             async with asyncio.timeout(settings.pg_statement_timeout_ms / 1000):
                 conn = await asyncpg.connect(
-                    settings.pg_dsn,
+                    dsn or settings.pg_dsn,
                     command_timeout=None,
                     server_settings={
                         **_session_settings(statement_timeout_ms),
                         **(marker_settings() if marked else {}),
+                        **(extra_settings or {}),
                     },
                 )
                 if bind is not None:
@@ -1007,7 +1284,8 @@ async def connect_dedicated(
                     if not usable:
                         raise retirement.ProcessStopping("Postgres connection owner is closed")
                 _check_unsealed(gate)
-                await _check_deployment(conn)
+                if not dsn:
+                    await _check_deployment(conn)
                 await init_connection(conn)
                 _check_unsealed(gate)
                 return conn
@@ -1129,32 +1407,52 @@ def dedicated(
     statement_timeout_ms: int = 0,
     marked: bool = True,
     session_class: Literal["short", "long"] = "short",
+    wait_s: float | None = None,
 ) -> AbstractAsyncContextManager[Any]:
     """A connection of its own, outside the pool, with no client timeout and no server
-    statement timeout unless `statement_timeout_ms` asks for one: for work that runs as
-    long as it takes (migrations, an erasure's deletes), and for a session the pool must
-    not hold (a recount's advisory lock; a source write's is on `lock_session`).
-    A CLI process's first one checks the deployment (`expect_deployment`).
-    `statement_timeout_ms` bounds its statements as a startup value (a RESET ALL keeps
-    it); `marked` False leaves the tenancy marker out (`loom doctor` reads a session
-    without it). It opens on a place of `session_class`, or on the saga's `reserve_long`
-    place (PgSessionBusyError past `acquire_wait_s`)."""
+    statement timeout unless `statement_timeout_ms` asks for one: for work that runs as long
+    as it takes (migrations, an erasure's deletes), and for a session the pool must not hold
+    (a recount's advisory lock; a source write's is on `lock_session`). A CLI process's
+    first one checks the deployment (`expect_deployment`). `statement_timeout_ms` bounds its
+    statements as a startup value (a RESET ALL keeps it); `marked` False leaves the tenancy
+    marker out (`loom doctor` reads a session without it). It opens on a place of
+    `session_class`, or on the saga's `reserve_long` place (PgSessionBusyError past
+    `acquire_wait_s`, or past `wait_s` when that is shorter: a caller with less time left).
+    """
+    timeout_s = acquire_wait_s()
     return _session(
         statement_timeout_ms=statement_timeout_ms,
         marked=marked,
         session_class=session_class,
-        timeout_s=acquire_wait_s(),
+        timeout_s=timeout_s if wait_s is None else min(timeout_s, wait_s),
     )
 
 
 def migration_session() -> AbstractAsyncContextManager[Any]:
-    """A booting process's session for its migrations, its copies of the regression suites
-    (`server/knowledge/app/suites_boot.py`) and of the document sources' sync rows
-    (`server/knowledge/app/source_states_boot.py`), and its carry of the instance
-    transfers (`server/identity/app/transfers_boot.py`): a `long` place it waits for
-    however long it takes, since a booting process serves nothing yet and holds no other
+    """The long session of a process that serves nothing yet (a booting server, `loom
+    migrate`), for its migrations and its copies into Postgres: no statement timeout, on a
+    `long` place it waits for however long it takes, since such a process holds no other
     long place."""
     return _session(statement_timeout_ms=0, marked=True, session_class="long", timeout_s=None)
+
+
+@asynccontextmanager
+async def listen_session() -> AsyncIterator[Any]:
+    """The process's one session for LISTEN (`server/core/pg_listen.py`), on its `listen`
+    place: never a pooled connection, whose next holder would inherit the LISTEN and whose
+    reset would drop it. Its statements are bounded by the statement timeout."""
+    places = _class_places("listen")
+    if not places.take():
+        raise RuntimeError("a process opens one listen session at a time")
+    try:
+        conn = await connect_dedicated(statement_timeout_ms=settings.pg_statement_timeout_ms)
+    except BaseException:
+        places.give()
+        raise
+    try:
+        yield conn
+    finally:
+        await _finish(_close(conn), places.give)
 
 
 @asynccontextmanager
@@ -1214,19 +1512,20 @@ async def _close(conn: Any) -> None:
 # not a setting: an idle lock session lives as long as an idle pooled connection does
 _LOCK_IDLE_LIFETIME_S = 300.0
 # not a setting: one round trip on a live backend, so it trips only on a dead reused session
-_LOCK_FIRST_STATEMENT_TIMEOUT_S = 1.0
+_LOCK_SETUP_TIMEOUT_S = 1.0
 
 
 class LockSession:
-    """A session for a source write's advisory lock (`lock_session`). `first_timeout_s`
-    bounds its first statement. The caller sets `dirty` while its own lock statements run: a
-    session cut off in them may hold a lock, so its release terminates it."""
+    """A session for a source write's advisory lock (`lock_session`). `setup_timeout_s`
+    bounds each statement that sets its timeouts. The caller sets `dirty` while its own lock
+    statements run: a session cut off in them may hold a lock, so its release terminates
+    it."""
 
     def __init__(self, conn: Any, *, reused: bool) -> None:
         self.conn = conn
         self.reused = reused
-        self.first_timeout_s = (
-            _LOCK_FIRST_STATEMENT_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
+        self.setup_timeout_s = (
+            _LOCK_SETUP_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
         )
         self.dirty = False
         self.stacked = False
@@ -1412,11 +1711,12 @@ async def transaction() -> AsyncIterator[Any]:
                 # Not rolled back here: the release rolls back a BEGIN whose answer was lost.
                 _raise_if_unavailable(e)
                 raise
-            with write_stamps.collecting() as noted:
+            with unconfirmed.collecting() as noted:
                 try:
                     yield conn
-                    # The last statement before the commit (`server.core.write_stamps`).
-                    await write_stamps.raise_noted(conn, noted)
+                    # The last statement before the commit: the markers of the block's
+                    # direct writes (`unconfirmed.mark_direct`).
+                    await unconfirmed.insert_noted(conn, noted)
                     write_deadline.check("a Postgres commit")
                 except BaseException as e:
                     lost = _lost(conn)
@@ -1536,15 +1836,65 @@ async def fetchval(sql: str, *args: Any) -> Any:
     return row[0] if row else None
 
 
+async def answers() -> bool:
+    """Postgres answers a trivial query now."""
+    try:
+        return bool(await fetchval("SELECT 1") == 1)
+    except Exception:  # noqa: BLE001 — a probe that fails is its answer
+        return False
+
+
+# The skip scan: one probe of an index led by `org` per distinct org, each the next org past
+# the last, so it reads a row per org however many rows each holds.
+_SKIP_SCAN = """
+WITH RECURSIVE o(org) AS (
+    (SELECT org FROM {table} WHERE org IS NOT NULL ORDER BY org LIMIT 1)
+    UNION ALL
+    SELECT n.org FROM o, LATERAL (
+        SELECT t.org FROM {table} t WHERE t.org > o.org ORDER BY t.org LIMIT 1
+    ) n
+)
+SELECT org FROM o
+"""
+
+
+def skip_scan_sql(table: str) -> str:
+    """The statement reading every distinct org of `table` (`schema.name`), in order."""
+    schema, _, name = table.partition(".")
+    return _SKIP_SCAN.format(table=f"{_quote(schema)}.{_quote(name)}")
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+    """The rows of `sql` as a ClickHouse read returns them: dicts, times naive UTC. No row
+    holds text Postgres cannot store (`unstorable`), so a statement that matches rows on its
+    arguments matches none when one holds such text, and is not sent; a caller whose list
+    argument is an exclusion (`<> ALL`, `NOT ... = ANY`) leaves those elements out first."""
+    if unstorable(args):
+        return []
+    return [_naive_times(row) for row in await fetch(sql, *args)]
+
+
+def _naive_times(record: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(record)
+    for column, value in out.items():
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            out[column] = value.astimezone(UTC).replace(tzinfo=None)
+    return out
+
+
 async def table_stats(tables: Sequence[str]) -> list[Any]:
     """Vacuum statistics of these `loom` tables: dead rows counted since the statistics
     last started, the row estimate vacuum and analyse leave (-1 before either ran), the
-    seconds since the last vacuum (None with none on record) and the age of the table's
-    oldest unfrozen transaction id."""
+    seconds since the last vacuum (None with none on record), the age of the table's
+    oldest unfrozen transaction id, and its bytes with its indexes and TOAST."""
     return await fetch(
         "SELECT c.relname AS table, coalesce(s.n_dead_tup, 0) AS dead_tuples, c.reltuples, "
         "extract(epoch FROM now() - greatest(s.last_autovacuum, s.last_vacuum)) AS vacuum_age, "
-        "age(c.relfrozenxid) AS xid_age "
+        "age(c.relfrozenxid) AS xid_age, pg_total_relation_size(c.oid) AS bytes "
         "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
         "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
         "WHERE n.nspname = 'loom' AND c.relname = ANY($1::text[])",
@@ -1630,6 +1980,27 @@ async def execute(sql: str, *args: Any) -> str:
             raise
 
 
+async def execute_in_transaction(sql: str, *args: Any) -> str:
+    """`execute` in a `transaction` of its own, for one statement that writes what a
+    failover must not lose: a commit whose answer was lost is `outcome_unknown`, which
+    `execute` reports as not committed."""
+    async with transaction() as conn:
+        return str(await conn.execute(sql, *args))
+
+
+async def fetchrow_in_transaction(sql: str, *args: Any) -> Any:
+    """`execute_in_transaction` for a statement that returns the row it wrote, or None
+    when it wrote none: the transaction commits either way."""
+    async with transaction() as conn:
+        return await conn.fetchrow(sql, *args)
+
+
+async def fetchval_in_transaction(sql: str, *args: Any) -> Any:
+    """`fetchrow_in_transaction`, answering the row's first column."""
+    async with transaction() as conn:
+        return await conn.fetchval(sql, *args)
+
+
 # Seconds a holder of a delivery `d` may still send: its lease, or the last moment one
 # that no longer holds it may (`fenced_until`); negative once both have passed. A parked
 # delivery has no lease of its own, and always a `fenced_until`.
@@ -1646,6 +2017,16 @@ def insert_bound_s() -> float:
     return rmt_carry.send_bound_s()
 
 
+def write_margin() -> timedelta:
+    """How far before a point a write may have drawn its time and still committed or landed
+    after it: the longest lease a sender holds (a publication lane's or a writer's that
+    sends rows of its own, both `pg_publish_lease_seconds`, or the delivery worker's) plus
+    the bound on an insert sent under it. A restore's reconcile reads that far back, and the
+    governance journal's drainer holds back that far behind its watermark."""
+    lease = max(settings.pg_publish_lease_seconds, settings.pg_delivery_lease_seconds)
+    return timedelta(seconds=lease + insert_bound_s())
+
+
 async def wait_out(leases_left_s: list[float]) -> None:
     """Return once no holder of these delivery leases (seconds left on each) can still
     land an insert in ClickHouse: what an erasure or a redaction waits for before it
@@ -1658,17 +2039,62 @@ async def wait_out(leases_left_s: list[float]) -> None:
         await asyncio.sleep(wait)
 
 
-async def retry_lock_waits[T](what: str, attempt: Callable[[], Awaitable[T]]) -> T:
-    """Await `attempt`, trying again after a lock wait past `lock_timeout`, five tries in
-    all; the last one's error is raised."""
+# Waits for rows a send pass holds before `delete_unsent` fails, to be run again: a pass
+# that takes them again after each wait is one whose sends ClickHouse does not answer.
+UNSENT_WAITS = 3  # not a setting: the caller's next run is the next try
+
+
+async def delete_unsent(
+    delete: str,
+    left: str,
+    args: Sequence[Any],
+    *,
+    on_empty: Callable[[Any], Awaitable[None]] | None = None,
+) -> int:
+    """Delete an outbox's rows no send can still land, then wait out the sends of the rows
+    left and delete again, until none is left. `delete` takes `args` and the insert bound
+    and returns the rows it deleted; `left` takes `args` and returns `n`, the rows left,
+    and `left_s`, the seconds until the latest send of them can start. Nothing is kept
+    between statements, so a delete cut off runs again and still waits for each send.
+    `on_empty(conn)` runs in the transaction that finds no row left. The rows deleted;
+    RuntimeError when a pass still holds rows after UNSENT_WAITS waits."""
+    removed = 0
+    for waits in range(UNSENT_WAITS + 1):
+        async with transaction() as conn:
+            await bound_lock_waits(conn)
+            removed += int(await conn.fetchval(delete, *args, insert_bound_s()))
+            rows_left = await conn.fetchrow(left, *args)
+            if not rows_left["n"] and on_empty is not None:
+                await on_empty(conn)
+        if not rows_left["n"]:
+            return removed
+        if waits < UNSENT_WAITS:
+            # A row left with no send time committed after the delete's snapshot, and the
+            # next delete takes it.
+            left_s = rows_left["left_s"]
+            await wait_out([] if left_s is None else [float(left_s)])
+    raise RuntimeError("the send pass still holds rows this delete must remove; retry")
+
+
+async def retry_lock_waits[T](
+    what: str, attempt: Callable[[], Awaitable[T]], *, busy: tuple[type[Exception], ...] = ()
+) -> T:
+    """Await `attempt`, trying again after a lock wait past `lock_timeout`, or one of
+    `busy`, the error the attempt answers such a wait with, five tries in all; the last
+    one's error is raised. A corrupted page or index fails every try alike, so its error
+    is raised at once, even when `busy` names InternalServerError, its parent."""
     import asyncpg
 
+    waits = (asyncpg.exceptions.LockNotAvailableError, *busy)
+    corrupt = (asyncpg.exceptions.DataCorruptedError, asyncpg.exceptions.IndexCorruptedError)
     attempts = 5
     for n in range(1, attempts):
         try:
             return await attempt()
-        except asyncpg.exceptions.LockNotAvailableError:
-            log.warning("%s waited too long for a lock; retrying", what)
+        except corrupt:
+            raise
+        except waits as e:
+            log.warning("%s: %s; trying again", what, error_line(e))
             await sleep(n)
     return await attempt()
 
@@ -1681,7 +2107,8 @@ async def bound_lock_waits(conn: Any) -> None:
 
 
 # The advisory lock of an org's idempotency keys (`$1`, the org): a request claiming a key
-# tries it shared, and an erasure's idempotency step fences the org's claims under it alone.
+# tries it shared, an answer's store waits for it shared, and an erasure's idempotency step
+# fences the org's claims and deletes its answer keys under it alone.
 _IDEMPOTENCY_LOCK_KEY = "hashtextextended('loom.idempotency/' || $1::text, 0)"
 
 
@@ -1692,10 +2119,42 @@ async def try_claim_lock(conn: Any, org: str) -> bool:
     return bool(await conn.fetchval(sql, org))
 
 
+async def claim_lock(conn: Any, org: str) -> None:
+    """The org's idempotency lock, shared, to the end of the transaction, waited for while
+    an erasure's step holds it: that step is brief."""
+    await conn.execute(f"SELECT pg_advisory_xact_lock_shared({_IDEMPOTENCY_LOCK_KEY})", org)
+
+
 async def fence_lock(conn: Any, org: str) -> None:
     """The org's idempotency lock alone, to the end of the transaction: no claim is made
     while the step holding it fences the org's claims."""
     await conn.execute(f"SELECT pg_advisory_xact_lock({_IDEMPOTENCY_LOCK_KEY})", org)
+
+
+# The advisory locks of the schema-check definitions. A set tries its namespace's alone
+# (`$1` the org, `$2` the namespace), so one set of a namespace decides at a time, and its
+# org's shared (`$1`); their erasure step holds the org's alone, so a set commits wholly
+# before the step or reads the registered erasure after it.
+_SCHEMA_CHECK_SETS_LOCK_KEY = (
+    "hashtextextended('loom.schema_check_sets/' || $1::text || '/' || $2::text, 0)"
+)
+_SCHEMA_CHECKS_LOCK_KEY = "hashtextextended('loom.schema_checks/' || $1::text, 0)"
+
+
+async def try_schema_check_set_locks(conn: Any, org: str, namespace: str) -> bool:
+    """The namespace's set lock and the org's schema-check lock shared, to the end of the
+    transaction; False while another set of the namespace or an erasure holds either."""
+    sql = (
+        f"SELECT pg_try_advisory_xact_lock({_SCHEMA_CHECK_SETS_LOCK_KEY}) "
+        f"AND pg_try_advisory_xact_lock_shared({_SCHEMA_CHECKS_LOCK_KEY})"
+    )
+    return bool(await conn.fetchval(sql, org, namespace))
+
+
+async def fence_schema_checks(conn: Any, org: str) -> None:
+    """The org's schema-check lock alone, to the end of the transaction: no set commits
+    while the erasure step holding it changes the rows."""
+    await conn.execute(f"SELECT pg_advisory_xact_lock({_SCHEMA_CHECKS_LOCK_KEY})", org)
 
 
 # The advisory lock of a namespace's knowledge documents (`$1` the org, `$2` the
@@ -1707,6 +2166,60 @@ KNOWLEDGE_LOCK_KEY = "hashtextextended('loom.knowledge/' || $1::text || '/' || $
 # a source write holds it for the length of `sources_lease`, and a live source frame
 # holds it shared, so no source change commits while a frame is handed off.
 SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::text, 0)"
+
+# The advisory lock of an org's learnings queue (`$1` the org): every write of
+# `loom.learning_candidates` and `loom.learning_supporters` holds it shared and each
+# transaction of their erasure step alone, so writers wait only for one erasure batch.
+DEFINITION_LOCK_KEY = "hashtextextended('loom.definition_writer/' || $1::text, 0)"
+
+# The advisory lock of one record key (`$1` the org, `n` the namespace, `s` the schema, `k`
+# the key): every writer of the key holds it for its transaction.
+RECORD_LOCK_KEY = "hashtextextended('records/' || $1::text || '/' || n || '/' || s || '/' || k, 0)"
+
+# The record locks of the (namespace, schema, key) triples `$2`, `$3`, `$4`, each once, in
+# ascending order of the lock key, so two holders of several never wait in a cycle: the
+# sorted subquery feeds the locks one row at a time. Every writer of a record key and each
+# page of a record erasure take them with this statement.
+LOCK_RECORD_KEYS = (
+    "SELECT count(pg_advisory_xact_lock(k)) FROM ("
+    f"SELECT DISTINCT {RECORD_LOCK_KEY} AS k "
+    "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k) ORDER BY 1) AS keys"
+)
+# The advisory lock of an org's knowledge reports (`$1` the org): each transaction of their
+# erasure step holds it alone, and a caller of a `loom.knowledge_reports` write
+# (`server/knowledge/store/pg_reports.py`) must hold it shared, so it waits only for one
+# erasure page.
+REPORTS_LOCK_KEY = "hashtextextended('loom.knowledge_reports/' || $1::text, 0)"
+
+# The advisory lock of an org's corrections (`$1` the org), as REPORTS_LOCK_KEY is the
+# reports': each transaction of their erasure step holds it alone, and a caller of a
+# `loom.corrections` write (`server/knowledge/store/pg_corrections.py`) must hold it shared.
+CORRECTIONS_LOCK_KEY = "hashtextextended('loom.corrections/' || $1::text, 0)"
+
+
+async def _lock_namespaces(
+    conn: Any,
+    prefix: str,
+    org: str,
+    namespaces: list[str],
+    *,
+    exclusive: bool,
+    client_s: float | None = None,
+) -> None:
+    """The advisory lock `prefix` names of each of `namespaces`, to the end of the
+    transaction: one per distinct key, in ascending key order, so two holders of several
+    never wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    keys = await conn.fetch(
+        "SELECT DISTINCT hashtextextended($1::text || $2::text || '/' || n, 0) AS k "
+        "FROM unnest($3::text[]) AS n ORDER BY k",
+        prefix,
+        org,
+        namespaces,
+        timeout=client_s,
+    )
+    for row in keys:
+        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
 
 
 async def lock_suites(
@@ -1720,43 +2233,52 @@ async def lock_suites(
     """The advisory lock of each of `namespaces`' regression suites, to the end of the
     transaction. A result or draft write and a page of the boot's copy hold it shared, so
     they do not wait for each other; a publish and an erasure hold it exclusive, so no
-    write of the namespace commits beside them. One per distinct key, in ascending key
-    order, so two holders of several never wait in a cycle."""
-    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-    keys = await conn.fetch(
-        "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
-        "FROM unnest($2::text[]) AS n ORDER BY k",
-        org,
-        namespaces,
-        timeout=client_s,
+    write of the namespace commits beside them."""
+    await _lock_namespaces(
+        conn, "loom.suites/", org, namespaces, exclusive=exclusive, client_s=client_s
     )
-    for row in keys:
-        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
+
+async def lock_threads(conn: Any, org: str, namespaces: list[str], *, exclusive: bool) -> None:
+    """The advisory lock of each of `namespaces`' conversation thread heads, to the end of
+    the transaction. A titler write holds its namespace's shared, and a census count of
+    the namespaces holds them exclusive, so the count waits for a title in flight."""
+    await _lock_namespaces(conn, "loom.threads/", org, namespaces, exclusive=exclusive)
+
+
+async def lock_thread_user(conn: Any, org: str, user_id: str, *, exclusive: bool) -> None:
+    """The advisory lock of a user's conversation thread heads, to the end of the
+    transaction: a titler write of a head of the user holds it shared after its
+    namespace's (`lock_threads`), and the user's census count holds it exclusive. A count
+    takes one of the two locks only, so no holders wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await conn.execute(
+        f"SELECT {fn}(hashtextextended('loom.threads.user/' || $1::text || '/' || $2::text, 0))",
+        org,
+        user_id,
+    )
 
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"
 
 
-async def bump_policy(org: str, scope: str = "*") -> None:
-    """Advance a policy generation (org '' for the deployment's): an admission that
-    reached its verdict under the old policy starts over (`pg_memory.commit_versions`).
-    Fails closed: the change answers 503 until the generation moves, and its retry
-    moves it."""
-    if not enabled():
-        return
-    async with transaction() as conn:
-        # After every commit that holds the policy shared (`pg_memory.commit_versions`).
-        await conn.execute(
-            f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "
-            "FROM (SELECT $1::text AS org, $2::text AS scope) AS k",
-            org,
-            scope,
-        )
-        await conn.execute(
-            "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1) "
-            "ON CONFLICT (org, scope) "
-            "DO UPDATE SET generation = loom.scope_generations.generation + 1",
-            org,
-            scope,
-        )
+async def bump_policy_in(conn: Any, org: str, scope: str = "*") -> None:
+    """Advance a policy generation (org '' for the deployment's) in the caller's
+    transaction, so an admission that reached its verdict under the old policy starts over
+    (`pg_memory.commit_versions`). Taken last: the org's memory commits wait on its lock
+    until the commit."""
+    # After every commit that holds the policy shared (`pg_memory.commit_versions`).
+    await conn.execute(
+        f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "
+        "FROM (SELECT $1::text AS org, $2::text AS scope) AS k",
+        org,
+        scope,
+    )
+    await conn.execute(
+        "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1) "
+        "ON CONFLICT (org, scope) "
+        "DO UPDATE SET generation = loom.scope_generations.generation + 1",
+        org,
+        scope,
+    )

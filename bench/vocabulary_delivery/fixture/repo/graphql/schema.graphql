@@ -1,0 +1,34 @@
+type Customer {
+  id: ID!
+  email: String!
+}
+
+type Review {
+  id: ID!
+  # one to five stars
+  stars: Int!
+}
+
+type Basket {
+  id: ID!
+  items: [String!]!
+}
+
+type Voucher {
+  code: String!
+}
+
+type Payment {
+  id: ID!
+  amountCents: Int!
+}
+
+type Wishlist {
+  id: ID!
+  items: [String!]!
+}
+
+type GiftNote {
+  id: ID!
+  message: String!
+}

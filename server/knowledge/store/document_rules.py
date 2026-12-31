@@ -1,11 +1,13 @@
 """`loom.document_rules`: a namespace's rules for its documents.
 
 One row per namespace that holds rules: the repository its documents' names live in when
-nothing in a document says so (`document_repo`, with the reference as the admin wrote
-it), whether automatic anchors are on, and who last switched them; the address prefixes
-under which only a person may change a document; and whether agents' text writes are held
-as drafts for a person (`document_review`), with who set it. Every write holds the
-namespace's `RULES_LEASE` and rewrites the row whole from the one it read.
+nothing in a document says so (`document_repo`, with the name the admin used for it,
+which a read answers only while the code registry holds that name for the repository,
+else as an empty text), whether automatic anchors are on, and who last switched them;
+the address prefixes under which only a person may change a document; and whether
+agents' text writes are held as drafts for a person (`document_review`), with who set
+it. Every write holds the namespace's `RULES_LEASE` and rewrites the row whole from the
+one it read.
 """
 
 from __future__ import annotations
@@ -66,6 +68,13 @@ class RulesRow(TypedDict):
     review_set_by: str
     review_set_at: datetime | None
     review_channel: str
+
+
+# A row that sets a rule away from `default_rules()`; an instance export counts these.
+SETS_A_RULE = (
+    "(document_repo != '' OR document_auto_anchors != 1 OR notEmpty(protected_prefixes) "
+    "OR document_review != 'off')"
+)
 
 
 def default_rules() -> dict[str, Any]:

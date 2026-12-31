@@ -12,21 +12,28 @@ transport contradicts."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
-from server.knowledge.api.models_anchors import SeenSource
-from server.knowledge.app import client_channel, marks_confirm
+from server.core.label_scope import LabelScope
+from server.knowledge.api.models_anchors import SeenDecision, SeenSource
+from server.knowledge.app import client_channel, decision_confirm, link_confirm, marks_confirm
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.app.marks_confirm import ConfirmEntry, ConfirmPlan
 from server.knowledge.domain import marks, sections
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.marks import ClientChannel, Mark, PartChange
+from server.knowledge.store import document_marks
+from server.knowledge.store.document_marks import DocIdentity, DocRow, EpisodeLabel, OpenRead
 from server.knowledge.store.documents import DocumentRow
 from server.observability import invocation
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG, NS, URI = "acme", "docs", "doc://auth.md"
 AT = datetime(2026, 12, 1, 9, 0)
@@ -40,6 +47,9 @@ OLDER = "0123456789ab" + "c" * 28
 PERSON, AGENT = "human:ada", "process:ci-bot"
 NOTE = "verify still checks the token first"
 SEEN = SeenSource(source_uri="kb/refunds.md", revision=4)
+SEEN_DECISION = SeenDecision(namespace="team-arch", key="decision:" + "a" * 16, version=4)
+# The open marks' read a page serves, before the `world` fixture replaces it.
+OPEN_READS = document_marks.open_reads
 
 
 def _doc() -> DocumentRow:
@@ -136,6 +146,11 @@ class _World:
         self.waves: list[WavePlan] = []
 
 
+def _open(m: Mark) -> OpenRead:
+    """`m` as a page reads it."""
+    return OpenRead(m, marks.worst_state(m), False, False)
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
@@ -143,8 +158,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def records(org: str, ns: str, uris: Any, **_k: Any) -> dict[str, Any]:
         return {}  # no parse record: the text is keyed as a parse keys it
 
-    async def open_of(org: str, docs: Any, **_k: Any) -> dict[tuple[str, str], list[Mark]]:
-        return {(NS, URI): list(w.marks)} if w.marks else {}
+    async def open_of(org: str, docs: Any, **_k: Any) -> dict[tuple[str, str], list[OpenRead]]:
+        return {(NS, URI): [_open(m) for m in w.marks]} if w.marks else {}
 
     async def reach(org: str, ns: str, role: Any = None) -> bool | None:
         w.asked.append(ns)
@@ -158,7 +173,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.waves.append(plan)
 
     monkeypatch.setattr(marks_confirm.document_parses, "records", records)
-    monkeypatch.setattr(marks_confirm.document_marks, "open_of_documents", open_of)
+    monkeypatch.setattr(marks_confirm.document_marks, "open_reads", open_of)
     monkeypatch.setattr(marks_confirm, "row_reach", reach)
     monkeypatch.setattr(marks_confirm.document_anchors, "for_documents", anchors)
     monkeypatch.setattr(marks_confirm, "write_wave", wave)
@@ -356,7 +371,84 @@ async def test_an_entry_naming_two_forms_is_refused_with_its_index(
             at=NOW,
         )
     assert (e.value.extra["reason"], e.value.extra["index"]) == ("forms_combined", 1)
-    assert str(e.value).startswith("confirm[1]: send one of seen_commit, seen_source and mark_id")
+    assert str(e.value).startswith(
+        "confirm[1]: send one of seen_commit, seen_source, seen_decision and mark_id"
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        ConfirmEntry(0, "", LATEST, seen_decision=SEEN_DECISION),
+        ConfirmEntry(0, "", "", SEEN, seen_decision=SEEN_DECISION),
+        ConfirmEntry(0, "", "", mark_id="m1", seen_decision=SEEN_DECISION),
+    ],
+)
+async def test_seen_decision_with_another_form_is_forms_combined(
+    world: _World, entry: ConfirmEntry
+) -> None:
+    """Fails when a decision entry's other form is applied and the decision dropped."""
+    with pytest.raises(ValidationError) as e:
+        await marks_confirm.plan_confirm(
+            _doc(), [entry], note=NOTE, actor=PERSON, channel="http", at=NOW
+        )
+    assert e.value.extra["reason"] == "forms_combined"
+
+
+def _held(cause: str, mark_id: str) -> Mark:
+    out = marks.raise_parts(
+        None,
+        [_change(mark_id)],
+        namespace=NS,
+        source_uri=URI,
+        cause=cause,  # type: ignore[arg-type]
+        section_key=AUTH if cause == "code" else sections.DOCUMENT_KEY,
+        section_path=("Guide", "Auth") if cause == "code" else (),
+        section_sha256="h",
+        at=AT,
+        mark_id=mark_id,
+    )
+    assert out is not None
+    return out
+
+
+async def test_entries_route_by_form_and_by_the_held_marks_cause(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision entry, or a mark_id naming the decision mark, is handled as a
+    source entry (or the reverse): the wrong half answers it not_open."""
+    world.marks = [_held("code", "mc"), _held("source", "ms"), _held("decision", "md")]
+    got: dict[str, list[int]] = {}
+
+    async def sources(doc: Any, entries: Any, mark: Mark | None, **_k: Any) -> Any:
+        got["source"] = [e.index for e in entries]
+        assert mark is not None and mark.mark_id == "ms"
+        return link_confirm.SourceConfirm([], {})
+
+    async def decisions(doc: Any, entries: Any, mark: Mark | None, **_k: Any) -> Any:
+        got["decision"] = [e.index for e in entries]
+        assert mark is not None and mark.mark_id == "md"
+        return decision_confirm.DecisionConfirm([], None, [])
+
+    monkeypatch.setattr(link_confirm, "confirm_sources", sources)
+    monkeypatch.setattr(decision_confirm, "plan", decisions)
+    plan = await marks_confirm.plan_confirm(
+        _doc(),
+        [
+            ConfirmEntry(0, "Auth", LATEST),
+            ConfirmEntry(1, "", "", SEEN),
+            ConfirmEntry(2, "", "", seen_decision=SEEN_DECISION),
+            ConfirmEntry(3, "", "", mark_id="ms"),
+            ConfirmEntry(4, "", "", mark_id="md"),
+            ConfirmEntry(5, "", "", mark_id="unknown"),
+        ],
+        note=NOTE,
+        actor=PERSON,
+        channel="http",
+        at=NOW,
+    )
+    assert got == {"source": [1, 3, 5], "decision": [2, 4]}
+    assert [(r.index, r.mark_id) for r in plan.results] == [(0, "mc")]
 
 
 @pytest.mark.parametrize("seen", ["", "abc12", "zzzzzzz", "a" * 41])
@@ -370,7 +462,7 @@ async def test_a_seen_commit_that_is_no_commit_is_refused(world: _World, seen: s
 
 async def test_the_channel_is_mcp_over_mcp_whatever_was_sent(world: _World) -> None:
     world.marks = [_mark()]
-    with invocation.mcp_call({}, {}, "knowledge.update_metadata"):
+    with invocation.mcp_call({}, {}, "knowledge.update_metadata", toolset="core"):
         channel = client_channel.resolve("dashboard", actor=AGENT)
     await _confirm(("Auth", LATEST), actor=AGENT, channel=channel)
     assert {(p["by_kind"], p["by_channel"]) for p in _closed(world).parts} == {("agent", "mcp")}
@@ -383,3 +475,54 @@ async def test_cli_unattended_is_recorded(world: _World) -> None:
         channel = client_channel.resolve("cli_unattended", actor=PERSON)
     await _confirm(("Auth", LATEST), channel=channel)
     assert {p["by_channel"] for p in _closed(world).parts} == {"cli_unattended"}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("label", "result"),
+    [
+        pytest.param(EpisodeLabel((7, ()), withheld=False), "cleared", id="read"),
+        pytest.param(EpisodeLabel((7, ()), withheld=True), "not_open", id="withheld"),
+        pytest.param(EpisodeLabel((9, ()), withheld=False), "not_open", id="other_set"),
+    ],
+)
+async def test_a_confirm_at_a_shadow_address_takes_only_an_open_mark_its_caller_reads(
+    world: _World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    label: EpisodeLabel,
+    result: str,
+) -> None:
+    """A labelled document, stored in the derived shadow and confirmed by a caller of set
+    7, whose section holds an open mark: its episode carries set 7, is withheld (another
+    document left the mark at the address, or it was carried while another text's parse
+    was in force), or carries set 9. The confirm, over the real open marks' read on
+    clickhouse-local, closes the mark in the first case alone, and answers `not_open`
+    otherwise, naming no mark and writing nothing. Fails when the plan reads the address's
+    open marks with no episode term, which answers with the id and state of a mark the
+    caller's page never served, or a commit of its change, and closes it."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    ch = KeptCH(tmp_path, ddl("document_open_marks"), ddl("document_marks"))
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(document_marks, "_default_client", lambda: ch)
+    monkeypatch.setattr(marks_confirm.document_marks, "open_reads", OPEN_READS)
+    held = replace(_mark(mark_id="00000000-0000-4000-8000-0000000000c1"), namespace=shadow)
+    row = DocRow(ORG, DocIdentity("-", "-", "-"), PERSON, {}, 1, label)
+    await document_marks.insert(document_marks.EPISODES, [document_marks.mark_row(held, row)])
+    await document_marks.insert(document_marks.OPEN, [document_marks.open_row(held, row)])
+    plan = await marks_confirm.plan_confirm(
+        _doc().model_copy(update={"namespace": shadow}),
+        [ConfirmEntry(0, "Auth", LATEST)],
+        note=NOTE,
+        actor=PERSON,
+        channel="http",
+        at=NOW,
+    )
+    await marks_confirm.apply(plan)
+    named = held.mark_id if result == "cleared" else ""
+    assert [(r.result, r.mark_id) for r in plan.results] == [(result, named)]
+    assert len(world.waves) == (1 if result == "cleared" else 0)

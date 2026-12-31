@@ -1,3 +1,4 @@
+import { REASON_CLASSES } from "./generated/ops.js";
 import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
 
 /**
@@ -5,7 +6,8 @@ import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
  *
  * Every failed call raises a `LoomError` carrying the HTTP status, the server's
  * `detail.code`, its message, the request id echoed by the server and the raw
- * `detail` object. Subclasses mirror the Python SDK's hierarchy so a caller can
+ * `detail` object, less a `consent_link` (`DelegationRequired.consentLink`).
+ * Subclasses mirror the Python SDK's hierarchy so a caller can
  * `catch (e) { if (e instanceof NotFound) … }` in either language.
  */
 
@@ -19,6 +21,11 @@ const CATEGORIES = ["input", "auth", "capacity", "dependency", "configuration", 
 
 /** Whose move an error is (`LoomError.category`). */
 export type ErrorCategory = (typeof CATEGORIES)[number];
+
+/** Whether `value` names a category. */
+export function isErrorCategory(value: unknown): value is ErrorCategory {
+  return typeof value === "string" && (CATEGORIES as readonly string[]).includes(value);
+}
 
 export interface LoomErrorOptions {
   status?: number;
@@ -57,7 +64,10 @@ export class LoomError extends Error {
     this.status = opts.status ?? 0;
     this.code = opts.code ?? "";
     this.requestId = opts.requestId ?? "";
-    this.detail = opts.detail ?? {};
+    // A consent link goes to the person the call acts for alone, and a log of the error
+    // prints `detail`: only `DelegationRequired.consentLink` holds it.
+    const { consent_link: _consentLink, ...detail } = opts.detail ?? {};
+    this.detail = detail;
     this.op = opts.op ?? "";
   }
 
@@ -68,9 +78,7 @@ export class LoomError extends Error {
    */
   get category(): ErrorCategory {
     const named = this.detail.category;
-    return typeof named === "string" && (CATEGORIES as readonly string[]).includes(named)
-      ? (named as ErrorCategory)
-      : fallbackClass(this)[0];
+    return isErrorCategory(named) ? named : fallbackClass(this)[0];
   }
 
   /**
@@ -81,21 +89,34 @@ export class LoomError extends Error {
     const named = this.detail.retryable;
     return typeof named === "boolean" ? named : fallbackClass(this)[1];
   }
+
+  /**
+   * The server's `detail.reason`: which refusal of its code this is, the word to branch on
+   * (the errors reference lists each with its next step); "" when the body names none.
+   */
+  get reason(): string {
+    const named = this.detail.reason;
+    return typeof named === "string" ? named : "";
+  }
 }
 
 /**
  * 5xx codes never resent, with their category: a deployment's configuration (the
  * operator's fix is named in the error, /v1/health or loom doctor), a model call that names no
- * customer (a server path to fix, not a passing fault), and a write already committed
- * whose rows are still on their way.
+ * customer (a server path to fix, not a passing fault), a write already committed whose
+ * rows are still on their way, and a model provider past the server's retry share (a
+ * resend adds to the load the share sheds).
  */
 export const NEVER_RETRIED: ReadonlyMap<string, ErrorCategory> = new Map<string, ErrorCategory>([
   ["ANALYSIS_UNAVAILABLE", "configuration"],
   ["ASSISTANT_UNAVAILABLE", "configuration"],
   ["CODED_WIDTH_MISMATCH", "configuration"],
+  ["EGRESS_REFUSED", "configuration"],
   ["GATEWAY_REQUIRED", "configuration"],
   ["MODEL_CALL_UNATTRIBUTED", "internal"],
+  ["MODEL_ENDPOINT_INSECURE", "configuration"],
   ["PUBLICATION_PENDING", "dependency"],
+  ["RETRY_BUDGET_EXHAUSTED", "dependency"],
   ["TENANCY_REFUSED", "configuration"],
 ]);
 
@@ -131,8 +152,58 @@ function fallbackClass(e: LoomError): readonly [ErrorCategory, boolean] {
 
 /** 400 / 422: the request body did not validate. */
 export class ValidationError extends LoomError {}
+/**
+ * 422 with code SECRET_REFUSED: a document write's text holds a credential-shaped value and
+ * the secret policy that applies to it is `refuse`; nothing was stored. `detail.kinds` names
+ * the detector kinds, never the values, and `detail.entry` the refused entry of a bulk write.
+ */
+export class SecretRefused extends ValidationError {}
+/**
+ * 422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would store
+ * it under: nothing was stored. `namespaces` names the namespaces the write read, as the
+ * body lists them; empty for a refusal that names none, such as a per-item or disclosure
+ * refusal.
+ */
+export class LabelRefused extends ValidationError {
+  get namespaces(): readonly string[] {
+    const named = this.detail.namespaces;
+    return Array.isArray(named) ? named.map(String) : [];
+  }
+}
 /** 401 / 403: no or insufficient authorization for the op / namespace. */
 export class AuthError extends LoomError {}
+/**
+ * The person has not approved the bot, or their consent ended: thrown by
+ * `Delegation.tokenFor`, and for any answer whose `reason` is `delegation_required`. Show
+ * them `consentLink`, to them alone; "" when the server signed none. Neither the message,
+ * `detail`, `JSON.stringify` nor `util.inspect` of the error, short of
+ * `customInspect: false`, holds the link, and no client renews a token or resends the
+ * call for it.
+ */
+export class DelegationRequired extends AuthError {
+  readonly #consentLink: string;
+  constructor(message: string, consentLink: string, opts: LoomErrorOptions = {}) {
+    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required" } });
+    this.#consentLink = consentLink;
+  }
+
+  get consentLink(): string {
+    return this.#consentLink;
+  }
+
+  /**
+   * What `console.log` and `util.inspect` show, short of `customInspect: false`: the
+   * error, with no getter read. `depth` is what remains below this value, where
+   * `options.depth` is the caller's whole depth.
+   */
+  [Symbol.for("nodejs.util.inspect.custom")](
+    depth: number,
+    options: object,
+    inspect: (value: unknown, options: object) => string,
+  ): string {
+    return inspect(this, { ...options, depth, getters: false, customInspect: false });
+  }
+}
 /** 404: the memory, document or namespace is not there. */
 export class NotFound extends LoomError {}
 /** 409 / 412: a version, idempotency or lifecycle precondition failed. */
@@ -142,7 +213,10 @@ export class IdempotentConflict extends PreconditionFailed {}
 /**
  * 409 with code WRONG_CELL: the org the call acts in lives in another cell of this
  * deployment, and nothing was written. `cell` names that cell when the server knows it
- * ('' otherwise), `org` the org; `GET /cells/lookup?org=` on the router gives its host.
+ * ('' otherwise), `org` the org, `host` the host to call where the server knows it, and
+ * `reason` why the org is not here: `moved` (it moved to that cell), `incoming` (it is
+ * moving here and is still served there), '' otherwise. `GET /cells/lookup?org=` on the
+ * router gives a cell's host.
  */
 export class WrongCell extends PreconditionFailed {
   get org(): string {
@@ -150,6 +224,23 @@ export class WrongCell extends PreconditionFailed {
   }
   get cell(): string {
     return String(this.detail.cell ?? "");
+  }
+  get host(): string {
+    return String(this.detail.host ?? "");
+  }
+  get reason(): string {
+    return String(this.detail.reason ?? "");
+  }
+}
+/**
+ * 409 with code ANSWER_ALREADY_STARTED: an assistant answer with this request's turn key is
+ * running (`reason === "running"`) or completed within the server's turn-key window
+ * (`"completed"`), and nothing ran. `runId` names that answer ('' when the server could not
+ * tell): use it rather than asking again.
+ */
+export class AnswerAlreadyStarted extends PreconditionFailed {
+  get runId(): string {
+    return String(this.detail.run_id ?? "");
   }
 }
 /**
@@ -163,7 +254,6 @@ export class WrongCell extends PreconditionFailed {
  * has none.
  */
 export class Locked extends LoomError {
-  readonly reason: string;
   readonly protectedBy: string;
   readonly protectedAt: string;
   readonly refusedAction: string;
@@ -174,7 +264,6 @@ export class Locked extends LoomError {
   constructor(message: string, opts: LoomErrorOptions = {}) {
     super(message, opts);
     const text = (name: string): string => String(this.detail[name] ?? "");
-    this.reason = text("reason");
     this.protectedBy = text("protected_by");
     this.protectedAt = text("protected_at");
     this.refusedAction = text("refused_action");
@@ -185,10 +274,10 @@ export class Locked extends LoomError {
 }
 /**
  * A request asked an op for another time (`known_as_of`, `as_of` or `version`) and the
- * answer carries no coverage block: the server that answered did not read the time
- * field, as an older build during a rolling upgrade does not, and served today's state.
- * The answer is not one for the time asked; send the request again. `fields` names the
- * time fields the request sent. Code `PAST_TIME_NOT_ANSWERED`.
+ * answer carries no coverage block for that time: the server that answered did not read
+ * the time field, as an older build during a rolling upgrade does not, and served today's
+ * state. The answer is not one for the time asked; send the request again. `fields` names
+ * the time fields the request sent. Code `PAST_TIME_NOT_ANSWERED`.
  */
 export class PastTimeNotAnswered extends LoomError {
   readonly fields: readonly string[];
@@ -202,16 +291,26 @@ export class PastTimeNotAnswered extends LoomError {
  * A field the call sent was not applied: the server that answered does not know it, as an
  * older build does during a rolling upgrade. `fields` names them (`field` the first);
  * `stored` says whether a write was made without them. Retryable only when nothing was
- * stored. Code `NOT_APPLIED`.
+ * stored. `answer` is that 2xx answer where the caller needs it because the write stands,
+ * such as a minted token, which no later call shows again; `null` otherwise. Code
+ * `NOT_APPLIED`.
  */
 export class NotAppliedError extends LoomError {
   readonly fields: readonly string[];
   readonly stored: boolean;
+  readonly answer: Readonly<Record<string, unknown>> | null;
 
-  constructor(message: string, fields: readonly string[], stored: boolean, opts: LoomErrorOptions = {}) {
-    super(message, { code: "NOT_APPLIED", ...opts });
+  constructor(
+    message: string,
+    fields: readonly string[],
+    stored: boolean,
+    opts: LoomErrorOptions & { answer?: Readonly<Record<string, unknown>> } = {},
+  ) {
+    const { answer, ...rest } = opts;
+    super(message, { code: "NOT_APPLIED", ...rest });
     this.fields = fields;
     this.stored = stored;
+    this.answer = answer ?? null;
     classed(this, "dependency", !stored);
   }
 
@@ -253,6 +352,25 @@ export class IdempotentInProgress extends BackendUnavailable {
   }
 }
 /**
+ * 503 with code ORG_MOVING: the org the call acts in is moving between cells and the cell
+ * refuses the call for now. The refused write was not made, though what the call wrote
+ * before it may have landed. Retry after `retryAfterS`, the server's `detail.retry_after_s`:
+ * once the move ends the call is served, or answers `WrongCell` naming the org's new cell.
+ * `state` names the move's step.
+ */
+export class OrgMoving extends BackendUnavailable {
+  get retryAfterS(): number {
+    const hint = Number(this.detail.retry_after_s);
+    return Number.isFinite(hint) && hint >= 0 ? hint : DEFAULT_RETRY_AFTER_S;
+  }
+  get org(): string {
+    return String(this.detail.org ?? "");
+  }
+  get state(): string {
+    return String(this.detail.state ?? "");
+  }
+}
+/**
  * `code` of a `BackendUnavailable` whose request got no complete response. Its message
  * names the base URL, which holds no `user:password@`, query or fragment:
  * `<op>: cannot reach <baseUrl>: …` (the connection failed),
@@ -270,7 +388,11 @@ export const INVALID_RESPONSE_CODE = "INVALID_RESPONSE";
 /** The request exceeded the per-call timeout. */
 export class TimeoutError extends LoomError {}
 
-/** Map a non-2xx response to the error subclass the Python SDK would raise; `retryAfterS` feeds a 429's `RateLimited`. */
+/**
+ * Map a non-2xx response to the error subclass the Python SDK would raise: a `reason` with
+ * a class of its own under its code first (`REASON_CLASSES`), then the code and the status;
+ * `retryAfterS` feeds a 429's `RateLimited`.
+ */
 export function errorFromResponse(
   op: string,
   status: number,
@@ -282,17 +404,27 @@ export function errorFromResponse(
   const code = String(detail.code ?? "");
   const message = String(detail.message ?? "") || `${op}: HTTP ${status}`;
   const opts: LoomErrorOptions = { status, code, requestId, detail, op };
+  // A 429 is always RateLimited and a 5xx always BackendUnavailable, whatever the reason.
+  const byReason =
+    typeof detail.reason === "string" && status !== 429 && status < 500 ? REASON_CLASSES.get(detail.reason) : undefined;
+  if (byReason === "DelegationRequired" && code === "AUTH_INVALID") {
+    return new DelegationRequired(message, String(detail.consent_link ?? ""), opts);
+  }
+  if (byReason === "LabelRefused" && code === "VALIDATION_FAILED") return new LabelRefused(message, opts);
   if (status === 429) return new RateLimited(message, retryAfterS, opts);
+  if (status === 422 && code === "SECRET_REFUSED") return new SecretRefused(message, opts);
   if (status === 400 || status === 422) return new ValidationError(message, opts);
   if (status === 401 || status === 403) return new AuthError(message, opts);
   if (status === 404) return new NotFound(message, opts);
   if (status === 409 && code === "IDEMPOTENT_CONFLICT") return new IdempotentConflict(message, opts);
   if (status === 409 && code === "WRONG_CELL") return new WrongCell(message, opts);
-  // ClickHouse refused to store an override: no precondition, and not retried.
+  if (status === 409 && code === "ANSWER_ALREADY_STARTED") return new AnswerAlreadyStarted(message, opts);
+  // The store refused an override: no precondition, and not retried.
   if (status === 409 && code === "OVERRIDE_NOT_STORED") return new LoomError(message, opts);
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);
   if (status === 423) return new Locked(message, opts);
   if (status === 503 && code === "IDEMPOTENT_IN_PROGRESS") return new IdempotentInProgress(message, retryAfterS, opts);
+  if (status === 503 && code === "ORG_MOVING") return new OrgMoving(message, opts);
   if (status >= 500) return new BackendUnavailable(message, opts);
   return new LoomError(message, opts);
 }

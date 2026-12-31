@@ -12,17 +12,43 @@ from server.erasure.api.erasure import (
     ErasureStatusInput,
     ErasureStatusOutput,
 )
+from server.erasure.api.models_speaker import (
+    ErasureSpeakerPreviewInput,
+    ErasureSpeakerPreviewOutput,
+    ErasureSuppressionsListInput,
+    ErasureSuppressionsListOutput,
+    ErasureSuppressionsRemoveInput,
+    ErasureSuppressionsRemoveOutput,
+)
 from server.erasure.app.handlers import (
     handle_erasure_export,
     handle_erasure_list,
     handle_erasure_request,
     handle_erasure_status,
 )
+from server.erasure.app.speaker_preview import (
+    handle_erasure_speaker_preview,
+    preview_audit_namespace,
+    preview_audit_subject,
+)
+from server.erasure.app.speaker_saga import request_audit_subject
+from server.erasure.app.suppressions import (
+    handle_erasure_suppressions_list,
+    handle_erasure_suppressions_remove,
+    remove_audit_subject,
+)
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 # ============================================================
 # Operation declarations
 # ============================================================
+
+
+def _request_person_fields(input: ErasureRequestInput) -> tuple[str, ...]:
+    # A user's, a namespace's, a namespace list's or a speaker's erasure reaches past the
+    # session an agent works in: a person asks for it. MCP serves one session's.
+    return ("scope_type",) if input.scope_type != "session" else ()
 
 
 erasure_request = Operation(
@@ -38,7 +64,10 @@ erasure_request = Operation(
     required_role=Role.WRITER,
     skip_namespace_authz=True,
     audit=True,
+    # A speaker scope is audited as its summary and the person's hashes, never clear.
+    audit_subject=request_audit_subject,
     client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
+    person_fields=_request_person_fields,
 )
 
 erasure_status = Operation(
@@ -54,17 +83,29 @@ erasure_status = Operation(
 )
 
 
+def _export_person_fields(input: ErasureExportInput) -> tuple[str, ...]:
+    # A person exports a person's words and items from the preview they read; MCP serves
+    # the other scopes.
+    return ("scope_type",) if input.scope_type == "speaker" else ()
+
+
 erasure_export = Operation(
     name="erasure.export",
     input_model=ErasureExportInput,
     output_model=ErasureExportOutput,
     handler=handle_erasure_export,
     idempotent=True,
+    # A page holds the subject's rows (a person's passages and identifiers): a replay kept
+    # in loom.idempotency would outlive their erasure. A retry reads the page again from
+    # its cursor.
+    replays=False,
     required_role=Role.ADMIN,
     audit=True,
-    # One answer runs seven section reads in turn, each within `ch_timeout_read_s` (30 s
-    # by default), after the reads that authorize it.
+    # A first page reads each section of its scope in turn, seven or for a person up to
+    # eleven, each statement within `ch_timeout_read_s` (30 s by default), after the reads
+    # that authorize it; a continuation reads one section.
     client_timeout_s=300,
+    person_fields=_export_person_fields,
 )
 
 
@@ -85,9 +126,65 @@ erasure_list = Operation(
 )
 
 
+erasure_speaker_preview = Operation(
+    name="erasure.speaker_preview",
+    maturity="experimental",
+    input_model=ErasureSpeakerPreviewInput,
+    output_model=ErasureSpeakerPreviewOutput,
+    handler=handle_erasure_speaker_preview,
+    idempotent=True,
+    # The answer names the person (emails, sample turns, titles, outcomes): a replay kept
+    # in loom.idempotency would outlive any erasure step.
+    replays=False,
+    required_role=Role.WRITER,
+    # `namespaces` is a list the handler authorizes, admin on each.
+    skip_namespace_authz=True,
+    # It writes the audit row, with hashed identifiers, and the preview record (hashes and
+    # addresses, no text), which a confirmation reads.
+    audit=True,
+    audit_subject=preview_audit_subject,
+    audit_namespace=preview_audit_namespace,
+    # One deadline of 20 s for the whole preview, the upstream lookups bounded to its first
+    # 10 s, plus the blocks running at it.
+    client_timeout_s=60,
+    # A confirmation erases what the preview listed: a cut preview would hide items it
+    # then erases unseen, so one past the reply budget is refused, never cut.
+    reply_shape=ReplyShape(kind="whole", narrow=("namespaces",)),
+)
+
+
+erasure_suppressions_list = Operation(
+    name="erasure.suppressions_list",
+    maturity="experimental",
+    input_model=ErasureSuppressionsListInput,
+    output_model=ErasureSuppressionsListOutput,
+    handler=handle_erasure_suppressions_list,
+    idempotent=True,
+    required_role=Role.ADMIN,
+)
+
+
+erasure_suppressions_remove = Operation(
+    name="erasure.suppressions_remove",
+    maturity="experimental",
+    input_model=ErasureSuppressionsRemoveInput,
+    output_model=ErasureSuppressionsRemoveOutput,
+    handler=handle_erasure_suppressions_remove,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    # Later syncs store the person's turns again: a client asks before it runs one.
+    destructive=True,
+    audit_subject=remove_audit_subject,
+)
+
+
 OPERATIONS: list[Operation] = [
     erasure_request,
     erasure_status,
     erasure_export,
     erasure_list,
+    erasure_speaker_preview,
+    erasure_suppressions_list,
+    erasure_suppressions_remove,
 ]

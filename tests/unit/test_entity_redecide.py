@@ -15,6 +15,7 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendTimeoutError
 from server.memory.app import entity_redecide as app
+from server.memory.domain.entity_blocking import MAX_FILED_CHARS
 from server.memory.domain.entity_identity import (
     Facts,
     MapRow,
@@ -61,22 +62,22 @@ def test_cursor_round_trips_and_ignores_text_it_did_not_write() -> None:
 
 def test_a_cursor_too_long_to_keep_drops_its_place_not_its_pass() -> None:
     long = replace(WALKING, org="o" * 63, namespace="ñ" * 128, table="memory")
-    at = replace(long, after=("é" * 256, "u", "s", "k"), counts=(4, 5, 6))
+    at = replace(long, after=("é" * MAX_CURSOR, "u", "s", "k"), counts=(4, 5, 6))
     assert not at.fits()
     kept = Cursor.parse(at.text())
     assert len(at.text()) <= MAX_CURSOR
     # The residue walk restarts its table, so its count restarts too; the rest stays.
     assert kept == replace(at, after=(), counts=(4, 5, 0))
-    flatten_at = replace(long, step="sweep", table="", after=("é" * 256,), counts=(4, 5, 6))
+    flatten_at = replace(long, step="sweep", table="", after=("é" * MAX_CURSOR,), counts=(4, 5, 6))
     assert Cursor.parse(flatten_at.text()).counts == (4, 5, 6)
 
 
 def test_a_page_ends_at_its_last_key_whose_cursor_fits() -> None:
     at = replace(WALKING, org="o" * 63, namespace="n" * 128, step="sweep")
-    keys = [("a",), ("b" * 100,), ("c" * 400,), ("d",)]
+    keys = [("a",), ("b" * 100,), ("c" * MAX_CURSOR,), ("d",)]
     assert fitting(at, keys) == 4
     assert fitting(at, keys[:3]) == 2
-    assert fitting(at, [("x" * 400,)]) == 1  # none fits: the page keeps all its keys
+    assert fitting(at, [("x" * MAX_CURSOR,)]) == 1  # none fits: the page keeps all its keys
 
 
 def test_place_orders_the_walk_then_each_catch_up() -> None:
@@ -653,6 +654,32 @@ async def test_person_held_stars_are_left_out_of_variant_joins(monkeypatch) -> N
     assert store.joins == joins and store.inserts == 0
 
 
+@pytest.mark.asyncio
+async def test_variants_pass_over_heads_longer_than_any_filed_name(monkeypatch) -> None:
+    spaced, underscored = " ".join(["northwind"] * 26), "_".join(["northwind"] * 26)
+    assert len(spaced) > MAX_FILED_CHARS
+    assert compact_canonical(spaced) == compact_canonical(underscored)
+    joins = {
+        spaced: spaced,
+        underscored: underscored,
+        "github actions": "github actions",
+        "github-actions": "github-actions",
+    }
+    store = _Map(joins)
+    store.install(monkeypatch)
+    read: list[tuple[str, str]] = []
+    fake = store.candidates_by_point
+
+    async def recorded(ch: Any, *, org: str, namespace: str, windowed, plain):
+        read.extend(plain)
+        return await fake(ch, org=org, namespace=namespace, windowed=windowed, plain=plain)
+
+    monkeypatch.setattr(app.identity_store, "candidates_by_point", recorded)
+    await app._Pass(None, SWEEPING, time.monotonic() + 900)._variants("o", "n")
+    assert read == [("c", "githubactions")]
+    assert store.joins == {**joins, "github-actions": "github actions"}
+
+
 # Names of two compact forms, and names the gate refuses against most of them.
 _SPELLED = [
     "github actions",
@@ -884,16 +911,17 @@ async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
     asked: list[tuple[list[str], list[str]]] = []
     typed: list[dict[str, Any]] = []
 
-    def vote(mid: str) -> dict[str, Any]:
+    def vote(mid: str, entity_type: str = "org", typed_at: int = 0) -> dict[str, Any]:
         return {
             "entity": "beta",
-            "entity_type": "org",
+            "entity_type": entity_type,
             "id": mid,
             "sha": "s",
             "user_id": "u",
             "agent": "ag",
             "session_id": "-",
             "memory_key": f"k/{mid}",
+            "typed_at": datetime(2026, 1, 1, 0, 0, typed_at),
         }
 
     async def insert_rederived(ch: Any, table: Any, **kw: Any) -> None:
@@ -903,7 +931,9 @@ async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
         ch: Any, *, org: str, namespace: str, names: list[str], ids: list[str]
     ) -> list[dict[str, Any]]:
         asked.append((names, ids))
-        return [vote("1"), vote("2")]  # value 2 names beta itself: its vote stays
+        # Value 2 names beta itself: its vote stays. Value 1's later clear is copied with
+        # its `typed_at`, so it stays the latest typing under the new name.
+        return [vote("1"), vote("1", "", 1), vote("2")]
 
     async def insert_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         typed.extend(rows)
@@ -914,19 +944,20 @@ async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
     deadline = time.monotonic() + 900
     await app._Pass(None, WALKING, deadline)._insert(EDGES, "o", "n", ["1", "2"], page, deadline)
     assert asked == [(["beta"], ["1", "2"])]
+    copy = {
+        "entity": "alpha",
+        "user_id": "u",
+        "agent": "ag",
+        "session_id": "-",
+        "memory_key": "k/1",
+        "org": "o",
+        "namespace": "n",
+        "memory_id": "1",
+        "content_sha256": "s",
+    }
     assert typed == [
-        {
-            "entity": "alpha",
-            "entity_type": "org",
-            "user_id": "u",
-            "agent": "ag",
-            "session_id": "-",
-            "memory_key": "k/1",
-            "org": "o",
-            "namespace": "n",
-            "memory_id": "1",
-            "content_sha256": "s",
-        }
+        {**copy, "entity_type": "org", "typed_at": datetime(2026, 1, 1)},
+        {**copy, "entity_type": "", "typed_at": datetime(2026, 1, 1, 0, 0, 1)},
     ]
 
 

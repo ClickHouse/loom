@@ -47,7 +47,7 @@ export const LISTED = {
 /** The stub server. Its code.repos lists `listed`, a row or null for none;
  *  its code.index_status names `indexed.head` as the indexed commit; its
  *  token endpoint gives an agent the session's token. */
-async function stub(listed) {
+async function stub(listed, mirrored = []) {
   const indexed = { head: "" };
   const ops = [];
   const requests = [];
@@ -57,7 +57,13 @@ async function stub(listed) {
     req.on("end", () => {
       const op = (req.url || "").replace(/^\/v1\//, "");
       ops.push(op);
-      requests.push({ op, raw, method: req.method, auth: req.headers.authorization || "" });
+      requests.push({
+        op,
+        raw,
+        method: req.method,
+        auth: req.headers.authorization || "",
+        read: req.headers["x-loom-read"] || "",
+      });
       let body = {};
       try {
         body = JSON.parse(raw || "{}");
@@ -71,6 +77,8 @@ async function stub(listed) {
         answer = { repo: "example/app", git_head: indexed.head, branch: "main", path_prefixes: [], indexed_files: 2 };
       } else if (op === "run.begin") answer = { run_id: body.run_id };
       else if (op === "/oauth/token") answer = { access_token: AGENT_TOKEN, token_type: "Bearer", expires_in: 3600 };
+      // An answer that served per-item content leads with the flag, as the server's does.
+      if (mirrored.includes(op)) answer = { mirrored: true, ...answer };
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(answer));
     });
@@ -162,15 +170,17 @@ export function runHook(hook, plugin, env, cwd, stdin) {
   });
 }
 
-/** Every detached job is done and the stub has heard nothing for half a second. */
-async function settled(box, server, timeoutMs = 45000) {
+/** Every detached job of the sessions in `tmp` is done, and `requests()`, how many the stub
+ *  has had, has not changed for half a second. */
+export async function settled(tmp, requests, timeoutMs = 45000) {
   const deadline = Date.now() + timeoutMs;
   let seen = -1;
   let quietSince = 0;
   for (;;) {
-    const jobs = fs.readdirSync(box.tmp).filter((name) => JOB_RE.test(name));
-    const quiet = jobs.length === 0 && server.ops.length === seen;
-    seen = server.ops.length;
+    const jobs = fs.readdirSync(tmp).filter((name) => JOB_RE.test(name));
+    const heard = requests();
+    const quiet = jobs.length === 0 && heard === seen;
+    seen = heard;
     if (!quiet) quietSince = 0;
     else if (!quietSince) quietSince = Date.now();
     if (quietSince && Date.now() - quietSince >= 500) return;
@@ -206,11 +216,16 @@ function unseal(dir) {
  * "last" runs the Codex switch writer (loom-session-switch) before or after
  * the prompt's other hooks, instead of beside them; `transcript` false names
  * no transcript, so the hooks read the turn journal; `seed({home, tmp, sid})`
- * runs before the first hook, to set up the session's client state.
+ * runs before the first hook, to set up the session's client state, and
+ * before `env` is read, so it may add to it;
+ * `mirrored` names the ops whose answers carry the per-item flag;
+ * `loomCall` ({tool, input, response}) is a Loom tool call the agent makes in the
+ * first prompt, after its other calls; `source` is SessionStart's.
  * Resolves to {ops, requests, rounds, startText, promptContext,
  * promptContexts, outputs}: the distinct ops the stub received, sorted,
- * without the health probe; every request as {op, raw, method, auth}, its
- * body as sent; the requests of each prompt, from the prompt to its settled
+ * without the health probe; every request as {op, raw, method, auth, read}, its
+ * body as sent and its X-Loom-Read header; the requests of each prompt, from the
+ * prompt to its settled
  * stop; the SessionStart text; the first prompt's additional context, and
  * each prompt's; and the scripts that printed, per event.
  */
@@ -232,11 +247,14 @@ export async function runSession({
   writer,
   transcript = true,
   seed = () => {},
+  mirrored = [],
+  loomCall = null,
+  source = "startup",
 } = {}) {
   if (codex) plugin = path.join(PLUGIN, "..", "codex-plugin");
   const read = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
   const manifest = codex ? codexManifest(read) : read;
-  const server = await stub(indexed ? listed : null);
+  const server = await stub(indexed ? listed : null, mirrored);
   // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
   const box = sandbox(promptsGetPointers(setting, { indexed, own }), origin, offerState);
@@ -321,7 +339,7 @@ export async function runSession({
             });
           })
         : Promise.resolve();
-    const [start] = await Promise.all([fire("SessionStart", { source: "startup" }), connected]);
+    const [start] = await Promise.all([fire("SessionStart", { source }), connected]);
     const file = path.join(box.cwd, "src", "app.py");
     const contextOf = (done) =>
       done
@@ -355,6 +373,7 @@ export async function runSession({
         { command: "python3 -m pytest tests/test_app.py -q", description: "run the tests" },
         { stdout: "1 passed in 0.01s\n", stderr: "", interrupted: false },
       );
+      if (loomCall && r === 0) await call("loom", loomCall.tool, loomCall.input, loomCall.response);
       const reply = r ? `Reply ${r + 1}: done.` : "f1 now returns its index plus one, and the tests pass.";
       line({
         type: "assistant",
@@ -368,11 +387,11 @@ export async function runSession({
       });
       await fire("Stop", { stop_hook_active: false, last_assistant_message: reply });
       // Let the detached prompt and recording jobs finish before the next prompt or the run's close.
-      await settled(box, server);
+      await settled(box.tmp, () => server.ops.length);
       rounds.push(server.requests.slice(from).filter((q) => q.op !== "health"));
     }
     await fire("SessionEnd", { reason: "exit" });
-    await settled(box, server);
+    await settled(box.tmp, () => server.ops.length);
     return {
       // A bug report's reads of the command conventions row and of the command
       // cost row are left out of `ops`: they are not sent on Windows

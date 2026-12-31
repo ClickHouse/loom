@@ -39,7 +39,7 @@ export function sinceHeader(
       const why =
         receipts === "off"
           ? "catch-up positions are not saved on this deployment"
-          : "no catch-up of yours here in the last 190 days";
+          : "no catch-up of yours is still saved here";
       return `Since ${at}, the last 30 days (${why}), ${what}`;
     }
   }
@@ -62,10 +62,10 @@ export const REMEMBER_WORDS: Partial<Record<CatchUpRememberCause, string>> = {
   receipts_off: "Your catch-up position can't be saved: read receipts are off on this deployment.",
   replicas_behind: "Your catch-up position wasn't saved yet: try again in a minute.",
   already_past: "Your catch-up position is already past these PRs, so it stays.",
-  write_failed: "Your catch-up position couldn't be saved. Try again.",
+  write_failed: "Your catch-up position couldn't be confirmed. Try again.",
 };
 
-/** Why Mark as caught up kept no position; never empty. */
+/** Why Mark as caught up did not confirm a new position; never empty. */
 export function rememberWords(cause: string): string {
   return REMEMBER_WORDS[cause as CatchUpRememberCause] ?? "Your catch-up position wasn't saved.";
 }

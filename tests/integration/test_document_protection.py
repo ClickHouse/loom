@@ -65,7 +65,7 @@ def you(transport: str) -> Iterator[None]:
     from tests.unit.single_user import from_peer
 
     if transport == "mcp":
-        with invocation.mcp_call({}, {}, "knowledge.upsert"):
+        with invocation.mcp_call({}, {}, "knowledge.upsert", toolset="core"):
             yield
     else:
         with from_peer(), invocation.http_call({}, "knowledge.upsert"):
@@ -147,7 +147,7 @@ async def test_an_agents_changes_of_a_protected_document_are_refused(ns: str) ->
         KnowledgeBulkDeleteInput,
         KnowledgeDeleteInput,
     )
-    from server.knowledge.app.writes import handle_knowledge_bulk_delete, handle_knowledge_delete
+    from server.knowledge.app.writes import handle_knowledge_bulk_delete_op, handle_knowledge_delete
 
     uri = await _protected_doc(ns)
     with acting(PERSON, ns):
@@ -160,7 +160,7 @@ async def test_an_agents_changes_of_a_protected_document_are_refused(ns: str) ->
                 KnowledgeDeleteInput(org=ORG, namespace=ns, source_uri=uri)
             )
         with pytest.raises(DocumentLockedError) as bulk:
-            await handle_knowledge_bulk_delete(
+            await handle_knowledge_bulk_delete_op(
                 KnowledgeBulkDeleteInput(org=ORG, namespace=ns, source_uris=["notes.md", uri])
             )
     assert upsert.value.extra["reason"] == "document_protected"

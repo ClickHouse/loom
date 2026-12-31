@@ -7,19 +7,25 @@ import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import naming
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
 from server.memory.app.search import past_time
+from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_types import SearchQuery
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
+from tests.unit import clickhouse_local
 from tests.unit.test_past_time_read import INSTANTS, KEY, NOW, _bounds, _head, _row, _stub
 
 A, B, C = (("a", "-", "-", key) for key in ("alpha", "beta", "gamma"))
@@ -75,7 +81,9 @@ def _one_key_held(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder) -> list[
     _stub(monkeypatch, "none", served=True)
     sent: list[str] = []
 
-    async def _candidates(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
         sent.append(measure)
         return [Candidate(KEY, "abc", 0.2 if measure == "value_distance" else 2.0)]
 
@@ -115,6 +123,114 @@ async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) 
     assert sent == ["value_distance", "score"]
     assert [h.matched_on for h in out.results] == ["vector"] and out.degraded == []
     assert out.coverage is not None and out.coverage.complete is True
+
+
+def _past_the_vector_legs_limit(
+    monkeypatch: pytest.MonkeyPatch, stored: float | None
+) -> list[dict[str, Any]]:
+    """The one key held, which the words leg returns and the vector leg ranks past its
+    limit; the stored vector of its text is at the distance `stored`, or there is none.
+    The parameters of each read of stored vectors are appended to the list returned."""
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    asked: list[dict[str, Any]] = []
+
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
+        if "{held:Array" in sql:
+            asked.append(params)
+            return [] if stored is None else [Candidate(KEY, "abc", stored)]
+        return [] if measure == "value_distance" else [Candidate(KEY, "abc", 2.0)]
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("stored", "matched_on", "similarity"), [(0.25, "vector", 0.75), (None, "words", 0.0)]
+)
+async def test_a_hit_only_the_words_leg_returned_takes_its_texts_stored_vector(
+    monkeypatch: pytest.MonkeyPatch, stored: float | None, matched_on: str, similarity: float
+) -> None:
+    """A key whose vector ranks past the vector leg's limit is returned by the words leg
+    alone. When its text has its stored vector, the hit is served at that vector's
+    similarity as a `vector` hit, in the place its words gave it; with none it
+    stays a `words` hit of similarity 0, the one kind the precision floor does not judge.
+    Fails when such a hit is served as `words` at 0 although its text has a vector."""
+    asked = _past_the_vector_legs_limit(monkeypatch, stored)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(), INSTANTS)
+    [hit] = out.results
+    assert (hit.matched_on, hit.similarity) == (matched_on, similarity)
+    assert hit.distance == (1.0 if stored is None else stored)
+    assert [(p["keys"], p["held"], p["leg_limit"]) for p in asked] == [([KEY], [(*KEY, "abc")], 1)]
+
+
+async def test_a_hit_given_its_stored_vector_keeps_the_place_its_words_gave_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both legs return `k`; the words leg alone returns `k2`, whose stored vector is
+    closer to the query than `k`'s. `k2` is served at that vector's similarity, second,
+    where the fusion of the legs put it. Fails when the stored vector's distance reorders
+    the hits served."""
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    other = (*KEY[:3], "k2")
+    version = INSTANTS.record_ns - 1
+    rows = {
+        KEY: _row(version),
+        other: _row(version, memory_key="k2", value="w", content_sha256="def"),
+    }
+
+    def _answer(value: Any) -> Any:
+        async def _read(*_a: Any, **_k: Any) -> Any:
+            return value
+
+        return _read
+
+    monkeypatch.setattr(reads.store, "versions_at", _answer({k: [r] for k, r in rows.items()}))
+    monkeypatch.setattr(
+        reads.store, "version_rows", _answer({(k, r.version): r for k, r in rows.items()})
+    )
+    # Each key under the namespace alone (`store.ByName`).
+    bounds = {KEY: {"ns": _bounds(version)}, other: {"ns": _bounds(version, newest_sha256="def")}}
+    heads = {k: {"ns": _head(version)} for k in rows}
+    monkeypatch.setattr(reads.store, "bounds_and_heads", _answer((bounds, heads, None)))
+
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
+        if "{held:Array" in sql:
+            return [Candidate(other, "def", 0.1)]
+        if measure == "value_distance":
+            return [Candidate(KEY, "abc", 0.5)]
+        return [Candidate(KEY, "abc", 2.0), Candidate(other, "def", 1.0)]
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(), INSTANTS)
+    assert [(h.memory_key, h.matched_on, h.similarity) for h in out.results] == [
+        ("k", "vector", 0.5),
+        ("k2", "vector", 0.9),
+    ]
+
+
+@pytest.mark.parametrize(("agent", "noted"), [("*", False), ("-", False), ("cc", True)])
+async def test_a_past_time_search_narrowed_to_an_agent_says_so_when_it_abstains(
+    monkeypatch: pytest.MonkeyPatch, agent: str, noted: bool
+) -> None:
+    from tests.unit.test_search_abstain_score_contract import AGENT_NOTE
+
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+
+    async def _nothing(sql: str, params: dict[str, Any], measure: str) -> list[Candidate]:
+        return []
+
+    monkeypatch.setattr(store, "candidates", _nothing)
+    with degradations.unit():
+        out = await past_time.search_at(_input(agent=agent), INSTANTS)
+    base = "nothing recorded at the time asked matches the query"
+    assert (out.abstain, out.abstain_code) == (True, "no_match")
+    assert out.abstain_reason == (base + AGENT_NOTE if noted else base)
 
 
 async def test_a_search_counts_a_head_the_history_holds_no_row_of(
@@ -253,20 +369,28 @@ async def test_the_query_vector_is_none_when_the_embedder_fails_or_words_are_ask
         assert up.calls == 1 and degradations.current() == []
 
 
-def _as_of(**fields: Any) -> store.AsOfSet:
+_LABEL = LabelScope(targets=("n",))
+
+
+def _as_of(label: LabelScope = _LABEL, **fields: Any) -> store.AsOfSet:
     search = SearchSet(
         query=ScopeQuery(org="o", namespace="n", agent="*", user_id="*", session_id="*"),
         served=fields.pop("served", ("active", "conflicted")),
         memory_type=None,
         excluded_types=("episodic",),
-        tags=(),
+        tag_filter=fields.pop("tag_filter", None),
         run_id=None,
         session_ids=(),
         exclude_keys=(),
         **fields,
     )
     return store.as_of_set(
-        search, 1_900_000_000_000_000_000, scope=WHOLE_NAMESPACE, since_s=0, margin_s=0
+        search,
+        1_900_000_000_000_000_000,
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        since_s=0,
+        margin_s=0,
     )
 
 
@@ -286,6 +410,9 @@ def test_the_as_of_set_reads_the_history_alone_and_leaves_out_what_meaning_may_n
     ):
         assert test in sql, test
     assert as_of.params["k"] == 1_900_000_000_000_000_000
+    # The set names keys by the namespace's names: what it reads of the whole history
+    # (`ever_high`) counts a version the request may not see.
+    assert "namespace IN {lk_n:Array(String)}" in sql and "/*" not in sql
     # Each parameter the statement names is bound.
     import re
 
@@ -310,7 +437,7 @@ def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
 
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     as_of = _as_of()
-    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60)
+    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60, label=_LABEL)
     assert "FROM loom.memory_embeddings AS e FINAL" in sql
     assert "ORDER BY value_distance ASC" in sql and "LIMIT {leg_limit:UInt32}" in sql
     assert as_of.by_hash() in sql and params["leg_limit"] == 60
@@ -319,13 +446,316 @@ def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
         assert live not in where.split(as_of.by_hash())[0], live
 
 
+# A scope of `n` that leaves out the rows whose removal `gone` lapsed for the reader and
+# reads label set 7 of the namespace's shadow.
+_SHADOW = naming.shadow_of("n")
+_SHADOWED = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
+
+
+# A reader of `n` in `o` that reads set 8 of its shadow on its own rows alone, as `sa:x`.
+_OWN = LabelScope(targets=("n",), org="o", own_only={_SHADOW: frozenset({8})}, own_actor="sa:x")
+
+
+def test_the_vector_leg_reads_the_readers_own_rows_by_their_memory_row() -> None:
+    """Fails when the vector leg of a search at another time leaves out the documents of
+    the rows the caller wrote under a set it reads on its own rows alone: it lets one in by
+    the writer of its memory row (`label_scope.OWN_ACTOR_KEYS`), as today's fact leg does."""
+    sql, params = store.vector_leg(_as_of(label=_OWN), "o", "n", "m", [0.1, 0.2], 60, label=_OWN)
+    assert "FROM loom.memory FINAL" in sql and params["ls_o"] == "sa:x"
+    today = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="*",
+        embedding_model="m",
+        query_vec=[0.1],
+        top_k=10,
+        label=_OWN,
+    )
+    where, _ = _build_where(today)
+    assert any("FROM loom.memory FINAL" in term for term in where)
+
+
+def _own_and_theirs(table: str) -> list[str]:
+    """Two rows of set 8 in the shadow, under two identities: `mine`, which `sa:x` wrote,
+    and `theirs`, which another writer wrote, as rows of `table`."""
+    return [
+        f"INSERT INTO {table} (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, status, content_sha256, version, actor, label_set_id,"
+        f" created_at) SELECT 'o', '{_SHADOW}', '{agent}', '-', '-', '{key}', generateUUIDv4(),"
+        f" 'semantic', 'v', 'active', 's1', 1, '{actor}', 8, toDateTime(0)"
+        for key, agent, actor in (("mine", "a", "sa:x"), ("theirs", "b", "other"))
+    ]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_words_leg_at_another_time_reads_the_readers_own_version() -> None:
+    """On clickhouse-local: the as-of set and the words leg read the shadow's versions of
+    a set the reader reads on its own rows alone, and the leg returns the version the
+    reader wrote and not the other writer's. Fails when either renders its condition for
+    no table, where such a set reads as none."""
+    sql, params = store.words_leg(_as_of(label=_OWN), "1", 10, label=_OWN)
+    setup = [
+        clickhouse_local.ddl("memory_versions"),
+        clickhouse_local.ddl("erasure_requests"),
+        *_own_and_theirs("loom.memory_versions"),
+    ]
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [(r["memory_key"], r["agent"]) for r in rows] == [("mine", "a")]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_stored_vectors_read_answers_the_readers_own_document() -> None:
+    """On clickhouse-local: of two documents of the shadow, of a set the reader reads on its
+    own rows alone, the stored vectors read answers the one whose memory row the reader
+    wrote. Fails when it renders its condition for no table, or judges the document by
+    another writer's row."""
+    documents = [
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+        " embedding_model, embedding_dim, version, valid_at, created_at, last_reinforced_at,"
+        f" content_sha256, label_set_id) SELECT 'o', '{_SHADOW}', '{agent}', '-', '-', '{key}',"
+        " 'semantic', 'private', 'text', arrayWithConstant(3072, toFloat32(0.1)),"
+        " arrayWithConstant(3072, toFloat32(0.1)), 'm', 3072, 1, toDateTime(0), toDateTime(0),"
+        " toDateTime(0), 's1', 8"
+        for key, agent in (("mine", "a"), ("theirs", "b"))
+    ]
+    setup = [
+        *clickhouse_local.EMBEDDINGS,
+        clickhouse_local.ddl("memory"),
+        *documents,
+        *_own_and_theirs("loom.memory"),
+    ]
+    held = [(("a", "-", "-", "mine"), "s1"), (("b", "-", "-", "theirs"), "s1")]
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_OWN)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert [r["memory_key"] for r in rows] == ["mine"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() -> None:
+    """On clickhouse-local against `loom.memory_embeddings`: of the versions asked for,
+    the read answers each whose text has the key's stored vector, at its distance, under
+    the request's label scope as the vector leg reads. A key whose text changed since (its
+    newest row has another hash), a vector of another model, a row whose removal lapsed
+    for the reader, a row of another namespace and a key not asked for answer nothing; a
+    row of the namespace's shadow under a label set the reader may read answers."""
+
+    def put(
+        key: str, sha: str, version: int, model: str = "m", ns: str = "n", label: str = ""
+    ) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+            " embedding_model, embedding_dim, version, valid_at, created_at,"
+            " last_reinforced_at, content_sha256, label_set_id, reach_removed)"
+            f" SELECT 'o', '{ns}', 'a', '-', '-', '{key}', 'semantic', 'private', 'text',"
+            " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), '{sha}',"
+            f" {7 if ns == _SHADOW else 0}, [{label}]"
+        )
+
+    setup = [
+        *clickhouse_local.EMBEDDINGS,
+        put("same", "s1", 1),
+        put("changed", "c1", 1),
+        put("changed", "c2", 2),
+        put("other", "o1", 1, model="m2"),
+        put("removed", "r1", 1, label="'gone'"),
+        put("elsewhere", "e1", 1, ns="n2"),
+        put("shadowed", "h1", 1, ns=_SHADOW),
+        put("unasked", "u1", 1),
+    ]
+    asked = ("same", "s1"), ("changed", "c1"), ("other", "o1"), ("removed", "r1")
+    held = [(("a", "-", "-", key), sha) for key, sha in (*asked, ("elsewhere", "e1"))]
+    held.append((("a", "-", "-", "shadowed"), "h1"))
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_SHADOWED)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert sorted(
+        (r["memory_key"], r["sha"], round(float(r["value_distance"]), 2)) for r in rows
+    ) == [("same", "s1", 0.0), ("shadowed", "h1", 0.0)]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_version_in_the_namespace_and_its_shadow_answers_once() -> None:
+    """On clickhouse-local: `same` is in the namespace and in its shadow under a readable
+    label set, with one text; `then` is in the shadow alone; `none` has no stored vector.
+    The read answers `same` and `then` once each. Fails when the read has no `LIMIT 1 BY`:
+    the three rows fit the limit of one per version asked, in any order the read takes,
+    and `same` answers twice, where a fuller page would lose another version's row."""
+
+    def put(key: str, ns: str) -> str:
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+            " embedding_model, embedding_dim, version, valid_at, created_at,"
+            " last_reinforced_at, content_sha256, label_set_id)"
+            f" SELECT 'o', '{ns}', 'a', '-', '-', '{key}', 'semantic', 'private', 'text',"
+            " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+            f" 'm', 3072, 1, toDateTime(0), toDateTime(0), toDateTime(0), 'h',"
+            f" {7 if ns == _SHADOW else 0}"
+        )
+
+    setup = [*clickhouse_local.EMBEDDINGS, put("same", "n"), put("same", _SHADOW)]
+    setup.append(put("then", _SHADOW))
+    held = [(("a", "-", "-", key), "h") for key in ("same", "then", "none")]
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_SHADOWED)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert sorted(r["memory_key"] for r in rows) == ["same", "then"]
+
+
+async def test_the_stored_vectors_read_takes_the_request_s_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of a words-only hit's stored vector asks the installed loader for the
+    request's scope of the namespace, as the vector leg does: a removal the request does not
+    hold is bound in its condition. Fails when `_measure_words_hits` builds a plain scope of
+    the namespace."""
+    from server.core import label_scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": ("gone",)})
+
+    label_scope.install(loader)
+    asked = _past_the_vector_legs_limit(monkeypatch, 0.25)
+    with degradations.unit():
+        await past_time.search_at(_asked(), INSTANTS)
+    [params] = asked
+    assert params["ls_u0"] == ["gone"] and params["lk_n"] == ["ns"]
+
+
+async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time() -> None:
+    """500 served hits (`SEARCH_TOP_K_MAX`), each a key of 120 characters under a user
+    and a session id, with its hash: about 140 KB rendered, past the 128 KiB a ClickHouse
+    form field carries. Each statement's two lists fit one field (`ch_params.FIELD_BYTES`),
+    its versions those of its keys, and together they name every version once; so for
+    shared copies with their versions. Fails when a read binds the whole page in one
+    parameter: ClickHouse refuses it and the search fails."""
+    from server.core import ch_params
+    from tests.unit.ch_fake import RecordingCH
+
+    user, session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "6fa459ea-ee8a-3ca4-894e-db77e160355e"
+    held = [(("a", user, session, f"{i:04d}-" + "k" * 115), f"{i:064x}") for i in range(500)]
+    versions = [(*key, sha) for key, sha in held]
+    assert len(ch_params.format_bind_value(versions).encode()) > 128 * 1024
+    ch = RecordingCH(strict=False)
+    await store.stored_distances("o", "m", [0.1], held, label=_LABEL, ch=ch)
+    bound = [(s.params["keys"], s.params["held"]) for s in ch.calls]
+    assert len(bound) > 1
+    assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in bound)
+    assert all(keys == [v[:4] for v in part] for keys, part in bound)
+    assert [v for _keys, part in bound for v in part] == versions
+
+    pairs = [(f"{i:04d}-" + "k" * 300, i) for i in range(500)]
+    assert len(ch_params.format_bind_value(pairs).encode()) > 128 * 1024
+    ch = RecordingCH(strict=False)
+    await store.shared_stored_distances("o", "m", [0.1], pairs, label=_LABEL, ch=ch)
+    shared = [(s.params["keys"], s.params["pairs"]) for s in ch.calls]
+    assert len(shared) > 1
+    assert all(ch_params.fits(keys) and ch_params.fits(part) for keys, part in shared)
+    assert all(keys == [key for key, _ in part] for keys, part in shared)
+    assert [pair for _keys, part in shared for pair in part] == pairs
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_shared_stored_vectors_read_answers_the_served_copies_unchanged_since() -> None:
+    """On clickhouse-local against `loom.memory_embeddings`: of the shared copies asked for
+    at their versions, the read answers each whose search row is still at that version,
+    under the request's label scope as the shared vector leg reads. A copy written again
+    since, a private row under the shared identity, another model, a copy whose removal
+    lapsed for the reader, a copy of another namespace and a copy not asked for answer
+    nothing; a copy in the namespace's shadow under a label set the reader may read
+    answers. The shadow and removal rows stand in for the request's whole label
+    condition. Each served copy answers once."""
+
+    def put(
+        key: str,
+        version: int,
+        scope: str = "shared",
+        model: str = "m",
+        ns: str = "n",
+        label: str = "",
+    ) -> str:
+        agent = store.SHARED_IDENTITY[0]
+        return (
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+            " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+            " embedding_model, embedding_dim, version, valid_at, created_at,"
+            " last_reinforced_at, content_sha256, label_set_id, reach_removed)"
+            f" SELECT 'o', '{ns}', '{agent}', '-', '-', '{key}', 'semantic', '{scope}', 'text',"
+            " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+            f" '{model}', 3072, {version}, toDateTime(0), toDateTime(0), toDateTime(0), 'sha',"
+            f" {7 if ns == _SHADOW else 0}, [{label}]"
+        )
+
+    setup = [
+        *clickhouse_local.EMBEDDINGS,
+        put("same", 300),
+        put("again", 300),
+        put("again", 400),
+        put("private", 300, scope="private"),
+        put("other", 300, model="m2"),
+        put("removed", 300, label="'gone'"),
+        put("elsewhere", 300, ns="n2"),
+        put("shadowed", 300, ns=_SHADOW),
+        put("unasked", 300),
+    ]
+    asked = ("same", "again", "private", "other", "removed", "elsewhere", "shadowed")
+    pairs = [(key, 300) for key in asked]
+    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_SHADOWED)
+    rows = clickhouse_local.run(setup, sql, params)
+    assert sorted((r["memory_key"], round(float(r["value_distance"]), 2)) for r in rows) == [
+        ("same", 0.0),
+        ("shadowed", 0.0),
+    ]
+
+
+def _embeddings(agent: str, user: str, key: str, scope: str, rows: int) -> str:
+    """`rows` rows of `loom.memory_embeddings` at version 300, from `numbers(rows)`: the
+    SQL expressions `user` and `key` may read the row's `number`."""
+    return (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
+        " embedding_model, embedding_dim, version, valid_at, created_at,"
+        " last_reinforced_at, content_sha256)"
+        f" SELECT 'o', 'n', '{agent}', {user}, '-', {key}, 'semantic', '{scope}', 'text',"
+        " arrayWithConstant(3072, toFloat32(0.1)), arrayWithConstant(3072, toFloat32(0.1)),"
+        f" 'm', 3072, 300, toDateTime(0), toDateTime(0), toDateTime(0), 'sha' FROM numbers({rows})"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_stored_vectors_reads_pass_by_the_granules_of_other_users(tmp_path: Path) -> None:
+    """On clickhouse-local: 2,000 shared copies and the private rows of 8,000 users, one
+    each. The users' rows sort into granules whose identity varies, which a read that
+    leaves the identity open cannot pass by its key test. The shared read fixes the
+    shared identity, scope and model, and the private read each key's identity, so each
+    reads under 3,000 rows. Fails when the shared read narrows by org, namespace and scope
+    alone, as the shared vector leg does: that reads over 9,000 rows here."""
+    shared = store.SHARED_IDENTITY[0]
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        *clickhouse_local.EMBEDDINGS,
+        _embeddings(shared, "'-'", "concat('s', toString(number))", "shared", 2000),
+        _embeddings("b", "concat('u', toString(number))", "'k'", "private", 8000),
+    )
+    pairs = [(f"s{i}", 300) for i in (17, 900, 1900)]
+    sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_LABEL)
+    assert ch.rows_read(sql, params) < 3000
+    held = [(("b", f"u{i}", "-", "k"), "sha") for i in (17, 4000, 7900)]
+    sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
+    assert ch.rows_read(sql, params) < 3000
+
+
 def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
     as_of = _as_of()
-    sql, params = store.words_leg(as_of, "length(content_excerpt)", 60)
+    sql, params = store.words_leg(as_of, "length(content_excerpt)", 60, label=_LABEL)
     assert "value_preview AS content_excerpt" in sql and "loom.memory_versions" in sql
     assert "loom.memory_embeddings" not in sql and "loom.memory " not in sql
     assert "score > 0" in sql and "ORDER BY score DESC" in sql
     assert params["k"] == as_of.params["k"] and params["leg_limit"] == 60
+    # The text is read from the head version under the whole condition.
+    assert "(namespace = {ls_t0:String})" in sql and params["ls_t0"] == "n"
 
 
 def test_the_words_leg_filters_its_score_one_level_above_the_alias() -> None:
@@ -334,7 +764,7 @@ def test_the_words_leg_filters_its_score_one_level_above_the_alias() -> None:
     against the alias before a column of the same name."""
     from tests.unit.test_sql_alias_shadow import _split_subqueries, shadowed_aliases
 
-    sql, _ = store.words_leg(_as_of(), "length(e.content_excerpt)", 60)
+    sql, _ = store.words_leg(_as_of(), "length(e.content_excerpt)", 60, label=_LABEL)
     assert shadowed_aliases(sql) == []
     outer, scored, *_ = _split_subqueries(sql)
     assert "AS score" not in outer and "WHERE score > 0" in outer
@@ -389,6 +819,16 @@ def test_the_cap_keeps_a_keys_best_ranked_rows_and_seats_its_newest() -> None:
         assert seats[key].rank_score == scores[key] and seats[key].score_components == {}
 
 
+def test_the_cap_counts_the_replaced_rows_of_a_key_apart() -> None:
+    """Two sessions' rows of one key were replaced and outrank the one that held. Fails when
+    a cap of one leaves the row that held out of a search that asks for replaced facts."""
+    replaced = {"status": "superseded"}
+    rows = _session_rows(_days(3))
+    kept = [*((key, row.model_copy(update=replaced)) for key, row in rows[:2]), rows[2]]
+    seats = past_time.seats("ns", kept, _scores(kept), 1)
+    assert list(seats) == [kept[0][0], kept[2][0]]
+
+
 def test_a_cap_of_zero_keeps_every_row() -> None:
     kept = _session_rows(_days(5))
     seats = past_time.seats("ns", kept, _scores(kept), 0)
@@ -420,7 +860,11 @@ def _sessions_held(
         return {key: [row] for key, row in rows.items()}
 
     async def _bounds_and_heads(*_a: Any, **_k: Any) -> Any:
-        return {key: _bounds(VERSION) for key in rows}, {key: _head(VERSION) for key in rows}, None
+        return (
+            {key: {rows[key].namespace: _bounds(VERSION)} for key in rows},
+            {key: {rows[key].namespace: _head(VERSION)} for key in rows},
+            None,
+        )
 
     async def _version_rows(
         _org: str, _ns: str, versions: Sequence[tuple[KeyId, int]], **_k: Any
@@ -438,6 +882,34 @@ def _sessions_held(
     monkeypatch.setattr(reads.store, "version_rows", _version_rows)
     monkeypatch.setattr(store, "candidates", _candidates)
     return read
+
+
+async def test_historical_snippets_share_the_whole_value_scan_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = "Preamble. " * 7_000 + "Use retry_delay."
+    kept = [
+        (key, row.model_copy(update={"value": value, "tags": ["kind:summary"]}))
+        for key, row in _session_rows(_days(2))
+    ]
+    _sessions_held(monkeypatch, kept)
+    asked = MemorySearchInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="retry_delay",
+        top_k=2,
+        known_as_of=NOW,
+        snippet_chars=80,
+        short_summaries=True,
+    )
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    first, second = out.results
+    assert "Use retry_delay." in first.content_excerpt
+    assert second.content_excerpt == value[:79] + "…"
+    assert all(hit.body_truncated and hit.next.startswith("memory.get(") for hit in out.results)
+    assert all(f'version="{hit.version}"' in hit.next for hit in out.results)
 
 
 async def test_a_row_the_cap_leaves_out_is_not_read_and_leaves_no_record(
@@ -493,6 +965,32 @@ async def test_a_query_that_counts_is_served_every_row_of_a_key(
     with degradations.unit():
         out = await past_time.search_at(asked, INSTANTS)
     assert [h.session_id for h in out.results] == ["s1", "s2", "s3", "s4", "s5"]
+
+
+@pytest.mark.parametrize("explain", [None, False, True])
+async def test_a_past_time_hit_sends_its_ranking_terms_only_under_explain(
+    monkeypatch: pytest.MonkeyPatch, explain: bool | None
+) -> None:
+    """The newest row the cap seats carries the components that say so. They and the
+    explanation ride the wire only under `explain: true`, as with no time field; the hit
+    in process keeps them. Fails when the search at another time serves its hits
+    unelided."""
+    from server.settings import settings
+
+    _sessions_held(monkeypatch, _session_rows(_days(5)))
+    monkeypatch.setattr(settings, "memory_search_per_key_cap", 3)
+    sent = {} if explain is None else {"explain": explain}
+    asked = MemorySearchInput(
+        org="o", namespace="ns", agent="a", query="where is it", top_k=3, **sent
+    )
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert out.results[2].score_components["newest_of_key"] == 1.0
+    newest = out.model_dump(mode="json")["results"][2]
+    if explain:
+        assert newest["score_components"]["newest_of_key"] == 1.0 and "explanation" in newest
+    else:
+        assert "score_components" not in newest and "explanation" not in newest
 
 
 async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_kept(
@@ -704,25 +1202,26 @@ async def test_a_refill_serves_no_more_than_the_places_the_guards_emptied(
 
 def _copies_held(
     monkeypatch: pytest.MonkeyPatch,
-    count: int,
+    count: int = 0,
     *,
     gone: Sequence[str] = (),
     erasure: bool = False,
     embedder: _Embedder | None = None,
     best: float = 1.0,
+    names: Sequence[str] = (),
 ) -> list[list[tuple[str, int]]]:
-    """A namespace that holds one private key and shares `count` copies, `s00` upward.
-    The words leg returns the copies in that order from the score `best` down: below
-    the private key, whose score is 2, unless `best` is above it. The history
-    serves no row of the copies in `gone`: it no longer holds them, or a redaction
-    scrubbed them. With `erasure` an unfinished erasure may reach the namespace. The
-    pairs each read of the copies' text asks for are appended to the list returned."""
+    """A namespace that holds one private key and shares `count` copies, `s00` upward, or
+    the copies `names`. The words leg returns the copies in that order from the score
+    `best` down: below the private key, whose score is 2, unless `best` is above it. The
+    history serves no row of the copies in `gone`: it no longer holds them, or a redaction
+    scrubbed them. With `erasure` an unfinished erasure may reach the namespace. The pairs
+    each read of the copies' text asks for are appended to the list returned."""
     from server.erasure.app import ledger_reads
 
     _one_key_held(monkeypatch, embedder or _Embedder(fails=False))
     copies = {
         name: reads.SharedCopy(name, 300, "current", None)
-        for name in (f"s{n:02d}" for n in range(count))
+        for name in (names or [f"s{n:02d}" for n in range(count)])
     }
     asked: list[list[tuple[str, int]]] = []
 
@@ -788,6 +1287,75 @@ async def test_a_copy_the_history_no_longer_serves_gives_its_place_to_the_next_r
     assert [[key for key, _ in pairs] for pairs in asked] == [["s00", "s01", "s02", "s03", "s04"]]
     assert out.candidates_total == 4
     assert out.coverage is not None and out.coverage.complete is True
+
+
+@pytest.mark.parametrize("stored", [0.25, None])
+async def test_a_copy_only_the_words_leg_returned_takes_its_texts_stored_vector(
+    monkeypatch: pytest.MonkeyPatch, stored: float | None
+) -> None:
+    """Shared copies the words leg alone returns, the vector leg having ranked them past
+    its limit: the stored vectors of the served copies alone are read, and a copy whose
+    text has one is served at its similarity as a `vector` hit; with none it stays
+    a `words` hit of similarity 0."""
+    _copies_held(monkeypatch, 5)
+    legs = store.candidates
+    asked: list[list[tuple[str, int]]] = []
+
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
+        if "{keys:Array(String)}" in sql:
+            asked.append(list(params["pairs"]))
+            if stored is None:
+                return []
+            pairs = params["pairs"]
+            return [Candidate((*store.SHARED_IDENTITY, key), "", stored) for key, _ in pairs]
+        return await legs(sql, params, measure)
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(scope="shared", top_k=2), INSTANTS)
+    assert asked == [[("s00", 300), ("s01", 300)]]
+    matched = ("words", 0.0) if stored is None else ("vector", 0.75)
+    assert [(h.memory_key, h.matched_on, h.similarity) for h in out.results] == [
+        ("s00", *matched),
+        ("s01", *matched),
+    ]
+
+
+async def test_a_private_hit_and_a_shared_copy_of_one_key_take_each_its_own_stored_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the private scope the words leg alone returns the private key `k` and the
+    namespace's shared copy of `k`, the vector legs having ranked both past their limit.
+    Each is served at its own text's stored vector: the private hit from the read of the
+    identity's versions, the copy from the read of the served copies. Fails when the two
+    hits are split or matched by their key alone, which gives both one distance or reads
+    the copy as a private version."""
+    _copies_held(monkeypatch, names=["k"])
+    shared_key = (*store.SHARED_IDENTITY, "k")
+    read: list[tuple[str, Any]] = []
+
+    async def _candidates(
+        sql: str, params: dict[str, Any], measure: str, **_k: Any
+    ) -> list[Candidate]:
+        if "{held:Array" in sql:
+            read.append(("held", params["held"]))
+            return [Candidate(KEY, "abc", 0.2)]
+        if "{keys:Array(String)}" in sql:
+            read.append(("copies", params["pairs"]))
+            return [Candidate(shared_key, "", 0.4)]
+        return [] if measure == "value_distance" else [Candidate(KEY, "abc", 2.0)]
+
+    monkeypatch.setattr(store, "candidates", _candidates)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(), INSTANTS)
+    assert read == [("held", [(*KEY, "abc")]), ("copies", [("k", 300)])]
+    served = [
+        (h.agent, h.user_id, h.session_id, h.memory_key, h.matched_on, h.similarity, h.distance)
+        for h in out.results
+    ]
+    assert served == [(*KEY, "vector", 0.8, 0.2), (*shared_key, "vector", 0.6, 0.4)]
 
 
 async def test_candidates_total_counts_the_ranked_shared_copies(
@@ -1059,3 +1627,60 @@ async def test_a_full_leg_or_an_unjudged_candidate_is_of_its_own_kind(
     assert (out.unseen_private, out.unseen_shared) == (1.0 / (60 + 64), 1.0 / (60 + 61))
     out = await ranked(below, copies[:3], code)
     assert (out.unseen_private, out.unseen_shared) == (1.0 / (60 + 121), 1.0 / (60 + 61))
+
+
+def test_the_as_of_set_tests_every_tag_and_the_excluded_ones_on_the_head() -> None:
+    from server.core.tag_sql import TagFilter
+
+    as_of = _as_of(tag_filter=TagFilter(("a", "b"), "exact_all", ("wip",)))
+    assert (
+        "(hasAll(tags, {tags:Array(String)}) AND NOT hasAny(tags, {exclude_tags:Array(String)}))"
+        in as_of.sql
+    )
+    assert as_of.params["tags"] == ["a", "b"] and as_of.params["exclude_tags"] == ["wip"]
+    assert "tags" not in _as_of().params
+
+
+def test_a_search_at_another_time_reads_the_hard_tag_filter_of_its_request() -> None:
+    from server.core.tag_sql import TagFilter
+
+    def tags_of(**fields: Any) -> TagFilter | None:
+        search, _ = past_time._search_set(_input(**fields), INSTANTS)
+        return search.tag_filter
+
+    assert tags_of() is None
+    assert tags_of(tags=["a", "b"], tags_every=True, exclude_tags=["wip"]) == TagFilter(
+        ("a", "b"), "exact_all", ("wip",)
+    )
+    assert tags_of(tags=["a"], tags_soft=True, exclude_tags=["wip"]) == TagFilter(
+        (), "exact_any", ("wip",)
+    )
+    search, _ = past_time._search_set(_input(tags=["a", "b"], exclude_tags=["wip"]), INSTANTS)
+    matches = past_time._matches(search)
+    assert matches(_row(1, tags=["a"]))
+    assert not matches(_row(1, tags=["a", "wip"]))
+    assert not matches(_row(1, tags=["c"]))
+    every, _ = past_time._search_set(_input(tags=["a", "b"], tags_every=True), INSTANTS)
+    assert past_time._matches(every)(_row(1, tags=["b", "a"]))
+    assert not past_time._matches(every)(_row(1, tags=["a"]))
+
+
+async def test_a_shared_copy_carries_no_tag_so_an_exclusion_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = reads.SharedSet({"s": reads.SharedCopy("s", 300, "current", None)}, oldest=100)
+
+    async def _shared_at(*_a: Any) -> reads.SharedSet:
+        return held
+
+    monkeypatch.setattr(reads, "shared_at", _shared_at)
+
+    async def shared(**fields: Any) -> reads.SharedSet:
+        input = _input(**fields)
+        search, _ = past_time._search_set(input, INSTANTS)
+        return await past_time._shared_set(input, search, INSTANTS)
+
+    assert await shared(exclude_tags=["wip"]) is held
+    assert await shared(tags=["a"], tags_soft=True) is held
+    assert not (await shared(tags=["a"])).copies
+    assert not (await shared(tags=["a"], exclude_tags=["wip"])).copies

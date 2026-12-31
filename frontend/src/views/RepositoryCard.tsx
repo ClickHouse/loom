@@ -15,9 +15,9 @@
  * symbols, your access, and a menu per branch: Open, Refresh, Leave, Join, Withdraw, a
  * maintainer's Remove branch) with Add branch at its foot, the tracker line (the tracker
  * scopes whose `repos` name the repository, and a maintainer's links), a folded Settings
- * for maintainers (access, join policy, the details), then the docs (the attached
- * documents, and whether the repository's Markdown files are documents too) and the
- * document sources they are pulled from.
+ * for maintainers (access, join policy, the PR decision switches, the details), then the
+ * docs (the attached documents, and whether the repository's Markdown files are documents
+ * too) and the document sources they are pulled from.
  *
  * Five words on both facets: Open · Join · Request access · Withdraw request · Leave. A
  * branch name is never in a button's label; it is in a menu item or the table.
@@ -27,9 +27,10 @@ import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import type { CodeRepoSummary, WhoAmI } from "../api";
+import type { CodeRepoPrDecisions, CodeRepoSummary, WhoAmI } from "../api";
 import { absoluteTime, fmtInt, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { BUILDING_STAGES, stageLabel } from "../lib/codeStage";
@@ -48,17 +49,23 @@ import {
 import { Chip, ListRow, MetaList, MetaRow, TipTarget } from "../components/ui";
 import { ListTime } from "../components/ui/ListTime";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { ScopeBadge } from "../components/ScopeBadge";
 import {
   branchCreatorJoins,
   branchState,
   closedHint,
   CREATOR_HINT,
+  inheritanceLine,
+  inheritSwitch,
   leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
   primaryAction,
   RECORD_NOUN,
   retireAllTargets,
+  takesTrunkReaders,
+  TRUNK_CHANGE_REACHES,
+  trunkOf,
   verbForState,
   waiting,
   type CodeFacet,
@@ -70,9 +77,11 @@ import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
 import { RepoDocumentChecks } from "./RepoDocumentChecks";
 import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
+import { RepoPrDecisions, type StoredSwitches } from "./RepoPrDecisions";
+import { RepoAudienceGrants } from "./RepoAudienceGrants";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
-import { canCallOn } from "../lib/canCall";
+import { canCallOn } from "../lib/namespaceUpdate";
 import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 
@@ -399,17 +408,23 @@ export interface CodeActions {
   /** `code.repos`' `self_service`: false where the page manages no repository, and the
    *  server refuses to retire a configured branch (REPO_FROM_CONFIG). */
   selfService?: boolean;
-  /** A maintainer sets the repository's access (every branch it maintains). */
+  /** A maintainer sets one branch's access; set on the trunk, it reaches every branch that
+   *  takes the trunk's readers. */
   onSetAccess?: (
     facet: CodeFacet,
+    branch: CodeRepoSummary,
     classification: "standard" | "restricted",
     join_policy: "open" | "approval" | "closed",
     opening: boolean,
   ) => void;
+  /** A maintainer turns whether a branch takes its trunk's readers on or off. */
+  onSetInheritance?: (branch: CodeRepoSummary, on: boolean) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
-  /** The card stored the repository's Markdown-files option: read the repositories again. */
-  onDocumentsChanged?: () => void;
+  /** Reads the repositories again: after the card stores a repository option (its Markdown
+   *  files as documents, its PR decision switches, its audience grants), and after the server
+   *  refuses an audience grants call. */
+  onReread?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
   trackerSources?: TrackerSource[];
@@ -500,9 +515,9 @@ function branchRow(b: CodeRepoSummary, actions: CodeActions, busy: boolean, dele
 }
 
 /** Each failing tier of a branch the person reads (which tier, since when, how far behind,
- *  the error kind and the fix), then each tier that left out what it could not build,
- *  with the note's text (the modules or build roots it names) and its fix: what an
- *  operator needs without opening the API. */
+ *  the error kind, the line of the error that says why and the fix), then each tier that
+ *  left out what it could not build, with the note's text (the modules or build roots it
+ *  names) and its fix: what an operator needs without opening the API. */
 function TierFailures({ facet }: { facet: CodeFacet }) {
   const rows = facet.branches.flatMap((b) => failingTiers(b.tier_health).map((t) => ({ b, t })));
   const notes = facet.branches.flatMap((b) => unavailableTiers(b.tier_health).map((t) => ({ b, t })));
@@ -512,8 +527,13 @@ function TierFailures({ facet }: { facet: CodeFacet }) {
       {rows.map(({ b, t }) => (
         <li key={`${b.namespace}:${t.tier}`} className="text-xs">
           <Badge text={tierName(t.tier)} state="warning" size="sm" className="mr-1.5" />
-          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}, first failed{" "}
-          <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
+          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}
+          {t.error_line && (
+            <>
+              : <span className="font-mono text-text-muted break-words">{t.error_line}</span>
+            </>
+          )}
+          , first failed <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
           <span className="break-words">{t.fix}</span>
         </li>
       ))}
@@ -691,11 +711,16 @@ function Settings({
   busy,
   code,
   adminOpsPresent,
+  prDecisions,
+  onPrDecisionsSaved,
 }: {
   card: CardModel;
   busy: boolean;
   code: CodeActions;
   adminOpsPresent: boolean;
+  /** The PR decision switches as the card shows them; null for a caller the op refuses. */
+  prDecisions: CodeRepoPrDecisions | null;
+  onPrDecisionsSaved: (stored: StoredSwitches) => void;
 }) {
   const access = card.code && code.onSetAccess && card.code.branches.some((b) => b.my_role === "admin");
   const [open, setOpen] = useState(false);
@@ -714,6 +739,15 @@ function Settings({
       </Button>
       <div id={bodyId} hidden={!open} className="mt-2 space-y-3">
         {access && card.code && <RepoAccessPanel card={card} facet={card.code} busy={busy} actions={code} />}
+        {card.code && prDecisions && (
+          <RepoPrDecisions
+            org={card.code.head.org}
+            repo={card.repo}
+            entry={prDecisions}
+            busy={busy}
+            onSaved={onPrDecisionsSaved}
+          />
+        )}
         {card.code && (
           // biome-ignore lint/a11y/useSemanticElements: a named group of read-only details of the card, not form controls
           <div role="group" aria-label="Code details">
@@ -885,14 +919,14 @@ function RowAction({
     if (!card.code?.branches.some(leavable)) return null;
     const rest = actionMenu(card, code, record, whoami).flat();
     return rest.length ? (
-      <RowMenu name={card.repo} items={rest.map((m) => ({ label: m.label, onSelect: m.onSelect, disabled: busy }))} />
+      <RowMenu name={card.name} items={rest.map((m) => ({ label: m.label, onSelect: m.onSelect, disabled: busy }))} />
     ) : null;
   }
   if (primary.verb === "Withdraw request") {
     return (
       <span className="inline-flex items-center gap-1">
         <Badge text="Requested" state="info" size="sm" />
-        <RowMenu name={card.repo} items={withdrawMenu(card, code, record, busy)} />
+        <RowMenu name={card.name} items={withdrawMenu(card, code, record, busy)} />
       </span>
     );
   }
@@ -913,7 +947,7 @@ function RowAction({
   return (
     <span className="repo-action">
       <SplitButton
-        menuLabel={`More actions for ${card.repo}`}
+        menuLabel={`More actions for ${card.name}`}
         htmlType="button"
         disabled={busy}
         onClick={fire}
@@ -935,6 +969,7 @@ export const RepositoryCard = memo(function RepositoryCard({
   adminOpsPresent = false,
   defaultOpen = false,
   trackerNote,
+  openDocuments = 0,
 }: {
   card: CardModel;
   busy: string | null;
@@ -945,8 +980,13 @@ export const RepositoryCard = memo(function RepositoryCard({
   defaultOpen?: boolean;
   /** Why no tracker can be shown here (the deployment serves none, or the read failed). */
   trackerNote?: string;
+  /** Changes each time the page asks to open the row at its Documents panel. */
+  openDocuments?: number;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (openDocuments) setOpen(true);
+  }, [openDocuments]);
   const bodyId = useId();
   const anyBusy = busy !== null;
   const health = card.code ? worstHealth(card.code.branches) : null;
@@ -967,10 +1007,28 @@ export const RepositoryCard = memo(function RepositoryCard({
     if (stored && row && !old && !sameOption(row, stored.answer)) setStored(null);
   }, [stored, row, old]);
   const documents = row && stored && old ? { ...row, ...stored.answer } : row;
-  const settings = card.maintained || (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin"));
+  // The PR decision switches, sent only to a caller `code.repo.set_pr_decisions` admits on
+  // the trunk, which also admits an admin role the token claims: that answer opens Settings
+  // too. The card, not the group that goes when it folds, keeps what a save here stored.
+  // Each server process serves the switches from its own cached status, so a row set before
+  // that save is an old answer, and a row set after it another writer's. `set_at` is ISO-8601
+  // UTC of one width ("" before the first set), so its text orders as the time.
+  const [storedSwitches, setStoredSwitches] = useState<StoredSwitches | null>(null);
+  const switchRow = card.code?.branches.find((b) => b.pr_decisions)?.pr_decisions ?? null;
+  const prDecisions =
+    switchRow && storedSwitches && switchRow.set_at < storedSwitches.set_at
+      ? { ...switchRow, ...storedSwitches }
+      : switchRow;
+  // The audience grants are set on the trunk, which every branch taking its readers reads; a
+  // server without them sends no list.
+  const trunk = card.code && trunkOf(card.code);
+  const settings =
+    card.maintained ||
+    (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin")) ||
+    !!prDecisions;
 
   return (
-    <section aria-label={card.repo}>
+    <section aria-label={card.name}>
       <ListRow>
         <div className="relative flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
           <div className="min-w-0 flex-1">
@@ -984,6 +1042,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                   onClick={() => setOpen((v) => !v)}
                   aria-expanded={open}
                   aria-controls={open ? bodyId : undefined}
+                  aria-label={card.sharedOrg ? card.name : undefined}
                   className="list-row-open inline-flex items-start gap-1 break-words"
                 >
                   <Icon
@@ -995,6 +1054,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                   {card.repo}
                 </button>
               </h2>
+              {card.sharedOrg && <ScopeBadge kind="org" value={card.sharedOrg} />}
               {health && <HealthBadge health={health} />}
               {card.restricted && <Badge size="sm" state="neutral" text="Restricted" icon="lock" iconDir="start" />}
             </div>
@@ -1018,7 +1078,24 @@ export const RepositoryCard = memo(function RepositoryCard({
             {card.code && <BranchTable facet={card.code} busy={anyBusy} actions={code} />}
             {card.code && <TierFailures facet={card.code} />}
             <TrackerLine card={card} busy={anyBusy} code={code} record={record} trackerNote={trackerNote} />
-            {settings && <Settings card={card} busy={anyBusy} code={code} adminOpsPresent={adminOpsPresent} />}
+            {trunk?.audience_grants && (
+              <FacetRow icon="users" label="Audience grants">
+                <RepoAudienceGrants trunk={trunk} busy={anyBusy} reread={() => code.onReread?.()} />
+              </FacetRow>
+            )}
+            {settings && (
+              <Settings
+                card={card}
+                busy={anyBusy}
+                code={code}
+                adminOpsPresent={adminOpsPresent}
+                prDecisions={prDecisions}
+                onPrDecisionsSaved={(answer) => {
+                  setStoredSwitches(answer);
+                  code.onReread?.();
+                }}
+              />
+            )}
             {docs && (
               // The documents agents read before changing this code
               <FacetRow icon="document" label="Docs">
@@ -1038,10 +1115,11 @@ export const RepositoryCard = memo(function RepositoryCard({
                     entry={documents}
                     editable={canCallOn("code.repo.set_documents", docs, whoami)}
                     busy={anyBusy}
+                    focus={openDocuments}
                     onSaved={(answer) => {
                       // What the save replaced: the row, and the answer the card showed over it.
                       if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
-                      code.onDocumentsChanged?.();
+                      code.onReread?.();
                     }}
                   />
                 )}
@@ -1080,8 +1158,10 @@ export const RepositoryCard = memo(function RepositoryCard({
 });
 
 // ---------------------------------------------------------------------------
-// The maintainer's access (classification, join policy), in Settings. Every write goes
-// through one op, audited.
+// The maintainer's access (classification, join policy), in Settings. The trunk's controls
+// reach every branch that takes its readers, and a restriction also a branch set to take
+// them that only a stricter join rule keeps apart (`TRUNK_CHANGE_REACHES`); a branch that
+// keeps its own readers has its own controls. Every write goes through one op, audited.
 // ---------------------------------------------------------------------------
 
 type RepoClass = "standard" | "restricted";
@@ -1096,6 +1176,127 @@ const POLICIES: ReadonlyArray<{ value: JoinPolicy; label: string }> = [
   { value: "closed", label: "closed — invitation only" },
 ];
 
+/** One branch's classification and join policy, saved in one call. */
+function AccessControls({
+  name,
+  branch,
+  busy,
+  note,
+  onSave,
+}: {
+  /** What the Open button names: the repository on its trunk, else the branch. */
+  name: string;
+  branch: CodeRepoSummary;
+  busy: boolean;
+  note?: string;
+  onSave: (classification: RepoClass, join_policy: JoinPolicy, opening: boolean) => void;
+}) {
+  const currentClass: RepoClass = branch.classification === "restricted" ? "restricted" : "standard";
+  const currentPolicy =
+    oneOf(
+      POLICIES.map((o) => o.value),
+      String(branch.join_policy ?? ""),
+    ) ?? "approval";
+  const [cls, setCls] = useState<RepoClass>(currentClass);
+  const [policy, setPolicy] = useState<JoinPolicy>(currentPolicy);
+  const dirty = cls !== currentClass || policy !== currentPolicy;
+  const opening = currentClass === "restricted" && cls === "standard";
+  const restrictedOpen = cls === "restricted" && policy === "open";
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="w-full sm:w-72">
+          <Select
+            label="Access"
+            value={cls}
+            disabled={busy}
+            onSelect={(value) => {
+              const v = oneOf(
+                CLASSES.map((o) => o.value),
+                value,
+              );
+              if (v === null) return;
+              setCls(v);
+              if (v === "restricted" && policy === "open") setPolicy("approval");
+            }}
+          >
+            {CLASSES.map((o) => (
+              <Select.Item key={o.value} value={o.value}>
+                {o.label}
+              </Select.Item>
+            ))}
+          </Select>
+        </div>
+        <div className="w-full sm:w-72">
+          <Select
+            label="Join policy"
+            value={policy}
+            disabled={busy}
+            onSelect={(value) => {
+              const v = oneOf(
+                POLICIES.map((o) => o.value),
+                value,
+              );
+              if (v !== null) setPolicy(v);
+            }}
+          >
+            {POLICIES.map((o) => (
+              <Select.Item key={o.value} value={o.value} disabled={o.value === "open" && cls === "restricted"}>
+                {o.label}
+              </Select.Item>
+            ))}
+          </Select>
+        </div>
+        <Button
+          type={opening ? "primary" : "secondary"}
+          htmlType="button"
+          disabled={busy || !dirty || restrictedOpen}
+          onClick={() => onSave(cls, policy, opening)}
+        >
+          {opening ? `Open ${name}` : "Save access"}
+        </Button>
+        {opening && (
+          <span className="text-xs text-warn">
+            Opening a restricted index: you will be asked to type its namespace.
+          </span>
+        )}
+      </div>
+      {note && <p className="text-xs text-text-muted">{note}</p>}
+    </div>
+  );
+}
+
+/** A branch's line about its trunk's readers, with the switch that turns them on or off; a
+ *  row with no trunk has its name alone. */
+function TrunkReadersRow({ branch, busy, actions }: { branch: CodeRepoSummary; busy: boolean; actions: CodeActions }) {
+  const line = inheritanceLine(branch);
+  const sw = inheritSwitch(branch);
+  const noteId = useId();
+  const switchable = !!actions.onSetInheritance && !!branch.inheritance;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <span>
+        <span className="font-medium">{branch.branch}</span>
+        {line && <span className="text-text-muted"> · {line}</span>}
+      </span>
+      {switchable && (
+        <Switch
+          aria-label={`Inherit trunk access: ${branch.branch}`}
+          checked={sw.on}
+          disabled={busy || !sw.enabled}
+          onCheckedChange={(on) => actions.onSetInheritance?.(branch, on === true)}
+          aria-describedby={sw.note ? noteId : undefined}
+        />
+      )}
+      {switchable && sw.note && (
+        <span id={noteId} className="text-xs text-text-muted">
+          {sw.note}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function RepoAccessPanel({
   card,
   facet,
@@ -1107,78 +1308,54 @@ function RepoAccessPanel({
   busy: boolean;
   actions: CodeActions;
 }) {
-  const primary = facet.primary;
-  const currentClass: RepoClass = card.restricted ? "restricted" : "standard";
-  const currentPolicy =
-    oneOf(
-      POLICIES.map((o) => o.value),
-      String(primary.join_policy ?? ""),
-    ) ?? "approval";
-  const [cls, setCls] = useState<RepoClass>(currentClass);
-  const [policy, setPolicy] = useState<JoinPolicy>(currentPolicy);
-  const accessDirty = cls !== currentClass || policy !== currentPolicy;
-  const openingRestricted = currentClass === "restricted" && cls === "standard";
-  const restrictedOpen = cls === "restricted" && policy === "open";
+  const onSetAccess = actions.onSetAccess;
+  const trunk = trunkOf(facet);
+  const listed = facet.branches.filter((b) => b.readable !== false && b.namespace !== trunk?.namespace);
+  const taking = trunk ? takesTrunkReaders(listed, trunk.namespace) : [];
+  // Every other row has its own controls: one that keeps its own readers, and one whose
+  // trunk is not listed, which a call on it changes alone.
+  const apart = listed.filter(
+    (b) => !taking.includes(b) && (!!b.inheritance || (!!onSetAccess && b.my_role === "admin")),
+  );
+  const reaches = trunk ? listed.some((b) => b.trunk_namespace === trunk.namespace) : false;
   return (
     <section aria-label={`Access to ${card.repo}`} className="space-y-3">
-      {actions.onSetAccess && (
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="w-full sm:w-72">
-            <Select
-              label="Access"
-              value={cls}
-              disabled={busy}
-              onSelect={(value) => {
-                const v = oneOf(
-                  CLASSES.map((o) => o.value),
-                  value,
-                );
-                if (v === null) return;
-                setCls(v);
-                if (v === "restricted" && policy === "open") setPolicy("approval");
-              }}
-            >
-              {CLASSES.map((o) => (
-                <Select.Item key={o.value} value={o.value}>
-                  {o.label}
-                </Select.Item>
-              ))}
-            </Select>
-          </div>
-          <div className="w-full sm:w-72">
-            <Select
-              label="Join policy"
-              value={policy}
-              disabled={busy}
-              onSelect={(value) => {
-                const v = oneOf(
-                  POLICIES.map((o) => o.value),
-                  value,
-                );
-                if (v !== null) setPolicy(v);
-              }}
-            >
-              {POLICIES.map((o) => (
-                <Select.Item key={o.value} value={o.value} disabled={o.value === "open" && cls === "restricted"}>
-                  {o.label}
-                </Select.Item>
-              ))}
-            </Select>
-          </div>
-          <Button
-            type={openingRestricted ? "primary" : "secondary"}
-            htmlType="button"
-            disabled={busy || !accessDirty || restrictedOpen}
-            onClick={() => actions.onSetAccess?.(facet, cls, policy, openingRestricted)}
-          >
-            {openingRestricted ? `Open ${card.repo}` : "Save access"}
-          </Button>
-          {openingRestricted && (
-            <span className="text-xs text-warn">
-              Opening a restricted index: you will be asked to type the namespace.
-            </span>
-          )}
-        </div>
+      {onSetAccess && trunk?.my_role === "admin" && (
+        <AccessControls
+          name={card.repo}
+          branch={trunk}
+          busy={busy}
+          note={reaches ? TRUNK_CHANGE_REACHES : undefined}
+          onSave={(cls, policy, opening) => onSetAccess(facet, trunk, cls, policy, opening)}
+        />
+      )}
+      {taking.length > 0 && (
+        <ul className="space-y-1 text-sm" aria-label="Trunk readers">
+          {taking.map((b) => (
+            <li key={b.namespace}>
+              <TrunkReadersRow branch={b} busy={busy} actions={actions} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {apart.length > 0 && (
+        <ul className="space-y-3 text-sm" aria-label="Own readers">
+          {apart.map((b) => (
+            <li key={b.namespace} className="space-y-1">
+              <TrunkReadersRow branch={b} busy={busy} actions={actions} />
+              {onSetAccess && b.my_role === "admin" && (
+                <fieldset aria-label={`Access to ${b.branch}`} className="m-0 min-w-0 border-0 p-0">
+                  <AccessControls
+                    name={b.branch}
+                    branch={b}
+                    busy={busy}
+                    onSave={(cls, policy, opening) => onSetAccess(facet, b, cls, policy, opening)}
+                  />
+                </fieldset>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

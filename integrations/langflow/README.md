@@ -4,10 +4,12 @@ Save and search Loom memory and search knowledge documents through the Python SD
 The component adds no data store. Its namespace and user inputs scope memory calls;
 knowledge search reads documents shared within the configured namespace.
 
+> **This is not an officially supported ClickHouse product.** [Details](https://github.com/ClickHouse/loom/blob/main/README.md#support)
+
 ## Build an extension wheel
 
-The extension package targets LFX 1.13.3 and Python 3.11 through 3.14. Build it from
-the repository root, then install the wheel in the same environment as Langflow:
+The extension package targets LFX 1.13.3 through 1.14.x and Python 3.11 through 3.14. Build
+it from the repository root, then install the wheel in the same environment as Langflow:
 
 ```bash
 uv build integrations/langflow --out-dir dist/langflow
@@ -19,11 +21,11 @@ Its package manifest declares the `loom` bundle, and its `langflow.extensions`
 entry point identifies the package containing that manifest. Restart Langflow after
 installing the wheel. The component's registry ID is `ext:loom:LoomComponent@official`.
 
-The package metadata requires `lfx==1.13.3` and `clickhouse-loom>=1.2.0,<2`.
-The hosted packaging check builds both distributions, installs the extension with
-the checkout's SDK wheel in an isolated environment, and checks manifest discovery,
-source bytes and class loading. Those checks do not invoke the component or run a
-live flow. A live Langflow flow has not been qualified.
+The package metadata requires `lfx>=1.13.3,<1.15` and `clickhouse-loom>=1.2.0,<2`. The
+hosted packaging check builds both distributions, installs the extension with the checkout's
+SDK wheel in an isolated environment, once with LFX 1.13.3 and once with 1.14.1, and checks
+manifest discovery, source bytes and class loading. Those checks do not invoke the component
+or run a live flow. A live Langflow flow has not been qualified.
 
 ## Publish the extension
 
@@ -50,8 +52,8 @@ installation, file digests and provenance before describing it as published.
 
 ## Load the custom component
 
-The manual custom-component route targets Langflow 1.13.3. Install the SDK in the
-same environment as Langflow, either from this checkout or from its published package:
+The manual custom-component route targets Langflow 1.13.3 through 1.14.x. Install the SDK in
+the same environment as Langflow, either from this checkout or from its published package:
 
 ```bash
 pip install /path/to/loom/sdk/python
@@ -90,13 +92,14 @@ The component needs a reachable Loom server (the
 ## A flow
 
 1. Start a Loom quickstart at `http://localhost:7777` and create a writer token.
-2. In Langflow 1.13.3, add a Chat Input, a Loom component, and a Chat Output.
-   Connect Chat Input to the Loom Query input, and the Loom Result to Chat Output.
+2. In Langflow, add a Chat Input, a Loom component, and a Chat Output. Connect Chat Input to
+   the Loom Query input, and the Loom Result to Chat Output.
 3. On the Loom component, set Action to `save`, Namespace to your namespace, User
    to the end-user id, Memory key to a stable key such as `pref.seat`, and Org,
    API key, and Loom URL from the quickstart.
 4. Run the flow with a message such as "aisle seat". The Result is a JSON object
-   with `action`, `memory_id`, `version`, and `content_sha256`.
+   with `action`, `memory_id`, `version`, `content_sha256`, `conflict_verdict`, and
+   `noop`.
 5. Add a second Loom component with the same Org, Namespace, User, API key, and
    URL, Action `search memory`, and Query from Chat Input. Run with "which
    seat". The Result is a JSON object with `action`, `abstain`, and `hits`

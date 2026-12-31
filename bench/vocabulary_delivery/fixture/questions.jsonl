@@ -1,0 +1,124 @@
+// Questions of bench/vocabulary_delivery: invented prompts about the invented service in fixture/repo.
+// Gold: the vocabulary.json entries (<kind>/<name>) a prompt names or a file read's refs point at, written by hand;
+// gold_refs are refs a code_location prompt asks for. common_word and incidental prompts name no term (expect_none).
+// governed prompts are each scored three times, under the recall outcomes the driver forces.
+{"id": "d01", "stratum": "description", "prompt": "Why is the customer count off in the weekly report?", "gold": ["entity_type/customer"], "gold_refs": []}
+{"id": "d02", "stratum": "description", "prompt": "Our buyer numbers look doubled; what counts as a buyer here?", "gold": ["entity_type/customer"], "gold_refs": []}
+{"id": "d03", "stratum": "description", "prompt": "What exactly does a ledger entry record?", "gold": ["entity_type/ledger entry"], "gold_refs": []}
+{"id": "d04", "stratum": "description", "prompt": "Can someone edit a posting after it was written?", "gold": ["entity_type/ledger entry"], "gold_refs": []}
+{"id": "d05", "stratum": "description", "prompt": "How long is one subscription term?", "gold": ["entity_type/subscription"], "gold_refs": []}
+{"id": "d06", "stratum": "description", "prompt": "How many coupons can a shopper apply at checkout?", "gold": ["entity_type/coupon"], "gold_refs": []}
+{"id": "d07", "stratum": "description", "prompt": "What happens to the unspent part of a voucher?", "gold": ["entity_type/voucher"], "gold_refs": []}
+{"id": "d08", "stratum": "description", "prompt": "How long do we keep each audit event?", "gold": ["entity_type/audit event"], "gold_refs": []}
+{"id": "d09", "stratum": "description", "prompt": "Is the delta of a stock event signed?", "gold": ["entity_type/stock event"], "gold_refs": []}
+{"id": "d10", "stratum": "description", "prompt": "When does a payout wait for the next run?", "gold": ["entity_type/payout"], "gold_refs": []}
+{"id": "d11", "stratum": "description", "prompt": "How do we measure warehouse capacity?", "gold": ["entity_type/warehouse"], "gold_refs": []}
+{"id": "d12", "stratum": "description", "prompt": "Can one order ship as several shipments?", "gold": ["entity_type/shipment"], "gold_refs": []}
+{"id": "d13", "stratum": "description", "prompt": "What unit does the parcel weight use?", "gold": ["entity_type/shipment"], "gold_refs": []}
+{"id": "d14", "stratum": "description", "prompt": "Does a billing account hold the card details?", "gold": ["entity_type/billing account"], "gold_refs": []}
+{"id": "d15", "stratum": "description", "prompt": "Which fulfilment centre ships the express orders?", "gold": ["entity_type/warehouse"], "gold_refs": []}
+{"id": "d16", "stratum": "description", "prompt": "Explain the fulfillment window for the new carrier.", "gold": ["entity_type/fulfilment window"], "gold_refs": []}
+{"id": "d17", "stratum": "description", "prompt": "Compare customer, coupon, voucher, payout, warehouse, subscription and shipment counts for the board.", "gold": ["entity_type/customer", "entity_type/coupon"], "gold_refs": []}
+{"id": "d18", "stratum": "description", "prompt": "List the ledger entry, payout, settlement run, net revenue, gross revenue and store credit rules.", "gold": ["entity_type/ledger entry", "entity_type/payout"], "gold_refs": []}
+{"id": "d19", "stratum": "description", "prompt": "Why did the customer get two invoices for one subscription?", "gold": ["entity_type/customer", "entity_type/subscription"], "gold_refs": []}
+{"id": "d20", "stratum": "description", "prompt": "What is a voucher worth after a partial redemption?", "gold": ["entity_type/voucher"], "gold_refs": []}
+{"id": "a01", "stratum": "ambiguous", "prompt": "Why did the payment hold expire before the parcel shipped?", "gold": ["entity_type/payment hold"], "gold_refs": [], "wrong_sense": "entity_type/inventory hold"}
+{"id": "a02", "stratum": "ambiguous", "prompt": "When is a payment hold released?", "gold": ["entity_type/payment hold"], "gold_refs": [], "wrong_sense": "entity_type/inventory hold"}
+{"id": "a03", "stratum": "ambiguous", "prompt": "Does a payment hold reserve stock in the warehouse?", "gold": ["entity_type/payment hold"], "gold_refs": [], "wrong_sense": "entity_type/inventory hold"}
+{"id": "a04", "stratum": "ambiguous", "prompt": "How is an inventory hold counted?", "gold": ["entity_type/inventory hold"], "gold_refs": [], "wrong_sense": "entity_type/payment hold"}
+{"id": "a05", "stratum": "ambiguous", "prompt": "When does the inventory hold go away?", "gold": ["entity_type/inventory hold"], "gold_refs": [], "wrong_sense": "entity_type/payment hold"}
+{"id": "a06", "stratum": "ambiguous", "prompt": "Is an inventory hold measured in money?", "gold": ["entity_type/inventory hold"], "gold_refs": [], "wrong_sense": "entity_type/payment hold"}
+{"id": "a07", "stratum": "ambiguous", "prompt": "Can store credit be paid out to a customer in cash?", "gold": ["entity_type/store credit"], "gold_refs": [], "wrong_sense": "entity_type/credit note"}
+{"id": "a08", "stratum": "ambiguous", "prompt": "Where does store credit live once it is granted?", "gold": ["entity_type/store credit"], "gold_refs": [], "wrong_sense": "entity_type/credit note"}
+{"id": "a09", "stratum": "ambiguous", "prompt": "Is store credit spent before the card is charged?", "gold": ["entity_type/store credit"], "gold_refs": [], "wrong_sense": "entity_type/credit note"}
+{"id": "a10", "stratum": "ambiguous", "prompt": "What does a negative credit note amount mean?", "gold": ["entity_type/credit note"], "gold_refs": [], "wrong_sense": "entity_type/store credit"}
+{"id": "a11", "stratum": "ambiguous", "prompt": "Can a credit note top up a balance?", "gold": ["entity_type/credit note"], "gold_refs": [], "wrong_sense": "entity_type/store credit"}
+{"id": "a12", "stratum": "ambiguous", "prompt": "Is every credit note tied to an invoice?", "gold": ["entity_type/credit note"], "gold_refs": [], "wrong_sense": "entity_type/store credit"}
+{"id": "a13", "stratum": "ambiguous", "prompt": "Is net revenue counted before or after tax?", "gold": ["entity_type/net revenue"], "gold_refs": [], "wrong_sense": "entity_type/gross revenue"}
+{"id": "a14", "stratum": "ambiguous", "prompt": "When is net revenue booked?", "gold": ["entity_type/net revenue"], "gold_refs": [], "wrong_sense": "entity_type/gross revenue"}
+{"id": "a15", "stratum": "ambiguous", "prompt": "Does net revenue subtract credit notes?", "gold": ["entity_type/net revenue"], "gold_refs": [], "wrong_sense": "entity_type/gross revenue"}
+{"id": "a16", "stratum": "ambiguous", "prompt": "Is gross revenue used to compute payouts?", "gold": ["entity_type/gross revenue"], "gold_refs": [], "wrong_sense": "entity_type/net revenue"}
+{"id": "a17", "stratum": "ambiguous", "prompt": "When is gross revenue counted?", "gold": ["entity_type/gross revenue"], "gold_refs": [], "wrong_sense": "entity_type/net revenue"}
+{"id": "a18", "stratum": "ambiguous", "prompt": "Does the refund window start at the order date?", "gold": ["entity_type/refund window"], "gold_refs": [], "wrong_sense": "entity_type/fulfilment window"}
+{"id": "a19", "stratum": "ambiguous", "prompt": "How many days is the refund window?", "gold": ["entity_type/refund window"], "gold_refs": [], "wrong_sense": "entity_type/fulfilment window"}
+{"id": "a20", "stratum": "ambiguous", "prompt": "Is the fulfilment window counted from payment?", "gold": ["entity_type/fulfilment window"], "gold_refs": [], "wrong_sense": "entity_type/refund window"}
+{"id": "a21", "stratum": "ambiguous", "prompt": "How long is the fulfilment window for express shipping?", "gold": ["entity_type/fulfilment window"], "gold_refs": [], "wrong_sense": "entity_type/refund window"}
+{"id": "a22", "stratum": "ambiguous", "prompt": "What happens when a settlement run fails twice?", "gold": ["entity_type/settlement run"], "gold_refs": [], "wrong_sense": "entity_type/invoice settlement"}
+{"id": "a23", "stratum": "ambiguous", "prompt": "How many settlement runs happen per night?", "gold": ["entity_type/settlement run"], "gold_refs": [], "wrong_sense": "entity_type/invoice settlement"}
+{"id": "a24", "stratum": "ambiguous", "prompt": "Does a partial payment complete an invoice settlement?", "gold": ["entity_type/invoice settlement"], "gold_refs": [], "wrong_sense": "entity_type/settlement run"}
+{"id": "a25", "stratum": "ambiguous", "prompt": "When does an invoice settlement happen?", "gold": ["entity_type/invoice settlement"], "gold_refs": [], "wrong_sense": "entity_type/settlement run"}
+{"id": "a26", "stratum": "ambiguous", "prompt": "Can one invoice settlement cover two invoices at once?", "gold": ["entity_type/invoice settlement"], "gold_refs": [], "wrong_sense": "entity_type/settlement run"}
+{"id": "c01", "stratum": "code_location", "prompt": "Where is store credit applied to an invoice?", "gold": ["entity_type/store credit"], "gold_refs": ["orders/services.py#apply_store_credit"]}
+{"id": "c02", "stratum": "code_location", "prompt": "Which table holds the payment hold rows?", "gold": ["entity_type/payment hold"], "gold_refs": ["db/schema.sql#payment_holds"]}
+{"id": "c03", "stratum": "code_location", "prompt": "Where is the `Order` message of the public API?", "gold": ["entity_type/order"], "gold_refs": ["api/orders.proto#Order"]}
+{"id": "c04", "stratum": "code_location", "prompt": "Find the code that computes net revenue.", "gold": ["entity_type/net revenue"], "gold_refs": ["orders/services.py#net_revenue"]}
+{"id": "c05", "stratum": "code_location", "prompt": "Where do we compute gross revenue?", "gold": ["entity_type/gross revenue"], "gold_refs": ["orders/services.py#gross_revenue"]}
+{"id": "c06", "stratum": "code_location", "prompt": "Which function issues a credit note?", "gold": ["entity_type/credit note"], "gold_refs": ["orders/services.py#issue_credit_note"]}
+{"id": "c07", "stratum": "code_location", "prompt": "Where is the refund window set in code?", "gold": ["entity_type/refund window"], "gold_refs": ["orders/services.py#refund_window_days"]}
+{"id": "c08", "stratum": "code_location", "prompt": "Which Go function closes a settlement run?", "gold": ["entity_type/settlement run"], "gold_refs": ["billing/ledger.go#SettleBatch"]}
+{"id": "c09", "stratum": "code_location", "prompt": "Where is a ledger entry declared?", "gold": ["entity_type/ledger entry"], "gold_refs": ["billing/ledger.go#LedgerEntry"]}
+{"id": "c10", "stratum": "code_location", "prompt": "Where is the customer table created?", "gold": ["entity_type/customer"], "gold_refs": ["db/schema.sql#customers"]}
+{"id": "c11", "stratum": "code_location", "prompt": "Which model holds the billing account?", "gold": ["entity_type/billing account"], "gold_refs": ["orders/models.py#Account"]}
+{"id": "c12", "stratum": "code_location", "prompt": "Where is the stock event message?", "gold": ["entity_type/stock event"], "gold_refs": ["api/events.proto#StockEvent"]}
+{"id": "c13", "stratum": "code_location", "prompt": "Which schema declares a voucher?", "gold": ["entity_type/voucher"], "gold_refs": ["graphql/schema.graphql#Voucher"]}
+{"id": "c14", "stratum": "code_location", "prompt": "Where is the audit event table created?", "gold": ["entity_type/audit event"], "gold_refs": ["db/audit.sql#audit_events"]}
+{"id": "c15", "stratum": "code_location", "prompt": "Where is the coupon discount computed?", "gold": ["entity_type/coupon"], "gold_refs": ["orders/pricing.py#apply_discount"]}
+{"id": "c16", "stratum": "code_location", "prompt": "Which struct describes a payout?", "gold": ["entity_type/payout"], "gold_refs": ["billing/payout.go#Payout"]}
+{"id": "c17", "stratum": "code_location", "prompt": "Where does `Order.cancel` set the status?", "gold": ["entity_type/order"], "gold_refs": ["orders/models.py#Order"]}
+{"id": "c18", "stratum": "code_location", "prompt": "Which class holds a subscription term?", "gold": ["entity_type/subscription"], "gold_refs": ["orders/models.py#Subscription"]}
+{"id": "f01", "stratum": "file_read", "prompt": "Tidy the imports in the file I just opened.", "file": "billing/ledger.go", "gold": ["entity_type/payment hold", "entity_type/settlement run", "entity_type/ledger entry"], "gold_refs": []}
+{"id": "f02", "stratum": "file_read", "prompt": "Add type hints to this module.", "file": "orders/pricing.py", "gold": ["entity_type/coupon"], "gold_refs": []}
+{"id": "f03", "stratum": "file_read", "prompt": "Reformat this schema file.", "file": "prisma/schema.prisma", "gold": ["entity_type/customer", "entity_type/coupon", "entity_type/warehouse"], "gold_refs": []}
+{"id": "f04", "stratum": "file_read", "prompt": "Review the comments in this file.", "file": "graphql/schema.graphql", "gold": ["entity_type/customer", "entity_type/voucher"], "gold_refs": []}
+{"id": "f05", "stratum": "file_read", "prompt": "Check this file for typos.", "file": "api/events.proto", "gold": ["entity_type/stock event"], "gold_refs": []}
+{"id": "f06", "stratum": "file_read", "prompt": "Explain what this file sets up.", "file": "db/audit.sql", "gold": ["entity_type/audit event"], "gold_refs": []}
+{"id": "f07", "stratum": "file_read", "prompt": "Fix the heading levels in this page.", "file": "docs/runbook.md", "gold": ["entity_type/payment hold", "entity_type/refund window", "entity_type/settlement run"], "gold_refs": []}
+{"id": "f08", "stratum": "file_read", "prompt": "Summarise this file for a new teammate.", "file": "billing/payout.go", "gold": ["entity_type/payout"], "gold_refs": []}
+{"id": "f09", "stratum": "file_read", "prompt": "Look for dead code in this file.", "file": "api/orders.proto", "gold": ["entity_type/order", "entity_type/shipment"], "gold_refs": []}
+{"id": "f10", "stratum": "file_read", "prompt": "Spot anything odd in this page.", "file": "docs/faq.md", "gold": ["entity_type/store credit"], "gold_refs": []}
+{"id": "t01", "stratum": "transitive", "prompt": "Is depot-7 part of region-east?", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t02", "stratum": "transitive", "prompt": "Which zone is depot 8 part of?", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t03", "stratum": "transitive", "prompt": "List everything that is part of zone north.", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t04", "stratum": "transitive", "prompt": "Is region east part of zone north, or the other way round?", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t05", "stratum": "transitive", "prompt": "What lies under region east when we follow part of links?", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t06", "stratum": "transitive", "prompt": "Show the part of chain for depot 7.", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t07", "stratum": "transitive", "prompt": "Are depot 7 and depot 8 part of the same zone?", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t08", "stratum": "transitive", "prompt": "Does the part_of relation loop between region east and zone north?", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t09", "stratum": "transitive", "prompt": "Count the depots that are part of region east.", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "t10", "stratum": "transitive", "prompt": "Why does following part of from depot 7 never end?", "gold": ["relation_verb/part_of"], "gold_refs": []}
+{"id": "w01", "stratum": "common_word", "prompt": "Put the migration steps in order before the release.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w02", "stratum": "common_word", "prompt": "Sort the test results in reverse order.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w03", "stratum": "common_word", "prompt": "Check the status of the nightly build.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w04", "stratum": "common_word", "prompt": "Update the config value for the retry limit.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w05", "stratum": "common_word", "prompt": "What order should the hooks run in?", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w06", "stratum": "common_word", "prompt": "Log an error message when the request times out.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w07", "stratum": "common_word", "prompt": "Rename the user field in the settings page.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w08", "stratum": "common_word", "prompt": "Add a type check to the input handler.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w09", "stratum": "common_word", "prompt": "In order to ship faster, can we cache the build?", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w10", "stratum": "common_word", "prompt": "Make the error output easier to read.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w11", "stratum": "common_word", "prompt": "Which version of the client is in production?", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w12", "stratum": "common_word", "prompt": "Group the alerts by source before paging anyone.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w13", "stratum": "common_word", "prompt": "Keep the rows in insertion order when exporting.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "w14", "stratum": "common_word", "prompt": "Move the event handler into its own module.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i01", "stratum": "incidental", "prompt": "Fix the flaky import in the test runner.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i02", "stratum": "incidental", "prompt": "Bump the linter to the latest release.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i03", "stratum": "incidental", "prompt": "Write a docstring for the retry helper.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i04", "stratum": "incidental", "prompt": "Why does the CI job time out on Mondays?", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i05", "stratum": "incidental", "prompt": "Add a dark mode toggle to the dashboard.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i06", "stratum": "incidental", "prompt": "Speed up the slow integration suite.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i07", "stratum": "incidental", "prompt": "Translate the error page into German.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i08", "stratum": "incidental", "prompt": "Remove the unused feature flag.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i09", "stratum": "incidental", "prompt": "Explain this stack trace from the worker.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i10", "stratum": "incidental", "prompt": "Pin the Python version in the Dockerfile.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i11", "stratum": "incidental", "prompt": "Rename the variable tmp to something clearer.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i12", "stratum": "incidental", "prompt": "Split this long function into two.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i13", "stratum": "incidental", "prompt": "Why is the cache hit rate so low today?", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "i14", "stratum": "incidental", "prompt": "Draft release notes for the last sprint.", "gold": [], "gold_refs": [], "expect_none": true}
+{"id": "g01", "stratum": "governed", "prompt": "How do we count a chargeback in the monthly report?", "gold": ["entity_type/chargeback"], "gold_refs": []}
+{"id": "g02", "stratum": "governed", "prompt": "Which date does a chargeback belong to?", "gold": ["entity_type/chargeback"], "gold_refs": []}
+{"id": "g03", "stratum": "governed", "prompt": "Who files a chargeback?", "gold": ["entity_type/chargeback"], "gold_refs": []}
+{"id": "g04", "stratum": "governed", "prompt": "Is a chargeback counted on the order date?", "gold": ["entity_type/chargeback"], "gold_refs": []}
+{"id": "g05", "stratum": "governed", "prompt": "Why do chargebacks show up in a later month?", "gold": ["entity_type/chargeback"], "gold_refs": []}
+{"id": "g06", "stratum": "governed", "prompt": "Explain chargeback handling for the finance team.", "gold": ["entity_type/chargeback"], "gold_refs": []}
+{"id": "g07", "stratum": "governed", "prompt": "Should a chargeback reduce net revenue?", "gold": ["entity_type/chargeback"], "gold_refs": []}
+{"id": "g08", "stratum": "governed", "prompt": "Count last month's chargebacks by dispute date.", "gold": ["entity_type/chargeback"], "gold_refs": []}

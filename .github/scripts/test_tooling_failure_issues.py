@@ -59,13 +59,16 @@ def fake_api(
         assert path.startswith("actions/workflows/") and "/runs?" in path
         params = parse_qs(urlsplit(path).query)
         assert params["branch"] == ["main"] and params["status"] == ["completed"]
-        return {
-            "workflow_runs": [
-                row
-                for row in runs
-                if row["event"] == params["event"][0] and row["status"] == params["status"][0]
-            ]
-        }
+        # Newest first, with one-based pages.
+        rows = [
+            row
+            for row in runs
+            if row["event"] == params["event"][0] and row["status"] == params["status"][0]
+        ]
+        rows.sort(key=lambda row: row["created_at"], reverse=True)
+        size = int(params["per_page"][0])
+        offset = (int(params.get("page", ["1"])[0]) - 1) * size
+        return {"workflow_runs": rows[offset : offset + size]}
 
     return Mock(side_effect=request)
 
@@ -228,7 +231,7 @@ class ToolingIssuesTests(unittest.TestCase):
 
     def test_a_skipped_shared_job_does_not_hide_its_last_result(self) -> None:
         runs = [run(2), run(3, conclusion="success")]
-        name = "typescript sdk (generated types)"
+        name = "typescript sdk (generated types in sync, lint, tsc, vitest, dist)"
         outcomes = {
             2: [{"name": name, "conclusion": "failure"}],
             3: [{"name": name, "conclusion": "skipped"}],
@@ -240,12 +243,47 @@ class ToolingIssuesTests(unittest.TestCase):
             "typescript-sdk", collect_failures(fake_api(runs, jobs=outcomes), ["ci.yml"])
         )
 
+    def test_cancelled_runs_ahead_of_a_failure_do_not_hide_it(self) -> None:
+        # A main push waiting behind a running ci.yml run is cancelled by the next one.
+        runs = [run(1), *(run(n, conclusion="cancelled") for n in range(2, 12))]
+        outcomes = {1: [{"name": "pytest unit part 1", "conclusion": "failure"}]}
+        api = fake_api(runs, jobs=outcomes)
+        findings = collect_failures(api, ["ci.yml"])
+        self.assertEqual(findings["python-unit"].source_id, 1)
+        jobs_read = [c.args[0] for c in api.call_args_list if "/jobs?" in c.args[0]]
+        self.assertEqual(jobs_read, ["actions/runs/1/jobs?filter=latest&per_page=100&page=1"])
+
+    def test_a_cancelled_newest_run_does_not_hide_a_dedicated_workflow_failure(self) -> None:
+        runs = [run(2), run(3, conclusion="cancelled")]
+        findings = collect_failures(fake_api(runs), ["external-links.yml"])
+        self.assertEqual(findings["external-links"].source_id, 2)
+
+    def test_sweep_reads_past_full_pages_of_cancelled_pushes(self) -> None:
+        runs = [run(1), *(run(2, conclusion="cancelled") for _ in range(250))]
+        api = fake_api(runs, jobs={1: [{"name": "pytest unit part 1", "conclusion": "failure"}]})
+        findings = collect_failures(api, ["ci.yml"])
+        self.assertEqual(findings["python-unit"].source_id, 1)
+        self.assertEqual(sum("/jobs?" in c.args[0] for c in api.call_args_list), 1)
+
+    def test_newer_schedule_supersedes_failure_behind_cancelled_pushes(self) -> None:
+        runs = [run(1), *(run(2, conclusion="cancelled") for _ in range(50))]
+        runs.append(run(3, event="schedule", conclusion="success"))
+        self.assertFalse(collect_failures(fake_api(runs), ["scorecard.yml"]))
+
+    def test_a_full_page_with_no_finished_run_fails_the_sweep(self) -> None:
+        runs = [run(n, conclusion="cancelled") for n in range(1, 51)]
+        with self.assertRaises(ValueError):
+            collect_failures(fake_api(runs), ["ci.yml"])
+
     def test_shared_ci_only_reports_current_job_groups(self) -> None:
         jobs = [
-            {"name": "pytest integration part 3 of 4", "conclusion": "failure"},
+            {"name": "pytest integration part 3 of 20", "conclusion": "failure"},
             {"name": "pytest unit part 1", "conclusion": "failure"},
             {"name": "pytest unit part 2", "conclusion": "failure"},
-            {"name": "typescript sdk (generated types)", "conclusion": "timed_out"},
+            {
+                "name": "typescript sdk (generated types in sync, lint, tsc, vitest, dist)",
+                "conclusion": "timed_out",
+            },
             {
                 "name": "python sdk wheel (py 3.12)",
                 "conclusion": "failure",

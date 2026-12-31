@@ -29,7 +29,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.gates.docker_provider_smoke import configure, wait_status  # noqa: E402
+from scripts.gates.docker_provider_smoke import configure, data_check, wait_status  # noqa: E402
 from scripts.gates.docker_quickstart_smoke import (  # noqa: E402
     provider_fixture,
     run,
@@ -102,7 +102,9 @@ def container_id(compose: list[str]) -> str:
 
 
 def paused_run_refuses(compose: list[str], container: str) -> list[dict[str, Any]]:
-    """A paused container's run, its heartbeats expired, still blocks retirement."""
+    """A paused container's run, its heartbeats expired, still blocks retirement. The
+    container stays paused for the kill: resumed past its lease deadline, the workers
+    child exits and its parent retires it before the kill lands."""
     captured: list[dict[str, Any]] = outside(compose, "orphans", container)
     assert captured, "The running container has no participant"
     run(*compose, "pause", "loom")
@@ -123,37 +125,63 @@ def paused_run_refuses(compose: list[str], container: str) -> list[dict[str, Any
             assert gates["census"] is None and any(
                 b.endswith("runs in the namespace") for b in gates["blockers"]
             ), f"A paused run must be refused by the census: {gates}"
-    finally:
+    except BaseException:
         run(*compose, "unpause", "loom")
+        raise
     return captured
+
+
+def _replaced_gates(compose: list[str], participant: str) -> dict[str, Any]:
+    gates: dict[str, Any] = outside(compose, "retirement-gates", participant, host=True)
+    print(f"Replaced retirement gates: {json.dumps(gates)}")
+    return gates
+
+
+def _never_retired(gates: dict[str, Any]) -> str:
+    return f"The host's census must retire a killed and replaced container's participant: {gates}"
+
+
+def _until_retirable(compose: list[str], participant: str) -> None:
+    """Wait until every gate `loom participant retire` passes holds for `participant`."""
+    deadline = time.monotonic() + RETRY_S
+    while True:
+        gates = _replaced_gates(compose, participant)
+        if gates["row"] and gates["stopped"] and gates["settled"] and gates["running"] == 0:
+            return
+        assert time.monotonic() < deadline, _never_retired(gates)
+        time.sleep(10)
 
 
 def replaced_run_retires(
     compose: list[str], container: str, captured: list[dict[str, Any]]
 ) -> None:
-    """`docker kill` and a forced recreation leave the old container's participants
-    unretired; once its run is gone, the host's census retires them."""
+    """`docker kill` of the paused container and a forced recreation leave its
+    participants unretired; once its run is gone, the host's census retires them."""
     run(*compose, "kill", "loom")
     run(*compose, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "300", "loom")
     left = outside(compose, "orphans", container)
     assert {row["participant_id"] for row in left} >= {row["participant_id"] for row in captured}
-    for row in left:
-        # The killed run's queries end on the server in their own time, as an operator
-        # finds when the command first refuses and is run again.
+    # The killed run's queries end on the server in their own time. The first command waits
+    # for them, so it is the one that retires its row: a command, even one that refuses,
+    # goes on to retire every process on the host that it proves gone.
+    _until_retirable(compose, left[0]["participant_id"])
+    for i, row in enumerate(left):
+        participant = row["participant_id"]
         deadline = time.monotonic() + RETRY_S
-        while retire_from_host(compose, row["participant_id"])[0] != 0:
-            gates = outside(compose, "retirement-gates", row["participant_id"], host=True)
-            print(f"Replaced retirement gates: {json.dumps(gates)}")
-            assert time.monotonic() < deadline, (
-                f"The host's census must retire a killed and replaced container's participant: "
-                f"{gates}"
-            )
+        while retire_from_host(compose, participant)[0] != 0:
+            gates = _replaced_gates(compose, participant)
+            if i and not gates["row"]:
+                break  # an earlier command took it along; `census-retired` reads its record
+            assert gates["row"], f"{participant} went without its own command: {gates}"
+            assert time.monotonic() < deadline, _never_retired(gates)
             time.sleep(10)
     outside(compose, "census-retired", json.dumps([row["participant_id"] for row in left]))
 
 
-def reconfigure(base: str) -> None:
-    """A provider change, which waits on every unretired participant, completes."""
+def reconfigure(base: str, compose: list[str]) -> None:
+    """A provider change, which waits on every unretired participant, completes. Stored
+    vectors make it a rebuild: with none, a change switches at once and waits on nothing."""
+    data_check(compose, "seed")
     saved = configure(base, "docker-smoke-16", 16, "docker-smoke-embedding-key")
     assert saved["state"] == "queued", saved
     status = wait_status(base, lambda row: row["pending"] is None and row["source"] == "dashboard")
@@ -236,7 +264,7 @@ def drill(image: str, clickhouse_image: str) -> None:
             container = container_id(compose)
             captured = paused_run_refuses(compose, container)
             replaced_run_retires(compose, container, captured)
-            reconfigure(base)
+            reconfigure(base, compose)
             print(
                 f"{PASS}: a paused run blocks; a killed and replaced one is retired "
                 "from the host's census, and a provider change completes"

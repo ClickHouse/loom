@@ -55,6 +55,9 @@ async def test_a_replay_after_erasure_does_not_return_the_erased_body(
         {"peers": [{"excerpt": SECRET}]},
         org="acme",
         subject="alice",
+        row_namespace="",
+        handler_checks={},
+        touched_labelled=False,
     )
     replay = await idempotency.check(key, "body-hash")
     assert replay.hit is not None and SECRET in str(replay.hit.body)

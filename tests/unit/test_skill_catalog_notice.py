@@ -13,6 +13,7 @@ import asyncio
 import pytest
 
 import server
+from server.core.read_envelope import AudienceEcho
 from server.identity.api.models_skills import SkillGetInput, SkillGetOutput
 from server.identity.app import skills
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -84,8 +85,9 @@ def test_the_notice_says_what_the_server_serves_not_what_a_client_loaded(name: s
 def test_notice_is_declared_before_the_text_fields() -> None:
     fields = list(SkillGetOutput.model_fields)
     assert fields.index("notice") < fields.index("content") < fields.index("files")
-    # The wire keeps the declared order.
+    # The wire keeps the declared order. The audience echo is left out of an answer whose
+    # request sent no audience.
     answer = asyncio.run(
         skills.handle_skill_get(SkillGetInput(org="o", namespace="n", name="loom", kind="builtin"))
     )
-    assert list(answer.model_dump()) == fields
+    assert list(answer.model_dump()) == [f for f in fields if f not in AudienceEcho.model_fields]

@@ -876,7 +876,8 @@ async def test_a_merged_write_links_the_facts_it_names_to_the_row_it_merged_into
             **extra,
         )
 
-    first = await handle_memory_set(write("home", []))
+    # Waiting stores its search document before the next write's check reads the documents.
+    first = await handle_memory_set(write("home", [], wait_for_verdict=True))
     merged = await handle_memory_set(write("city", [("user", "live_in", "london")]))
     assert merged.conflict_verdict == "merge"
     links = await ch.query_all(
@@ -1322,6 +1323,7 @@ async def test_a_successor_is_judged_by_an_unredacted_copy_of_its_value(
         when=when,
         reason_blob="t",
         head=(mid, int(updated.new_version)),  # the key's live head: the successor
+        profiles=[],
         ch=ch,
     )
     other = await _stated(ch, org, "s3", "I currently live in London")
@@ -1803,15 +1805,22 @@ async def test_a_late_projection_whose_cleanup_failed_is_closed_by_the_repair(
         org=org, projection="entity_edges_close", status="active", ch=ch
     )
     await _mutations_done(ch, org)
-    assert "london" in await _walked(
-        org, [], labeled=False, seed="alice", until=lambda w: "london" in w
+    # A walk follows only the links of the row's value now, so the open edge is read stored.
+    open_edge = (
+        "SELECT count() AS n FROM loom.entity_edges WHERE org = {org:String}"
+        " AND 'london' IN (entity_a, entity_b) AND valid_to IS NULL"
+        " SETTINGS select_sequential_consistency = 1"
     )
+    before = await ch.query_one(open_edge, params={"org": org})
+    assert int(before["n"]) > 0
     await retry_projection_failures(org=org, projection="entity_edges_close", ch=ch)
     await _mutations_done(ch, org)
     walked = await _walked(
         org, [], labeled=False, seed="alice", until=lambda w: "jazz" in w and "london" not in w
     )
     assert "jazz" in walked and "london" not in walked
+    after = await ch.query_one(open_edge, params={"org": org})
+    assert int(after["n"]) == 0
     assert not await list_projection_failures(
         org=org, projection="entity_edges_close", status="active", ch=ch
     )
@@ -2448,13 +2457,13 @@ async def test_a_users_row_links_are_erased_after_their_memory_row_is_gone(ch, o
     theirs = {**link, "memory_id": str(uuid.uuid4()), "user_id": "u2"}
     await ch.insert("loom.entity_triple_rows", [link, theirs])
     # The census counts by the same predicate the step deletes by.
-    assert (await residue_census(org, "user_id", USER, ch=ch, spellings=[USER.lower()]))[
-        "loom.entity_triple_rows"
-    ] == 1
+    assert (
+        await residue_census(org, "user_id", USER, ch=ch, contact_keys=[], spellings=[USER.lower()])
+    )["loom.entity_triple_rows"] == 1
     await delete_graph_links_by_user(org, USER, ch=ch)
-    assert (await residue_census(org, "user_id", USER, ch=ch, spellings=[USER.lower()]))[
-        "loom.entity_triple_rows"
-    ] == 0
+    assert (
+        await residue_census(org, "user_id", USER, ch=ch, contact_keys=[], spellings=[USER.lower()])
+    )["loom.entity_triple_rows"] == 0
     rows = await ch.query_all(
         "SELECT user_id FROM loom.entity_triple_rows WHERE org = {org:String}"
         " SETTINGS select_sequential_consistency = 1",
@@ -2481,13 +2490,13 @@ async def test_a_users_edge_row_links_are_erased(ch, org) -> None:
     }
     theirs = {**link, "memory_id": str(uuid.uuid4()), "user_id": "u2"}
     await ch.insert("loom.entity_edge_rows", [link, theirs])
-    assert (await residue_census(org, "user_id", USER, ch=ch, spellings=[USER.lower()]))[
-        "loom.entity_edge_rows"
-    ] == 1
+    assert (
+        await residue_census(org, "user_id", USER, ch=ch, contact_keys=[], spellings=[USER.lower()])
+    )["loom.entity_edge_rows"] == 1
     await delete_graph_links_by_user(org, USER, ch=ch)
-    assert (await residue_census(org, "user_id", USER, ch=ch, spellings=[USER.lower()]))[
-        "loom.entity_edge_rows"
-    ] == 0
+    assert (
+        await residue_census(org, "user_id", USER, ch=ch, contact_keys=[], spellings=[USER.lower()])
+    )["loom.entity_edge_rows"] == 0
     rows = await ch.query_all(
         "SELECT user_id FROM loom.entity_edge_rows WHERE org = {org:String}"
         " SETTINGS select_sequential_consistency = 1",

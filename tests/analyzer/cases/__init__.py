@@ -21,6 +21,7 @@ MODULES = (
     "workers",
     "tracker",
     "auth",
+    "labels",
 )
 
 

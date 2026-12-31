@@ -42,6 +42,8 @@ import httpx
 import jwt
 
 from server.auth import issuer_keys
+from server.auth.issuer_check import advertises_response_issuer, response_issuer_ok
+from server.core.principals import account_address_refusal
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -309,12 +311,15 @@ async def revoke(refresh_token: str, *, provider: Provider | None = None) -> boo
 
 
 async def check_callback_issuer(iss: str, *, provider: Provider | None = None) -> bool:
-    """RFC 9207: an IdP that names itself on the callback must be the one loom
-    sent the user to. Absent is fine (not every IdP sends it)."""
-    if not iss:
-        return True
+    """RFC 9207: an IdP that names itself on the callback must be the one loom sent the
+    user to, named exactly as its discovery document names it; one that advertises the
+    parameter must send it (`issuer_check.response_issuer_ok`)."""
     doc = await _discover(provider)
-    return iss.rstrip("/") == str(doc["issuer"]).rstrip("/")
+    return response_issuer_ok(
+        iss or None,
+        expected=str(doc["issuer"]),
+        advertised=advertises_response_issuer(doc),
+    )
 
 
 # What verifying an ID token raises when discovery or the provider's keys cannot be fetched,
@@ -450,10 +455,15 @@ def verified_email(claims: dict[str, Any]) -> str:
     """The email of verified ID token `claims`, completed from UserInfo, when the IdP
     asserts it verified it, else ''.
     `email_verified` must be the boolean true (or the string "true" some IdPs
-    send): a truthiness test would take the string "false" as verified."""
+    send): a truthiness test would take the string "false" as verified.
+    An address that spells another subject (`principals.account_address_refusal`: a
+    grant principal, an end user's revocation key, a service account's subject, a NUL)
+    is not a verified email: a sign-in stores its address as a spelling of the account's
+    owner."""
     flag = claims.get("email_verified")
     if flag is True or (isinstance(flag, str) and flag.strip().lower() == "true"):
-        return str(claims.get("email") or "").strip()
+        email = str(claims.get("email") or "").strip()
+        return "" if account_address_refusal(email) else email
     return ""
 
 

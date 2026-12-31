@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.knowledge.domain import access_list
+
+CHECKED = "2030-05-01T12:00:00+00:00"
+LATER = "2030-05-01T13:00:00+00:00"
 
 
 def _perm(kind: str, **kw: Any) -> dict[str, Any]:
@@ -132,13 +136,23 @@ def test_an_unread_list_that_names_someone_is_refused() -> None:
         access_list.AccessList(unread=True, emails=("a@example.com",))
 
 
-def test_no_operation_takes_or_answers_a_permission_list() -> None:
+def test_only_a_worker_upload_takes_a_permission_list_and_no_operation_answers_one() -> None:
+    """Fails when an op answers a stored list, takes the stored form, or takes the wire
+    list anywhere but a worker's upload and the bulk write that refuses it."""
     from server.operations.registry import ALL_OPERATIONS
 
+    takes = {
+        "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
+        "knowledge.bulk_add",
+    }
     for op in ALL_OPERATIONS:
         for model in (op.input_model, op.output_model):
             schema = json.dumps(model.model_json_schema())
             assert "access_json" not in schema, op.name
+            if model is op.input_model and op.name in takes:
+                assert '"AccessListIn"' in schema, op.name
+                schema = schema.replace("AccessListIn", "")
             assert "AccessList" not in schema, op.name
 
 
@@ -153,3 +167,251 @@ def test_the_common_list_is_never_wider_than_either() -> None:
     assert access_list.common(access_list.AccessList(owner="u1"), access_list.AccessList()) == (
         access_list.AccessList()
     )
+
+
+def test_a_list_without_a_check_time_is_stored_as_before() -> None:
+    """Fails when a native writer's row changes bytes because the field exists: every
+    stored list without `checked_at` keeps the form a build before it wrote."""
+    native = access_list.AccessList(emails=("a@example.com",))
+    assert "checked_at" not in access_list.to_json(native)
+    checked = access_list.AccessList(emails=("a@example.com",), checked_at=CHECKED)
+    assert access_list.from_json(access_list.to_json(checked)) == checked
+
+
+@pytest.mark.parametrize("value", ["2030-05-01T12:00:00", "yesterday", 7])
+def test_a_check_time_that_is_no_time_with_an_offset_reads_unread(value: Any) -> None:
+    """Fails when a stored list whose time cannot be judged admits anyone."""
+    text = json.dumps({"unread": False, "emails": ["a@example.com"], "checked_at": value})
+    assert access_list.from_json(text) == access_list.UNREAD
+
+
+def test_a_check_time_is_refused_on_an_unread_list_and_without_an_offset() -> None:
+    """Fails when a list is built with a time that `fresh` could not judge."""
+    with pytest.raises(ValueError):
+        access_list.AccessList(unread=True, checked_at=CHECKED)
+    with pytest.raises(ValueError):
+        access_list.AccessList(checked_at="2030-05-01T12:00:00")
+
+
+def test_the_common_list_keeps_the_older_check_time() -> None:
+    """Fails when two lists' common one is trusted from the newer read."""
+    older = access_list.AccessList(emails=("a@example.com",), checked_at=CHECKED)
+    newer = access_list.AccessList(emails=("a@example.com",), checked_at=LATER)
+    assert access_list.common(older, newer).checked_at == CHECKED
+    assert access_list.common(older, access_list.AccessList(emails=("a@example.com",))) == (
+        access_list.AccessList(emails=("a@example.com",))
+    )
+
+
+def test_a_list_is_fresh_within_its_bound_only() -> None:
+    """Fails when an unread list, one with no time, one past the bound or one from a
+    future clock counts as fresh."""
+    at = datetime.fromisoformat(CHECKED)
+    checked = access_list.AccessList(emails=("a@example.com",), checked_at=CHECKED)
+    assert access_list.fresh(checked, bound_s=3600, now=at + timedelta(seconds=3599))
+    assert not access_list.fresh(checked, bound_s=3600, now=at + timedelta(seconds=3601))
+    assert not access_list.fresh(checked, bound_s=3600, now=at - timedelta(minutes=10))
+    assert not access_list.fresh(access_list.AccessList(), bound_s=3600, now=at)
+    assert not access_list.fresh(access_list.UNREAD, bound_s=3600, now=at)
+
+
+def test_the_keys_follow_the_stored_expressions_order() -> None:
+    """Fails when the keys a list gives differ in order or content from what the store's
+    key column holds for it: `e:`, `d:`, then the markers, each once."""
+    listed = access_list.AccessList(
+        emails=("b@example.com", "ä@example.com"),
+        owner="user:a",
+        groups=("eng@example.com",),
+        domains=("example.com",),
+        anyone=True,
+        checked_at=CHECKED,
+    )
+    assert access_list.access_keys(listed) == [
+        "e:b@example.com",
+        "e:ä@example.com",
+        "d:example.com",
+        "owner",
+        "group",
+        "anyone",
+        "email_unicode",
+    ]
+    assert access_list.access_keys(access_list.UNREAD) == []
+    assert access_list.entry_count(listed) == 4
+
+
+@pytest.mark.parametrize("kind", access_list.DISCOVERABILITY)
+def test_each_class_round_trips_through_the_stored_form(kind: str) -> None:
+    """Fails when a stored class reads back as another, or a list with one as unread."""
+    listed = access_list.AccessList(
+        emails=("a@example.com",), checked_at=CHECKED, discoverability=kind
+    )
+    assert access_list.from_json(access_list.to_json(listed)) == listed
+
+
+@pytest.mark.parametrize("value", ["secret", "ORG", "", 3, None, ["org"]])
+def test_a_class_that_is_none_of_the_known_reads_unread(value: Any) -> None:
+    """Fails when a stored list whose class this build does not know admits anyone: a
+    later class may narrow who finds it. An empty class is the derived one."""
+    text = json.dumps({"unread": False, "emails": ["a@example.com"], "discoverability": value})
+    read = access_list.from_json(text)
+    if value == "":
+        assert read == access_list.AccessList(emails=("a@example.com",))
+    else:
+        assert read == access_list.UNREAD
+    with pytest.raises(ValueError):
+        access_list.AccessList(discoverability="secret")
+    with pytest.raises(ValueError):
+        access_list.AccessList(unread=True, discoverability="org")
+
+
+def test_a_list_without_a_class_is_stored_as_before_and_a_class_keeps_its_keys() -> None:
+    """Fails when the key is stored for a list that has none, so a server-pulled list's
+    bytes change, or when a class changes the keys the store selects candidates by."""
+    listed = access_list.AccessList(domains=("example.com",), anyone=True)
+    assert "discoverability" not in access_list.to_json(listed)
+    classed = access_list.AccessList(domains=("example.com",), anyone=True, discoverability="org")
+    assert json.loads(access_list.to_json(classed))["discoverability"] == "org"
+    assert access_list.access_keys(classed) == access_list.access_keys(listed)
+
+
+def test_the_wire_list_takes_each_class_and_carries_it_to_the_stored_list() -> None:
+    """Fails when the wire's classes and the stored ones differ, or a sent class is not
+    stored."""
+    from typing import get_args
+
+    from server.knowledge.api.models_access import AccessListIn
+
+    field = AccessListIn.model_fields["discoverability"].annotation
+    (choices, _none) = get_args(field)
+    assert get_args(choices) == access_list.DISCOVERABILITY
+    at = datetime.fromisoformat(CHECKED)
+    sent = AccessListIn(anyone=True, checked_at=at, discoverability="public")
+    assert sent.to_domain(max_entries=10, now=at).discoverability == "public"
+    assert AccessListIn(anyone=True, checked_at=at).to_domain(max_entries=10, now=at) == (
+        access_list.AccessList(anyone=True, checked_at=CHECKED)
+    )
+
+
+def test_an_origin_round_trips_and_a_list_without_one_is_stored_as_before() -> None:
+    """Fails when a list that names no origin changes bytes because the field exists, or
+    a named origin reads back as another."""
+    own = access_list.AccessList(emails=("a@example.com",))
+    assert "origin" not in access_list.to_json(own)
+    carried = access_list.AccessList(emails=("a@example.com",), origin="tracker://acme/team/t1")
+    assert access_list.from_json(access_list.to_json(carried)) == carried
+    assert access_list.access_keys(carried) == access_list.access_keys(own)
+
+
+@pytest.mark.parametrize("value", [7, None, ["team"], {"id": "t1"}])
+def test_an_origin_that_is_no_string_reads_unread(value: Any) -> None:
+    """Fails when a stored list with a malformed origin admits anyone."""
+    text = json.dumps({"unread": False, "emails": ["a@example.com"], "origin": value})
+    assert access_list.from_json(text) == access_list.UNREAD
+    with pytest.raises(ValueError, match="origin"):
+        access_list.AccessList(unread=True, origin="tracker://acme/team/t1")
+
+
+def test_the_common_list_keeps_an_origin_only_both_name() -> None:
+    """Fails when the common list names an origin one of its lists does not carry."""
+    team = access_list.AccessList(emails=("a@example.com",), origin="tracker://acme/team/t1")
+    other = access_list.AccessList(emails=("a@example.com",), origin="tracker://acme/team/t2")
+    assert access_list.common(team, team).origin == team.origin
+    assert access_list.common(team, other).origin == ""
+    assert access_list.common(team, access_list.AccessList(emails=("a@example.com",))) == (
+        access_list.AccessList(emails=("a@example.com",))
+    )
+
+
+def test_two_lists_have_the_same_readers_whenever_and_from_wherever_each_was_read() -> None:
+    """Fails when a check time, a class or an origin makes two lists' readers differ, or
+    an entry does not."""
+    plain = access_list.AccessList(emails=("a@example.com",), domains=("example.com",))
+    stamped = access_list.AccessList(
+        emails=("a@example.com",),
+        domains=("example.com",),
+        checked_at=CHECKED,
+        discoverability="org",
+        origin="tracker://acme/team/t1",
+    )
+    assert access_list.same_readers(plain, stamped)
+    assert not access_list.same_readers(plain, access_list.AccessList(emails=("a@example.com",)))
+    assert not access_list.same_readers(plain, access_list.UNREAD)
+    assert access_list.same_readers(access_list.UNREAD, access_list.UNREAD)
+
+
+def test_a_files_comments_are_read_by_every_role_but_a_viewer() -> None:
+    """Fails when a viewer, who sees a Drive file without its comments, is listed as a
+    reader of them, or a role that reads them is not."""
+    permissions = [
+        _perm("user", role="owner", emailAddress="owner@example.com"),
+        _perm("user", role="commenter", emailAddress="c@example.com"),
+        _perm("user", role="reader", emailAddress="v@example.com"),
+        _perm("group", role="reader", emailAddress="team@example.com"),
+        _perm("domain", role="reader", domain="example.com", allowFileDiscovery=True),
+    ]
+    file = access_list.from_drive_permissions(permissions)
+    comments = access_list.from_drive_permissions(permissions, comments=True)
+    assert file.emails == ("c@example.com", "owner@example.com", "v@example.com")
+    assert comments == access_list.AccessList(emails=("c@example.com", "owner@example.com"))
+    assert access_list.from_drive_permissions(None, comments=True) == access_list.UNREAD
+
+
+def test_the_origin_gate_names_its_migration() -> None:
+    """Fails when the gate's number differs from its migration file's, so a renumbered
+    file cannot open the gate early."""
+    from server.core.paths import MIGRATIONS_DIR
+
+    named = sorted(p.name for p in MIGRATIONS_DIR.glob("*_list_origin_gate.sql"))
+    assert named == [f"{access_list.LIST_ORIGIN_MIGRATION:03d}_list_origin_gate.sql"]
+
+
+SET_ID = "0123456789abcdef0123456789abcdef"
+
+
+def test_a_presenter_set_round_trips_and_a_list_without_one_is_stored_as_before() -> None:
+    """Fails when a list that names no presenter set changes bytes because the field
+    exists, a named set reads back as another, or a set admits anyone by itself."""
+    assert "presenters" not in access_list.to_json(access_list.AccessList())
+    listed = access_list.AccessList(presenters=SET_ID)
+    assert access_list.from_json(access_list.to_json(listed)) == listed
+    assert not access_list.allows(
+        listed, subject="a@example.com", emails=frozenset({"a@example.com"})
+    )
+    other = access_list.AccessList(presenters="f" * 32)
+    assert not access_list.same_readers(listed, other)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"presenters": "not-a-set"},
+        {"presenters": SET_ID.upper()},
+        {"presenters": SET_ID, "emails": ["a@example.com"]},
+        {"presenters": SET_ID, "anyone": True},
+        {"presenters": SET_ID, "origin": "tracker://acme/team/t1"},
+        {"presenters": 7},
+    ],
+)
+def test_a_presenter_set_that_is_no_set_id_or_beside_an_entry_reads_unread(
+    fields: dict[str, Any],
+) -> None:
+    """Fails when a stored list's malformed presenter set, or one beside an entry that
+    would admit by itself, is read as a list."""
+    text = json.dumps({"unread": False, **fields})
+    assert access_list.from_json(text) == access_list.UNREAD
+    with pytest.raises(ValueError, match="presenter set"):
+        access_list.AccessList(unread=True, presenters=SET_ID)
+
+
+def test_the_common_list_keeps_a_presenter_set_only_both_name() -> None:
+    """Fails when two different presenter sets, or a set and a list of entries, are taken
+    to have readers in common: neither set's members are known here, so the common list
+    admits nobody. One set in both stays."""
+    listed = access_list.AccessList(presenters=SET_ID)
+    other = access_list.AccessList(presenters="f" * 32)
+    assert access_list.common(listed, listed) == listed
+    assert access_list.common(listed, other) == access_list.AccessList()
+    named = access_list.AccessList(emails=("a@example.com",))
+    assert access_list.common(listed, named) == access_list.AccessList()
+    assert access_list.common(named, listed) == access_list.AccessList()
+    assert access_list.common(listed, access_list.UNREAD) == access_list.UNREAD

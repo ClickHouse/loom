@@ -8,6 +8,7 @@ import {
   CAUSE_WORDS,
   causeBy,
   causeWords,
+  conflictsLine,
   holdErrorCopy,
   holdLink,
   letGoSentence,
@@ -117,6 +118,46 @@ describe("waitingDeletions", () => {
 
   it.each([undefined, null, {}])("counts nothing for %j", (counts) => {
     expect(waitingDeletions(counts)).toEqual({ total: 0, byCause: "" });
+  });
+});
+
+describe("conflictsLine", () => {
+  it("words the documents past their source's retention, and nothing at 0 or unread", () => {
+    expect(conflictsLine({ conflicts: { past_retention: 3 }, documents: 31 })).toBe(
+      "3 of these documents are past their source's retention. The hold keeps them until it is released; then they are deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1 }, documents: 1 })).toBe(
+      "This document is past its source's retention. The hold keeps it until it is released; then it is deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1 }, documents: 4 })).toMatch(/^1 of these documents is past/);
+    expect(conflictsLine({ conflicts: { past_retention: 0 }, documents: 4 })).toBe("");
+    expect(conflictsLine({ conflicts: null, documents: 4 })).toBe("");
+    expect(conflictsLine({ documents: 4 })).toBe("");
+  });
+
+  it("adds what an exclusion rule matched, each clause at 0 left out", () => {
+    expect(conflictsLine({ conflicts: { past_retention: 3, rule_matched: 1 }, documents: 31 })).toBe(
+      "3 of these documents are past their source's retention and 1 matches an exclusion rule. The hold keeps them until it is released; then they are deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 0, rule_matched: 2 }, documents: 31 })).toBe(
+      "2 of these documents match an exclusion rule. The hold keeps them until it is released; then they are deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 0, rule_matched: 1 }, documents: 4 })).toBe(
+      "1 of these documents matches an exclusion rule. The hold keeps it until it is released; then it is deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 0, rule_matched: 1 }, documents: 1 })).toBe(
+      "This document matches an exclusion rule. The hold keeps it until it is released; then it is deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 0, rule_matched: 0 }, documents: 4 })).toBe("");
+  });
+
+  it("adds the copies a revocation purge waits to delete", () => {
+    expect(conflictsLine({ conflicts: { past_retention: 0, revocation_purge: 2 }, documents: 31 })).toBe(
+      "2 of these documents wait for a credential revocation's purge. The hold keeps them until it is released; then they are deleted.",
+    );
+    expect(conflictsLine({ conflicts: { past_retention: 1, revocation_purge: 1 }, documents: 31 })).toBe(
+      "1 of these documents is past its source's retention and 1 waits for a credential revocation's purge. The hold keeps them until it is released; then they are deleted.",
+    );
   });
 });
 

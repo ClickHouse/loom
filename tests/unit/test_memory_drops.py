@@ -224,13 +224,13 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
     }
 
     async def _near(state, facts):
-        stored = SimpleNamespace(memory_id="m1", value="The list has an entry.")
+        stored = SimpleNamespace(memory_id="m1", namespace="n", value="The list has an entry.")
         return [[], [], [], [stored], []]
 
     reinforced: list[str] = []
 
-    async def _reinforce(state, memory_ids):
-        reinforced.extend(memory_ids)
+    async def _reinforce(state, rows):
+        reinforced.extend(mid for _ns, mid in rows)
 
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Scripted(answer)])
     monkeypatch.setattr(mp, "_stored_neighbours", _near)
@@ -269,6 +269,57 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
 
 
 @pytest.mark.asyncio
+async def test_a_restated_kept_version_is_reinforced_under_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version keeps the shared row's id in the derived shadow. One fact's
+    nearest stored row is the kept version and another's the shared row, as two reads
+    racing a write can serve them; the verifier names a stored row by its id, so each id
+    is shown as one row, the first read, and the fact it drops reinforces that row under
+    the name it is stored in. Fails when the name is looked up by id over every row read:
+    the shared row's name wins and the namespace's row takes the evidence of a fact that
+    restated the kept version."""
+    from server.memory.app import pipeline as mp
+    from server.memory.app.pipeline_state import WorkflowState
+    from tests.unit.test_durability_verifier import _Scripted
+
+    answer = {
+        "verdicts": [{"i": 0, "keep": True}, {"i": 1, "keep": True}],
+        "stored": [{"i": 0, "s": 0}],
+    }
+
+    async def _near(state, facts):
+        kept = SimpleNamespace(memory_id="m1", namespace="n~derived", value="The kept text.")
+        shared = SimpleNamespace(memory_id="m1", namespace="n", value="The shared text.")
+        return [[kept], [shared]]
+
+    reinforced: list[tuple[str, str]] = []
+
+    async def _reinforce(state, rows):
+        reinforced.extend(rows)
+
+    monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Scripted(answer)])
+    monkeypatch.setattr(mp, "_stored_neighbours", _near)
+    monkeypatch.setattr(mp, "_reinforce_restated", _reinforce)
+    await mp._step_verify_durable(
+        WorkflowState(
+            org="o",
+            namespace="n",
+            agent="a",
+            messages=[],
+            extra_tags=["source:claude-code"],
+            extracted_facts=[
+                {"key": "k0", "value": "The kept text, again."},
+                {"key": "k1", "value": "Another claim."},
+            ],
+        ),
+        {},
+    )
+    assert reinforced == [("n~derived", "m1")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_pipeline_records_key_collision(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
@@ -315,6 +366,8 @@ async def test_entity_extractor_records_parse_failures(monkeypatch: pytest.Monke
         "value": "Alice at ClickHouse",
         "version": 1,
         "content_sha256": "",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
     async def _rows(**kw):
@@ -333,7 +386,7 @@ async def test_entity_extractor_records_parse_failures(monkeypatch: pytest.Monke
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _apply)
     monkeypatch.setattr(ee, "_extract", _garbled)
     monkeypatch.setattr(ee, "namespaces_over_cap", _under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     ee._parse_fail_streaks.clear()
     for _ in range(settings.memory_entity_extract_parse_fail_max):
         await ee.run_pass(ee.EntityExtractorConfig())
@@ -385,22 +438,18 @@ async def handle_consolidate(inp):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.usefixtures("no_blacklisted_values", "no_key_versions")
 async def test_schema_mode_records_stubbed_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.memory.app.extract.handler as mx
     from server.llm.client import LLMResult
-    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.api.models_bulk import MemoryBulkSetOutput, MemorySetFromMessagesInput
     from server.memory.app.extract import ExtractedRecord
     from tests.unit.test_set_from_messages_fail_closed import _stub_projections
 
     _stub_projections(monkeypatch)
 
     async def _fake_bulk(bulk_input, **_kw: Any):
-        class _Out:
-            written: list = []
-            skipped_blacklisted: list = []
-
-        return _Out()
+        return MemoryBulkSetOutput(written=[])
 
     async def _none(*a, **k):
         return None
@@ -415,7 +464,7 @@ async def test_schema_mode_records_stubbed_fields(monkeypatch: pytest.MonkeyPatc
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _none)
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)
     await mx.handle_memory_set_from_messages(
@@ -495,6 +544,7 @@ async def test_write_memory_chunks_records_truncation(monkeypatch: pytest.Monkey
         namespace = "n"
         agent = "a"
         session_id = "s"
+        source_class = None
 
     body = ("x" * (CHUNK_SIZE - 1) + "\n") * (_MAX_CHUNKS_PER_CALL + 5)
     await write_memory_chunks(_Input(), [{"role": "user", "content": body}])

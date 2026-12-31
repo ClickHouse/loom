@@ -17,7 +17,7 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.ratelimit import op_class_for
-from server.identity.domain.read_scope import NARROW_REFUSED_OPS
+from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_worker_setup import WorkerResourcesInput, WorkerResourcesOutput
 from server.knowledge.app import mcp_worker_approval as approval
 from server.knowledge.app import mcp_worker_setup_resources as resources
@@ -168,7 +168,7 @@ def test_the_op_is_a_writer_op_that_retains_no_payload_and_is_never_replayed() -
     # A retry is safe, and `replays=False` keeps the answer out of the replay store.
     assert op.idempotent and not op.replays
     assert op.retains_no_payload and not op.audit and not op.read_only
-    assert op.name in NARROW_REFUSED_OPS
+    assert not honours_read_scope(op.name)
     assert op_class_for(op.name) == "knowledge.read"
     status = WorkerResourcesOutput.model_fields["status"].annotation
     assert set(get_args(status)) == PRIVATE_STATUSES

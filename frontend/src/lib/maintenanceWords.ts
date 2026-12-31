@@ -1,7 +1,7 @@
 /**
- * The words of the maintenance work a person reads: a namespace's consolidation runs
- * (Health), its extraction batches (Health, Namespace) and the merge preview (Review
- * queue, Duplicates). Pure: no I/O, no React.
+ * The words of the maintenance work a person reads: a namespace's consolidation runs and
+ * its extraction batches (Health) and the merge preview (Review queue, Duplicates). Pure:
+ * no I/O, no React.
  */
 
 // A map, so a status that happens to name an object member has no label.
@@ -62,5 +62,11 @@ export const NO_USER = "No user";
 export function previewNote(read: number, hours: number, user: string): string {
   const whose = user ? `belong to ${user}` : "belong to no user";
   const age = hours === 1 ? "hour" : `${hours} hours`;
-  return `Previewing reads the newest ${read} memories of the agent that ${whose}. Memories written in the last ${age} are left out. Each cluster found costs one model call. Nothing is written.`;
+  return `The preview checks up to ${read} of this agent’s newest memories that ${whose}. It skips memories from the last ${age}, open conflicts and memories kept with Allow both. Each group uses one model call. Nothing is saved.`;
+}
+
+export function emptyMergePreview(examined: number, agent: string): string {
+  if (examined === 0) return `No eligible memories from ${agent} in this preview. Check the selected agent and user.`;
+  if (examined === 1) return `Only one eligible memory from ${agent}. A merge needs at least two.`;
+  return `No near-duplicates found among ${examined} eligible memories from ${agent}.`;
 }

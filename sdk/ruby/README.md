@@ -22,7 +22,10 @@ on this machine (`http://localhost:7777`, org `dev`, namespace `local`, no token
 require "clickhouse/loom"
 
 loom = ClickHouse::Loom::Client.new(org: "dev", namespace: "local", agent: "assistant")
-loom.memory.set(memory_key: "deploy_window", value: "Deploys run Tue and Thu only.")
+# labels: [] says the value was not read through Loom, which a bot's write that read nothing
+# declares; wait_for_verdict: answers once a search finds the memory
+loom.memory.set(memory_key: "deploy_window", value: "Deploys run Tue and Thu only.",
+                labels: [], wait_for_verdict: true)
 puts loom.memory.get(memory_key: "deploy_window")["value"]   # Deploys run Tue and Thu only.
 puts loom.memory.search(query: "when do we deploy?")["results"].first["memory_key"]
 loom.memory.delete(memory_key: "deploy_window")
@@ -48,31 +51,38 @@ client = Loom::Client.new                    # takes every default above
 client = Loom::Client.new(namespace: "user-42") # an argument wins over the configured value
 ```
 
-| Setting                                            | Default                                                                                         |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `base_url`                                         | `LOOM_BASE_URL`, else `http://localhost:7777`                                                   |
-| `api_key`                                          | `LOOM_API_KEY`, else `~/.loom/token`; with none, no `Authorization` header                      |
-| `token_provider`                                   | None; see [Tokens](#tokens)                                                                     |
-| `org`, `namespace`, `agent`                        | Left out of the body when blank, so the server's defaults apply                                 |
-| `open_timeout`, `read_timeout`                     | 10 and 60 seconds                                                                               |
-| `retry_policy`                                     | `{ max_attempts: 3, backoff: 0.25, ... }` (see [Retries](#retries))                             |
-| `rate_limit_max_wait`                              | 15 seconds of waiting out `429` answers per call; `0` raises the first `429`                    |
-| `logger`, `log_level`                              | No logging; see [Logging](#logging)                                                             |
-| `session_protection`, `declare_session_protection` | None and `false`; arguments of `Client.new` only; see [Session protection](#session-protection) |
+| Setting                                            | Default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base_url`                                         | `LOOM_BASE_URL`, else `http://localhost:7777`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `api_key`                                          | `LOOM_API_KEY`, else `~/.loom/token`; with none, no `Authorization` header                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `token_provider`                                   | None; see [Tokens](#tokens)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `org`, `namespace`, `agent`                        | Left out of the body when blank, so the server's defaults apply                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `open_timeout`, `read_timeout`                     | 10 and 60 seconds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `retry_policy`                                     | `{ max_attempts: 3, backoff: 0.25, ... }` (see [Retries](#retries))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `rate_limit_max_wait`                              | 15 seconds of waiting out `429` answers per call; `0` raises the first `429`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `logger`, `log_level`                              | No logging; see [Logging](#logging)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `session_protection`, `declare_session_protection` | None and `false`; arguments of `Client.new` only; see [Session protection](#session-protection)                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `require_write_labels`                             | `false`; `true` sends `memory.set`, `memory.pin`, `knowledge.upsert`, the working-memory writes and the bulk writes `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` (`Generated::STORES_CONTENT`) only once `ops.capabilities` reads `write_labels: "enforced"`, raising `NotAppliedError` (`fields` `["write_labels"]`, not stored) and sending nothing before; `"enforced"` is kept for the client's life, `"pending"` for 30 seconds; other content writes (`knowledge.add`, `memory.update`, `memory.update_by_id`) are stored unlabelled whatever the option |
 
 An argument to `Client.new` wins over `Loom.configure`, which wins over the environment.
 `Client.new` raises `ArgumentError` for a `base_url` that is no http(s) URL with a host,
-and for one with an `@` after its host, which is written `%40`; the message does not
-repeat the value.
+for one with `user:password@` before its host, and for one with an `@` after its host,
+which is written `%40`; the message does not repeat the value. It raises `ArgumentError`
+too for an `api_key` (the argument, the configured key, `LOOM_API_KEY` or `~/.loom/token`)
+that holds a character outside printable ASCII once it is stripped, such as a line break
+or a tab inside it, or a byte order mark at the start of the token file; the message
+holds no part of the key.
 
 ### Tokens
 
 Instead of a fixed `api_key`, a `token_provider` hands over the token for each request:
 any object with `token(refused)`, or a Proc. After a `401` the client asks it once more,
 passing the token the server refused, and sends the call again with the new one. A
-provider with nothing fresher returns the refused token, and the `401` is raised. An
-empty token sends no `Authorization` header, and a provider that responds to `origin`
-is only used with a client for that origin.
+provider with nothing fresher returns the refused token, and the `401` is raised. A `401`
+whose reason is `delegation_required` is raised at once as `Loom::DelegationRequired`:
+only the person the call acts for can clear it, so the provider is not asked again and
+the call is not resent. An empty token sends no `Authorization` header, and a provider
+that responds to `origin` is only used with a client for that origin.
 
 ```ruby
 client = Loom::Client.new(token_provider: ->(refused) { MyVault.loom_token(renew: !refused.nil?) })
@@ -81,7 +91,11 @@ client = Loom::Client.new(token_provider: ->(refused) { MyVault.loom_token(renew
 The credential, first found wins: `token_provider:`, `api_key:`, the configured
 `token_provider`, the configured `api_key`, `LOOM_API_KEY`, then the first line of
 `~/.loom/token` (what `loom mint-token --save` writes). Passing both `api_key:` and
-`token_provider:` raises `ArgumentError`. A stored `loom login` session is not read yet.
+`token_provider:` raises `ArgumentError`. A provider's token is sent stripped. One that
+then holds a character outside printable ASCII is not sent: the call raises
+`ArgumentError`, which names the provider by its `label`, or as the token provider when
+it has none, and holds no part of the token. A stored `loom login` session is not read
+yet.
 
 ### Session protection
 
@@ -156,7 +170,9 @@ number of any length is read, and an integer keeps every digit.
 first segment and the method is the rest with `.` turned into `_`, as in the Python SDK
 (`tracker.source.add` is `client.tracker.source_add`). A method that would shadow a method
 every Ruby object has takes a trailing underscore (`memory.inspect` is
-`client.memory.inspect_`). Each method returns the decoded JSON answer as a Hash.
+`client.memory.inspect_`), and so does a group named as a method of the client
+(`identity.members_in` is `client.identity_.members_in`). Each method returns the decoded
+JSON answer as a Hash.
 
 The client carries `knowledge.source.live` and the `knowledge.source.worker_*` methods. A
 deployment with mirrored sources on answers those methods `denied`, and refuses a
@@ -165,7 +181,10 @@ unless the client declares [session protection](#session-protection).
 
 - The fields are keywords. The bound `org`, `namespace` and `agent` are sent with every
   call, and a keyword of the same name overrides one for that call:
-  `client.memory.set(memory_key: "k", value: "v", namespace: "user-42")`.
+  `client.memory.set(memory_key: "k", value: "v", namespace: "user-42")`. A read whose
+  `agent` defaults to every agent's rows (`memory.search`, `memory.ask`,
+  `Generated::EVERY_AGENT_OPS`) is sent `"*"` there, not the bound agent, unless the call
+  names one.
 - A keyword the op does not take raises `ArgumentError` before anything is sent, with the
   nearest field name. A `nil` keyword is left out; to send an explicit `null`, pass a Hash
   body first: `client.memory.set({ "ttl_seconds" => nil }, memory_key: "k", value: "v")`.
@@ -175,10 +194,16 @@ unless the client declares [session protection](#session-protection).
 - `request_options:` takes `idempotency_key:` (your own key, for a job that may run twice),
   `retry_policy:` (fields set over the client's policy for this call) and
   `automatic_capture:` (the application sends this call on its own; see
-  [Session protection](#session-protection)).
+  [Session protection](#session-protection)). An `idempotency_key` is sent as its text.
+  One that is not printable ASCII, or that has a space at either end, raises
+  `ArgumentError` before anything is sent, with a message that holds no part of the key;
+  `client.call` does the same.
 - `Loom::Generated::OPS` holds every op's spec: idempotency, read-only, role, maturity,
   its fields and the required ones. `client.call("some.op", { ... })` calls an op this
-  version of the gem does not know yet.
+  version of the gem does not know yet. An op name is a String of two or more parts joined
+  by a dot, each an ASCII letter followed by ASCII letters, digits and underscores. Any
+  other name raises `ArgumentError` and nothing is sent; the message repeats the name only
+  when it is 1 to 64 characters of printable ASCII. The client calls ops only.
 
 `client.search` with no argument is the `search.*` group (`client.search.query(...)`).
 
@@ -220,12 +245,12 @@ A page's rows are its `rows`, else its `results`. Reading stops when a page has 
 
 The typed memory calls of the first version of the gem remain:
 
-| Call                                                     | Answers                                                                                               |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `set(key, value, memory_type: nil, tags: nil)`           | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
-| `get(key)`                                               | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
-| `search(query, top_k: nil, memory_type: nil, tags: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
-| `delete(key)`                                            | `found`, `tombstoned`, `version`                                                                      |
+| Call                                                                 | Answers                                                                                               |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `set(key, value, memory_type: nil, tags: nil)`                       | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
+| `get(key)`                                                           | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
+| `search(query, top_k: nil, memory_type: nil, tags: nil, agent: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
+| `delete(key)`                                                        | `found`, `tombstoned`, `version`                                                                      |
 
 `value` is plain text or any Hash, Array or scalar. A missing key is not an error: `get`
 answers with `found` false.
@@ -247,15 +272,18 @@ out["degraded"]
 
 The retry and idempotency rules of the TypeScript and Python SDKs:
 
-- An op the server deduplicates (idempotent and not read-only, such as `memory.set`) gets
-  an `Idempotency-Key`, and every resend of the call repeats it, with the same
-  `X-Request-Id`.
+- An idempotent op that is not read-only (such as `memory.set`) gets an `Idempotency-Key`,
+  and every resend of the call repeats it, with the same `X-Request-Id`. The server
+  answers such a resend with the first answer, except for an op of kind
+  `idempotent, no replay` in the operations reference (`OpSpec#deduplicated?` is false),
+  which runs again.
 - A connection that failed before the request went out is resent.
 - `408` and `5xx` answers are resent for an op the registry marks idempotent; any other op
   only on a `408` or a refusal the server made before running it (`AUTH_UNAVAILABLE`). An
-  error the server classes `configuration`, and the codes the SDKs never resend, are not.
-- A timeout or an answer cut off after sending is resent only for an op the server
-  deduplicates (`retry_timeouts: :idempotent`; `:never` and `:always` change that).
+  error the server classes `configuration`, the codes the SDKs never resend and a
+  `Loom::DelegationRequired` are not, whatever `statuses` lists.
+- A timeout or an answer cut off after sending is resent only for an idempotent op that is
+  not read-only (`retry_timeouts: :idempotent`; `:never` and `:always` change that).
 - The server's `Retry-After` (seconds or an HTTP-date) or `detail.retry_after_s` replaces
   the backoff when it is at most `max_retry_after` (60) seconds.
 - A `429` is pacing, not a retry: the call waits out `Retry-After` for at most
@@ -278,7 +306,10 @@ Not carried over yet: pacing on the `X-RateLimit-*` headers before a `429` arriv
 per-call timeout, and a stored `loom login` session (`~/.loom/credentials`).
 
 The client does not follow redirects, so a memory body and token never go to another
-origin: a `3xx` answer raises a `Loom::Error`.
+origin: a `3xx` answer raises a `Loom::Error`. For status 301, 302, 303, 307 or 308 it is
+`Loom::Error` itself with that status, not retryable, and its message is one fixed
+sentence that names `base_url`: no code, category, retry or wait is read from the
+answer's body, and no part of the body or of the `Location` header is in the error.
 
 ## Logging
 
@@ -302,9 +333,21 @@ end
 
 `LOOM_LOG_LEVEL` takes the same names as the server and the Python SDK (`warning`,
 `critical`, ...); a value it can't read is logged as a warning and `:warn` applies. The
-API key never reaches the logger: credential headers (`Authorization`, `X-Api-Key`,
-cookies) show only their scheme and last four characters, and any bearer token in a line
-is rewritten the same way (`Loom::Logging.redact_headers`, `Loom::Logging.redact_text`).
+API key never reaches the logger: a credential header is one whose name ends in
+`Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case (`X-Api-Key`,
+`Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key` excepted; a header whose name is
+not an HTTP token (ASCII letters, digits and ``!#$%&'*+-.^_`|~``), such as a name that
+holds a space, a colon or a character outside ASCII, is a credential header too; a name
+is read as given, its ends not trimmed. A credential header is logged as `…`
+followed by the last four characters of the last word of its value, and by none when
+that word is eight characters or fewer or those characters are not ASCII; a name that
+ends in `Authorization` keeps its scheme word when it is `Bearer`, `Basic` or `Token`
+in any letter case (`Bearer …1234`), and a `Basic` credential shows no character under any credential header; a
+header whose name is neither a String nor a Symbol, and a credential header's value
+that is not a String, are logged as `…` alone; any other header is logged as given.
+Any bearer
+token in a line is rewritten the same way (`Loom::Logging.redact_headers`,
+`Loom::Logging.redact_text`).
 The `debug` line names the server and the op, not the request address. It,
 `client.inspect` and `Loom.configuration.inspect` name the server without any
 `user:password@`, query or fragment (`Loom::Logging.server_shown`), and neither `inspect`
@@ -312,14 +355,27 @@ holds the key; `client.base_url` is the address as given.
 
 ## Errors
 
-A non-2xx answer raises a `Loom::Error` carrying the server's `code`, its `category`
-(`input`, `auth`, `capacity`, `dependency`, `configuration` or `internal`), whether
-resending can succeed (`retryable?`), the wait it asked for in seconds (`retry_after`),
-the `request_id`, the HTTP `status` and the whole `detail`. Each server code has its own
-subclass, generated from the server's code list (`PINNED_CONFLICT` raises
+A non-2xx answer raises a `Loom::Error` carrying the server's `code`, its `reason`
+(`detail.reason`, which refusal of its code it is; `""` when it names none), its
+`category` (`input`, `auth`, `capacity`, `dependency`, `configuration` or `internal`),
+whether resending can succeed (`retryable?`), the wait it asked for in seconds
+(`retry_after`), the `request_id`, the HTTP `status` and the whole `detail`. Each server
+code has its own subclass, generated from the server's code list (`PINNED_CONFLICT` raises
 `Loom::PinnedConflict`, `RATE_LIMITED` raises `Loom::RateLimited`); a code this version
-does not know raises `Loom::Error` itself. Match on the class or the `code`, never on the
-message:
+does not know raises `Loom::Error` itself. A reason with a class of its own under its code
+raises that class first
+([refusal reasons](https://github.com/ClickHouse/loom/blob/main/docs/reference/errors.md#refusal-reasons)):
+
+- `Loom::DelegationRequired`, a `Loom::AuthInvalid`, for `delegation_required`:
+  `consent_link` is the page to show the person the call acts for, and only that person.
+  The message never holds it, and the client neither asks for a fresh token nor resends
+  the call.
+- `Loom::LabelRefused`, a `Loom::ValidationFailed`, for each reason the refusal reasons
+  table maps to `LabelRefused`: nothing was stored, and `namespaces` names the namespaces
+  the write read, `[]` for a refusal that names none. A `per_item_label_over_limit` body
+  names its `cause` and that cause's `next_step`.
+
+Match on the class, the `code` or the `reason`, never on the message:
 
 ```ruby
 begin
@@ -336,6 +392,25 @@ answer that is not a JSON object one with `INVALID_RESPONSE`; neither is marked 
 since the call may have run. The codes and what to do about each are in the
 [errors reference](https://github.com/ClickHouse/loom/blob/main/docs/reference/errors.md).
 
+A 2xx answer that shows the server did not apply a request field the op checks raises
+`Loom::NotAppliedError` (code `NOT_APPLIED`, category `dependency`). A server a release
+behind answers a call whose field it does not know without that field: it names the field
+in `ignored_args`, or answers without the field only a server that applied it sends.
+`Loom::Generated::APPLIED_FIELDS` names the fields each op checks. `fields` names those the
+answer did not apply, in the op's order. `stored?` is true when a write was stored without
+them, so sending it again writes it again, and the error is retryable only when nothing
+was stored. For an op whose checked fields include `audience`, an answer that does not
+echo the audience the request sent, in the body or in an `X-Loom-Audience` request header,
+is not applied either.
+
+```ruby
+begin
+  client.erasure.list(person_email: "ada@example.com")
+rescue Loom::NotAppliedError => e
+  warn "not applied: #{e.fields.join(", ")}" # this server lists every erasure, not the person's
+end
+```
+
 ## Generated files
 
 `lib/clickhouse/loom/generated/ops.rb` and `errors.rb` are written by
@@ -349,6 +424,6 @@ unit suite) fails when they are stale.
 cd sdk/ruby && bundle install && bundle exec rake test
 ```
 
-The tests run against a local fake server and need no running Loom. The session
-protection vector test reads `sdk/testdata/session_protection_vectors.json`, so the tests
-run from a checkout that holds `sdk/testdata/`.
+The tests run against a local fake server and need no running Loom. The two vector tests
+read `sdk/testdata/session_protection_vectors.json` and `sdk/testdata/op_name_vectors.json`,
+so the tests run from a checkout that holds `sdk/testdata/`.

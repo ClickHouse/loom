@@ -257,7 +257,7 @@ async def test_history_behind(store: MemoryStore, monkeypatch: pytest.MonkeyPatc
     await _apply(memory_id)
 
     async def lagging(*_: Any, **__: Any) -> list[HistoryVersion]:
-        return [HistoryVersion.from_row({"version": 1, "tags": SCOPED})]
+        return [HistoryVersion.from_row({"version": 1, "tags": SCOPED, "source_class": ""})]
 
     monkeypatch.setattr(memory_repo, "list_history", lagging)
     out = await _apply(memory_id, undo=True)
@@ -285,8 +285,7 @@ async def test_other_namespace_not_found(
     async def no_reach(org: str, namespace: str, role: Any = None) -> bool:
         return False
 
-    monkeypatch.setattr(authz, "row_reach", no_reach)
-    monkeypatch.setattr(ae, "row_reach", no_reach)
+    monkeypatch.setattr(authz, "row_reach", no_reach)  # both forms ask through it
     written = len(store.versions)
     assert (await _apply(memory_id)).reason == "not_found"
     assert (await _apply(namespace=NS, memory_key=KEY)).reason == "not_found"

@@ -174,6 +174,47 @@ def test_a_failed_prefetch_call_is_retried_by_the_file(monkeypatch: pytest.Monke
     assert by_scope["f"]["context_description"] == "describes f"
 
 
+def test_a_round_under_none_makes_no_call_with_the_pass_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass builds its client once, so under a `none` applied mid-pass a later round
+    calls no model, in the prefetch or in a file, and its chunks keep structural context."""
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    llm, repo = _LLM(), _Repo()
+    asyncio.run(_round(repo, llm, _Emb()))
+    assert llm.calls == []
+    chunk_rows = [r for t, rows in repo.inserts if t == "code_chunks" for r in rows]
+    by_scope = {r["scope"]: r for r in chunk_rows}
+    assert {"f", "g"} <= set(by_scope)
+    assert {by_scope[s]["context_source"] for s in ("f", "g")} == {"structural"}
+    assert not any(r["context_description"] for r in chunk_rows)
+
+
+def test_a_none_applied_mid_round_sends_no_queued_call_and_keeps_the_answer_it_had(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The round's first call applies `none`: no queued call is sent, in the prefetch or
+    in a file, and the file is served the one answer its round had, the other chunks
+    keeping structural context."""
+    monkeypatch.setattr(settings, "code_ingest_round_model_concurrency", 1)
+
+    class _AppliesNone(_LLM):
+        async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any) -> Any:
+            monkeypatch.setattr(settings, "llm_provider", "none")
+            return await super().complete(system, user, max_tokens, **kw)
+
+    llm, repo = _AppliesNone(), _Repo()
+    asyncio.run(_round(repo, llm, _Emb()))
+    assert len(llm.calls) == 1
+    chunk_rows = [r for t, rows in repo.inserts if t == "code_chunks" for r in rows]
+    by_scope = {r["scope"]: r for r in chunk_rows}
+    (answered,) = llm.calls
+    assert by_scope[answered]["context_description"] == f"describes {answered}"
+    others = {"f", "g", "h"} - {answered}
+    assert others <= set(by_scope)
+    assert {by_scope[s]["context_source"] for s in others} == {"structural"}
+
+
 def test_a_text_the_round_did_not_embed_is_embedded_by_the_file() -> None:
     emb = _Emb()
     asyncio.run(_round(_Repo(), _LLM(), emb, embed=False))
@@ -197,7 +238,16 @@ class _Probe(_Repo):
         self.reads.append(f"text:{path}")
         return ""
 
-    async def symbols_by_name(self, org: str, ns: str, name: str) -> list:
+    async def symbols_by_name(
+        self,
+        org: str,
+        ns: str,
+        name: str,
+        *,
+        limit: int = 20,
+        path: str = "",
+        path_prefix: str = "",
+    ) -> list:
         self.reads.append(f"byname:{name}")
         return []
 
@@ -222,6 +272,27 @@ def test_a_read_of_a_buffered_path_flushes_first(monkeypatch: pytest.MonkeyPatch
     asyncio.run(run())
 
 
+def test_a_read_given_an_empty_path_flushes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`symbols_by_name` reads every file when its `path` is '', so a call that passes one
+    is not scoped to a file: the round writes the buffer first."""
+    import inspect
+
+    from server.code.store.index import CodeRepo
+
+    real = inspect.signature(CodeRepo.symbols_by_name).parameters
+    assert list(inspect.signature(_Probe.symbols_by_name).parameters) == list(real)
+    repo, reads = _buffered(monkeypatch)
+
+    async def run() -> None:
+        await reads.insert_rows("code_symbols", [{"path": "src/a.h", "name": "f"}])
+        await reads.symbols_by_name("o", "code-ns", "f", path="src/other.cpp")
+        assert repo.inserts == [], "another path cannot see the buffer"
+        await reads.symbols_by_name("o", "code-ns", "f", path="")
+        assert [t for t, _ in repo.inserts] == ["code_symbols"], "every file: flushed"
+
+    asyncio.run(run())
+
+
 def test_a_read_that_is_not_path_scoped_flushes_first(monkeypatch: pytest.MonkeyPatch) -> None:
     repo, reads = _buffered(monkeypatch)
 
@@ -229,6 +300,35 @@ def test_a_read_that_is_not_path_scoped_flushes_first(monkeypatch: pytest.Monkey
         await reads.insert_rows("code_symbols", [{"path": "src/a.h", "name": "f"}])
         await reads.symbols_by_name("o", "code-ns", "f")
         assert [t for t, _ in repo.inserts] == ["code_symbols"]
+
+    asyncio.run(run())
+
+
+def test_a_symbol_read_that_leaves_files_out_flushes_first() -> None:
+    """`ids_defined_outside` answers from every file but those it leaves out, so a buffered
+    row of another file can change its answer: the round writes the buffer first."""
+    import inspect
+
+    from server.code.store.index import CodeRepo
+
+    class _Outside(_Probe):
+        async def ids_defined_outside(
+            self, org: str, ns: str, keys: list[tuple[str, str]], excluded: set[str]
+        ) -> set[str]:
+            self.reads.append(f"outside after {len(self.inserts)} inserts")
+            return set()
+
+    real = inspect.signature(CodeRepo.ids_defined_outside).parameters
+    assert list(inspect.signature(_Outside.ids_defined_outside).parameters) == list(real)
+    repo = _Outside()
+    reads = RoundReads(repo, "o", "code-ns")
+    row = {"path": "src/b.cpp", "name": "f", "qualified_name": "pkg::f", "symbol_id": "s1"}
+
+    async def run() -> None:
+        await reads.insert_rows("code_symbols", [row])
+        await reads.ids_defined_outside("o", "code-ns", [("pkg::f", "s1")], {"src/a.cpp"})
+        assert [t for t, _ in repo.inserts] == ["code_symbols"]
+        assert repo.reads == ["outside after 1 inserts"], "written before the read"
 
     asyncio.run(run())
 
@@ -289,12 +389,15 @@ def test_a_header_and_a_path_are_read_once_per_round_until_written(
 
 
 # The flush rule trusts a `path` / `paths` parameter to mean "reads rows of
-# these paths only". Every CodeRepo read with one must filter on it — or be
-# named here with why it cannot see a buffered row.
+# these paths only", and an empty `paths` list to read no file. Every CodeRepo
+# read with one must filter on it, and must not drop that filter on a
+# conditional on `paths` — or be named here with why it cannot see a buffered row.
 _PATH_PARAM_REVIEWED = {
     "chunks_full_by_ids": "WHERE (org, namespace, embedding_model, path, chunk_id) IN …",
+    "file_rows_for_paths": "ch_params.one_of binds only the requested paths (test_code_file_rows)",
     "types_for_paths": "delegates to functions_for_paths(paths)",
     "live_contracts_for_path": "delegates to live_contracts_for_paths([path])",
+    "live_registrations_for_path": "delegates to live_registrations_for_paths([path])",
     "first_owner_of_paths": "ownership table, never written by the ingest",
     "gh_prs_matching": "GitHub PR tables, never written by the ingest",
     "pr_churn_for": "PR tables, never written by the ingest",
@@ -316,12 +419,14 @@ def test_every_path_scoped_repository_read_filters_on_its_paths() -> None:
     unconfirmed = []
     for name, fn in inspect.getmembers(CodeRepo, inspect.iscoroutinefunction):
         params = inspect.signature(fn).parameters
-        if "path" not in params and "paths" not in params:
+        if ("path" not in params and "paths" not in params) or name in _PATH_PARAM_REVIEWED:
             continue
         src = inspect.getsource(fn)
-        if re.search(r"\b\w*path\s*(=|IN)\s*\{\{?paths?:", src) or name in _PATH_PARAM_REVIEWED:
-            continue
-        unconfirmed.append(name)
+        filters = re.search(r"\b\w*path\s*(=|IN)\s*\{\{?paths?:", src)
+        # `... if paths else ""` reads every file for an empty list, which the rule
+        # reads as naming no buffered path; `if paths is None` keeps `[]` scoped.
+        if not filters or re.search(r"\bif\s+paths\b(?!\s+is\b)", src):
+            unconfirmed.append(name)
     assert unconfirmed == [], (
         "a CodeRepo read with a path/paths parameter the round buffer's flush rule "
         f"cannot trust: {unconfirmed}"
@@ -355,3 +460,43 @@ def test_a_reader_waits_for_a_flush_in_flight(monkeypatch: pytest.MonkeyPatch) -
 
     asyncio.run(run())
     assert order == ["insert:start", "insert:done", "read:a.h"]
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["none mid-commit", "no change"])
+def test_a_commit_none_reaches_notes_its_skipped_descriptions(
+    monkeypatch: pytest.MonkeyPatch, applied: bool
+) -> None:
+    """A describing pass's commit that LOOM_LLM_PROVIDER=none reaches notes `describe
+    skipped`, as a pass begun under `none` does; one it does not reach notes nothing.
+    Fails without the commit's check."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from server.code.app.index import pass_stream as ps
+
+    @contextlib.contextmanager
+    def no_source(*a: Any) -> Any:
+        yield
+
+    async def zero(*a: Any) -> int:
+        return 0
+
+    async def ingested(*a: Any, **k: Any) -> None:
+        if applied:
+            monkeypatch.setattr(settings, "llm_provider", "none")
+
+    class _Repo:
+        async def set_state(self, *a: Any, **k: Any) -> None:
+            pass
+
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(ps, "_slice_done", zero)
+    monkeypatch.setattr(ps, "git_text_source", no_source)
+    monkeypatch.setattr(ps, "_ingest_commit", ingested)
+    monkeypatch.setattr("server.workers.cost_event.emit_worker_cost_event_for", lambda **k: None)
+    result = ps.CodeIngestResult()
+    cfg = SimpleNamespace(org="acme", namespace="code-a", git_dir="/x", label="a")
+    stream = ps.CommitStream(cfg, _Repo(), "h", "w", ["c1"], result)
+    stream._ctx = {"describe": True}
+    assert asyncio.run(stream.step(clock=None)) is True
+    assert result.note == ("describe skipped: LOOM_LLM_PROVIDER=none" if applied else "")

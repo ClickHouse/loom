@@ -23,6 +23,7 @@ import {
 import { isCollectionName, withReached } from "../lib/namespace";
 import { namesWriter, resolveSearchWriter, rowIdOf, type SearchWriter } from "../lib/memoriesSearch";
 import { sharedMine } from "../lib/sharedReads";
+import { withPrivateHits } from "../lib/privateNotes";
 import { savePick, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { displayAgent, sentenceCase } from "../lib/format";
@@ -207,7 +208,7 @@ export function HeaderSearch({
     [open, identity?.org],
   );
 
-  // Merged at render, so a reached namespace leaves Jump to once whoami loses platform_admin.
+  // Merged at render, so a reached namespace leaves Jump to once whoami loses the reach.
   const nsRows = useMemo(() => {
     // Repositories (kind = code) are not memory identities: they live in
     // the Repositories section and never appear as a namespace to switch
@@ -329,7 +330,7 @@ export function HeaderSearch({
         searchMemory(identity, memoryQuery, { top_k: MEMORY_TOP_K, tags, signal })
           .then(async (r) => {
             if (!live()) return;
-            const results = r.results || [];
+            const results = withPrivateHits(r.results || [], r.private_results);
             setHits(
               results.map((hit) => ({
                 ...hit,
@@ -869,6 +870,7 @@ export function HeaderSearch({
                       <div className="flex items-center gap-2 min-w-0">
                         <TypeIcon kind="memory" />
                         <span className="font-mono text-sm truncate">{e.memory_key}</span>
+                        {e.private && <Badge text="Private" size="sm" state="info" />}
                       </div>
                       {/* Rows are per key and agent: the agent tells two of one key apart. */}
                       <div className="pl-6 text-xs text-text-muted mt-0.5 truncate">
@@ -884,7 +886,7 @@ export function HeaderSearch({
             )}
 
             {documentsShown.length > 0 && (
-              <OptionGroup id={`${listboxId}-doc`} icon="document" label="Library">
+              <OptionGroup id={`${listboxId}-doc`} icon="document" label="Documents">
                 {documentsShown.map((d, i) => {
                   const idx = offDoc + i;
                   const label = d.title || d.original_filename || d.source_uri;
@@ -1044,11 +1046,11 @@ function SyntaxHelp() {
       <div className="pb-1 space-y-1 text-xs text-text-muted">
         <div className="flex items-baseline gap-2">
           <code className="code-inline">coffee</code>
-          <span>match across profile, memory, library</span>
+          <span>match across profile, memories, documents</span>
         </div>
         <div className="flex items-baseline gap-2">
           <code className="code-inline">tag:work</code>
-          <span>memories + library tagged work (partial OK)</span>
+          <span>memories + documents tagged work (partial OK)</span>
         </div>
         <div className="flex items-baseline gap-2">
           <code className="code-inline">namespace:qa</code>

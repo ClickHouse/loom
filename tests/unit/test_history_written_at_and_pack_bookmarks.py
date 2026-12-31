@@ -70,7 +70,7 @@ def test_every_intended_edit_stamps_updated_at() -> None:
         + inspect.getsource(restore)
     )
     restored = 'status=status,\n        superseded_by="",'
-    for marker in ("tombstoned_at=now,", restored, "run_id=revision_run_id,"):
+    for marker in ("tombstoned_at=now,", restored, "run_id=_revision_run_id(input, existing),"):
         i = msrc.index(marker)
         assert stamp in msrc[max(0, i - 200) : i], marker
     assert inspect.getsource(app).count("updated_at=memory_repo.written_now()") == 2

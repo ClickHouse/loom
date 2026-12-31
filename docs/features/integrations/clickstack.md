@@ -31,7 +31,8 @@ exporter disables itself after one log line. To create the tables:
 clickhouse-client --multiquery < schemas/otel/clickstack_otel_tables.sql
 ```
 
-`GET /v1/health?include=otel` shows the resolved exporter. The rest of the OTel settings
+`GET /v1/health?include=otel` shows the resolved exporter, and to a platform admin the
+collector endpoint it sends to. The rest of the OTel settings
 (export interval, temporality, gauge heartbeat, service name) are in
 [telemetry](../observability/telemetry.md#exporters).
 

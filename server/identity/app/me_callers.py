@@ -3,7 +3,8 @@
 These endpoints authenticate here, not through the operation registry's
 role gate: `require_authed_caller` verifies the bearer, `caller_identity`
 tolerates dev mode, and `caller_role_on` / `caller_admin_of` read the
-caller's live grants under every spelling the directory ties to them.
+caller's live grants under every spelling the directory ties to them that
+holds a grant of theirs (`lowered_grant_aliases`).
 """
 
 from __future__ import annotations
@@ -12,8 +13,10 @@ from typing import TYPE_CHECKING
 
 from fastapi import Request
 
-from server.auth.aliases import lowered
+from server.auth.aliases import grant_spellings, lowered
+from server.core import pg, pg_grants
 from server.core.grant_sql import LIVE_GRANT
+from server.identity.domain.read_scope import request_read_narrowed
 from server.operations.base import grant_rank
 from server.settings import settings
 
@@ -25,7 +28,15 @@ async def caller_admin_of(org: str, namespace: str, subject: str) -> bool:
     """True if `subject` holds an active admin grant on `(org, namespace)`."""
     from server.core.ch import get_client
 
-    subs = await lowered_aliases(org, subject)
+    subs = await lowered_grant_aliases(org, subject)
+    if pg.enabled():
+        return await pg_grants.exists(
+            "org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND role = 'admin'"
+            f" AND {LIVE_GRANT}",
+            org,
+            namespace,
+            subs,
+        )
     row = await get_client().query_one(
         """
         SELECT 1 AS x FROM loom.namespace_grants FINAL
@@ -61,20 +72,31 @@ async def caller_role_on(org: str, namespace: str, subject: str) -> str | None:
     from server.core.ch import get_client
     from server.core.grant_sql import GRANT_RANK_SQL
 
-    subs = await lowered_aliases(org, subject)
-    row = await get_client().query_one(
-        """
-        SELECT role
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND lower(subject) IN {subs:Array(String)}
-          AND {live}
-        ORDER BY {rank} DESC
-        LIMIT 1
-        """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
-        params={"org": org, "ns": namespace, "subs": subs},
-    )
+    subs = await lowered_grant_aliases(org, subject)
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subs,
+        )
+        row = rows[0] if rows else None
+    else:
+        row = await get_client().query_one(
+            """
+            SELECT role
+            FROM loom.namespace_grants FINAL
+            WHERE org = {org:String}
+              AND namespace = {ns:String}
+              AND lower(subject) IN {subs:Array(String)}
+              AND {live}
+            ORDER BY {rank} DESC
+            LIMIT 1
+            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
+            params={"org": org, "ns": namespace, "subs": subs},
+        )
     if row is None:
         return None
     r = str(row.get("role") or "")
@@ -86,32 +108,44 @@ async def require_authed_caller(request: Request) -> tuple[str, str]:
     if no valid bearer. In dev mode (auth_required=false, no bearer),
     falls back to a body-supplied identity via the calling endpoint."""
     info = await _authed(request)
-    remember_caller(request, info.subject, info.org)
+    remember_caller(request, info, info.org)
     return info.subject, info.org
 
 
 async def require_authed_info(request: Request) -> AuthInfo:
     """`require_authed_caller`, returning the verified token itself."""
     info = await _authed(request)
-    remember_caller(request, info.subject, info.org)
+    remember_caller(request, info, info.org)
     return info
 
 
 async def _authed(request: Request) -> AuthInfo:
     """The verified bearer's principal; 401 when the request carries none."""
-    from server.auth.bearer import missing_bearer, verify_bearer_header
+    from server.auth.bearer import missing_bearer, verify_request_bearer
 
-    info = await verify_bearer_header(request.headers.get("Authorization"))
+    info = await verify_request_bearer(request)
     if info is None:
         raise missing_bearer()
     return info
 
 
-def remember_caller(request: Request, subject: str, org: str) -> None:
-    """The verified caller, for the ledger row the /v1/me middleware writes after the
-    response."""
+def remember_caller(request: Request, info: AuthInfo, org: str) -> None:
+    """The verified caller under the `org` it acted in, for the ledger row the /v1/me
+    middleware writes after the response, and its read scope (`remember_read_scope`)."""
     try:
-        request.state.loom_caller = (subject, org)
+        request.state.loom_caller = (info.subject, org)
+    except Exception:  # noqa: BLE001 — a bare test request may carry no state
+        pass
+    remember_read_scope(request, info)
+
+
+def remember_read_scope(request: Request, info: AuthInfo | None) -> None:
+    """Whether the caller reads below the whole namespace, for the `Server-Timing` the
+    /v1/me middleware stamps: `info` is the verified token, None for a request with no
+    token on a server that verifies none. These routes bind no request scope, so the
+    token alone decides. A request that records nothing is stamped as narrowed."""
+    try:
+        request.state.loom_read_narrowed = request_read_narrowed(info)
     except Exception:  # noqa: BLE001 — a bare test request may carry no state
         pass
 
@@ -152,23 +186,29 @@ async def made_by_caller(org: str, subject: str, created_by: str) -> bool:
 
 
 async def lowered_aliases(org: str, subject: str) -> list[str]:
-    """The caller's spellings in lower case, matched the way the gate matches a grant."""
+    """The caller's spellings in lower case: what names the rows the caller made or
+    entered, such as a token's `created_by`."""
     return lowered(await subject_aliases_of(org, subject))
+
+
+async def lowered_grant_aliases(org: str, subject: str) -> list[str]:
+    """The caller's spellings that hold their grants (`aliases.grant_spellings`), in lower
+    case, matched the way the gate matches a grant."""
+    return lowered(grant_spellings(subject, await subject_aliases_of(org, subject)))
 
 
 async def caller_identity(request: Request) -> tuple[str, str]:
     """The supplied bearer's identity, or the deliberate no-bearer dev identity."""
-    from server.auth.bearer import missing_bearer, verify_bearer_header
+    from server.auth.bearer import missing_bearer, verify_request_bearer
 
-    info = await verify_bearer_header(
-        request.headers.get("Authorization"), fallback_org=settings.self_signup_org
-    )
+    info = await verify_request_bearer(request, fallback_org=settings.self_signup_org)
     if info is None:
         if settings.auth_actually_required():
             raise missing_bearer()
+        remember_read_scope(request, None)
         return "you", settings.self_signup_org
     org = info.org if info.org and info.org != "*" else settings.self_signup_org
-    remember_caller(request, info.subject, org)
+    remember_caller(request, info, org)
     return info.subject, org
 
 
@@ -177,9 +217,11 @@ __all__ = [
     "caller_identity",
     "caller_role_on",
     "lowered_aliases",
+    "lowered_grant_aliases",
     "made_by_caller",
     "parse_ns_roles",
     "remember_caller",
+    "remember_read_scope",
     "require_authed_caller",
     "route_operation",
     "subject_aliases_of",

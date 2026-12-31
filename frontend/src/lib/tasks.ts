@@ -634,13 +634,28 @@ export function briefSections(brief: Record<string, unknown> | null | undefined)
   return { objective, criteria, inputs, constraints };
 }
 
-/** The words for the keys of a reminder brief's `waiting` map, in the order the panel lists
- *  them. A key with no entry is shown by its name, after these. */
+/** The words for the counted keys of a reminder brief's `waiting` map, in the order the
+ *  panel lists them: the keys the server's sentence has words for, a key that has one
+ *  followed by the days its oldest has waited (`server/memory/domain/reminders.py`). A
+ *  key the panel has no words for (`hasWords`) is shown by its name, after these. */
 export const WAITING_LABEL: Record<string, string> = {
   proposals_pending: "Proposals waiting",
   proposals_oldest_days: "Oldest proposal, days",
   reports_open: "Open reports",
   drafts_pending: "Drafts waiting",
+  document_drafts_pending: "Document drafts waiting",
+  document_drafts_oldest_days: "Oldest document draft, days",
+  stale_sections: "Document sections to recheck",
+  stale_sections_oldest_days: "Oldest section to recheck, days",
+  audit_critical: "Critical audit findings",
+  validate_errors: "Validation errors",
+  schema_checks_failing: "Schema checks failed or out of date",
+};
+
+/** The `waiting` keys that are flags, each with the sentence the panel draws when it is
+ *  set: a count row would print the flag as the number 1. */
+export const WAITING_FLAG: Record<string, string> = {
+  findings_not_stored: "Daily findings are no longer stored.",
 };
 
 /** A reminder's brief in the parts the panel draws. */
@@ -651,6 +666,8 @@ export interface ReminderBrief {
   namespace: string;
   /** Each count above zero, in the order the panel lists them. */
   counts: Array<{ label: string; n: number }>;
+  /** The sentence of each flag the brief sets. */
+  flags: string[];
   accounts: Array<{ account: string; items: number }>;
   /** The accounts the brief left out of its list. */
   moreAccounts: number;
@@ -670,6 +687,14 @@ const briefCount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) 
 const SOURCES_WITHHELD = "sources_withheld";
 const SOURCES_DELETE_AT = "sources_delete_at";
 
+/** Whether the panel has its own words for a `waiting` key: a label, a flag's sentence or
+ *  the sources sentence. */
+const hasWords = (key: string) =>
+  Object.hasOwn(WAITING_LABEL, key) ||
+  Object.hasOwn(WAITING_FLAG, key) ||
+  key === SOURCES_WITHHELD ||
+  key === SOURCES_DELETE_AT;
+
 function briefSources(waiting: Record<string, unknown>): ReminderBrief["sources"] {
   const withheld = briefCount(waiting[SOURCES_WITHHELD]);
   if (!withheld) return null;
@@ -680,9 +705,9 @@ function briefSources(waiting: Record<string, unknown>): ReminderBrief["sources"
 
 /** A reminder's brief (`server/memory/domain/reminders.py::brief`) as the panel draws it.
  *  Every number is the server's: the stewardship states that hold an item, the items
- *  nobody can act on, then what else waits. The two keys about sources with withheld
- *  copies leave the counts for `sources`. A part that is missing or of another type
- *  reads as empty. */
+ *  nobody can act on, then what else waits. A flag leaves the counts for `flags`, and the
+ *  two keys about sources with withheld copies for `sources`. A part that is missing or
+ *  of another type reads as empty. */
 export function reminderBrief(brief: Record<string, unknown> | null | undefined): ReminderBrief {
   const b = brief ?? {};
   const states = isRecord(b.stewardship) ? b.stewardship : {};
@@ -695,7 +720,7 @@ export function reminderBrief(brief: Record<string, unknown> | null | undefined)
     // The keys with words first, in their order, as the server's sentence lists them.
     ...Object.keys(WAITING_LABEL).map((key) => ({ label: WAITING_LABEL[key], n: briefCount(waiting[key]) })),
     ...Object.keys(waiting)
-      .filter((key) => !Object.hasOwn(WAITING_LABEL, key) && key !== SOURCES_WITHHELD && key !== SOURCES_DELETE_AT)
+      .filter((key) => !hasWords(key))
       .map((key) => ({ label: key.replace(/_/g, " "), n: briefCount(waiting[key]) })),
   ].filter((c) => c.n > 0);
   const accounts = (Array.isArray(b.responsible) ? b.responsible : []).flatMap((r) =>
@@ -706,6 +731,9 @@ export function reminderBrief(brief: Record<string, unknown> | null | undefined)
     week: briefText(b.week),
     namespace: briefText(b.namespace),
     counts,
+    flags: Object.keys(WAITING_FLAG)
+      .filter((key) => briefCount(waiting[key]) > 0)
+      .map((key) => WAITING_FLAG[key]),
     accounts,
     moreAccounts: briefCount(b.more_accounts),
     url: briefText(b.url),

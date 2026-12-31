@@ -9,9 +9,10 @@ import math
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _model_name, _SearchState
 from server.code.app.spans import code_span, span_attrs
-from server.code.domain.units import CodeUnit, budget_units, remaining_token_budget
+from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core import bm25
 from server.observability import degradations
@@ -114,13 +115,16 @@ async def _history_route_units(
     with code_span("search.history_route", route=f"history_{intent.kind}") as sp:
         try:
             if intent.kind == "number":
-                st.history_section = history_section = await code_history.history_for_numbers(
+                st.result.history_as_caller = True
+                numbered = await code_history.history_for_numbers(
                     repo,
                     org,
                     ns,
                     intent.numbers,
                     max_prs=max_prs,
                 )
+                st.history_section = history_section = numbered.section
+                st.result.history_tracker = numbered.tracker
             else:
                 st.history_section = history_section = await code_history.history_for_phrase(
                     repo,
@@ -168,7 +172,10 @@ async def _history_route_units(
     return units
 
 
-def _serve_history_anchors(
+async def _serve_history_anchors(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
     st: _SearchState,
     *,
     top_k: int,
@@ -186,18 +193,28 @@ def _serve_history_anchors(
         [], history_units, top_k
     )
     result.route = f"history_{intent.kind}" if intent is not None else result.route
-    history_section = code_history.fit_section_budget(history_section, token_budget)
-    section_tokens = int(history_section.get("tokens", 0))
-    result.history = history_section
+    section_tokens = 0
+    if bodies not in ("preview", "paths"):
+        history_section = code_history.fit_section_budget(history_section, token_budget)
+        section_tokens = int(history_section.get("tokens", 0))
+        result.history = history_section
     with code_span("search.bodies", route=result.route):
-        result.units, result.tokens_returned = budget_units(
-            ranked_h[:top_k], remaining_token_budget(token_budget, section_tokens), bodies=bodies
+        await fill_page(
+            repo,
+            org,
+            ns,
+            result,
+            ranked_h,
+            top_k=top_k,
+            bodies=bodies,
+            token_budget=token_budget,
+            section_tokens=section_tokens,
         )
-        result.tokens_returned += section_tokens
     result.retrieval_risk = "medium"
     result.retrieval_confidence = 0.5
     result.calibration_explanation = (
-        "no content-leg hit; served the files the named change touched (history section)"
+        "no content-leg hit; served the files the named change touched"
+        + (" (history section)" if result.history else "")
     )
     result.score_explanation = (
         f"rrf(lexical=0, vector=0), history_route:{intent.kind if intent else ''}"

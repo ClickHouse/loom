@@ -25,7 +25,7 @@ from server.tracker.api.models import TrackerSimilarInput, TrackerSimilarOutput
 from server.tracker.app import similar as tsim
 from server.tracker.app import source as tsrc
 from server.tracker.domain import similar as sim
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 from tests.unit.clock_fake import ManualClock
 
@@ -37,11 +37,12 @@ PRIV, PREPO = "tracker-example-private", "ClickHouse/example-private"
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{NS}", "{PREPO}": "{PRIV}"}}', restricted=PRIV),
+        tracker_sources_json(
+            f'{{"{REPO}": "{NS}", "{PREPO}": "{PRIV}"}}', restricted=PRIV, org=ORG
+        ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -252,7 +253,10 @@ async def test_lexical_statement_carries_the_wall_the_predicate_and_bm25f(monkey
     )
     sql, params, cred = up.calls[-1]
     assert cred == "qa" and "FROM qa_intelligence.github_issues FINAL" in sql
-    assert "is_private = 0 AND (hasAnyTokens(title, {variants:Array(String)})" in sql
+    assert (
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND (hasAnyTokens(title, {variants:Array(String)})"
+        in sql
+    )
     assert "created_at < {before:DateTime64(3)}" in sql and params["before"] == before
     assert "source_id != {exclude:String}" in sql and params["exclude"] == f"{REPO}#117352"
     # the index admits every spelling; the score uses the lower-cased terms exactly on the
@@ -271,7 +275,7 @@ async def test_lexical_statement_carries_the_wall_the_predicate_and_bm25f(monkey
         and "countSubstringsCaseInsensitive(substring(body, 1, 6000), t)" in sql
     )
     assert params["wt"] == 3.0 and params["k1"] == 1.2 and params["b"] == 0.75
-    assert "ORDER BY bm25 DESC" in sql and params["repos"] == [REPO] and params["limit"] == 50
+    assert "ORDER BY bm25 DESC" in sql and params["scope_repos"] == [REPO] and params["limit"] == 50
     assert "PREWHERE" not in sql
     # PR kind reads github_prs with the columns it lacks supplied
     await s.similar_lexical(
@@ -317,7 +321,10 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
         before=before,
     )
     sql, params, _ = up.calls[-1]
-    assert "is_private = 0 AND hasAnyTokens(body, {variants:Array(String)})" in sql
+    assert (
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND hasAnyTokens(body, {variants:Array(String)})"
+        in sql
+    )
     assert (
         "multiSearchAllPositionsCaseInsensitive( substring(body, 1, 20000), {toks:Array(String)})"
         in sql
@@ -327,16 +334,24 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     assert {"loadDataParts", "loaddataparts", "LOADDATAPARTS", "Loaddataparts"} <= set(
         params["variants"]
     )
-    # incidents only through a restricted namespace: refused before any read
+    # incidents only through a restricted namespace: refused before any read, by name
     n = len(up.calls)
-    with pytest.raises(TrackerUnavailable, match="restricted"):
+    with pytest.raises(TrackerUnavailable, match="^incidents is served only through a restricted"):
         await s.similar_frames(ORG, NS, kind="incident", frame_tokens=["x"], paths=[], before=None)
     assert len(up.calls) == n
     # the item read: issue first, PR beside it, both keyed and predicated
     await s.similar_item(ORG, NS, 117352)
     sqls = [c[0] for c in up.calls[-2:]]
-    assert any("github_issues FINAL WHERE is_private = 0 AND source_id IN" in q for q in sqls)
-    assert any("github_prs FINAL WHERE is_private = 0 AND source_id IN" in q for q in sqls)
+    assert any(
+        "github_issues FINAL WHERE is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND source_id IN"
+        in q
+        for q in sqls
+    )
+    assert any(
+        "github_prs FINAL WHERE is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND source_id IN"
+        in q
+        for q in sqls
+    )
     assert all("arraySum(arrayMap(x -> abs(x), embedding)) > 0 AS has_embedding" in q for q in sqls)
     assert await s.similar_item(ORG, NS, 0) is None
     # the items a report names: keyed, under the wall, the item itself left out
@@ -354,7 +369,11 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     )
     assert "UNION ALL" in sql and params["refs"] == [f"{REPO}#70529", f"{REPO}#81631"]
     assert (
-        sql.count("is_private = 0 AND source_id IN") == 2 and params["exclude"] == f"{REPO}#117352"
+        sql.count(
+            "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND source_id IN"
+        )
+        == 2
+        and params["exclude"] == f"{REPO}#117352"
     )
     assert await s.similar_mentions(ORG, NS, numbers=[1], kinds=["incident"], before=None) == []
     # the vocabulary: one whole read, kept for the IDF TTL, not the row TTL
@@ -363,7 +382,7 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     stats = await s.token_stats(ORG, NS)
     sql, params, _ = up.calls[-2]
     assert "arrayJoin(arrayDistinct(tokens(lower(" in sql and "HAVING df >= 3" in sql
-    assert "is_private = 0 AND splitByChar('#', source_id)[1] IN {repos:Array(String)}" in sql
+    assert "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)}" in sql
     assert stats["df"] == {"avgweighted": 14}
     # past the row TTL and inside the IDF TTL the vocabulary is not read again
     calls = len(up.calls)
@@ -384,6 +403,8 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(
         self, *, item: dict[str, Any] | None, restricted: bool = False, down: set[str] | None = None
     ):
@@ -394,6 +415,12 @@ class _Src:
     def _maybe_down(self, name: str) -> None:
         if name in self.down:
             raise TrackerUnavailable(f"{name} OPEN")
+
+    async def reads_loom(self) -> bool:
+        return False
+
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
 
     async def similar_item(self, org, ns, number):
         self.calls.append(("item", {"number": number}))
@@ -512,7 +539,7 @@ class _Src:
     edges: list[dict[str, Any]] = []
     fixes: list[int] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def similar_vector_local(
@@ -529,6 +556,7 @@ class _Src:
         components=None,
         repo=None,
         extra=None,
+        model="",
     ):
         self.calls.append(
             (
@@ -660,8 +688,11 @@ async def test_similar_legs_can_be_armed_one_at_a_time_and_incidents_need_restri
     class _Emb:
         model_name, dim = "fake-ngram-8", 8
 
+        async def embed_many(self, texts):  # the item's text, as the pass stores it
+            return [[0.5] * 8 for _ in texts]
+
         async def embed(self, text):
-            return [0.5] * 8
+            raise AssertionError("an item is embedded as a document")
 
     class _NoCursor:
         async def get(self, org, ns, kind):
@@ -688,6 +719,30 @@ async def test_similar_legs_can_be_armed_one_at_a_time_and_incidents_need_restri
         and vl["exclude"] == ("issue", 117352)
         and vl["before"] == datetime(2026, 8, 31, 14, 38, 18)
     )
+
+
+@pytest.mark.asyncio
+async def test_an_audience_that_does_not_reach_the_incidents_keeps_the_frame_issues(
+    monkeypatch,
+) -> None:
+    """The frames leg reads issues, then incidents: an audience that does not reach the
+    incidents names that part `not_provided` and keeps the issues it scored."""
+
+    class _Narrow(_Src):
+        async def similar_frames(self, org, ns, *, kind, **kw):
+            if kind == "incident":
+                raise AudienceRequired(["audience:core_incidents"], "not reached")
+            return await super().similar_frames(org, ns, kind=kind, **kw)
+
+    s = _Narrow(item=_item(), restricted=True)
+    monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
+    out = await tsim.handle_tracker_similar(
+        TrackerSimilarInput(
+            org=ORG, namespace=NS, issue_number=117352, legs=["frames"], kinds=["issue", "incident"]
+        )
+    )
+    assert out.legs["frames"] == "served" and out.legs["frames_incident"] == "not_provided"
+    assert [i["number"] for i in out.items] == [80550]
 
 
 @pytest.mark.asyncio
@@ -837,17 +892,23 @@ def test_query_tokens_drop_line_references() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["switched_off", "unread"])
+@pytest.mark.parametrize("held", ["switched_off", "unread", "refused", "deferred"])
 async def test_a_held_vector_leg_answers_the_refusal_not_a_degraded_answer(
     monkeypatch, held
 ) -> None:
+    """A call the switch holds, or one the gateway refused (403) or deferred (503) for its
+    identity, is the request's answer: only a call held for its endpoint leaves the leg out."""
+    from server.core.errors import ModelCallDeferred, ModelCallRefused
     from server.llm import customer
 
-    error = (
-        customer.ModelCallsDisabled("model calls are switched off for org 'clickhouse'")
-        if held == "switched_off"
-        else customer.SwitchUnread("the model-call switch could not be read")
-    )
+    error = {
+        "switched_off": customer.ModelCallsDisabled(
+            "model calls are switched off for org 'clickhouse'"
+        ),
+        "unread": customer.SwitchUnread("the model-call switch could not be read"),
+        "refused": ModelCallRefused("the agent is over its budget"),
+        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
+    }[held]
     s = _Src(item=_item())
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: s)
 
@@ -861,7 +922,7 @@ async def test_a_held_vector_leg_answers_the_refusal_not_a_degraded_answer(
     class _Refusing:
         model_name, dim = "fake-ngram-8", 8
 
-        async def embed(self, text):
+        async def embed_many(self, texts):
             raise error
 
     class _NoCursor:
@@ -899,7 +960,7 @@ async def test_a_held_linked_tracker_answers_the_refusal_not_the_primarys_alone(
     async def linked(org, ns):
         return [NS, "tracker-helpdesk"]
 
-    async def one(input):
+    async def one(input, item_vector=None):
         if input.namespace == "tracker-helpdesk":
             raise error
         return TrackerSimilarOutput(items=[{"number": 1, "score": 0.5}])
@@ -908,3 +969,40 @@ async def test_a_held_linked_tracker_answers_the_refusal_not_the_primarys_alone(
     monkeypatch.setattr(tsim, "_similar_one", one)
     with pytest.raises(type(error)):
         await tsim.handle_tracker_similar(TrackerSimilarInput(org=ORG, namespace=NS, text="crash"))
+
+
+@pytest.mark.asyncio
+async def test_an_item_is_embedded_as_a_document_and_free_text_as_a_query(monkeypatch) -> None:
+    """An item with no stored row compares with the stored rows as its own row would, so
+    it is embedded as the pass stores one; free text is a search's query."""
+    from types import SimpleNamespace
+
+    calls: list[tuple[str, str]] = []
+
+    class _Emb:
+        model_name, dim = "fake-ngram-8", 8
+
+        async def embed_many(self, texts):
+            calls.extend(("document", t) for t in texts)
+            return [[0.5] * 8 for _ in texts]
+
+        async def embed(self, text):
+            calls.append(("query", text))
+            return [0.25] * 8
+
+    class _Repo:
+        async def stored_vector(self, org, ns, kind, number):
+            return None
+
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: _Emb())
+    monkeypatch.setattr(settings, "tracker_embed_body_chars", 100)
+    item = {"kind": "issue", "title": "A title", "body": "the body"}
+    # The caller's text stays out of the item's document.
+    by_item = SimpleNamespace(org=ORG, namespace=NS, text="after an upgrade")
+    vector, dim = await tsim._vector_query(
+        _Repo(), by_item, SimpleNamespace(number=7, title="A title"), item
+    )
+    by_text = SimpleNamespace(org=ORG, namespace=NS, text="crash on attach")
+    query, _ = await tsim._vector_query(_Repo(), by_text, SimpleNamespace(number=0, title=""), None)
+    assert (vector, dim, query) == ([0.5] * 8, 8, [0.25] * 8)
+    assert calls == [("document", "A title\nthe body"), ("query", "\ncrash on attach")]

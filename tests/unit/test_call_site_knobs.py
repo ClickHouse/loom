@@ -18,19 +18,37 @@ class _Stop(Exception):
     """Ends a stubbed call once it has recorded what it was given."""
 
 
-def test_the_llm_and_embedding_retry_policies_follow_their_settings(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("module", "setting"),
+    [
+        ("server.llm._retry", "llm_retry_total_s"),
+        ("server.embedding._provider", "embedding_retry_total_s"),
+    ],
+)
+async def test_the_llm_and_embedding_retry_policies_follow_their_settings(
+    monkeypatch: pytest.MonkeyPatch, module: str, setting: str
 ) -> None:
-    from server.embedding import _provider
-    from server.llm import _retry
+    import importlib
 
-    monkeypatch.setattr(settings, "llm_retry_attempts", 2)
-    monkeypatch.setattr(settings, "llm_retry_max_wait_s", 1.5)
-    monkeypatch.setattr(settings, "embedding_retry_attempts", 5)
-    monkeypatch.setattr(settings, "embedding_retry_max_wait_s", 3.0)
-    llm, embed = _retry.retrying(), _provider.retrying()
-    assert (llm.stop.max_attempt_number, llm.wait.max) == (2, 1.5)  # type: ignore[attr-defined]
-    assert (embed.stop.max_attempt_number, embed.wait.max) == (5, 3.0)  # type: ignore[attr-defined]
+    import httpx
+
+    from server.clients import _retry
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(_retry, "_now", clock.monotonic)
+    monkeypatch.setattr(_retry, "_sleep", clock.async_sleep)
+    monkeypatch.setattr(_retry, "RETRY_FLOOR", 10**6)  # the time budget alone ends the retries
+    monkeypatch.setattr(settings, setting, 6.0)
+    tries: list[float] = []
+    with pytest.raises(httpx.ConnectError):
+        async for attempt in importlib.import_module(module).retrying("acme"):
+            with attempt:
+                tries.append(clock.t)
+                raise httpx.ConnectError("down")
+    # 0.5 s doubling, capped at a sixth of the budget: the next wait of 1 s would not fit.
+    assert tries == [1000.0, 1000.5, 1001.5, 1002.5, 1003.5, 1004.5, 1005.5]
 
 
 @pytest.mark.asyncio
@@ -47,7 +65,7 @@ async def test_an_identity_provider_call_waits_its_setting(monkeypatch: pytest.M
             return None
 
     class _Client:
-        def __init__(self, *, timeout: float, follow_redirects: bool) -> None:
+        def __init__(self, *, timeout: float, follow_redirects: bool, **_: Any) -> None:
             seen.append(timeout)
             assert follow_redirects is False
 
@@ -118,21 +136,24 @@ async def test_the_gateway_token_exchange_waits_its_setting(
     assert seen == [3.0]
 
 
-def test_a_langfuse_score_post_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_a_langfuse_score_post_waits_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    import server.clients._http as http_client
     from server.observability import langfuse_scores
 
     seen: list[float] = []
 
-    def _urlopen(req: Any, *, timeout: float) -> Any:
-        seen.append(timeout)
-        raise _Stop
+    class _Http:
+        async def post(self, url: str, **kw: Any) -> Any:
+            seen.append(kw["timeout"])
+            raise _Stop
 
     monkeypatch.setattr(settings, "langfuse_timeout_s", 7.0)
     monkeypatch.setattr(settings, "langfuse_url", "https://langfuse.example")
     monkeypatch.setattr(langfuse_scores, "_auth_header", lambda: "Basic x")
-    monkeypatch.setattr(langfuse_scores.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(http_client, "get_client", lambda: _Http())
     with pytest.raises(_Stop):
-        langfuse_scores._post_score({"name": "s", "value": 1})
+        await langfuse_scores._post_score({"name": "s", "value": 1})
     assert seen == [7.0]
 
 
@@ -143,6 +164,7 @@ async def test_a_hyde_call_slower_than_its_setting_falls_back_to_the_query(
     import asyncio
 
     import server.llm.client as llm_client
+    from server.llm.embedding_route import Reads
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import embed
 
@@ -163,8 +185,17 @@ async def test_a_hyde_call_slower_than_its_setting_falls_back_to_the_query(
     budget = SimpleNamespace(note_llm_call=lambda n: None)
     inp = MemorySearchInput(org="o", namespace="n", agent="a", query="where", hyde=True)
     with caplog.at_level(logging.WARNING):
-        vec = await embed._embed_search_query(inp, _Embedder(), "where", "", budget, work, clock)  # type: ignore[arg-type]
-    assert vec and "HyDE generation failed" in caplog.text
+        vec = await embed._embed_search_query(
+            inp,
+            _Embedder(),  # type: ignore[arg-type]
+            "where",
+            "",
+            budget,  # type: ignore[arg-type]
+            work,
+            clock,  # type: ignore[arg-type]
+            Reads.of("o", ["n"]),
+        )
+    assert vec and "memory.search: hypothetical answer failed" in caplog.text
 
 
 def test_the_shared_http_clients_take_their_timeout_and_pool_from_settings(
@@ -216,9 +247,11 @@ async def test_a_rerank_endpoint_call_waits_its_setting(
 
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 3.5)
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"gw": "https://rerank.example/v1"}')
-    candidate = rerank.RerankCandidate("k", "ns", "text", "fact", 0.5)
-    kept = await rerank.rerank(endpoint="gw", prompt_template="", query="q", candidates=[candidate])
-    assert kept == [candidate]  # fail open
+    candidates = [rerank.RerankCandidate(key, "ns", "text", "fact", 0.5) for key in ("k1", "k2")]
+    kept = await rerank.rerank(
+        endpoint="gw", prompt_template="", query="q", candidates=candidates, org="o"
+    )
+    assert kept is candidates  # fail open
     assert [t.read for t in recording_client] == [3.5]
 
 
@@ -288,8 +321,7 @@ async def test_a_provider_check_waits_its_setting_then_reports_timeout(
 async def test_a_tracker_source_connects_within_its_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import clickhouse_connect
-
+    from server.core import remote_ch
     from server.tracker.store.source import qa_intel
 
     seen: dict[str, Any] = {}
@@ -299,7 +331,7 @@ async def test_a_tracker_source_connects_within_its_setting(
         return object()
 
     monkeypatch.setattr(settings, "tracker_source_connect_timeout_s", 2.5)
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _client)
+    monkeypatch.setattr(remote_ch, "driver_client", _client)
     await qa_intel.connect(
         "tracker.example",
         address="",

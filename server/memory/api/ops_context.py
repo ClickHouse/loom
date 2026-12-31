@@ -7,6 +7,7 @@ from server.memory.app.context_pack import handle_context_pack
 from server.memory.app.read_receipts import pack_items, records_receipts
 from server.memory.app.served_reads import records_served, rendered_rows
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 context_pack = Operation(
     name="context.pack",
@@ -17,6 +18,9 @@ context_pack = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Cut where the reply is largest, with no continuation: a pack's document section may
+    # rerank with a model, which a replay would pay for and rank again.
+    reply_shape=ReplyShape(kind="items", narrow=("token_budget", "top_k")),
 )
 
 

@@ -1,0 +1,56 @@
+{
+  "op": "memory.get_by_id",
+  "request": {
+    "org": "acme",
+    "memory_id": "b187d332-5f9f-4c88-b668-02b8a5db9516"
+  },
+  "answer": {
+    "version": 1798461125742058167,
+    "version_text": "1798461125742058167",
+    "found": true,
+    "coverage": {
+      "complete": true,
+      "legs": [
+        {
+          "leg": "memory",
+          "state": "searched",
+          "hits": 1
+        }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched memory."
+    },
+    "memory_id": "b187d332-5f9f-4c88-b668-02b8a5db9516",
+    "namespace": "team",
+    "agent": "parity",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "parity-note",
+    "memory_type": "semantic",
+    "value": {
+      "text": "Deploys to the staging cluster run every Tuesday and Thursday."
+    },
+    "confidence": 1.0,
+    "created_at": "2026-12-28T12:32:05",
+    "expires_at": null,
+    "valid_at": null,
+    "valid_to": null,
+    "pinned": false,
+    "content_sha256": "e007f8745adfeefaf577a38ede5bf2db3796ad779f9c0f32930aa3ba9413f41d",
+    "verified_by": "",
+    "verified_at": null,
+    "verification": "none",
+    "sensitivity": "",
+    "actor": "process:parity-writer",
+    "source_class": "asserted",
+    "lock_mode": "",
+    "lock_reason": "",
+    "lock_until": null,
+    "locked_by": "",
+    "on_expire": "",
+    "expire_reason": ""
+  },
+  "volatile": []
+}

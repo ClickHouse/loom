@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { storedToken } from "../api";
+import { memoryReadLimits } from "./readScope";
+import { useStore } from "./state";
 import { countRestingOn } from "./upstream";
 import { useOpReason } from "./useOpReason";
 
@@ -9,10 +12,13 @@ type Counted = { n: number; atLeast: boolean };
  *  arrives: nothing waits on it, and nothing reads "0". */
 export function useRestingOn(scope: { org: string; namespace: string }, keys: readonly string[]): Counted | null {
   const reason = useOpReason("memory.backlinks", scope.namespace);
+  const whoami = useStore((s) => s.whoami);
+  // Backlinks are counted over a whole namespace, even for individually visible rows.
+  const readable = reason === null && !memoryReadLimits(storedToken(), whoami).readScope;
   const asked = JSON.stringify([scope.org, scope.namespace, keys]);
   const [count, setCount] = useState<{ asked: string; counted: Counted } | null>(null);
   useEffect(() => {
-    if (reason !== null || keys.length === 0) return;
+    if (!readable || keys.length === 0) return;
     let live = true;
     countRestingOn(scope, [...keys])
       .then((counted) => {
@@ -23,6 +29,6 @@ export function useRestingOn(scope: { org: string; namespace: string }, keys: re
       live = false;
     };
     // `asked` names the scope and the keys.
-  }, [asked, reason]);
-  return count?.asked === asked ? count.counted : null;
+  }, [asked, readable]);
+  return readable && count?.asked === asked ? count.counted : null;
 }

@@ -26,6 +26,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.observability import degradations
 from tests.unit.checked_pack_fakes import install_pack_target
+from tests.unit.instruction_refs_fakes import CountedRefs, ref_row
 from tests.unit.principals import acting_as, principal
 
 HOME = "home"
@@ -39,6 +40,7 @@ def _row(namespace: str, key: str, text: str, *, day: int = 1, **fields: Any) ->
         user_id="-",
         session_id="-",
         memory_key=key,
+        memory_type="semantic",
         value=json.dumps(text),
         confidence=1.0,
         pinned=True,
@@ -49,6 +51,7 @@ def _row(namespace: str, key: str, text: str, *, day: int = 1, **fields: Any) ->
         transcript=False,
         outside_scope=False,
         actor="human:lee",
+        source_class="asserted",
         version=1,
         tags=[],
     )
@@ -122,7 +125,7 @@ class _World:
             return rows[: kw.get("limit", 200)]
 
         async def _working_memory(input: Any) -> NS:
-            blocks = [NS(block_key="note", content=self.working_memory)]
+            blocks = [NS(block_key="note", content=self.working_memory, _row={"namespace": "n"})]
             return NS(blocks=blocks if self.working_memory else [])
 
         async def _profile(input: Any) -> NS:
@@ -280,7 +283,7 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     """Fails when a pin that an instruction file of the request's repository already
     carries, at its current text, is served, or when another pin is left out with it."""
     from server.memory.app import instruction_hide
-    from server.memory.store.instructions import RefRow
+    from server.memory.store.instructions import RefRow, RepoRefs
 
     stated = "a" * 64
     world.take_up(
@@ -302,8 +305,8 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     async def _has_refs(org: str, **_: Any) -> bool:
         return True
 
-    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
-        return {ref.key: ref}
+    async def _refs(org: str, repo_id: str, names: Any, **_: Any) -> RepoRefs:
+        return RepoRefs({ref.key: ref} if ref.namespace in names else {})
 
     monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
     monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
@@ -314,6 +317,56 @@ def test_a_pin_an_instruction_file_of_the_repository_carries_is_not_served(
     assert "rules/review" in section and "rules/lint" not in section
     monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "codex")
     assert "rules/lint" in world.pack().sections["other_namespaces"]
+
+
+def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_count(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A startup pack's first read of the repository's refs reads every namespace of the
+    org, including those the caller does not read. Its sections, the statements it counts,
+    its ledger columns and its `Server-Timing` are the same with or without a ref in a
+    namespace the caller does not read, beside a ref in one it reads or none. The refs read
+    counts nowhere, nor would a probe of the org, and the statement noted once the hide
+    returns counts. Fails when the request counts a read of the org's refs, or none past
+    the hide."""
+    from server.core import request_work
+    from server.memory.app import instruction_hide
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    stated = "a" * 64
+    world.take_up(
+        "team",
+        rows=[
+            _row("team", "rules/lint", "Run make lint before a push.", content_sha256=stated),
+            _row("team", "rules/review", "Every change has a reviewer.", day=2),
+        ],
+    )
+    refs = CountedRefs(monkeypatch)
+    monkeypatch.setattr(instruction_hide, "current_request_repo", lambda: "0123456789")
+    monkeypatch.setattr(instruction_hide, "current_request_client", lambda: "claude-code")
+
+    async def _counted() -> tuple[Any, ...]:
+        bag = request_work.RequestWork()
+        with request_work.http_owner({}), request_work.bind(bag):
+            out = await handle_context_pack(
+                ContextPackInput(org="o", namespace=HOME, agent="a", mode="startup")
+            )
+            header = server_timing_header(0, 0, narrowed=False)
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        return out.sections, work, request_work_columns(bag), header
+
+    seen: dict[tuple[int, int], tuple[Any, ...]] = {}
+    for shown in ([], [ref_row("team", "rules/lint", sha8=stated[:8], agent="claude-code")]):
+        hide = [ref_row("platform", "rules/lint", sha8=stated[:8], agent="claude-code")]
+        for hidden in ([], hide):
+            refs.hold(*shown, *hidden)
+            seen[(len(shown), len(hidden))] = asyncio.run(_counted())
+            assert seen[(len(shown), len(hidden))][1] == (1, 0, 0) and refs.served == 1
+    assert seen[(0, 0)] == seen[(0, 1)]
+    assert seen[(1, 0)] == seen[(1, 1)]
+    assert "rules/lint" in seen[(0, 0)][0]["other_namespaces"]
+    assert "rules/lint" not in seen[(1, 0)][0]["other_namespaces"]
 
 
 def test_a_namespace_the_helper_leaves_out_is_not_served(world: _World) -> None:
@@ -372,7 +425,12 @@ def test_the_home_sections_are_byte_equal_with_and_without_a_taken_up_namespace(
     tagged = _tagged(with_section)
     added = with_section.section_meta["other_namespaces"]["added_chars"]
     assert added == len(tagged) + 2
-    assert 1400 < len(with_section.sections["other_namespaces"]) <= 1600
+    # The guide, cut at its ceiling, beside the pins' 1,600 characters.
+    body = with_section.sections["other_namespaces"]
+    guide_item = body.split("\n- [memory:")[0]
+    assert 1900 < len(guide_item) <= GUIDE_CHARS
+    assert body.count("\n- [memory:team/rule/") == 5
+    assert len(body) <= 1600 + len(guide_item) + 1
     # The section leads the pack whole, and what follows it is the pack without it.
     assert with_section.rendered.startswith(f"{DATA_NOTE}\n\n{tagged}\n\n")
     assert with_section.rendered.replace(f"{tagged}\n\n", "", 1) == without.rendered
@@ -397,7 +455,10 @@ def test_a_section_budget_above_the_default_adds_no_more_than_the_default(world:
     )
     out = world.pack(token_budget=1200, section_token_budgets={"other_namespaces": 4000})
     assert len(out.sections["other_namespaces"]) > 8000
-    default_chars = 400 * 4
+    # The default budget, and the guide served beside it with its newline.
+    guide_item = out.sections["other_namespaces"].split("\n- [memory:")[0]
+    assert 1900 < len(guide_item) <= GUIDE_CHARS
+    default_chars = 400 * 4 + len(guide_item) + 1
     added = out.section_meta["other_namespaces"]["added_chars"]
     assert added == default_chars + len("<other_namespaces>\n\n</other_namespaces>\n\n")
     # The cut drops trailing whitespace before its mark, so the length is the budget's
@@ -462,7 +523,7 @@ def test_a_namespace_with_no_guide_and_no_pin_takes_no_share(world: _World) -> N
     assert out.section_meta["other_namespaces"]["namespaces"] == ["team"]
     assert "team-empty" not in out.rendered
     guide_item = out.sections["other_namespaces"].split("\n- [memory:")[0]
-    assert 700 < len(guide_item) <= 800
+    assert 1900 < len(guide_item) <= GUIDE_CHARS
 
 
 def test_a_namespace_with_nothing_to_serve_takes_none_of_the_three_places(
@@ -561,9 +622,9 @@ def test_a_namespace_whose_pins_were_cut_is_named_in_section_meta(world: _World)
     assert meta["namespaces"] == ["team-a", "team-b"] and meta["pins_cut"] == []
 
 
-def test_the_guide_takes_at_most_half_a_namespace_share(world: _World) -> None:
-    """Fails when a long guide leaves no room for a pin, or the cut guide lacks its
-    pointer."""
+def test_a_guide_past_its_ceiling_is_cut_with_its_pointer_beside_the_pins(world: _World) -> None:
+    """Fails when a long guide leaves no room for a pin, is cut past its ceiling, or the
+    cut guide lacks its pointer."""
     world.take_up(
         "team",
         guide="A long guide line.\n" * 500,
@@ -572,10 +633,124 @@ def test_the_guide_takes_at_most_half_a_namespace_share(world: _World) -> None:
     out = world.pack()
     body = out.sections["other_namespaces"]
     guide_item, _, pins = body.partition("\n- [memory:")
-    assert len(guide_item) <= 800
+    assert len(guide_item) <= GUIDE_CHARS
     assert guide_item.endswith("\n  (full text: namespace.guide_get namespace=team)")
     assert "A pinned rule that must still be served." in pins
     assert out.section_meta["other_namespaces"]["truncated"] is False
+
+
+# The characters the guides one section serves share, each head line and the newline after
+# each included: a guide served alone has them all.
+GUIDE_CHARS = 2000
+
+
+def _team_guide(sections: int) -> str:
+    """A guide of `sections` parts, the last one its gotchas, as teams write them."""
+    parts = [
+        f"## Part {n}\nKeys are area/topic; pin what every session needs. " * 3
+        for n in range(sections)
+    ]
+    return "\n".join([*parts, "## Gotchas\nNever write to prod-shared from a sandbox."])
+
+
+def test_a_guide_under_its_ceiling_is_served_whole(world: _World) -> None:
+    """Fails when a guide that fits its ceiling is cut, here at about 800 characters, half
+    of its namespace's share, which loses its last part and adds the guide_get pointer."""
+    guide = _team_guide(8)
+    assert 1200 < len(guide) < GUIDE_CHARS - 100
+    world.take_up("team", guide=guide, rows=[_row("team", "rule", "A team rule.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    guide_item, _, pins = body.partition("\n- [memory:")
+    assert guide_item.endswith("Never write to prod-shared from a sandbox.")
+    assert "namespace.guide_get" not in body
+    assert "A team rule." in pins
+    assert out.section_meta["other_namespaces"]["truncated"] is False
+
+
+def _guides(body: str) -> list[str]:
+    """The guide items of a section, in order: an item's own lines are indented."""
+    items = f"\n{body}".split("\n- [")[1:]
+    return [f"- [{item}" for item in items if item.startswith("guide:")]
+
+
+def test_three_short_guides_are_each_served_whole(world: _World) -> None:
+    """Fails when three guides that fit the allowance together share one namespace's
+    budget, which cuts each to about 260 characters."""
+    for name in ("team-a", "team-b", "team-c"):
+        world.take_up(name, guide=_team_guide(1), rows=[_row(name, "rule", f"Rule of {name}.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    assert body.count("Never write to prod-shared from a sandbox.") == 3
+    assert "namespace.guide_get" not in body
+    assert all(f"Rule of {name}." in body for name in ("team-a", "team-b", "team-c"))
+    meta = out.section_meta["other_namespaces"]
+    assert meta["truncated"] is False and meta["pins_cut"] == []
+    # On top of `token_budget` whole: the pins' 1,600 characters and the guides.
+    assert meta["added_chars"] == len(_tagged(out)) + 2
+    assert len(body) <= 1600 + GUIDE_CHARS
+
+
+def test_a_short_guide_passes_what_it_leaves_to_the_next(world: _World) -> None:
+    """Fails when the allowance is split evenly whatever each guide uses: the second
+    guide, longer than half of it, fits only in what the first one left."""
+    world.take_up("team-a", guide=_team_guide(1), rows=[_row("team-a", "rule", "Rule a.")])
+    world.take_up("team-b", guide=_team_guide(5), rows=[_row("team-b", "rule", "Rule b.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    first, second = _guides(body)
+    assert len(second) > GUIDE_CHARS // 2
+    assert body.count("Never write to prod-shared from a sandbox.") == 2
+    assert "namespace.guide_get" not in body
+    assert len(first) + len(second) + 2 <= GUIDE_CHARS
+
+
+def test_a_long_guide_served_before_a_short_one_is_served_whole(world: _World) -> None:
+    """Fails when the shares are handed out in the order served: the long guide, first,
+    is cut to half of the allowance although both fit it whole."""
+    world.take_up("team-a", guide=_team_guide(5), rows=[_row("team-a", "rule", "Rule a.")])
+    world.take_up("team-b", guide=_team_guide(1), rows=[_row("team-b", "rule", "Rule b.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    first, second = _guides(body)
+    assert first.startswith("- [guide:team-a/") and second.startswith("- [guide:team-b/")
+    assert len(first) > GUIDE_CHARS // 2
+    assert body.count("Never write to prod-shared from a sandbox.") == 2
+    assert "namespace.guide_get" not in body
+
+
+def test_three_guides_at_the_limit_share_the_allowance(world: _World) -> None:
+    """Fails when each of three long guides is served up to the whole allowance, which
+    takes the section about 4,000 characters past its bound."""
+    for name in ("team-a", "team-b", "team-c"):
+        world.take_up(name, guide="A long guide line.\n" * 120, rows=[_row(name, "r", "R.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    guides = _guides(body)
+    assert len(guides) == 3
+    assert all(
+        g.endswith("namespace.guide_get namespace=" + n + ")")
+        for g, n in zip(guides, ("team-a", "team-b", "team-c"), strict=True)
+    )
+    assert sum(len(g) + 1 for g in guides) <= GUIDE_CHARS
+    meta = out.section_meta["other_namespaces"]
+    assert meta["added_chars"] == len(_tagged(out)) + 2
+    assert meta["added_chars"] <= 1600 + GUIDE_CHARS + len(
+        "<other_namespaces>\n\n</other_namespaces>\n\n"
+    )
+
+
+def test_a_section_with_no_guide_stays_within_its_budget(world: _World) -> None:
+    """Fails when a section that serves no guide grows past its 400 tokens or adds more
+    than them to the pack."""
+    for name in ("team-a", "team-b", "team-c"):
+        world.take_up(
+            name, rows=[_row(name, f"rule/{n}", f"Rule {n} of {name}. " * 10) for n in range(5)]
+        )
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    assert 1400 < len(body) <= 1600
+    assert out.section_meta["other_namespaces"]["added_chars"] == len(_tagged(out)) + 2
 
 
 def test_the_section_is_absent_with_nothing_taken_up_or_a_narrowed_request(
@@ -698,13 +873,19 @@ def test_context_pack_section_positions(monkeypatch: pytest.MonkeyPatch) -> None
         "mentor": "_advisory_mentor",
         "memory_stack": "_pack_memory_stack",
         "memories": "_pack_memories",
+        "private_notes": "_pack_private_notes",
         "procedures": "_pack_procedures",
         "knowledge": "_pack_knowledge",
         "conversations": "_pack_conversations",
         "runs": "_pack_runs",
     }
-    # `decisions` and `taken_up_memories` are written by the memories producer.
-    assert set(producers) == set(_DEFAULT_SECTION_ORDER) - {"decisions", "taken_up_memories"}
+    # `decisions` and `taken_up_memories` are written by the memories producer, and
+    # `vocabulary` by a plan that runs beside the producers.
+    assert set(producers) == set(_DEFAULT_SECTION_ORDER) - {
+        "decisions",
+        "taken_up_memories",
+        "vocabulary",
+    }
 
     def _answers(section: str) -> Any:
         async def _producer(*a: Any, **k: Any) -> str:
@@ -805,6 +986,39 @@ def test_a_section_budget_above_300_tokens_is_spent_from_the_token_budget(world:
     out = world.pack(**_SCOPED, section_token_budgets={"taken_up_memories": 900})
     assert len(out.sections["taken_up_memories"]) > 2000
     assert out.section_meta["taken_up_memories"]["added_chars"] == 300 * 4 + _TAGS
+
+
+def test_a_taken_up_snippet_keeps_the_match_and_read_call_in_a_smaller_share(world: _World) -> None:
+    from unittest.mock import AsyncMock
+
+    world.take_up("team")
+    text = "Release history. " * 65 + "Never deploy on Friday. " + "More notes. " * 20
+    hit = _hit("team", "rules/freeze", text)
+    hit.content_excerpt = build_excerpt(text, memory_key=hit.memory_key)
+    hit._row_identity = ("writer", "-", "-")
+    world.search_answers(taken=[hit])
+    read = AsyncMock(return_value=[])
+    world.monkeypatch.setattr("server.memory.store.get_many_by_keys", read)
+    out = world.pack(**_SCOPED, snippet_chars=1500, section_token_budgets={"taken_up_memories": 80})
+    read.assert_not_awaited()  # The taken-up search's deadline covers all its reads.
+    body = out.sections["taken_up_memories"]
+    assert "Never deploy on Friday." in body
+    assert 'memory.get(namespace="team", memory_key="rules/freeze", agent="writer")' in body
+    assert len(body) <= 80 * 4
+
+
+def test_taken_up_snippets_reserve_read_calls_for_the_leading_matches(world: _World) -> None:
+    world.take_up("team")
+    text = "Release history. " * 40 + "Never deploy on Friday."
+    taken = [_hit("team", f"rule/{i}", text, sim=0.9 - i / 10) for i in range(3)]
+    world.search_answers(taken=taken)
+    out = world.pack(**_SCOPED, snippet_chars=800, section_token_budgets={"taken_up_memories": 110})
+    body = out.sections["taken_up_memories"]
+    assert len(body) <= 110 * 4
+    assert body.count("Never deploy on Friday.") == 2
+    for i in range(2):
+        assert f'memory.get(namespace="team", memory_key="rule/{i}")' in body
+    assert "rule/2" not in body
 
 
 def test_a_taken_up_row_as_long_as_the_section_is_cut_and_every_hit_has_a_line(

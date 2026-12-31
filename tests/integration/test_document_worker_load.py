@@ -63,6 +63,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, turn_lease_name
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
 from server.memory.domain.provenance import pipeline_actor
+from server.observability import invocation
 from server.operations.base import Role
 from server.settings import settings
 from server.workers import pass_context
@@ -404,33 +405,35 @@ async def _fleet(
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
     host = AuthInfo(
-        subject=HOST, org=org, namespaces=("*",), roles=(Role.ADMIN,), is_service_account=True
+        subject=HOST, org=org, namespaces=("*",), roles=(Role.ADMIN,), is_service_account=False
     )
     token = current_auth_var.set(host)
     try:
         made = []
         for start in range(0, count, 8):
-            made += await asyncio.gather(
-                *(
-                    handle_knowledge_source_worker_assign(
-                        KnowledgeSourceWorkerAssignInput(
-                            org=org,
-                            namespace=home,
-                            name=NAME,
-                            worker_subject=subject,
-                            reader="pages",
-                            ref=f"{home}-1",
-                            generation=1,
-                            profile_digest=DIGEST,
-                            selection="listed",
-                            changed_since=True,
-                            items=[{"id": "space"}],
-                            max_documents=max_documents,
+            with invocation.bind({"transport": "http"}):  # a person's own call
+                made += await asyncio.gather(
+                    *(
+                        handle_knowledge_source_worker_assign(
+                            KnowledgeSourceWorkerAssignInput(
+                                org=org,
+                                namespace=home,
+                                name=NAME,
+                                worker_subject=subject,
+                                reader="pages",
+                                ref=f"{home}-1",
+                                generation=1,
+                                profile_digest=DIGEST,
+                                selection="listed",
+                                changed_since=True,
+                                items=[{"id": "space"}],
+                                upstream_rights="none",
+                                max_documents=max_documents,
+                            )
                         )
+                        for home, subject in agents[start : start + 8]
                     )
-                    for home, subject in agents[start : start + 8]
                 )
-            )
     finally:
         current_auth_var.reset(token)
     return [
@@ -928,7 +931,7 @@ async def test_deep_sources_retire_inside_the_request_and_the_pass(
         await _seeded(removed, DEEP_REMOVED)
         await _seeded(expired, DEEP_EXPIRED)
         host = AuthInfo(
-            subject=HOST, org=org, namespaces=("*",), roles=(Role.ADMIN,), is_service_account=True
+            subject=HOST, org=org, namespaces=("*",), roles=(Role.ADMIN,), is_service_account=False
         )
         with mock.patch.object(cleanup, "retire_listed", timed):
             token = current_auth_var.set(host)

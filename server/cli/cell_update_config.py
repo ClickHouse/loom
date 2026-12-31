@@ -14,10 +14,13 @@ from server.router import fingerprints
 from server.settings import Settings
 from server.settings._file import SettingsFileError, read_settings_file
 from server.settings._live import coerce
+from server.tracker.domain import sources
 
 
-class _Target(Settings):
-    """Validate the supplied complete model without rereading external sources."""
+class GivenSettings(Settings):
+    """Validate the supplied complete model without rereading external sources: the
+    settings of a configuration this process does not run (a cell's target, a move's
+    source)."""
 
     @classmethod
     def settings_customise_sources(
@@ -48,7 +51,7 @@ def read_target(path: Path, current: Settings) -> Settings:
         except ValidationError:
             raise SettingsFileError(f"{path}: {name} has an invalid target value") from None
     try:
-        return _Target(**(current.model_dump() | checked))
+        return GivenSettings(**(current.model_dump() | checked))
     except ValidationError:
         # Validators can embed supplied values in their own messages despite hidden inputs.
         raise SettingsFileError(
@@ -61,7 +64,11 @@ def target_fingerprint(
 ) -> dict[str, Any]:
     """Validate the candidate without admitting it or changing process settings."""
     value = cell.as_value(
-        cell.fingerprint_for(target, deployment_id, repos.operator_orgs_for(target))
+        cell.fingerprint_for(
+            target,
+            deployment_id,
+            repos.operator_orgs_for(target) | sources.operator_orgs_for(target),
+        )
     )
     if reason := fingerprints.registration_refusal(value, registered):
         raise ValueError(reason)

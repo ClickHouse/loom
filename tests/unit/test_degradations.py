@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from server.clients import _http
+from server.core.errors import BackendUnavailableError, LoomServerError
 from server.observability import degradations as D
 from server.observability import provider_health
 from server.settings import settings
@@ -148,6 +149,47 @@ def test_a_partial_note_leaves_provider_health_alone():
     D.partial("code_index", "lexical_leg_dropped", ConnectionError("x"))
     assert D.current() == ["code_index: lexical_leg_dropped (ConnectionError)"]
     assert "code_index" not in (provider_health.status().get("providers") or {})
+
+
+class _PartUnread(BackendUnavailableError):
+    """A refused read's error that names its reason for a note."""
+
+    noted_as = "part_unread"
+
+
+def test_a_note_of_an_error_that_names_its_reason_lists_the_reason_alone():
+    """Fails when the note of an answer served without one part lists the code and
+    message of the error that part raised, which are those of a refused call. Provider
+    health still gets the error's code."""
+    from server.knowledge.app.field_masking import FieldClassesUnavailable
+
+    unread = FieldClassesUnavailable()
+    assert unread.noted_as == unread.extra["reason"] == "field_classes_unavailable"
+    D.note("rerank", "input_order_kept", _PartUnread("nothing was served; try again"))
+    D.partial("memory.stack", "knowledge_dropped", unread)
+    assert D.current() == [
+        "rerank: input_order_kept (part_unread)",
+        "memory.stack: knowledge_dropped (field_classes_unavailable)",
+    ]
+    assert D.noted({}, "search", "links_expand_dropped", unread) == {
+        "degraded": ["search: links_expand_dropped (field_classes_unavailable)"]
+    }
+    assert provider_health.status()["providers"]["rerank"]["last_error"] == "BACKEND_UNAVAILABLE"
+
+
+def test_a_note_of_an_error_that_names_no_reason_lists_its_code_and_message_or_its_kind():
+    """A Loom error with no `noted_as` reads as its code and message, and an error that
+    is no Loom error as its kind."""
+    D.partial("code.symbol", "lead_tested_unread", BackendUnavailableError("ClickHouse is down"))
+    D.partial("catalog_probe", "route_unknown", BackendUnavailableError())
+    D.partial("memory", "first", LoomServerError("x"))
+    D.partial("code_index", "lexical_leg_dropped", RuntimeError("Code: 210. Connection refused"))
+    assert D.current() == [
+        "code.symbol: lead_tested_unread (BACKEND_UNAVAILABLE: ClickHouse is down)",
+        "catalog_probe: route_unknown (BACKEND_UNAVAILABLE)",
+        "memory: first (INTERNAL_ERROR: x)",
+        "code_index: lexical_leg_dropped (RuntimeError)",
+    ]
 
 
 def test_a_unit_reads_only_its_own_notes_and_the_request_still_names_them():
@@ -295,11 +337,12 @@ async def test_rerank_http_fallback_notes_the_degradation(monkeypatch):
     monkeypatch.setattr(R.settings, "rerank_endpoints_json", '{"slow": "http://x"}')
     cands = [
         R.RerankCandidate(
-            memory_key="k", namespace="n", content_excerpt="c", memory_type="fact", similarity=0.5
+            memory_key=key, namespace="n", content_excerpt="c", memory_type="fact", similarity=0.5
         )
+        for key in ("k1", "k2")
     ]
     D.begin()
-    out = await R.rerank(endpoint="slow", prompt_template="", query="q", candidates=cands)
+    out = await R.rerank(endpoint="slow", prompt_template="", query="q", candidates=cands, org="o")
     assert out == cands  # fail-open order kept
     # The note reaches the op's `degraded` list: the kind, the text in the log.
     assert D.current() == ["rerank: input_order_kept (ReadTimeout)"]
@@ -330,6 +373,19 @@ def test_on_response_puts_the_requests_notes_after_the_ops_own_each_once():
         "code_index: risk_unannotated (y)",
     ]
     assert D.on_response(["a list"]) == ["a list"]  # a non-dict result passes as it is
+
+
+def test_a_note_of_a_step_after_the_response_is_listed_in_that_response_alone():
+    """A step that runs once the notes are on the response (a reply budget's cut) lists
+    its note last, once, in that response: the request's notes, which a later step may
+    store, gain nothing, and a `degraded` that is no list is left as it is."""
+    body = {"degraded": ["a: b"]}
+    out = D.noted(body, "search.query", "cut_next_dropped", RuntimeError("insert refused"))
+    assert out["degraded"] == ["a: b", "search.query: cut_next_dropped (RuntimeError)"]
+    assert body == {"degraded": ["a: b"]} and D.current() == []
+    assert D.noted(out, "search.query", "cut_next_dropped", RuntimeError("again")) is out
+    assert D.noted({}, "x", "y") == {"degraded": ["x: y"]}
+    assert D.noted({"degraded": True}, "x", "y") == {"degraded": True}
 
 
 def test_every_op_response_carries_the_requests_notes_on_both_transports():
@@ -369,26 +425,34 @@ def test_every_op_response_carries_the_requests_notes_on_both_transports():
 def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
     from types import SimpleNamespace
 
+    from server.memory.api.models_loom_search import SearchInput
     from server.memory.api.models_search import MemorySearchOutput
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
+    from server.transport.next_render import mcp_listing
 
     memory = MemorySearchOutput(results=[], embedding_model="m").model_dump()
     payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
     result = SimpleNamespace(model_dump=lambda: payload)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
+        input_obj=SearchInput(org="o", namespace="team", query="q"),
         arguments={"query": "q"},
         rl_ns="team",
+        auth=None,
         mcp_session_id="",
+        listing=lambda: mcp_listing(None, None),
+        reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     D.begin()
-    clean = _search_answer(call, result)  # type: ignore[arg-type]
+    clean = asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]
     assert "degraded" not in clean["structuredContent"]
     assert "Degraded" not in clean["content"][0]["text"]
 
     D.partial("rerank", "input_order_kept", "ReadTimeout")
-    answer = _search_answer(call, result)  # type: ignore[arg-type]
+    answer = asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]
     assert answer["structuredContent"]["degraded"] == ["rerank: input_order_kept (ReadTimeout)"]
     assert answer["content"][0]["text"].endswith(
         "\nDegraded: rerank: input_order_kept (ReadTimeout)."

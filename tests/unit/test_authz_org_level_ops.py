@@ -54,16 +54,21 @@ def test_same_org_flat_role_still_passes_an_org_level_op() -> None:
     )
 
 
-def test_wildcard_org_and_platform_admin_pass_an_org_level_op() -> None:
-    asyncio.run(
-        authz.check_authorized(
-            _flat("*", Role.VIEWER), required_role=Role.VIEWER, org="acme", namespace=None
-        )
-    )
+def test_neither_a_platform_admin_nor_a_token_of_every_org_passes_an_org_level_op() -> None:
+    """A `*` token acts in no org (`authz._spans_orgs`): its claim names none. A platform
+    admin acts in another org, but an org-level op acts on the org, which no grant consents
+    to: in another org a check naming no namespace admits platform_admin itself alone."""
+    for refused in (_flat("*", Role.VIEWER), _flat("other", Role.PLATFORM_ADMIN)):
+        with pytest.raises(PermissionError):
+            asyncio.run(
+                authz.check_authorized(
+                    refused, required_role=Role.VIEWER, org="acme", namespace=None
+                )
+            )
     asyncio.run(
         authz.check_authorized(
             _flat("other", Role.PLATFORM_ADMIN),
-            required_role=Role.VIEWER,
+            required_role=Role.PLATFORM_ADMIN,
             org="acme",
             namespace=None,
         )
@@ -78,7 +83,7 @@ def _gate(op_name: str, auth: AuthInfo, org: str = "acme") -> None:
     assert op.skip_namespace_authz
     asyncio.run(
         authz.check_authorized(
-            auth, required_role=op.required_role, org=org, namespace=None, **authz.scope_flags(op)
+            auth, required_role=op.required_role, org=org, namespace=None, **authz.gate_flags(op)
         )
     )
 
@@ -86,21 +91,38 @@ def _gate(op_name: str, auth: AuthInfo, org: str = "acme") -> None:
 def test_adding_a_repository_takes_a_writer_of_the_org() -> None:
     """`code.repo.add` makes a namespace, its first admin grant and an indexing job. A
     token whose own role is viewer is refused at the gate, before the handler reads the
-    input, the quota or the remote, on HTTP as on every other transport; so is a writer
-    of another org. A member's sign-in is a writer's and passes, as a platform admin
-    does. The read the dashboard lists entries with stays a viewer's."""
-    for refused in (_flat("acme", Role.VIEWER), _flat("other", Role.WRITER)):
-        with pytest.raises(PermissionError):
-            _gate("code.repo.add", refused)
-    for admitted in (
-        _flat("acme", Role.WRITER),
-        _flat("acme", Role.ADMIN),
+    input, the quota or the remote, on HTTP as on every other transport; so is a writer of
+    another org, or of every org, and a platform admin, which holds no role in the org. A
+    member's sign-in is a writer's and passes. The read the dashboard lists entries with
+    stays a viewer's."""
+    for refused in (
+        _flat("acme", Role.VIEWER),
+        _flat("other", Role.WRITER),
         _flat("*", Role.WRITER),
         _flat("other", Role.PLATFORM_ADMIN),
+        _flat("acme", Role.PLATFORM_ADMIN),
     ):
+        with pytest.raises(PermissionError):
+            _gate("code.repo.add", refused)
+    for admitted in (_flat("acme", Role.WRITER), _flat("acme", Role.ADMIN)):
         _gate("code.repo.add", admitted)
     _gate("code.repos", _scoped("acme"))
     _gate("code.repos", _flat("acme", Role.VIEWER))
+
+
+def test_a_token_of_another_org_lists_no_repository_of_this_org() -> None:
+    """`code.repos` answers a token of another org nothing of this org, so none of its
+    repositories' audience grants either: the gate refuses it, whatever org role it holds,
+    before the handler reads a row. A platform admin of another org is refused too: a
+    check there that names no namespace admits platform_admin itself alone."""
+    for refused in (
+        _flat("other", Role.VIEWER),
+        _flat("other", Role.ADMIN, Role.ORG_ADMIN),
+        _flat("other", Role.PLATFORM_ADMIN),
+        _scoped("other"),
+    ):
+        with pytest.raises(PermissionError):
+            _gate("code.repos", refused)
 
 
 def test_a_scoped_token_adds_no_repository() -> None:
@@ -108,6 +130,25 @@ def test_a_scoped_token_adds_no_repository() -> None:
     whatever role it holds on them."""
     with pytest.raises((IdentityIncompleteError, PermissionError)):
         _gate("code.repo.add", _scoped("acme"))
+
+
+def test_a_write_claim_passes_the_gate_of_an_add_that_names_no_namespace() -> None:
+    """The adds that make new namespaces name none for the gate. A token with a role map
+    is refused there, as `code.repo.add` refuses it above; one with a write claim
+    (`ns_write`) and no map passes on its own role, and the handler holds the names it
+    makes to the claim (`namespace.reaches_new_name`)."""
+    claimed = AuthInfo(
+        subject="bob@x",
+        org="acme",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        write_namespaces=("ns-b",),
+    )
+    for name in ("code.repo.add", "tracker.source.add"):
+        _gate(name, claimed)
+    with pytest.raises((IdentityIncompleteError, PermissionError)):
+        _gate("tracker.source.add", _scoped("acme"))
 
 
 def test_no_viewer_starts_an_index_or_changes_who_reads_one() -> None:
@@ -133,9 +174,9 @@ def test_a_tracker_source_write_takes_a_writer_of_the_org() -> None:
     the source's namespaces and their first admin grant; the others change what every
     namespace of the source reads. A token whose own role is viewer is refused at the
     gate, before the handler reads a grant that would raise it inside a namespace or
-    connects anywhere; so are a writer of another org and a scoped token. A member's
-    sign-in is a writer's and passes to the handler's own checks, as a platform admin
-    does. The reads of a source stay a viewer's."""
+    connects anywhere; so are a writer of another org, a platform admin and a scoped token.
+    A member's sign-in is a writer's and passes to the handler's own checks. The reads of a
+    source stay a viewer's."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     for name in (
@@ -145,16 +186,16 @@ def test_a_tracker_source_write_takes_a_writer_of_the_org() -> None:
         "tracker.source.remove",
     ):
         assert not OPERATIONS_BY_NAME[name].read_only, name
-        for refused in (_flat("acme", Role.VIEWER), _flat("other", Role.WRITER)):
+        for refused in (
+            _flat("acme", Role.VIEWER),
+            _flat("other", Role.WRITER),
+            _flat("other", Role.PLATFORM_ADMIN),
+        ):
             with pytest.raises(PermissionError):
                 _gate(name, refused)
         with pytest.raises((IdentityIncompleteError, PermissionError)):
             _gate(name, _scoped("acme"))
-        for admitted in (
-            _flat("acme", Role.WRITER),
-            _flat("acme", Role.ADMIN),
-            _flat("other", Role.PLATFORM_ADMIN),
-        ):
+        for admitted in (_flat("acme", Role.WRITER), _flat("acme", Role.ADMIN)):
             _gate(name, admitted)
     for read in ("tracker.source.list", "tracker.source.check", "tracker.source.inspect"):
         _gate(read, _flat("acme", Role.VIEWER))
@@ -252,3 +293,16 @@ def test_scoped_token_on_a_deployment_scoped_op_stays_in_its_own_org() -> None:
             _scoped("other"), required_role=Role.VIEWER, org=None, deployment_scoped=True
         )
     )
+
+
+def test_a_bots_own_token_reaches_the_delegation_handlers_in_its_own_org() -> None:
+    """Fails when the gate refuses a bot's own token on `delegation.consent_link` for
+    naming no namespace: the token `/oauth/token` mints a bot carries namespace roles and no
+    org role, and the bot is the op's one caller. The gate admits it on its best namespace
+    role in its own org, and the handler decides; so it does on `delegation.grant`, whose
+    handler refuses the bot, and a person's session reaches the approval as ever."""
+    for op in ("delegation.consent_link", "delegation.grant"):
+        _gate(op, _scoped("acme"))
+        with pytest.raises(PermissionError):
+            _gate(op, _scoped("other"))
+    _gate("delegation.grant", _flat("acme", Role.WRITER))

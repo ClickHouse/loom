@@ -401,8 +401,8 @@ class _Repo:
             "merged_at": datetime(2026, 9, 15, 23, 11),
         }
 
-    async def backport_prs_titled(self, org, ns, upstream, *, limit=8):
-        return []
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        return {}
 
     async def symbol_names_present(self, org, ns, names):
         self.calls.append(("names", ns))
@@ -426,7 +426,7 @@ class _Source:
         self.sections, self.backports, self.down = sections, backports or [], down
         self.calls: list[str] = []
 
-    def repos(self):
+    async def repos(self):
         return ["ClickHouse/ClickHouse"]
 
     async def pr_change(self, org, ns, number):
@@ -486,7 +486,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _as_of(repo, org, ns):
         return {"commit": f"{ns}-head", "status": "fresh"}
 
-    monkeypatch.setattr(h, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     authz: list[list[str]] = []
 
     async def _authorize(org, namespaces, *, op="code.search"):

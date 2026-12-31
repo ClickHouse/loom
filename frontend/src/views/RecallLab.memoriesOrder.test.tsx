@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry, SearchHit, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { listMemories, searchMemory } from "../api";
+import { axeViolations } from "../test/axe";
 import { RecallLab } from "./RecallLab";
 import { Recent } from "./Recent";
 
@@ -347,5 +348,106 @@ describe("Recall Lab and the Memories list", () => {
       .mocked(listMemories)
       .mock.calls.map((c) => (c[2] as { contains?: string } | undefined)?.contains);
     expect(contains).toContain("Azure blob");
+  });
+
+  describe("the caller's private notes", () => {
+    const HOME = "personal-a";
+    const NOTE = /Your own private notes are among them: your team cannot read them, your organisation's admins can\./;
+    // Saved with no agent, user or session: a team row like it would need a writer lookup.
+    const own = { agent: "-", user_id: "-", session_id: "-", private: true };
+    const ownHit = (key: string, similarity: number): SearchHit => ({
+      ...hit(key, similarity),
+      ...own,
+      similarity,
+      namespace: HOME,
+      score_components: { foreign: 1 },
+    });
+    const listed = (entries: MemoryListEntry[], notes: MemoryListEntry[] = []) => ({
+      entries,
+      total: entries.length,
+      today: 0,
+      truncated: false,
+      namespace_version: "1",
+      ...(notes.length ? { private_entries: notes, private_total: notes.length, private_namespace: HOME } : {}),
+    });
+    const openRecall = () => {
+      useStore.setState({ view: "recall", inspectedMemoryKey: null });
+      const { container } = render(<RecallLab />);
+      fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: "Azure" } });
+      return container;
+    };
+    const table = () => screen.findByRole("table", { name: "Recall scores" });
+    const keys = (t: HTMLElement) =>
+      within(t)
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => within(row).getAllByRole("button")[0].textContent);
+
+    // Fails when the tab leaves out what the Memories list and an agent get, moves a team row,
+    // or looks up the writer of a note.
+    it("are among the rows, in the list's places, with a badge", async () => {
+      vi.mocked(listMemories).mockResolvedValueOnce(
+        listed(
+          [{ ...entry("newer_azure"), created_at: "2026-09-20T09:00:00Z" }, entry("older_azure")],
+          [{ ...entry("my_azure"), ...own, created_at: "2026-09-19T09:00:00Z" }],
+        ),
+      );
+      vi.mocked(searchMemory).mockResolvedValueOnce({
+        results: [hit("older_azure", 0.9), hit("blob_storage", 0.7), { ...hit("weaker", 0.5), similarity: 0.3 }],
+        // The first is the note the keyword list holds: one row for both.
+        private_results: [ownHit("my_azure", 0.8), ownHit("my_blob", 0.5)],
+        embedding_model: "m",
+      });
+      const page = openRecall();
+      const t = await table();
+      expect(keys(t)).toEqual(["newer_azure", "my_azure", "older_azure", "blob_storage", "my_blob", "weaker"]);
+      expect(within(t).getAllByText("Private")).toHaveLength(2);
+      for (const key of ["my_azure", "my_blob"])
+        expect(within(t).getByText(key).closest("tr")).toHaveTextContent("Private");
+      expect(page).toHaveTextContent(NOTE);
+      expect(await axeViolations(page)).toEqual([]);
+      expect(listMemories).toHaveBeenCalledTimes(1);
+
+      await userEvent.click(within(t).getByRole("button", { name: "my_blob" }));
+      expect(useStore.getState().inspectedMemoryKey).toBe("my_blob");
+      expect(useStore.getState().inspectedScope).toEqual({ namespace: HOME, exact: true });
+    });
+
+    it("answer a query alone: no empty state, no report offer and no word on an abstained search", async () => {
+      vi.mocked(listMemories).mockResolvedValueOnce(listed([]));
+      vi.mocked(searchMemory).mockImplementationOnce(async (_id, _q, opts) => {
+        opts?.onRequestId?.("req-1");
+        return { results: [], private_results: [ownHit("my_azure", 0.8)], abstain: true, embedding_model: "m" };
+      });
+      openRecall();
+      expect(keys(await table())).toEqual(["my_azure"]);
+      expect(screen.queryByText("No candidates")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Report missing knowledge…" })).toBeNull();
+      expect(screen.queryByText(/the search abstained/)).toBeNull();
+    });
+
+    it("show under an abstained search, which holds only the namespace's rows back", async () => {
+      vi.mocked(listMemories).mockResolvedValueOnce(listed([]));
+      vi.mocked(searchMemory).mockResolvedValueOnce({
+        results: [hit("blob_storage", 0.7), hit("older_azure", 0.6)],
+        private_results: [ownHit("my_azure", 0.8)],
+        abstain: true,
+        embedding_model: "m",
+      });
+      openRecall();
+      expect(keys(await table())).toEqual(["my_azure"]);
+      expect(screen.getByText(/No confident match — the search abstained on this query/)).toHaveTextContent(
+        "The memories not marked Private are the nearest ones, not real matches.",
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Show 2 anyway" }));
+      expect(keys(await table())).toEqual(["my_azure", "blob_storage", "older_azure"]);
+    });
+
+    it("leave the tab as it is when the answer has none", async () => {
+      const page = openRecall();
+      await table();
+      expect(screen.queryByText("Private")).toBeNull();
+      expect(page).not.toHaveTextContent(NOTE);
+    });
   });
 });

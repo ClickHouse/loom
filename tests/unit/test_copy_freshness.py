@@ -7,13 +7,16 @@ requests that miss it together; a bound captured at the read; a stamp at the bou
 withheld; a source never verified judged by anything but its creation; a failed read
 that serves copies or is kept; a reserved name read; a cache that grows past its bound;
 a clause with the prefix written as a literal, or one that hides a source id in another
-namespace; and a chunk statement that takes its scope without the check.
+namespace; a chunk statement that takes its scope without the check; the copies a switch
+left served while its retirement waits; and a read after this process's own change that
+is not sequential.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,8 +24,9 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
-from server.knowledge.app import copy_freshness
+from server.core import ch_params, naming
+from server.core.ch import sequential_reads_active
+from server.knowledge.app import copy_freshness, namespace_reads
 from server.knowledge.domain import assigned_source
 from server.knowledge.store import documents as documents_repo
 from server.observability import degradations
@@ -74,6 +78,19 @@ def _store(sources: list[dict[str, Any]], states: list[dict[str, Any]]) -> Recor
     return RecordingCH().on(REGISTRY, registry).on(STATES, state)
 
 
+@pytest.fixture(autouse=True)
+def switched(monkeypatch: pytest.MonkeyPatch) -> set[tuple[str, str]]:
+    """The (namespace, source id) pairs whose switch to `mirrored` still waits for its
+    retirement there, as `switched_in` answers them: none unless a test adds one."""
+    found: set[tuple[str, str]] = set()
+
+    async def switched_in(org: str, namespaces: list[str], **_: Any) -> set[tuple[str, str]]:
+        return {pair for pair in found if pair[0] in namespaces}
+
+    monkeypatch.setattr(copy_freshness.retirements, "switched_in", switched_in)
+    return found
+
+
 def _reads(ch: RecordingCH) -> tuple[int, int]:
     return len(ch.statements(REGISTRY)), len(ch.statements(STATES))
 
@@ -81,7 +98,7 @@ def _reads(ch: RecordingCH) -> tuple[int, int]:
 @pytest.fixture(autouse=True)
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(copy_freshness.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(namespace_reads.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(copy_freshness, "utc_now", lambda: NOW)
     held = copy_freshness.settings
     monkeypatch.setattr(held, "knowledge_source_worker_copy_withhold_seconds", WITHHOLD)
@@ -102,7 +119,7 @@ async def test_a_namespace_reads_its_stamps_once_per_cache_life(clock: ManualClo
     clock.advance(copy_freshness.STAMP_CACHE_SECONDS - 0.5)
     assert await copy_freshness.stamps(ORG, ["docs"], ch=ch) == first
     assert _reads(ch) == (1, 1)
-    assert first == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1)),)}
+    assert first == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1), "notes"),)}
 
     clock.advance(0.5)  # the cache's life has run out: a stamp is kept strictly less
     await copy_freshness.stamps(ORG, ["docs"], ch=ch)
@@ -168,7 +185,9 @@ async def test_concurrent_misses_of_one_namespace_share_one_read() -> None:
 
     assert isinstance(done[0], asyncio.CancelledError)
     assert (
-        done[1] == done[2] == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1)),)}
+        done[1]
+        == done[2]
+        == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1), "notes"),)}
     )
     assert _reads(ch) == (1, 1)
 
@@ -260,6 +279,88 @@ async def test_a_paused_source_is_judged_the_same_way() -> None:
     assert "worker_subject != ''" in sql
 
 
+async def test_a_mirrored_source_is_read_for_no_stamp() -> None:
+    """Fails when the stamp read takes a source assigned with mirrored access: it keeps
+    no copy in the namespace itself, so its stamp would withhold nothing there and only
+    turn the namespace's counted reads into the form that reads twice the rows."""
+    ch = _store([], [])
+    assert not await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert "'mirrored'" not in ch.statements(REGISTRY)[0].sql
+
+
+async def test_the_copies_a_switch_left_are_withheld_whatever_the_source_s_row_says(
+    switched: set[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the namespace copies a switch to `mirrored` left are served, by stamp or
+    count, while the retirement it queued there waits, with no active row naming the
+    source (removed since, or its name taken by a newer source), or when more switches
+    than one read may return are read as none."""
+    ch = _store([], [])
+    switched.add(("docs", ONE))
+    held = await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert held.pairs == {("docs", ONE)} and held.stale == {("docs", ONE)}
+    assert held.hides_address("docs", assigned_source.assigned_uri(ONE, "page-1"), tags=())
+    assert not held.hides_address("wiki", assigned_source.assigned_uri(ONE, "page-1"), tags=())
+    # Due for deletion: no copy of it is counted as one coming back.
+    assert await copy_freshness.waiting_counts(ORG, "docs", NOW, ch=ch) == {}
+
+    monkeypatch.setattr(copy_freshness, "STAMP_READ_ROWS", 1)
+    switched.add(("docs", TWO))
+    copy_freshness.forget(ORG, "docs")
+    assert (await copy_freshness.withheld(ORG, ["docs"], ch=ch)).unread == {"docs"}
+
+
+async def test_the_first_read_after_a_change_here_is_sequential(clock: ManualClock) -> None:
+    """Fails when the read that follows `forget` is not sequential, so a replica behind the
+    change answers the stamps from before it for the cache's life; when a read that fails
+    spends it; or when a later read, or another namespace's, keeps paying for it."""
+    seen: list[bool] = []
+    down = False
+
+    def registry(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(sequential_reads_active())
+        if down:
+            raise ConnectionError("store down")
+        return []
+
+    ch = RecordingCH().on(REGISTRY, registry)
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    copy_freshness.forget(ORG, "docs")
+    down = True
+    with pytest.raises(ConnectionError):
+        await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    down = False
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    clock.advance(copy_freshness.STAMP_CACHE_SECONDS)
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    copy_freshness.forget(ORG, "wiki")
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    assert seen == [False, True, True, False]
+
+
+async def test_a_change_nobody_reads_here_is_let_go_after_the_cache_life(
+    clock: ManualClock,
+) -> None:
+    """Fails when a namespace this process changed but did not read keeps its next read
+    sequential past the stamp cache's life, by when every process reads the change, so
+    the changed namespaces of a worker's commits pile up with no bound."""
+    seen: list[bool] = []
+
+    def registry(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(sequential_reads_active())
+        return []
+
+    ch = RecordingCH().on(REGISTRY, registry)
+    copy_freshness.forget(ORG, "docs")
+    copy_freshness.forget(ORG, "wiki")
+    clock.advance(copy_freshness.STAMP_CACHE_SECONDS - 1)
+    await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+    clock.advance(1)
+    await copy_freshness.stamps(ORG, ["wiki"], ch=ch)
+    assert seen == [True, False]
+    assert len(copy_freshness._changed) <= 1
+
+
 async def test_a_restarted_process_reads_the_store_before_it_answers() -> None:
     """Fails when a process with no stamps answers without reading them."""
     states = [_state("docs", "notes", timedelta(hours=1))]
@@ -304,10 +405,38 @@ async def test_stamps_that_cannot_be_read_answer_every_namespace_unread_and_cach
     assert _reads(ch) == (3, 1)
 
 
+async def test_the_stamps_are_read_as_the_org_s_own_and_not_the_request_s() -> None:
+    """Every request of the namespace shares a stamps read, so its statements carry their own
+    tag, the org's quota key and the org's tenant key, and the request keeps its own. Fails
+    when the read sends no quota key or counts under the `-` tenant key: the reads of every
+    org would then share the slots the tenant reserve leaves one key."""
+    from server.core import ch as ch_mod
+    from server.core import tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+
+    def registry(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(
+            (ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key())
+        )
+        return []
+
+    ch = RecordingCH().on(REGISTRY, registry)
+
+    async def request() -> tuple[str, str, str]:
+        ch_mod.set_query_tag("knowledge.search req-1")
+        ch_mod.set_quota_key(f"{ORG}:alice")
+        await copy_freshness.stamps(ORG, ["docs"], ch=ch)
+        return ch_mod.current_query_tag(), ch_mod.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(request()) == ("knowledge.search req-1", f"{ORG}:alice", "-")
+    assert seen == [("knowledge.copy_stamps", f"{ORG}:", ORG)]
+
+
 async def test_a_reserved_name_is_answered_without_a_read() -> None:
-    """Fails when a mirror's or a code store's name reaches the store."""
+    """Fails when a mirror's, a code store's or a derived shadow's name reaches the store."""
     ch = RecordingCH()
-    names = ["acl-" + "a" * 24, "crs-" + "b" * 24]
+    names = ["acl-" + "a" * 24, "crs-" + "b" * 24, naming.shadow_of("docs")]
     assert await copy_freshness.stamps(ORG, names, ch=ch) == dict.fromkeys(names, ())
     assert await copy_freshness.withheld(ORG, names, ch=ch) == copy_freshness.Withheld()
     assert not ch.calls
@@ -338,10 +467,21 @@ async def test_forget_drops_one_namespace() -> None:
     assert [s.params["names"] for s in ch.statements(REGISTRY)] == [["docs", "wiki"], ["docs"]]
 
 
-async def test_an_address_that_is_no_copy_address_is_never_hidden_and_runs_no_read() -> None:
-    ch = RecordingCH()
+async def test_an_address_that_is_no_copy_address_is_hidden_by_no_copy_stamp() -> None:
+    """Fails when a source past the bound or unread stamps hide an address that is no
+    copy address, or when its document's tags are read with no native withhold."""
+    ch = _store(
+        [_source("docs", "stale", ONE, timedelta(days=30))],
+        [_state("docs", "stale", timedelta(days=2))],
+    )
     assert not await copy_freshness.hidden(ORG, "docs", "ledgers/ballast.md", ch=ch)
-    assert not ch.calls and not copy_freshness._cache
+    assert not ch.statements("FROM loom.documents")
+
+    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("store down")
+
+    down = RecordingCH().on(REGISTRY, refused)
+    assert not await copy_freshness.hidden(ORG, "wiki", "ledgers/ballast.md", ch=down)
 
 
 async def test_a_copy_address_is_hidden_exactly_when_its_source_is_withheld() -> None:
@@ -364,13 +504,13 @@ async def test_a_copy_address_is_hidden_exactly_when_its_source_is_withheld() ->
 
 
 async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
-    """Fails when `served` keeps a withheld copy or drops another address, reads a
-    stamp for a list that holds no copy address, or asks a store that cannot be read
-    once for each address of the list."""
+    """Fails when `served` keeps a withheld copy or drops another address, reads the
+    stamps more than once for a list or at all for a list with no copy address, or asks
+    a store that cannot be read once for each address of the list."""
     plain = ["ledgers/ballast.md", "ledgers/keel.md"]
-    idle = RecordingCH()
-    assert await copy_freshness.served(ORG, "docs", plain, ch=idle) == plain
-    assert not idle.calls and not copy_freshness._cache
+    idle = _store([], [])
+    assert await copy_freshness.served(ORG, "team", plain, ch=idle) == plain
+    assert _reads(idle) == (0, 0) and not idle.statements("FROM loom.documents")
 
     ch = _store(
         [
@@ -392,11 +532,37 @@ async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
     assert len(down.statements(REGISTRY)) == 1
 
 
+async def test_kept_at_reads_the_withheld_sources_of_every_namespace_once() -> None:
+    """Fails when the pairs' namespaces are read in more than one statement, or the
+    stamps of a namespace that holds no copy address among them are read, when a pair is
+    reordered or a served one dropped, or when unread stamps raise without `strict`, are
+    answered with it for a copy address, or fail a list that holds none."""
+    plain = [("docs", "ledgers/ballast.md"), ("wiki", "ledgers/keel.md")]
+    ch = _store(
+        [_source("docs", "stale", ONE, timedelta(days=30))],
+        [_state("docs", "stale", timedelta(days=2))],
+    )
+    copies = [("docs", assigned_source.assigned_uri(ONE, "page")), ("team", plain[0][1])]
+    assert await copy_freshness.kept_at(ORG, [*copies, *plain], ch=ch) == [copies[1], *plain]
+    assert [s.params["names"] for s in ch.statements(REGISTRY)] == [["docs"]]
+
+    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("store down")
+
+    # A namespace no earlier read kept.
+    down = RecordingCH().on(REGISTRY, refused)
+    copy, other = ("down", assigned_source.assigned_uri(TWO, "page")), ("down", plain[1][1])
+    assert await copy_freshness.kept_at(ORG, [copy, other], ch=down) == [other]
+    with pytest.raises(copy_freshness.StampsUnread):
+        await copy_freshness.kept_at(ORG, [copy], strict=True, ch=down)
+    assert await copy_freshness.kept_at(ORG, [other], strict=True, ch=down) == [other]
+
+
 def test_the_clause_is_built_from_the_prefix_constant(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the prefix or the offset of the source id is written into the term,
     when an empty set yields a term, or when the term names a source without its
     namespace."""
-    monkeypatch.setattr(assigned_source, "_COPY_ADDRESSES", "worker-copy/")
+    monkeypatch.setattr(assigned_source, "COPY_ADDRESSES", "worker-copy/")
     params: dict[str, Any] = {}
     assert (
         assigned_source.withheld_sql([], [], params, fields=lambda pairs: (pairs,)) == ""
@@ -449,24 +615,135 @@ def test_hides_follows_the_pair_and_the_unread_namespaces(
     (the same table runs through the statement in
     `tests/integration/test_worker_copy_withhold.py`)."""
     held = copy_freshness.Withheld(frozenset({("docs", ONE)}), frozenset({"down"}))
-    assert held.hides(namespace, source_uri) is hidden
+    assert held.hides_address(namespace, source_uri, tags=()) is hidden
+
+
+def test_ahead_of_legs_keeps_what_no_leg_serves() -> None:
+    """Fails when the link filter's candidate read, ahead of the search legs, leaves out
+    a copy of an unread namespace, which a leg that reads its stamps may serve, or when it
+    keeps a document no leg serves: a copy of a source past the bound or withheld for an
+    acknowledgement, or a document a native withhold leaves out, which the candidate
+    bound would then count though the caller cannot read it."""
+    pairs = frozenset({("docs", ONE)})
+    held = copy_freshness.Withheld(
+        pairs=pairs,
+        unread=frozenset({"down"}),
+        stale=pairs,
+        org="acme",
+        tagged=frozenset({("docs", "source:wiki")}),
+        unread_native=frozenset({"cards"}),
+        unread_clocks=frozenset({"clocks"}),
+        audience=frozenset({"cut"}),
+        held_copies=frozenset({("docs", TWO)}),
+        ack_sources=frozenset({("docs", "notes")}),
+        due=frozenset({copy_freshness.DueSource("docs", "later", "ack_due", NOW.isoformat())}),
+    )
+    # Every field is set, so a field a later change adds fails here until it is.
+    assert all(getattr(held, f.name) for f in dataclasses.fields(held))
+    # The copies of a source withheld for an acknowledgement and a native withhold's
+    # documents are left out of the candidates too: no leg serves them.
+    assert held.ahead_of_legs() == copy_freshness.Withheld(
+        pairs=pairs,
+        org="acme",
+        tagged=frozenset({("docs", "source:wiki")}),
+        unread_native=frozenset({"cards"}),
+        held_copies=frozenset({("docs", TWO)}),
+    )
+
+
+async def test_an_assigned_source_past_its_acknowledgement_deadline_is_withheld_uncounted() -> None:
+    """Fails when the copies of a source assigned to a worker past the deadline of an
+    acknowledgement or a declaration it lacks are served, when a count of what a read
+    left out counts them, when the source is not named to the reader, or when a deadline
+    still ahead withholds anything or is not named with what the source lacks."""
+    due = {
+        "past": (NOW - timedelta(hours=1)).isoformat(),
+        "ahead": (NOW + timedelta(days=1)).isoformat(),
+    }
+    declared = {"upstream_rights": {"value": "per_item", "at": NOW.isoformat()}}
+    three = "33333333-3333-4333-8333-333333333333"
+    ch = _store(
+        [
+            _source("docs", "past", ONE, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["past"]})},
+            _source("docs", "ahead", TWO, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["ahead"], **declared})},
+            _source("docs", "undeclared", three, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["ahead"]})},
+        ],
+        [_state("docs", name, timedelta(hours=1)) for name in ("past", "ahead", "undeclared")],
+    )
+    held = await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert held.held_copies == {("docs", ONE)} and not held.pairs
+    assert held.ack_sources == {("docs", "past")} and held.namespaces == {"docs"}
+    assert held.hides_address("docs", assigned_source.assigned_uri(ONE, "doc-1"), tags=())
+    assert not held.hides_address("docs", assigned_source.assigned_uri(TWO, "doc-1"), tags=())
+    # The sources due with a deadline ahead serve, each named with what it lacks.
+    assert held.due == {
+        copy_freshness.DueSource("docs", "ahead", "ack_due", due["ahead"]),
+        copy_freshness.DueSource("docs", "undeclared", "declaration_due", due["ahead"]),
+    }
+    # A counted statement neither counts nor reads them: its WHERE leaves them out.
+    params: dict[str, Any] = {}
+    assert held.held_sql(params)[0] == "0"
+    where = held.counted_where(["scope"], params)
+    assert where[0] == "scope" and where[1].startswith("NOT (")
+    assert "{wh_acked:Array(Tuple(String, String))}" in where[1]
+    assert params["wh_acked"] == [("docs", ONE)] and "wh_pairs" not in params
+    # With no such source the WHERE is the scope alone.
+    assert copy_freshness.Withheld().counted_where(["scope"], {}) == ["scope"]
+
+
+@pytest.mark.parametrize("acked", [1, 3000], ids=["one", "past_one_field"])
+def test_a_counted_statement_binds_each_parameter_as_the_withheld_term_does(acked: int) -> None:
+    """Fails when a counted read's terms rebind a parameter the withheld term bound to
+    another value: a statement sent afterwards with that term on the same dict (the
+    plain read again, a tie group) would serve the copies of a source withheld for an
+    acknowledgement, here also when they fill more than one form field."""
+    pairs = frozenset({("docs", ONE)})
+    copies = frozenset(("docs", _numbered(n)) for n in range(acked))
+    held = copy_freshness.Withheld(pairs=pairs, stale=pairs, held_copies=copies)
+    params: dict[str, Any] = {}
+    where = held.sql(params)
+    bound = dict(params)
+    held.held_sql(params)
+    held.counted_where(["scope"], params)
+    assert {name: params[name] for name in bound} == bound
+    assert params["wh_pairs"] == [("docs", ONE)] and "wh_pairs1" not in params
+    acked_names = sorted(name for name in params if name.startswith("wh_acked"))
+    assert sum(len(params[name]) for name in acked_names) == acked
+    assert all(f"{{{name}:Array(Tuple(String, String))}}" in where for name in acked_names)
 
 
 def _called(tree: ast.AST) -> set[str]:
-    """The names a tree refers to, as a bare name or as an attribute."""
-    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
-        n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
-    }
+    """The names a tree refers to, as a bare name, as an attribute or in an import."""
+    return (
+        {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        | {n.name for n in ast.walk(tree) if isinstance(n, ast.alias)}
+    )
 
 
 def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     """Fails when a function of `search.py` that holds a statement over `loom.chunks`
-    does not take its WHERE from `_where`, or when the unchecked `_common_where` is named
-    anywhere but in `_where` and in the mirrored search, whose namespaces hold no
-    assigned source: a leg added later cannot read without the check."""
+    does not take its WHERE from `_where`, or from `_held_where` and `_leaving_out`
+    together, or when the unchecked `_common_where` is named anywhere but in `_held_where`,
+    in the mirrored search's two statements, whose copies are each judged by the age of
+    their own access list (`ReadPlan.current`), in `cut_where`, the scope of the read that
+    counts the namespaces an audience cut, in `_label_nearest`, which counts the shadow
+    rows it withheld for their label, in `_asker_labelled`, which counts those labelled with
+    a namespace of an answer's cut, and in `_copy_where`, the same scope over the copy
+    rows, which `_scanned` leaves the withheld documents out of as it does the chunks' and
+    `_cut_scan` does not. The three counts' scans of `loom.chunks` (`_nearest_ranked` ranks for
+    the one of the rows labelled with an answer's cut) go through `_nearest_keys`, which
+    answers keys and distances alone and which nothing else calls: they serve no row
+    and count each whatever the state of its copies. A leg added later cannot read without the check."""
+    # A function nested in another is read as part of it.
     functions = {
         node.name: node
-        for node in ast.walk(ast.parse((APP / "search.py").read_text()))
+        for scope in ast.walk(ast.parse((APP / "search.py").read_text()))
+        if isinstance(scope, ast.Module | ast.ClassDef)
+        for node in scope.body
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     }
     reading = {
@@ -479,16 +756,25 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             for n in ast.walk(node)
         )
     }
-    assert reading == {"_scan"}
-    for name in reading:
-        assert "_where" in _called(functions[name]), name
+    assert reading == {"_scanned", "_nearest_keys"}
+    counts = {name for name, node in functions.items() if "_nearest_keys" in _called(node)}
+    assert counts == {"_cut_scan", "_label_nearest", "_nearest_ranked"}
+    assert "cut_where" in _called(functions["_cut_scan"])
+    for name in reading - {"_nearest_keys"}:
+        called = _called(functions[name])
+        assert "_where" in called or {"_held_where", "_leaving_out"} <= called, name
+    assert "_copy_where" in _called(functions["_scanned"]) & _called(functions["_cut_scan"])
 
     unchecked: dict[str, set[str]] = {}
     for path in sorted(APP.parent.parent.rglob("*.py")):
         text = path.read_text()
+        if "_nearest_keys" in text and path != APP / "search.py":
+            assert "_nearest_keys" not in _called(ast.parse(text)), path
         if "_common_where" not in text:
             continue
         tree = ast.parse(text)
+        if "_common_where" not in _called(tree):
+            continue  # named in prose alone
         inside = {
             node.name
             for node in ast.walk(tree)
@@ -497,8 +783,14 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         }
         unchecked[path.relative_to(APP.parent.parent).as_posix()] = inside
     assert unchecked == {
-        "knowledge/app/search.py": {"_where"},
-        "knowledge/app/source_search.py": {"collect_leg"},
+        "knowledge/app/search.py": {
+            "_held_where",
+            "cut_where",
+            "_copy_where",
+            "_label_nearest",
+            "_asker_labelled",
+        },
+        "knowledge/app/source_search.py": {"_statement", "rows"},
     }
 
 

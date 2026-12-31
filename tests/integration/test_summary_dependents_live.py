@@ -53,6 +53,7 @@ async def test_a_summary_is_downgraded_then_tombstoned_as_its_sources_go(
     summary = _set(
         ns, "summary", "a fact both sources support", tags=["consolidated", "src:k1", "src:k2"]
     )
+    summary["wait_for_verdict"] = True  # the downgrade below reaches its vector
     assert (await call("memory.set", summary)).status_code == 200
 
     first = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "k1"})

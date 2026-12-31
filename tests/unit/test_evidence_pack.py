@@ -181,6 +181,16 @@ def test_cut_to_fit_shares_the_budget_by_the_stored_line() -> None:
         assert all(line.endswith(" [cut here]") for line in packed.rendered.splitlines())
 
 
+def test_query_snippets_keep_the_match_when_escaping_more_than_doubles_the_line() -> None:
+    code = "<T> " * 60 + "retry_delay = 123" + " <T>" * 60
+    items = [EvidenceItem(f"memory:ns/rule-{i}", code) for i in range(5)]
+    fitted = cut_to_fit(items, [""] * 5, char_budget=2100, query="retry_delay")
+    packed = pack_evidence(fitted, char_budget=2100)
+    assert packed.citations == [item.citation for item in items]
+    assert packed.rendered.count("retry_delay = 123") == 5
+    assert len(packed.rendered.replace("<", "&lt;").replace(">", "&gt;")) <= 2100
+
+
 def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
     """Fails when the space a text ends with is counted as cut from its line: a final
     line break prints nothing, so the line stays longer than its share and the item
@@ -335,3 +345,40 @@ def test_an_after_line_is_budgeted_and_leaves_with_its_item() -> None:
     fitted = cut_to_fit([replace(item, text="Ben: " + "word " * 300)], [""], char_budget=800)
     out = pack_evidence(fitted, char_budget=800).rendered
     assert "] Ben: word" in out and out.endswith(f"\n  {_UNSURE}") and len(out) <= 800
+
+
+_CHECKS = (
+    "Check the number 18% at 12:34 into the recording",
+    "Check the name Russia at 12:34 into the recording, it may be Rusk",
+)
+
+
+def test_a_flagged_item_whose_check_lines_pass_its_share_is_dropped_whole() -> None:
+    """Fails when a cut keeps a meeting decision's line and loses the `Check …` lines that
+    say which of its words to check against the recording."""
+    flagged = replace(_meeting("Ben: roll out in Russia at 18%"), after=_CHECKS)
+    plain = EvidenceItem("memory:ns/b", "other fact " * 20, score=-1.0)
+    checks = "\n  " + "\n  ".join(_CHECKS)
+    whole = pack_evidence([flagged, plain], char_budget=4000).rendered
+    assert f"Ben: roll out in Russia at 18%{checks}\n- [memory:ns/b]" in whole
+    dropped = 0
+    for budget in range(200, len(whole), 10):
+        fitted = cut_to_fit([flagged, plain], ["", ""], char_budget=budget)
+        out = pack_evidence(fitted, char_budget=budget).rendered
+        assert len(out) <= budget
+        if "] Ben: " in out:
+            assert checks in out, budget
+        else:
+            assert not any(check in out for check in _CHECKS), budget
+            dropped += "other fact" in out
+    assert dropped
+
+
+def test_snippet_budget_serves_a_constraint_whole_or_leaves_room_for_other_hits() -> None:
+    constraint = EvidenceItem("memory:ns/c", "Never change without approval. " * 15, whole=True)
+    plain = EvidenceItem("memory:ns/x", "Set retry_delay.")
+    items = [constraint, plain]
+    tight = cut_to_fit(items, ["", ""], char_budget=150, query="retry_delay")
+    assert tight[0].text == "" and tight[1].text == plain.text
+    ample = cut_to_fit(items, ["", ""], char_budget=1000, query="retry_delay")
+    assert ample[0].text == constraint.text.rstrip()

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import asyncpg
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
@@ -249,6 +249,17 @@ WHERE org = $1 AND ($2::uuid IS NULL OR connection_id > $2)
 ORDER BY connection_id LIMIT $3
 """
 
+# The active accounts of one org, or of every org with a null org: the credential
+# inventory's read-service connections, paged as the primary key orders them.
+_ACTIVE_ACCOUNTS = """
+SELECT org, namespace, subject, worker_id::text AS worker_id,
+       connection_id::text AS connection_id, generation
+FROM loom.mcp_worker_accounts
+WHERE active AND ($1::text IS NULL OR org = $1)
+  AND ($2::text IS NULL OR (org, connection_id) > ($2, $3::uuid))
+ORDER BY org, connection_id LIMIT $4
+"""
+
 _ACCOUNT_NAMESPACES = """
 SELECT DISTINCT namespace FROM loom.mcp_worker_accounts
 WHERE org = $1 AND connection_id = ANY($2::uuid[]) ORDER BY namespace
@@ -349,7 +360,8 @@ async def issue_challenge(conn: Connection, challenge: Challenge, origin: WriteO
     if not 0 < challenge.expires_at - challenge.issued_at <= 120 or challenge.issued_at < 0:
         return False
     await lock_account(conn, challenge.account)
-    await conn.execute(_PRUNE_STALE, challenge.account.org, challenge.account.connection_id)
+    with governance_journal.not_journalled("store.settled"):
+        await conn.execute(_PRUNE_STALE, challenge.account.org, challenge.account.connection_id)
     return (await conn.fetchval(_ISSUE, *_challenge_args(challenge), *_origin_args(origin))) is True
 
 
@@ -443,7 +455,8 @@ async def drop_link(conn: Connection, account: AccountKey) -> bool:
     """Delete the row of `account`'s link that nothing activated; false when the
     connection holds no such row."""
     await lock_account(conn, account)
-    return (await conn.fetchval(_DROP_LINK, *_account_args(account))) is True
+    with governance_journal.not_journalled("store.settled"):
+        return (await conn.fetchval(_DROP_LINK, *_account_args(account))) is True
 
 
 async def expired_links(*, limit: int) -> list[tuple[AccountKey, WriteOrigin]]:
@@ -513,6 +526,23 @@ async def accounts_of_org(
     if pg.unstorable(org):
         return []
     return _erasable(org, await pg.fetch(_ACCOUNTS_OF_ORG, org, after, limit))
+
+
+async def active_accounts(org: str | None) -> list[dict[str, object]]:
+    """Every active account of `org`, or of every org with None, in (org, connection)
+    order, read a page at a time: each one's org, collection, owner, worker, connection
+    and generation."""
+    if org is not None and pg.unstorable(org):
+        return []
+    out: list[dict[str, object]] = []
+    after: tuple[str, str] | None = None
+    while True:
+        page = await pg.fetch(_ACTIVE_ACCOUNTS, org, *(after or (None, None)), ACCOUNT_PAGE)
+        out += [dict(r) for r in page]
+        if len(page) < ACCOUNT_PAGE:
+            return out
+        last = page[-1]
+        after = (str(last["org"]), str(last["connection_id"]))
 
 
 async def delete_accounts(

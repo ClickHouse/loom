@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.memory.domain.copy_rules import RULE_ID_PATTERN, CopyRuleConditions
+from server.operations.reply_shape import ReplyResume
 
 
 class CopyRuleSchedule(BaseModel):
@@ -26,7 +27,8 @@ class CopyRuleSchedule(BaseModel):
 class CopyRuleLastRun(BaseModel):
     # The rule's revision the run evaluated.
     revision: int
-    # What started the run: `schedule`, or `request` for one run asked for.
+    # What started the run: `schedule`, `request` for one run asked for, or `manual`
+    # for the owner's own.
     trigger: str
     # When the run started and ended (UTC).
     started_at: datetime
@@ -40,18 +42,22 @@ class CopyRuleLastRun(BaseModel):
     # code for `refused` or `failed`. Null for a caller who neither owns the rule nor
     # reads its source.
     reason: str | None = None
-    # Proposals the run wrote.
+    # Proposals the run wrote that every reader of the destination reads: under its own
+    # name, with no label set and no removal entry. A labelled proposal is counted for no
+    # one.
     applied: int
     # Memories whose write failed.
     failed: int
-    # The rule's undecided proposals the destination held when the run ended.
+    # The rule's undecided proposals every reader of the destination reads: those the run
+    # found, plus those it wrote.
     pending: int
 
 
 class CopyRule(BaseModel):
     # The rule's id within its namespace.
     rule_id: str
-    # The namespace of the same org the rule reads; fixed for the rule's life.
+    # The namespace of the same org the rule reads; fixed for the rule's life. "" for a
+    # source the caller does not read.
     from_namespace: str
     # The stored conditions, every one of which a copied memory meets.
     conditions: dict[str, Any]
@@ -73,7 +79,7 @@ class CopyRule(BaseModel):
     # The `source_trace` every proposal of the rule at this revision carries:
     # `copy_rule:<rule_id>@<revision>`.
     executed_as: str = ""
-    # The rule's newest unattended run; null when it never ran. `memory.copy_rule.list`
+    # The rule's newest run of any kind; null when it never ran. `memory.copy_rule.list`
     # answers it, and the answer of `memory.copy_rule.set` leaves it null.
     last_run: CopyRuleLastRun | None = None
     # When the rule is next due to run unattended (UTC), a time in the past meaning it
@@ -129,7 +135,7 @@ class MemoryCopyRuleSetOutput(BaseModel):
     revised: bool
 
 
-class MemoryCopyRuleListInput(BaseModel):
+class MemoryCopyRuleListInput(ReplyResume):
     """List the namespace's copy rules by id, or the one named."""
 
     org: str
@@ -145,6 +151,9 @@ class MemoryCopyRuleListOutput(BaseModel):
     # False while this deployment refuses scheduled and requested runs of copy rules
     # (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way.
     unattended_runs_enabled: bool = True
+    # The caller's one active project sharing rule. Empty when absent, paused,
+    # ambiguous or outside the caller's access.
+    project_rule_id: str = ""
 
 
 class MemoryCopyRuleDeleteInput(BaseModel):
@@ -184,9 +193,9 @@ class CopyRuleRow(BaseModel):
     status: Literal["would_apply", "applied", "noop", "refused", "failed"]
     # Why the memory is `noop` (`pending`, `diverged`, `deferred`, `stopped_matching`),
     # `refused` (`collision`, `removed`, `rejected`, `pending_review`, `not_served`,
-    # `sensitive`, `redacted`, `type_not_copied`, `is_a_copy`, `changed`, `blacklisted`,
-    # `held`) or `failed` (the error's code in lower case); blank for `would_apply` and
-    # `applied`.
+    # `sensitive`, `redacted`, `type_not_copied`, `private_lesson`, `is_a_copy`, `changed`,
+    # `blacklisted`, `held`, `label_too_wide`, `derived_from_mirror`, `kind_row_apart`) or
+    # `failed` (its code in lower case); blank for `would_apply` and `applied`.
     reason: str = ""
     # The id of this memory's copy in the destination, a deleted one included; blank
     # when the destination holds none.
@@ -194,7 +203,8 @@ class CopyRuleRow(BaseModel):
 
 
 class MemoryCopyRuleRunInput(BaseModel):
-    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."""
+    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match
+    for review."""
 
     org: str
     # The destination: the namespace that keeps the rule.
@@ -221,7 +231,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     rule_id: str
     # The revision of the rule's conditions that was evaluated.
     revision: int
-    # The namespace the rule reads.
+    # The namespace the rule reads; "" in a service account's run when the account does
+    # not read it.
     from_namespace: str
     # The sha256 of the stored conditions that were evaluated.
     conditions_sha256: str
@@ -259,7 +270,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     applied: int = 0
     # Memories whose write failed; the next run tries them again.
     failed: int = 0
-    # The rule's undecided proposals the destination held when the call read it; a
+    # The rule's undecided proposals in the destination when the call read it: those the
+    # caller reads, or, where `source_counts` is `withheld`, those every reader reads; a
     # run's `applied` are not among them.
     pending: int = 0
     # What a service account's run was recorded as: `ran`, `waiting` (the rule held its

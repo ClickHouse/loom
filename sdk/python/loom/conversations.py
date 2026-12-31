@@ -11,6 +11,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.memory import SENTINEL
+from loom.transport import replay_key
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -64,7 +65,14 @@ class ConversationsClient:
         Optional — `append()` works without `create()` (the thread comes
         into existence on first append). Use this for a stable named
         thread: a title, `run_id` binding, and thread-level metadata
-        rather than per-message.
+        rather than per-message. `thread_id` is any text UTF-8 can encode
+        and is sent in the body as given. It is also the call's idempotency
+        key when a header can carry it (printable ASCII text with no space
+        at either end); any other id is sent under `sha256-` and the hex
+        SHA-256 of its UTF-8 bytes, so a repeat of the call sends the same
+        key. A `thread_id` that is not `str`, or that UTF-8 cannot encode
+        (a lone surrogate), raises the `input` `LoomError` of
+        `loom.transport.replay_key` and nothing is sent.
         """
         payload: dict[str, Any] = self._identity(agent_id)
         payload.update(
@@ -76,10 +84,11 @@ class ConversationsClient:
                 "user_id": user_id or SENTINEL,
             }
         )
+        key = replay_key("/v1/conversation.create", thread_id, "thread_id")
         return await self._agent.transport.post(
             "/v1/conversation.create",
             payload,
-            idempotency_key=thread_id,
+            idempotency_key=key,
         )
 
     async def append(
@@ -101,7 +110,14 @@ class ConversationsClient:
         `msg_id` is caller-provided (ULID recommended) so the server can
         dedup retries on transport errors. Use `reasoning` to attach the
         model's chain-of-thought as a first-class column distinct from
-        `content`.
+        `content`. `msg_id` is any text UTF-8 can encode and is sent in the
+        body as given. It is also the call's idempotency key when a header
+        can carry it (printable ASCII text with no space at either end);
+        any other id is sent under `sha256-` and the hex SHA-256 of its
+        UTF-8 bytes, so a repeat of the call sends the same key. A `msg_id`
+        that is not `str`, or that UTF-8 cannot encode (a lone surrogate),
+        raises the `input` `LoomError` of `loom.transport.replay_key` and
+        nothing is sent.
         """
         payload: dict[str, Any] = self._identity(agent_id)
         payload.update(
@@ -117,10 +133,11 @@ class ConversationsClient:
                 "tokens": tokens,
             }
         )
+        key = replay_key("/v1/conversation.append", msg_id, "msg_id")
         return await self._agent.transport.post(
             "/v1/conversation.append",
             payload,
-            idempotency_key=msg_id,
+            idempotency_key=key,
         )
 
     async def get(
@@ -130,6 +147,7 @@ class ConversationsClient:
         ref: str | None = None,
         window: int = 3,
         max_chars: int = 2000,
+        mode: Literal["default", "sketch"] = "default",
         include_messages: bool = False,
         limit: int = 100,
         offset: int = 0,
@@ -139,6 +157,10 @@ class ConversationsClient:
         """Fetch one thread by id, or the turns around a search hit's `ref`.
 
         Pass exactly one of `thread_id` and `ref`.
+
+        With `mode="sketch"`, `turns` holds a chronological sample of the
+        thread page or ref window. Its text shares one `max_chars` budget.
+        Pass a sampled turn's `ref` to `get` to read around it.
 
         A thread read returns the thread row and a message count;
         `include_messages=True` also returns a slice of messages for replay.
@@ -164,6 +186,8 @@ class ConversationsClient:
         """
         payload: dict[str, Any] = self._identity(agent_id)
         payload.update(_session_field(thread_id, ref))
+        if mode != "default":
+            payload.update({"mode": mode, "max_chars": max_chars})
         if ref is not None:
             payload.update({"window": window, "max_chars": max_chars})
         else:

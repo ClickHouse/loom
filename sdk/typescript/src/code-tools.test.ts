@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
+import { fitCodeResult } from "./code-tools.js";
 import { Transport } from "./transport.js";
 
 function harness(data: unknown, status = 200) {
@@ -162,6 +163,68 @@ describe("opt-in code tools", () => {
     expect(full).not.toHaveProperty("client_truncation");
   });
 
+  it.each([{ lexical_rank: 1 }, { vector_rank: 1 }, { via: "definition" }, { via: "symbol" }])(
+    "keeps a leading match %j after an oversized result in one lookup",
+    async (lead) => {
+      const first = { path: "run.py", body: "    work()\n".repeat(900), elided: false };
+      const check = {
+        ...lead,
+        symbol: "app::check",
+        callees: [{ name: "app::check" }],
+        path: "check.py",
+        body: "if paused:\n    return False\n",
+      };
+      const other = { path: "other.py", body: "def check(): pass", vector_rank: 9 };
+      const { agent, calls } = harness({ results: [first, check, other], partial: true });
+      const text = await agent
+        .tools({}, { codeNamespace: "code-repo" })
+        .execute("loom_code_lookup", { kind: "search", target: "When does work pause?" });
+      expect(calls).toHaveLength(1);
+      expect(JSON.parse(text)).toMatchObject({
+        data: {
+          results: [{ ...first, body: "", elided: true }, check, { ...other, body: "", elided: true }],
+          partial: true,
+        },
+        client_truncation: { reason: "max_result_chars", insufficient: true, omitted_bodies: 2, omitted_rows: {} },
+      });
+    },
+  );
+
+  it("does not restore a wrapper alone", () => {
+    const target = { symbol: "pkg.app::run", body: "pass\n".repeat(500) };
+    const wrapper = {
+      symbol: "pkg.helpers::run",
+      via: "definition",
+      body: "return app.run(options)",
+      callees: [{ name: target.symbol }],
+    };
+    const reply = { data: { results: [target, wrapper] } };
+    const out = JSON.parse(fitCodeResult(reply, 480));
+    expect(out.data.results).toMatchObject([{ body: "" }, { body: "" }]);
+    expect(out.client_truncation.omitted_bodies).toBe(2);
+  });
+
+  it("charges escaped bodies in rank order", () => {
+    const big = { path: "base.py", body: "x".repeat(1000) };
+    const second = { path: "a.py", lexical_rank: 1, body: 'return "😀"\n'.repeat(12) };
+    const last = { path: "b.py", vector_rank: 1, body: "y".repeat(150), elided: false };
+    const reply = { data: { results: [big, second, last] } };
+    const wire = JSON.stringify(reply);
+    const expected = {
+      data: { results: [{ ...big, body: "", elided: true }, second, { ...last, body: "", elided: true }] },
+      client_truncation: { reason: "max_result_chars", insufficient: true, omitted_bodies: 2, omitted_rows: {} },
+    };
+    const limit = JSON.stringify(expected).length;
+    expect(JSON.parse(fitCodeResult(reply, limit))).toEqual(expected);
+    const narrower = JSON.parse(fitCodeResult(reply, limit - 1));
+    expect(narrower.data.results).toEqual([
+      { ...big, body: "", elided: true },
+      { ...second, body: "", elided: true },
+      last,
+    ]);
+    expect(JSON.stringify(reply)).toBe(wire);
+  });
+
   it("elides whole rows and returns explicit insufficiency when metadata cannot fit", async () => {
     const edge = { path: "src/code.py", line: 9, tier: "treesitter", confidence: 0.8, from_symbol: "p".repeat(180) };
     const { agent } = harness({
@@ -186,5 +249,27 @@ describe("opt-in code tools", () => {
     expect(small.length).toBeLessThanOrEqual(256);
     expect(JSON.parse(small)).toMatchObject({ client_truncation: { insufficient: true, metadata_omitted: true } });
     expect(JSON.parse(small)).not.toHaveProperty("data");
+  });
+
+  it("keeps the transport reply intact for reuse", () => {
+    const results = [
+      { path: "a.py", body: "α", elided: false },
+      { path: "b.py", body: "😀".repeat(400) },
+    ];
+    const data = {
+      results,
+      has_more: true,
+      next_cursor: "p".repeat(99),
+      retrieval_work: { stage_ms_vector: 16, vector_leg_failed: 1 },
+    };
+    const reply = { op: "code.search", data };
+    const wire = JSON.stringify(reply);
+    const cut = JSON.parse(fitCodeResult(reply, 640));
+    expect(cut.data).toEqual({ ...data, results: [results[0], { ...results[1], body: "", elided: true }] });
+    expect(cut.client_truncation.omitted_bodies).toBe(1);
+    const narrow = JSON.parse(fitCodeResult(reply, 360));
+    expect(narrow.client_truncation.omitted_rows.results).toBeGreaterThan(0);
+    expect(fitCodeResult(reply, 8000)).toBe(wire);
+    expect(JSON.stringify(reply)).toBe(wire);
   });
 });

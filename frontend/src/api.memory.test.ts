@@ -5,6 +5,7 @@ import {
   type MemoryDetail,
   pinMemory,
   rowIdentity,
+  setMemory,
   unpinMemory,
   verifyMemory,
 } from "./api";
@@ -125,7 +126,15 @@ describe("pinMemory", () => {
 
   // memory.pin answers 422 for a trace the server writes itself.
   it("leaves out a source_trace the server reserves", async () => {
-    for (const trace of ["correction:cor-0123456789abcdef0123-01:price", "copy_rule:r1@3", "memory.delete_version:7"]) {
+    for (const trace of [
+      "correction:cor-0123456789abcdef0123-01:price",
+      "copy_rule:r1@3",
+      "memory.delete_version:7",
+      "memory.withdraw_version:7",
+      "amend:conversation:t1",
+      "decision_cascade:dec-1",
+      "live.proven:sample-1",
+    ]) {
       expect(await pinBody({ ...row, source_trace: trace })).not.toHaveProperty("source_trace");
     }
     expect((await pinBody({ ...row, source_trace: "corrections:t1" })).source_trace).toBe("corrections:t1");
@@ -168,6 +177,12 @@ describe("listMemories", () => {
     expect((await listBody({ undecidedOnly: true })).undecided_only).toBe(true);
     expect(await listBody({})).not.toHaveProperty("undecided_only");
     expect(await listBody({ undecidedOnly: false })).not.toHaveProperty("undecided_only");
+  });
+
+  it("asks for the reader's kept rows only when the Kept for you status is on", async () => {
+    expect((await listBody({ keptOnly: true })).kept_only).toBe(true);
+    expect(await listBody({})).not.toHaveProperty("kept_only");
+    expect(await listBody({ keptOnly: false })).not.toHaveProperty("kept_only");
   });
 });
 
@@ -223,6 +238,11 @@ describe("verifyMemory", () => {
     expect(await verifyBody(row, true)).toMatchObject({ revoke: true, if_match_sha256: "abc" });
   });
 
+  it("keeps an empty writer distinct from an omitted writer", async () => {
+    expect(await verifyBody({ ...row, agent: "" })).toMatchObject({ agent: "", user_id: "alice", session_id: "s1" });
+    expect(await verifyBody({ ...row, agent: undefined })).toMatchObject({ agent: "loom-ui" });
+  });
+
   it("sends no precondition when the read carried no hash", async () => {
     const body = await verifyBody({ ...row, user_id: undefined, session_id: undefined, content_sha256: undefined });
     expect(body).not.toHaveProperty("if_match_sha256");
@@ -231,6 +251,19 @@ describe("verifyMemory", () => {
 });
 
 describe("getMemoryById", () => {
+  it("sends both times for a linked memory to the ID endpoint", async () => {
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => null) });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>) => new Response(JSON.stringify({ found: false }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const times = { known_as_of: "2026-09-01T00:00:00Z", as_of: "2026-08-31", omit_high_value: true };
+    await getMemoryById("dev", "saved", times);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/v1/memory.get_by_id");
+    expect(JSON.parse(String(init?.body))).toEqual({ org: "dev", consumer: "loom-ui", memory_id: "saved", ...times });
+  });
+
   it("asks for a high row without its value when the caller only names it", async () => {
     vi.stubGlobal("localStorage", {
       getItem: vi.fn(() => null),
@@ -372,6 +405,98 @@ describe("the change list's read", () => {
       ["/v1/memory.changes", bare],
       ["/v1/memory.changes", { ...bare, until, agent: "support-bot", kinds: ["deleted"], cursor: "c-2" }],
     ]);
+  });
+});
+
+describe("setMemory", () => {
+  it("protects the key of a proposed memory and never proposes a private note", async () => {
+    const request = vi.fn(
+      async (..._args: Parameters<typeof fetch>) => new Response(JSON.stringify({ version: 1 }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", request);
+    const team = { org: "dev", namespace: "billing", agent: "loom-ui" };
+    const key = "billing/howto/retry-invoices";
+    await setMemory(team, key, "Check payments", { proposed: true });
+    await setMemory(team, key, "Check payments", { proposed: true, private: true });
+    await setMemory(team, key, "Check payments");
+    const [proposal, note, direct] = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(proposal).toMatchObject({ proposed: true, if_match_sha256: "absent", memory_key: key });
+    expect(note.private).toBe(true);
+    for (const write of [note, direct]) {
+      expect(write.wait_for_verdict).toBe(true);
+      expect(write).not.toHaveProperty("proposed");
+      expect(write).not.toHaveProperty("if_match_sha256");
+    }
+  });
+});
+
+describe("proposeMemoryTo", () => {
+  const row: MemoryDetail = {
+    found: true,
+    value: "deploys freeze on Fridays",
+    memory_type: "preference",
+    confidence: 0.8,
+    version: 3,
+    pinned: true,
+    created_at: "2026-09-18T09:00:00Z",
+    tags: ["infra"],
+    entities: ["deploy"],
+    source_trace: "conversation:t1",
+    source_resource_id: "doc-1",
+    source_class: "extracted",
+    sensitivity: "medium",
+    valid_at: "2026-09-01T00:00:00Z",
+    agent: "claude-code",
+    user_id: "ada",
+    session_id: "s1",
+  };
+
+  // Fails when the proposal is written live, under the source row's writer, over another
+  // proposal of the key, without the fields the row carries, or with a source other than
+  // the row it was proposed from: the row's own source is one the other namespace's review
+  // cannot read.
+  it("writes the row as a namespace-wide proposal in the other namespace, under the same key", async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(() => null),
+      length: 0,
+    });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        new Response(JSON.stringify({ version: 1, status: "proposed" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { proposeMemoryTo } = await import("./api");
+    expect(await proposeMemoryTo("dev", "team", "ops", "deploy/freeze", row)).toMatchObject({ status: "proposed" });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/v1/memory.set");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "ops",
+      agent: "-",
+      memory_key: "deploy/freeze",
+      value: "deploys freeze on Fridays",
+      memory_type: "preference",
+      tags: ["infra"],
+      entities: ["deploy"],
+      confidence: 0.8,
+      sensitivity: "medium",
+      source_trace: "memory:team/deploy/freeze",
+      source_class: "imported",
+      valid_at: "2026-09-01T00:00:00Z",
+      proposed: true,
+      if_match_sha256: "absent",
+    });
+
+    // A source whose name must not be stated: the proposal states no source.
+    await proposeMemoryTo("dev", null, "ops", "deploy/freeze", row);
+    const sent = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body));
+    expect(sent.source_trace).toBeUndefined();
+    expect(sent.source_class).toBe("imported");
   });
 });
 

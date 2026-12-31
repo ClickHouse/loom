@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import sys
-import urllib.request
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.cli import shell
+from server.cli import _client, shell
 from server.cli._transcript_exports import (
     read_export_zip,
     redact_head,
@@ -22,6 +21,7 @@ from server.cli._transcript_exports import (
     sanitize_display_title,
 )
 from tests.unit.cli_notes import NOTED, run_notes_of
+from tests.unit.conversation_fakes import home_of
 from tests.unit.transcript_fakes import Server as _Server
 
 
@@ -155,7 +155,7 @@ def test_claude_list_filter_select_and_idempotent_reimport(
 
     # --list writes nothing and prints title, date, message count
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src, list=True)) == 0
     listed = capsys.readouterr().out
@@ -165,7 +165,7 @@ def test_claude_list_filter_select_and_idempotent_reimport(
 
     # Import only the filtered/selected conversation
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert (
         shell._cmd_ingest_transcript(_args(src, title="auth", since="2025-02-01", select="1")) == 0
     )
@@ -195,7 +195,7 @@ def test_an_export_import_names_the_turns_whose_embed_failed_and_the_rerun(
     _make_zip(src, _claude_export())
     server = _Server()
     server.not_indexed = {"assistant": "embed_failed"}
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     out = capsys.readouterr().out.splitlines()
     done = next(i for i, x in enumerate(out) if x.startswith("✓ ingested 3 turns"))
@@ -213,7 +213,7 @@ def test_chatgpt_active_branch_and_dry_run(
     _make_zip(src, _chatgpt_export(), member="export/conversations.json")
 
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
     dry_out = capsys.readouterr().out
@@ -221,7 +221,7 @@ def test_chatgpt_active_branch_and_dry_run(
     assert "Explain MergeTree TTL." not in dry_out
 
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert set(server.rows) == {("gpt-conv-1", "g-m1"), ("gpt-conv-1", "g-m2")}
     assert all(r["source_class"] == "imported" for r in server.rows.values())
@@ -251,7 +251,7 @@ def test_client_side_redaction_matches_live_capture(
     payload[0]["chat_messages"][0]["text"] = secret_text
     _make_zip(src, payload)
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, token=token, select="1")) == 0
     sent = server.rows[("claude-conv-1", "c1-m1")]["content"]
     assert "sk-ant-" not in sent and "hunter2" not in sent and token not in sent
@@ -263,7 +263,7 @@ def test_recording_disabled_stops_without_storing(
     src = tmp_path / "claude.zip"
     _make_zip(src, _claude_export())
     server = _Server(logging_on=False)
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert len(server.rows) == 0
     out = capsys.readouterr().out.splitlines()
@@ -309,6 +309,9 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
@@ -380,7 +383,7 @@ def test_noninteractive_import_requires_select_or_filter(
     _make_zip(src, _claude_export())
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src)) == 4
     assert "require --select" in capsys.readouterr().err
@@ -477,7 +480,7 @@ def test_chatgpt_missing_current_node_picks_latest_single_branch(
     src = tmp_path / "chatgpt_no_current.zip"
     _make_zip(src, export)
     server = _Server()
-    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert set(server.rows) == {("gpt-conv-1", "g-m1"), ("gpt-conv-1", "g-m2")}
 
@@ -506,6 +509,9 @@ def _import_server(monkeypatch: pytest.MonkeyPatch, written_rows: list[Any]) -> 
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
@@ -576,7 +582,7 @@ def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
     src = tmp_path / "multiline_title.zip"
     _make_zip(src, payload)
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
 
     assert shell._cmd_ingest_transcript(_args(src, list=True)) == 0
@@ -607,7 +613,7 @@ def test_listing_an_archive_needs_no_token_or_namespace(
     src = tmp_path / "export.zip"
     _make_zip(src, _claude_export()[:1])
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     for var in ("LOOM_API_KEY", "LOOM_TOKEN"):
         monkeypatch.delenv(var, raising=False)
@@ -722,7 +728,7 @@ def test_leading_none_ts_without_conv_ts_and_guardrails(
     assert turns[0].ts < turns[1].ts
 
     monkeypatch.setattr(
-        urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        _client, "open_request", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
     )
     assert shell._cmd_ingest_transcript(_args(src, select="1", dry_run=True)) == 0
     assert r"gpt-no-conv-ts\x1b[31m" in capsys.readouterr().out
@@ -810,7 +816,7 @@ def test_old_server_without_conversation_import_refuses_before_writing(
     _make_zip(src, _claude_export())
 
     old_server = _Server(advertise_import_op=False, has_import_op=False)
-    monkeypatch.setattr(urllib.request, "urlopen", old_server.urlopen)
+    monkeypatch.setattr(_client, "open_request", old_server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 4
     assert old_server.calls == []
     assert old_server.rows == {}
@@ -818,7 +824,7 @@ def test_old_server_without_conversation_import_refuses_before_writing(
 
     # Rolling deployment: new replica answers ops.capabilities, old replica receives the POST.
     rolling_old_replica = _Server(advertise_import_op=True, has_import_op=False)
-    monkeypatch.setattr(urllib.request, "urlopen", rolling_old_replica.urlopen)
+    monkeypatch.setattr(_client, "open_request", rolling_old_replica.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="1")) == 6
     assert rolling_old_replica.calls == []
     assert rolling_old_replica.rows == {}
@@ -936,10 +942,17 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             unsaved=0,
             foreign=0,
             version_ts=entry[2] if entry is not None else None,
+            key_version_ts=entry[2] if entry is not None else None,
         )
 
     async def fake_embed(
-        content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
+        content: str,
+        *,
+        org: str,
+        namespace: str,
+        thread_id: str,
+        msg_id: str,
+        hold: bool = False,
     ) -> h.EmbeddedTurn:
         if cancel_next_embed:
             raise asyncio.CancelledError
@@ -960,6 +973,9 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "message_state", fake_state)
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
@@ -1015,15 +1031,11 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             run_id="-",
             ts=recent.replace(tzinfo=None),
         ),
-        req,
-        "m-cancel",
-        recent.replace(tzinfo=None),
         h.EmbeddedTurn("stored historical prose", [], 0, "fake-model", "timeout"),
-        guard_existing_vector=True,
     )
     assert stored_embs["m-cancel"][1].dim == 2
 
-    # Replay repairing a dim=0 failure placeholder keeps ts >= version_ts
+    # Replay repairing a dim=0 failure placeholder keeps ts >= key_version_ts
     # without crossing a toYYYYMM(ts) partition boundary at month-end.
     month_end_ts = datetime.now(UTC).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0, tzinfo=None
@@ -1055,7 +1067,8 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     )
 
     # A concurrent dim=0 placeholder written while _embed_turn is in flight still loses
-    # to the subsequent _store_turn_embedding write because version_ts is checked inside the lock.
+    # to the subsequent _store_turn_embedding write because key_version_ts is checked inside the
+    # lock.
     late_ts = recent.replace(tzinfo=None, microsecond=456000)
     stored_msgs["m-race"] = {
         "role": "user",
@@ -1084,11 +1097,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             run_id="-",
             ts=late_ts,
         ),
-        req,
-        "m-race",
-        late_ts,
         h.EmbeddedTurn("raced turn", [0.3, 0.4], 2, "fake-model", ""),
-        guard_existing_vector=True,
     )
     assert stored_embs["m-race"][1].dim == 2
     assert stored_embs["m-race"][2] >= late_ts
@@ -1388,6 +1397,9 @@ async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "saved_message_owner", fake_saved_owner)
@@ -1640,6 +1652,9 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "message_state", fake_state)
     monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
     monkeypatch.setattr(conversation_repo, "saved_message_owner", no_owner)
@@ -1665,7 +1680,8 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     assert written_embs[0].is_saved is False
     assert written_embs[0].saved_at is None
 
-    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations.
+    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations
+    # a turn not stored yet.
     async def no_stored(*_a: Any, **_kw: Any) -> None:
         return None
 
@@ -1675,6 +1691,7 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     async def track_write(*_a: Any, **_kw: Any) -> None:
         conv_writes.append("write")
 
+    monkeypatch.setattr(conversation_repo, "message_home", no_stored)
     monkeypatch.setattr(h, "_stored_turn", no_stored)
     monkeypatch.setattr(conversation_repo, "embedding_state", foreign_emb)
     monkeypatch.setattr(h, "_write_saved_turn", track_write)
@@ -1736,8 +1753,24 @@ def test_an_export_import_ends_with_the_notes_of_its_answers(
         server = _Server()
         if noted:
             server.ignored_args, server.degraded = NOTED["ignored_args"], NOTED["degraded"]
-        monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+        monkeypatch.setattr(_client, "open_request", server.urlopen)
         assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
         printed.append(capsys.readouterr())
     assert printed[0].err == "" and printed[1].out == printed[0].out
     assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[" * 100_000 + "]" * 100_000, "[" + "9" * 5000 + "]"],
+    ids=["too deep", "too many digits"],
+)
+def test_an_export_the_parser_refuses_is_an_invalid_export(tmp_path: Path, text: str) -> None:
+    """Fails when a `conversations.json` nested past the JSON parser's depth, or holding
+    an integer past its digit limit, raises an error the CLI's invalid-export handler
+    does not name the member for."""
+    src = tmp_path / "refused.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("conversations.json", text)
+    with pytest.raises(ValueError, match="invalid JSON in conversations.json"):
+        read_export_zip(src)

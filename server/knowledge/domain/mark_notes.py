@@ -6,8 +6,10 @@ nothing names the live revision (`conflict_note`), where a document's text is fi
 (`write_mode`, `fix_clause`, `get_line`), what a marked section's note says (`hit_note`,
 `mark_note`, `replaced_line`), a repository's check state (`check_line`), what turning its
 documents on does (`documents_enable_effects`), an anchor warning (`warning_text`), a
-frontmatter replaces entry not linked (`link_warning_text`), how a line names a section
-(`location`) and the file hook's lines (`hook_row_lines`, `edit_line`, `checkout_lines`,
+frontmatter replaces entry not linked (`link_warning_text`), a decision mark and a
+document's Rests on list (`decision_note`, `rests_on_message`), a `decisions` entry not
+linked (`decision_warning_text`), how a line names a section (`location`) and the file
+hook's lines (`hook_row_lines`, `edit_line`, `checkout_lines`,
 `overflow_line`, `documents_off_notice`). A template's `[...]` part is printed only when
 every value it names is set (`_fill`). Pure: no I/O."""
 
@@ -16,17 +18,21 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.invisible_chars import json_literal
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
-from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
+from server.knowledge.domain.document_links import UNVERIFIED
+from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
-from server.memory.domain import code_change, review_policy, trust
+from server.memory.domain import code_change, prompt_fence, review_policy
+from server.memory.domain.decision_schema import Stage
 
 if TYPE_CHECKING:
     from server.knowledge.domain.anchor_grammar import AnchorWarning
@@ -53,11 +59,15 @@ NAMED = 2  # anchors a note and a lean hit name before "+N more"
 COMMIT_CHARS = 12  # every commit a sentence prints; fields carry the full sha
 BRANCH_FIX_ONCE = "A mark your branch already fixes clears at the merge: don't confirm it."
 LEAVE_DRAFT = "a draft waiting for review already changes this section: leave it"
+# The write modes in which a redraft is the fix: a protected document keeps its clause,
+# since the code drafter's write is refused there too.
+REDRAFT_MODES: frozenset[WriteMode] = frozenset({"publish", "draft"})
 # how a sentence names a repository to a caller who cannot read it, when the document
 # names it by no reference of its own: the namespace's default, or nothing on the page
 DEFAULT_REPOSITORY = "this namespace's default repository"
 UNREADABLE_REPOSITORY = "a repository you cannot read"
 NO_SOURCE_NAME = "its source"
+UNREADABLE_SCENARIO = "a decision you cannot read"  # a decision's scenario to a non-reader
 _LEVEL = " (level with the index)"  # check.checked's tail when the check is level
 
 TEMPLATES: dict[str, str] = {
@@ -79,6 +89,8 @@ TEMPLATES: dict[str, str] = {
     "fix.file_refused": (
         "uploads by agents are refused here; tell the user a new revision is needed"
     ),
+    # A document whose live text is the text Loom drafted from code (`TextOwner.redraft`).
+    "fix.redraft": "redraft it with `{command}`",
     "LEAVE_DRAFT": LEAVE_DRAFT,
     # How to change a document, on knowledge.get (`get_line`).
     "get.publish": "send expected_revision: {revision} when you write this document",
@@ -112,6 +124,14 @@ TEMPLATES: dict[str, str] = {
     "hit.unreadable": (
         " (may be stale: the code this section describes changed since it was written; "
         "treat it as unverified, or ask someone who can read the repository)"
+    ),
+    "hit.decision_unreadable": (
+        " (may be stale: a decision this document rests on changed; treat it as "
+        "unverified, or ask someone who can read its decisions)"
+    ),
+    "hit.decision_unread": (
+        " (may be stale: a decision this document rests on changed, and its decisions could "
+        "not be read just now; treat it as unverified and search again)"
     ),
     "hit.changed_body": (
         "the body of {a1} changed in {c}[, now {n_at}; update the names in this section]"
@@ -148,9 +168,208 @@ TEMPLATES: dict[str, str] = {
     # the commit is printed only to a caller who reads the mark's repositories
     "synth_stale_unread": "[Loom: this section may be stale: {what_changed}]",
     "synth_stale_source": "[Loom: this page may be stale: {what_changed}]",
+    "synth_stale_decision": "[Loom: this document may be stale: a decision it rests on changed]",
+    # the first change its reader can read, as its note leads with it
+    "synth_stale_decision_lead": "[Loom: this document may be stale: {what_changed}]",
     "cannot_check.code": "Only someone who can read {repos} can check this; ask a steward who can",
     "cannot_check.source": (
         "Only someone who can read this page's sources can check this; ask a steward who can"
+    ),
+    "cannot_check.decision": (
+        "Only someone who can read the decisions this document names can check this; "
+        "ask a steward who can"
+    ),
+    "cannot_check.decision_unread": (
+        "Its decisions could not be read just now; try again to check it"
+    ),
+    # A decision mark's note (`decision_note`): a lead per changed decision its reader can
+    # read, then what to check and the fix (`decision_fix`). `{key}` and `{s_key}` print a
+    # key as the document names it (bare in the decision's own namespace); a decision
+    # with no record yet has no scenario, and its lead names its key alone.
+    "decision.lead.superseded": (
+        'Decision superseded: this document rests on[ "{scenario}"] ({key}), superseded[ on '
+        '{date}] by[ "{s_scenario}"] ({s_key})[, which decided: "{s_outcome}"]'
+    ),
+    "decision.lead.superseded_unread": (
+        'Decision superseded: this document rests on[ "{scenario}"] ({key}), superseded[ on '
+        "{date}] by a decision you cannot read"
+    ),
+    "decision.lead.superseded_none": (
+        'Decision superseded: this document rests on[ "{scenario}"] ({key}), superseded[ on {date}]'
+    ),
+    "decision.lead.revised": (
+        'Decision revised:[ "{scenario}"] ({key}) was revised[ on {date}][; it now decides: '
+        '"{outcome}"]'
+    ),
+    "decision.lead.outcome_worked": (
+        'Decision outcome recorded:[ "{scenario}"] ({key}) was recorded as working[ on {date}]'
+    ),
+    "decision.lead.outcome_failed": (
+        'Decision outcome recorded:[ "{scenario}"] ({key}) was recorded as not working[ on {date}]'
+    ),
+    "decision.lead.outcome_unknown": (
+        'Decision outcome recorded:[ "{scenario}"] ({key}) had its outcome recorded[ on '
+        '{date}][: "{realized}"]'
+    ),
+    "decision.lead.changed": 'Decision changed:[ "{scenario}"] ({key}) changed[ on {date}]',
+    "decision.lead.retired": (
+        'Decision withdrawn:[ "{scenario}"] ({key}) was withdrawn[ on {date}]'
+    ),
+    "decision.lead.expired": 'Decision expired:[ "{scenario}"] ({key})[ was valid until {date}]',
+    "decision.tail.superseded": "; check that this document matches it before relying on it; {fix}",
+    "decision.tail.revised": "; compare it with what this document says; {fix}",
+    "decision.tail.outcome_worked": (
+        ". If this document says the result is not known yet, update it; otherwise confirm it "
+        "is still accurate."
+    ),
+    "decision.tail.outcome_failed": "; check whether this document still recommends it; {fix}",
+    "decision.tail.removed": "; {fix}",
+    "decision.more": "+{n} more decisions changed",
+    "decision.tail.several": "; check this document against them before relying on it; {fix}",
+    # The key edits of a fix, by where the document's text is changed.
+    "decision.fix.loom": "{fix}: in the decisions: list of its frontmatter text, {edits}",
+    "decision.fix.loom_delete": (
+        "{fix}: delete {key} from the decisions: list of its frontmatter text"
+    ),
+    "decision.fix.repository": "fix {repo_path} in {repo}: in decisions:, {edits}, and commit",
+    "decision.fix.source": "fix it in {source_name}: in decisions:, {edits}",
+    "decision.edit.swap": "replace {key} with {s_key}",
+    "decision.edit.delete": "delete {key}",
+    "decision.fix.confirm": "{fix}, then confirm it is still accurate",
+    "decision.fix.redraft_confirm": (
+        "redraft it with `{command}`; publish it, then confirm it is still accurate"
+    ),
+    "decision.fix.ask": (
+        "ask someone who can read the decision that superseded it, or delete {key} from the "
+        "decisions: list of its frontmatter text"
+    ),
+    # Where else a bare key may be: each namespace its reader reads that holds it, else
+    # how to name another namespace.
+    "decision.hint": " Write {ns}/{key}.",
+    "decision.hint_any": " If it is in another namespace, write <namespace>/{key}.",
+    # A closed decision part's line in the stale history (`decision_close_line`).
+    "history.decision_gone": (
+        "Decision removed: it was erased or removed for privacy; the part closed."
+    ),
+    "history.decision_returned": (
+        'Decision back: "{scenario}" is again as this document last saw it; the part closed.'
+    ),
+    "history.decision_returned_unread": (
+        "Decision back as this document last saw it; the part closed."
+    ),
+    # One decision of a document's Rests on list, in its state (knowledge.get `rests_on`).
+    "rests_on.current": "Current",
+    "rests_on.changed": "Changed[ on {date}]",  # a change kind a later build wrote
+    "rests_on.changed.superseded": "Changed: superseded[ by {s_scenario}][ on {date}]",
+    "rests_on.changed.revised": "Changed: revised[ on {date}]",
+    "rests_on.changed.outcome_worked": "Changed: outcome recorded: it worked[ on {date}]",
+    "rests_on.changed.outcome_failed": "Changed: outcome recorded: it did not work[ on {date}]",
+    "rests_on.changed.outcome_unknown": "Changed: outcome recorded[ on {date}]",
+    "rests_on.changed.retired": "Changed: withdrawn[ on {date}]",
+    "rests_on.changed.expired": "Changed: expired[ on {date}]",
+    "rests_on.kept.superseded": (
+        "Superseded[ by {s_scenario}]; kept[ by {who}][ on {date}]; its changes do not mark "
+        "this document"
+    ),
+    "rests_on.kept.retired": (
+        "Withdrawn; kept[ by {who}][ on {date}]; its changes do not mark this document"
+    ),
+    "rests_on.kept.expired": (
+        "Expired; kept[ by {who}][ on {date}]; its changes do not mark this document"
+    ),
+    "rests_on.not_linked_yet": "Not linked yet: links start when the server upgrade finishes",
+    "rests_on.unread": "Couldn't read this decision just now; try again.",
+    "rests_on.unreadable": "A decision you can't read",
+    "rests_on.unknown": "Not linked: not found in {ns}, or not readable.",
+    "rests_on.unverified": (
+        "Not linked: Loom could not check access to {ns} for this revision. Saving its text "
+        "again links it when whoever saves can read {ns}."
+    ),
+    "rests_on.not_live.superseded": "Not linked: superseded[ by {s_scenario}] before it was named",
+    "rests_on.not_live.retired": "Not linked: withdrawn before it was named",
+    "rests_on.not_live.expired": "Not linked: expired before it was named",
+    "rests_on.own_namespace_only": (
+        "Not linked: a repository or synced document links only decisions in {doc_ns}"
+    ),
+    "rests_on.not_a_key": "Not linked: {declared} is not a decision key",
+    "rests_on.limit_exceeded": (
+        "Not linked: decisions: names {n} keys; only the first {max} are linked"
+    ),
+    # A `decisions` entry a write stored and did not link, or linked and still names
+    # after its decision left (`decision_warning_text`).
+    "decision_warning.unknown": (
+        "Stored; decisions: {declared} is not linked: it is not in {ns}, or you cannot read it."
+    ),
+    "decision_warning.not_live.superseded": (
+        'Stored; decisions: {declared} is not linked: it was superseded[ by "{s_scenario}"] '
+        "before it was named."
+    ),
+    "decision_warning.not_live.retired": (
+        "Stored; decisions: {declared} is not linked: it was withdrawn before it was named."
+    ),
+    "decision_warning.not_live.expired": (
+        "Stored; decisions: {declared} is not linked: it expired before it was named."
+    ),
+    "decision_warning.name_instead": " Name {s_key} instead.",
+    "decision_warning.not_a_key": (
+        "Stored; decisions: {declared} is not linked: it is not a decision key. Write "
+        "decision:<16 hex>, <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>."
+    ),
+    "decision_warning.not_linked_yet": (
+        "Stored; decisions: {declared} is not linked yet: links start when the server upgrade "
+        "finishes."
+    ),
+    "decision_warning.own_namespace_only": (
+        "Stored; decisions: {declared} is not linked: a repository or synced document links "
+        "only decisions in {doc_ns}."
+    ),
+    "decision_warning.still_names.superseded": (
+        "Stored; decisions: {declared} stays linked: the decisions: list in this document's "
+        "frontmatter text still names it, and it was superseded[ on {date}][ by {s_key}]. The "
+        "document stays possibly stale until that list names the new key in its place or the "
+        "document is confirmed."
+    ),
+    "decision_warning.still_names.retired": (
+        "Stored; decisions: {declared} stays linked: the decisions: list in this document's "
+        "frontmatter text still names it, and it was withdrawn[ on {date}]. The document stays "
+        "possibly stale until the key is deleted from that list or the document is confirmed."
+    ),
+    "decision_warning.still_names.expired": (
+        "Stored; decisions: {declared} stays linked: the decisions: list in this document's "
+        "frontmatter text still names it, and it expired[ on {date}]. The document stays "
+        "possibly stale until the key is deleted from that list or the document is confirmed."
+    ),
+    "decision_warning.still_names.unreadable": (
+        "Stored; decisions: {declared} stays linked: the decisions: list in this document's "
+        "frontmatter text still names it, and a decision this document rests on changed; ask "
+        "someone who can read it."
+    ),
+    "decision_warning.argument_adds": " The decisions argument only adds keys.",
+    "decision_warning.decision_key_in_supersedes": (
+        "Stored; {detail}: {declared} is a decision key, and {detail}: names documents. Name "
+        "it under decisions:, or supersede it with decision.record supersedes."
+    ),
+    "decision_warning.limit_exceeded": (
+        "Stored; decisions: names {detail} keys; only the first {max} are linked."
+    ),
+    # An item of a write's `decisions` argument that was not merged into its text
+    # (`merge_warning_text`).
+    "decision_merge.not_a_key": (
+        "Not merged; decisions: {item} was not added: it is not a decision key. Send "
+        "decision:<16 hex>, <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, "
+        "optionally followed by a # comment on the same line."
+    ),
+    "decision_merge.property": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is not a list. Make it a list to name decisions."
+    ),
+    "decision_merge.multiline": (
+        "Not merged; decisions: {item} was not added: decisions: in this document's frontmatter "
+        "is a bracketed list over more than one line, or holds an entry over more than one "
+        "line. Write each entry on a line of its own after a dash to name decisions."
+    ),
+    "decision_merge.unreadable": (
+        "Not merged; decisions: {item} was not added: the frontmatter could not be read ({fault})."
     ),
     # What a page built from other documents is told of a source that changed
     # (`source_clause`); `display` is the source's address, with its namespace when it is
@@ -364,6 +583,14 @@ TEMPLATES: dict[str, str] = {
         "everyone who reads {repo}, and makes Loom's copies read-only (you edit the file and "
         "commit)."
     ),
+    # As `documents_enable_effects`, for an option that writes the documents into a
+    # collection: its readers find them, and no file hook shows them. {readers} is the
+    # collection's name, or `documents_enable_effects.unnamed` for a person not told it.
+    "documents_enable_effects.collection": (
+        "Turning it on {also}puts {poss_repo} Markdown in loom_search for everyone who reads "
+        "{readers}, and makes Loom's copies read-only (you edit the file and commit)."
+    ),
+    "documents_enable_effects.unnamed": "the collection the documents go to",
     "documents_off_notice": (
         "Loom can mark docs in {repo} when the code they describe changes. {effects} "
     ),
@@ -406,6 +633,13 @@ REFUSALS: dict[str, str] = {
         "it. Read it again (knowledge.get), redo your edit on it and send it without "
         "expected_revision."
     ),
+    # A guarded write whose revision is the one a read serves, at an address whose head
+    # ClickHouse does not hold (`write_outcome.Settled.unpublished`).
+    "conflict_unpublished": (
+        "Not written: {uri} has a newer version that a read of the document does not "
+        "serve until an operator's reconcile publishes or deletes it. Reading it again "
+        "and sending this write again changes nothing until then."
+    ),
     # A text write to a repository's document by anyone but the mirror (423).
     "mirrored_from_repository": (
         "{uri} is mirrored from {repo_path} in {repo}; edit that file and commit (if you are "
@@ -417,10 +651,20 @@ REFUSALS: dict[str, str] = {
     "confirm_moved_on": (
         "Not confirmed: {section} changed again in {commit}. Read that change first."
     ),
-    # A confirm by a caller who cannot read a repository of the mark (403); it names none.
+    # A confirm by a caller who cannot read a repository, source or decision of the mark
+    # (403); it names none.
     "cannot_read_change": (
         "Not confirmed: you cannot read the change behind this mark. Tell the user; someone "
         "who can read it must check the section."
+    ),
+    # A decision confirm whose decision changed again since the version it names (409).
+    "decision_changed": (
+        "Not confirmed: decision {key} changed again since version {version}; it is at "
+        "version {version_now}. Read it, then confirm with that version."
+    ),
+    # A decision confirm entry with a section (422).
+    "confirm_section_not_document": (
+        'confirm[{index}]: a decision mark is document level; send section "".'
     ),
     # A confirm from an agent without a note (422).
     "confirm_note_required": (
@@ -431,11 +675,11 @@ REFUSALS: dict[str, str] = {
         'confirm[{index}]: no single section of {uri} is addressed as "{section}"; use the '
         'heading path joined with " > ".'
     ),
-    # A confirm entry that names more than one of seen_commit, seen_source and mark_id
-    # (422): one form would be applied and the other dropped.
+    # A confirm entry that names more than one of seen_commit, seen_source, seen_decision
+    # and mark_id (422): one form would be applied and the other dropped.
     "confirm_forms_combined": (
-        "confirm[{index}]: send one of seen_commit, seen_source and mark_id; confirm each "
-        "in an entry of its own."
+        "confirm[{index}]: send one of seen_commit, seen_source, seen_decision and mark_id; "
+        "confirm each in an entry of its own."
     ),
     # A confirm entry without a 7-40 hex `seen_commit` (422).
     "confirm_seen_commit_required": (
@@ -446,6 +690,23 @@ REFUSALS: dict[str, str] = {
     "stale_since_needs_stale": (
         "order stale_since lists stale sections: send it with stale: true."
     ),
+    # knowledge.list `cause` without `stale: true` (422).
+    "cause_needs_stale": (
+        "cause lists stale documents by what marked them: send it with stale: true."
+    ),
+    # knowledge.add or knowledge.upsert sending `decisions` with no text (422).
+    "decisions_need_text": "decisions is merged into the document's text: send it with content.",
+    # knowledge.list `rests_on` that names no decision (422).
+    "rests_on_invalid": (
+        "rests_on takes decision:<16 hex>, <namespace>/decision:<16 hex> or "
+        "memory:<namespace>/decision:<16 hex>."
+    ),
+    # knowledge.list `rests_on` naming a bare key on a repository's list or over several
+    # namespaces (422).
+    "rests_on_needs_namespace": (
+        "rests_on: {key} names no namespace, which a list of a repository or of several "
+        "namespaces needs; write <namespace>/{key}."
+    ),
     # `include_hidden` from an agent or over MCP (403).
     "include_hidden_person_only": (
         "Hidden passages are served only to a person. Work from the visible text; tell the "
@@ -454,11 +715,6 @@ REFUSALS: dict[str, str] = {
     # `hidden_visible` from an agent or over MCP (403).
     "hidden_visible_person_only": (
         "Only a person can choose which hidden passages agents read. Tell the user."
-    ),
-    # A write every live replica must understand, before every replica runs its migration
-    # (503, retried after 30 s).
-    "rollout_incomplete": (
-        "Not every replica runs this version yet. Finish the rollout, then retry."
     ),
     # A `hidden_visible` entry that is not a passage the document holds now (422).
     "hidden_passage_unknown": (
@@ -498,6 +754,17 @@ REFUSALS: dict[str, str] = {
     # cannot write, malformed, the document itself or named twice (422); `{field}` is the
     # entry's field path. One text for every case.
     "replaces_unknown": "Not written: {field} names no document you can write.",
+    # A `derived_from` list longer than knowledge_derived_from_max (422); `{field}` is the
+    # list's path (`derived_from`, `entries[2].derived_from`).
+    "derived_from_limit": (
+        "Not written: {field} names {n} sources; a write may name at most {max} "
+        "(setting knowledge_derived_from_max)."
+    ),
+    # A `replaces` list longer than knowledge_replaces_max (422); `{field}` as above.
+    "replaces_limit": (
+        "Not written: {field} names {n} documents; a write may replace at most {max} "
+        "(setting knowledge_replaces_max)."
+    ),
     # A built-from confirm whose `seen_source` is not the source's live revision (or its
     # last one, deleted); nothing of the call was written.
     "confirm_source_moved_on": (
@@ -588,7 +855,7 @@ REFUSALS: dict[str, str] = {
     "review_required": (
         "{op} refused: agent changes to published documents in {ns} need a person's review; "
         "only text edits can be held as drafts. Leave it and tell the user; a person can do "
-        "it in the Library. Don't do it yourself another way."
+        "it on the Documents page. Don't do it yourself another way."
     ),
     # An agent token, or any call not over HTTP, setting protection or protected prefixes
     # (403).
@@ -597,10 +864,67 @@ REFUSALS: dict[str, str] = {
     "policy_person_only": "Only a person can change document review. Tell the user.",
     # The same, changing a collection's document rules.
     "rules_person_only": "Only a person can change a collection's document rules. Tell the user.",
+    # The same, drawing or labelling extractor link samples, which show stored item text.
+    "link_audit_person_only": (
+        "Only a person can draw or label extractor link samples. Tell the user; a namespace "
+        "admin does it on Review queue → Link audits."
+    ),
+    # The same, confirming an agent's finding (knowledge.links.confirm).
+    "link_confirm_person_only": (
+        "Only a person confirms an agent's finding, in the document's Links section or with "
+        "`loom call knowledge.links.confirm`. Tell the user."
+    ),
+    # A record write whose record is stored while another write of its finding holds the
+    # finding's lease (503).
+    "finding_busy_stored": (
+        "The record is stored; its finding link was not written because another write of "
+        "this finding is in progress. Write the record again to link it."
+    ),
+    # A confirmation while another write of the finding holds its lease (503).
+    "finding_busy_confirm": (
+        "Another write of this finding is in progress; nothing was confirmed. Try again in a "
+        "second."
+    ),
+    # A record write whose record is stored and whose link the link store failed or
+    # refused (503).
+    "finding_unlinked": (
+        "The record is stored; its finding link was not written. Write the record again to "
+        "link it, or to read why the link is refused."
+    ),
+    # The same, attesting a mail source's mailbox or acknowledging its wide credential.
+    "attestation_person_only": (
+        "Only a person admin can attest a mailbox or acknowledge a wide credential, over "
+        "HTTP, with `--attest-mailbox MAILBOX PURPOSE OWNER` or "
+        "`--acknowledge-wide-credential`: on `loom knowledge source update --namespace <ns> "
+        "--name <source>` for a registered source, and on `loom knowledge source assign` or "
+        "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
+        "list archive) for a new one. Tell the user."
+    ),
+    # The same, acknowledging what a source read by its whole collection exposes.
+    "acknowledgement_person_only": (
+        "Only a person admin acknowledges what a source read by its whole collection "
+        "exposes, over HTTP: Renew on the source card in the dashboard (Library, Sources, "
+        "the source's Access section), or `loom call knowledge.source.update` with "
+        "dry_run=true, then the same call with collection_wide_ack=<ack_hash>. Tell the user."
+    ),
+    # The same, declaring a worker source's upstream rights.
+    "declaration_person_only": (
+        "Only a person admin makes this declaration of a worker source's upstream rights, "
+        "over HTTP: the source's Edit assignment in the dashboard (Library, Sources), or "
+        "`loom knowledge source update --namespace <ns> --name <source> --upstream-rights "
+        "<value>`. Tell the user."
+    ),
+    # The same, consolidating duplicate registrations of one upstream.
+    "consolidation_person_only": (
+        "Only a person org admin consolidates registrations of one upstream, over HTTP: "
+        "Consolidate on Health, Sources, Duplicates in the dashboard, or `loom call "
+        "knowledge.source.consolidate` with dry_run=true, then the same call with "
+        "dry_run=false and its preview_sha256. Tell the user."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
-        "do it in the Library. Don't do it yourself another way."
+        "do it on the Documents page. Don't do it yourself another way."
     ),
     # A publish whose approved_sha256 is not the hash of the draft's title and text (409).
     "approved_sha256": (
@@ -632,20 +956,20 @@ REFUSALS: dict[str, str] = {
         "{ns}'s review settings changed while this write was prepared; nothing was written. "
         "Send it again."
     ),
-    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it in the
-    # Library.
+    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it on the
+    # Documents page.
     "draft_stored": (
         "Held as a draft for review; readers still get revision {revision}. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     # `draft_stored` of a new document's draft, with nothing live at its address.
     "draft_stored_new": (
         "Held as a draft for review; readers find no document at {uri} yet. Your next write "
         "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
-        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
-        "{link}."
+        "with writer role on {ns} publishes it on the Documents page: tell the user a draft "
+        "waits: {link}."
     ),
     "draft_stored_replaces": " Publishing creates {uri} and marks {old_uri} replaced.",
     "draft_stored_source": " The next sync overwrites a published edit; fix it in {source_name}.",
@@ -693,6 +1017,58 @@ REFUSALS: dict[str, str] = {
         "Agent drafts in {ns} do not hold its writes. Use a coding-agent token (Settings › "
         "Tokens) so they apply."
     ),
+    # An agent token, or any call not over HTTP, approving a composite read (403).
+    "composite_person_only": (
+        "Only a person approves a composite read, on the Catalogue tab or with `loom call "
+        "knowledge.composite.approve`. Tell the user."
+    ),
+    # A declared composite read part that its op's input model refuses (422 invalid_part).
+    "composite_invalid_part": (
+        "Part {part} does not fit its op's input at {field}; run with dry_run for every "
+        "part's errors."
+    ),
+    # An approval of a version whose description, a parameter's description or a string
+    # default the card lint refuses (422 description_lint); `field` names the text.
+    "composite_description_lint": (
+        "The composite's {field} cannot be published: {rule} ({detail}). Edit it and set "
+        "the composite again."
+    ),
+    # A change to one composite read while another holds its lease, or one that brings a
+    # name into service while another holds the namespace's (503).
+    "composite_busy": "Another change to this namespace's composite reads is in progress; retry.",
+    # A new composite read name in a namespace that holds the most (422).
+    "too_many_composites": (
+        "This namespace already holds {limit} composite reads; remove one first."
+    ),
+    # A declaration with more parts than knowledge_composite_max_parts (422 too_many_parts).
+    "composite_too_many_parts": (
+        "Not stored: the composite declares {sent} parts and knowledge_composite_max_parts "
+        "allows {limit}; remove parts or split it."
+    ),
+    # A binding of a parameter the declaration does not declare (422 undeclared_parameter).
+    "composite_undeclared_parameter": (
+        "Not stored: part {part}, bindings[{binding}], binds parameter {param}, which the "
+        "composite does not declare; add it to params."
+    ),
+    # A binding of a part the declaration does not declare (422 unknown_part).
+    "composite_unknown_part": (
+        "Not stored: part {part}, bindings[{binding}], reads part {names}, which the "
+        "composite does not declare."
+    ),
+    # A binding of the part itself or a later one (422 forward_reference).
+    "composite_forward_reference": (
+        "Not stored: part {part}, bindings[{binding}], reads part {names}, which is this "
+        "part or a later one; a binding reads only an earlier part."
+    ),
+    # A live part that calls a composite read (422 nested_composite).
+    "composite_nested": (
+        "Not stored: part {part} calls another composite read; a live part calls a "
+        "registration's named operation."
+    ),
+    # A discard of a version that is not pending (404 composite_not_pending).
+    "composite_not_pending": (
+        "No pending version {digest12} of {name} in this namespace; nothing was discarded."
+    ),
 }
 
 _WORKER_PREFIX = "worker:"
@@ -711,8 +1087,8 @@ def actor_label(actor: str) -> str:
     if actor.startswith(_WORKER_PREFIX):
         return TEMPLATES["actor.worker"].format(name=actor.removeprefix(_WORKER_PREFIX))
     if review_policy.is_person(actor):
-        return TEMPLATES["actor.person"].format(name=actor.removeprefix(trust.HUMAN_PREFIX))
-    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(trust.PROCESS_PREFIX))
+        return TEMPLATES["actor.person"].format(name=actor.removeprefix(HUMAN_PREFIX))
+    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(PROCESS_PREFIX))
 
 
 def written_when(at: datetime | None) -> str:
@@ -764,7 +1140,7 @@ _OPTIONAL = re.compile(r"\[([^\[\]]*)\]")
 _NAMES = re.compile(r"\{(\w+)")
 
 
-def _fill(key: str, **fields: Any) -> str:
+def _fill(key: str, /, **fields: Any) -> str:
     """TEMPLATES[key] filled with `fields`, each `[...]` part dropped unless every value it
     names is set."""
 
@@ -838,15 +1214,57 @@ def replaced_line(replacer: ServedReplacer) -> str:
     return TEMPLATES["replaced.readable"].format(named=named)
 
 
-def link_warning_text(w: LinkWarning) -> str:
-    """Why a frontmatter replaces entry was stored but not linked, in one sentence."""
+def link_warning_text(w: LinkWarning, *, replaces_max: int) -> str:
+    """Why a frontmatter replaces entry was stored but not linked, in one sentence. A
+    `limit_exceeded` warning names `replaces_max`, the setting as it is now, which may
+    differ from the one in force when the warning was stored; its `detail` keeps the
+    count it was raised on."""
     if w.code == "limit_exceeded":
-        return TEMPLATES["link_warning.limit_exceeded"].format(max=REPLACES_MAX)
+        return TEMPLATES["link_warning.limit_exceeded"].format(max=replaces_max)
     if w.code == "replaces_unknown" and w.detail == UNVERIFIED:
         return TEMPLATES["link_warning.replaces_unverified"].format(key=w.key, declared=w.declared)
     return TEMPLATES[f"link_warning.{w.code}"].format(
         key=w.key, declared=w.declared, detail=w.detail
     )
+
+
+@dataclass(frozen=True)
+class ServedDecision:
+    """One decision a document rests on, as one reader is told it. Unreadable, or unread,
+    leaves every key, text and version field empty and names no change kind: the kind of
+    a change is read in the reader's scope as its text is."""
+
+    readable: bool
+    # The read of the decision failed: neither readable nor unreadable is known. Never set
+    # together with readable.
+    unread: bool = False
+    namespace: str = ""
+    key: str = ""
+    printed: str = ""  # how a note prints it (`decision_links.display_key`)
+    stage: Stage | Literal[""] = ""
+    change_kind: ChangeKind | Literal[""] = ""  # '' for a decision named by no part
+    changed_at: datetime | None = None
+    scenario: str = ""
+    outcome: str = ""  # the decision's outcome now, cut for a note
+    realized_outcome: str = ""  # cut for a note
+    worked: bool | None = None  # outcome_recorded: whether it worked; None: not said
+    # superseded: the successor's address and how a note prints it; '' when there is none
+    # or its reader cannot read it
+    successor: str = ""
+    successor_printed: str = ""
+    successor_readable: bool = False
+    successor_scenario: str = ""  # UNREADABLE_SCENARIO for a successor its reader cannot read
+    successor_outcome: str = ""
+    # Who made the change, as a note names a writer (`actor_label`): the successor's
+    # writer for superseded (with a readable successor), the decision's own for revised
+    # and outcome_recorded; '' otherwise.
+    changed_by: str = ""
+    revision_used: int = 0  # the version the document was written or confirmed against
+    revision_now: int = 0
+
+
+UNREADABLE_DECISION = ServedDecision(readable=False)
+UNREAD_DECISION = ServedDecision(readable=False, unread=True)
 
 
 @dataclass(frozen=True)
@@ -873,6 +1291,7 @@ class ServedPart:
     returned_at: datetime | None
     closed: ServedClose | None
     source: ServedSource | None = None  # a built-from part's source
+    decision: ServedDecision | None = None  # a decision part's decision
 
 
 @dataclass(frozen=True)
@@ -880,7 +1299,7 @@ class ServedMark:
     """One mark as one reader is told it: an open one, or an episode of a history."""
 
     mark_id: str
-    cause: Literal["code", "source"]
+    cause: Literal["code", "source", "decision"]
     section_key: str
     section: str  # the section's address; '' for the document level
     section_path: tuple[str, ...]
@@ -1002,9 +1421,12 @@ def _owner_fields(owner: TextOwner) -> dict[str, str]:
 
 def fix_clause(owner: TextOwner, mode: WriteMode, *, draft_clears: bool) -> str:
     """Where a reader fixes a marked section: leave it to the waiting draft that already
-    changes it, else by write mode."""
+    changes it; redraft a document whose live text Loom drafted from code; else by write
+    mode."""
     if draft_clears:
         return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
     return TEMPLATES[f"fix.{mode}"].format_map(_owner_fields(owner))
 
 
@@ -1172,7 +1594,7 @@ def _lead(parts: Sequence[tuple[ServedPart, ServedMark]], fix: str) -> str:
     src = sorted((x for x in parts if x[0].state in _SOURCE_LEAD), key=_source_order)
     moved = [x for x in parts if x[0].state == "moved" and x[0].place and x[0].was]
     returned = [x for x in parts if x[0].state == "returned"]
-    back = [x for x in returned if x[1].cause != "source"]
+    back = [x for x in returned if x[1].cause == "code"]
     src_back = [x for x in returned if x[1].cause == "source"]
     groups = [g for g in (code, src, moved, back, src_back) if g]
     if not groups:
@@ -1190,6 +1612,284 @@ def _lead(parts: Sequence[tuple[ServedPart, ServedMark]], fix: str) -> str:
         a2 = _anchor(back[1][0]) if len(back) > 1 else ""
         return _fill("hit.returned", a1=_anchor(back[0][0]), a2=a2, n=n)
     return _sources_back(src_back)
+
+
+# ---- Decision marks ----
+
+# the forms of a decision's change, in the order a note names them; `changed` words a
+# change kind a later build wrote
+_DECISION_FORMS = (
+    "superseded",
+    "retired",
+    "expired",
+    "revised",
+    "outcome_failed",
+    "outcome_unknown",
+    "changed",
+    "outcome_worked",
+)
+_DECISION_TAIL = {
+    "superseded": "decision.tail.superseded",
+    "retired": "decision.tail.removed",
+    "expired": "decision.tail.removed",
+    "revised": "decision.tail.revised",
+    "outcome_failed": "decision.tail.outcome_failed",
+    "outcome_unknown": "decision.tail.revised",
+    "changed": "decision.tail.revised",
+    "outcome_worked": "decision.tail.outcome_worked",
+}
+_OUTCOME_FORM = {True: "outcome_worked", False: "outcome_failed", None: "outcome_unknown"}
+_DEPARTED = ("superseded", "retired", "expired")  # a key a fix deletes or swaps
+
+
+def change_form(d: ServedDecision) -> str:
+    """How a decision's change is worded: its kind, an outcome by whether it worked; ''
+    with no change its reader may know of."""
+    if d.change_kind == "outcome_recorded":
+        return _OUTCOME_FORM[d.worked]
+    return d.change_kind
+
+
+def _form(d: ServedDecision) -> str:
+    """How a note words a readable decision's change: its change form, `changed` for a
+    kind this build does not know."""
+    return change_form(d) or "changed"
+
+
+def successor_scenario(succ: ServedDecision | None) -> str:
+    """A successor's scenario as its reader is told it: UNREADABLE_SCENARIO for one they
+    cannot read; '' when there is none."""
+    if succ is None:
+        return ""
+    return succ.scenario if succ.readable else UNREADABLE_SCENARIO
+
+
+def day(at: datetime | None) -> str:
+    """The UTC day of `at` (naive UTC or aware) as a note prints it; '' for none."""
+    if at is None:
+        return ""
+    return (at.astimezone(UTC) if at.tzinfo is not None else at).strftime("%Y-%m-%d")
+
+
+def _decision_lead(d: ServedDecision) -> str:
+    form = _form(d)
+    if form == "superseded" and not d.successor_readable:
+        form = "superseded_unread" if d.successor_scenario else "superseded_none"
+    return _fill(
+        f"decision.lead.{form}",
+        scenario=d.scenario,
+        key=d.printed,
+        date=day(d.changed_at),
+        s_scenario=d.successor_scenario,
+        s_key=d.successor_printed,
+        s_outcome=d.successor_outcome,
+        outcome=d.outcome,
+        realized=d.realized_outcome,
+    )
+
+
+def _worded(parts: Iterable[ServedDecision]) -> list[ServedDecision]:
+    """The parts a note words (readable), in the order it names them: by form, then by
+    printed key."""
+    readable = [d for d in parts if d.readable]
+    return sorted(readable, key=lambda d: (_DECISION_FORMS.index(_form(d)), d.printed))
+
+
+def decision_fix(
+    parts: Sequence[ServedDecision], owner: TextOwner, mode: WriteMode, *, draft_clears: bool
+) -> str:
+    """The one fix of a decision mark's readable `parts`: leave it to a waiting draft that
+    clears the mark; else the key edits in the document's `decisions:` (a swap for a
+    readable successor, a delete for a decision that left with none), where its owner
+    changes the text, then a confirm when a part's key stays right (revised, outcome).
+    A lone part superseded by a decision its reader cannot read asks someone who can. A
+    document whose live text Loom drafted from code is redrafted instead of edited: the
+    redraft lists the decisions as they are now, and publishing it closes the part of each
+    one it no longer lists."""
+    if draft_clears:
+        return LEAVE_DRAFT
+    if owner.redraft and mode in REDRAFT_MODES:
+        if any(d.change_kind not in _DEPARTED for d in parts):
+            return TEMPLATES["decision.fix.redraft_confirm"].format(command=owner.redraft)
+        return TEMPLATES["fix.redraft"].format(command=owner.redraft)
+    edits: list[str] = []
+    for d in parts:
+        if d.change_kind == "superseded" and d.successor_readable:
+            edits.append(
+                TEMPLATES["decision.edit.swap"].format(key=d.printed, s_key=d.successor_printed)
+            )
+        elif d.change_kind == "superseded" and d.successor_scenario and len(parts) == 1:
+            return TEMPLATES["decision.fix.ask"].format(key=d.printed)
+        elif d.change_kind in _DEPARTED:
+            edits.append(TEMPLATES["decision.edit.delete"].format(key=d.printed))
+    deletes = [d.printed for d in parts if d.change_kind in _DEPARTED and not d.successor_readable]
+    clause = fix_clause(owner, mode, draft_clears=False)
+    if not edits:
+        fix = clause
+    elif owner.kind in ("repository", "source"):
+        fields = _owner_fields(owner)
+        fix = TEMPLATES[f"decision.fix.{owner.kind}"].format(edits=", ".join(edits), **fields)
+    elif len(edits) == 1 and deletes:
+        fix = TEMPLATES["decision.fix.loom_delete"].format(fix=clause, key=deletes[0])
+    else:
+        fix = TEMPLATES["decision.fix.loom"].format(fix=clause, edits=", ".join(edits))
+    if len(edits) < len(parts):  # a revised or outcome part: its key stays right
+        return TEMPLATES["decision.fix.confirm"].format(fix=fix)
+    return fix
+
+
+def decision_note(
+    parts: Sequence[ServedDecision], owner: TextOwner, mode: WriteMode, *, draft_clears: bool
+) -> str:
+    """A decision mark's note from its open parts as served: one part, its lead and what to
+    check with the fix; several, the first NAMED leads, the rest counted (unreadable ones
+    too) and one fix for every readable part. '' when its reader can read no part: the
+    hit line and `cannot_check_note` speak instead."""
+    shown = _worded(parts)
+    if not shown:
+        return ""
+    fix = decision_fix(shown, owner, mode, draft_clears=draft_clears)
+    if len(parts) == 1:
+        tail = TEMPLATES[_DECISION_TAIL[_form(shown[0])]]
+        return _decision_lead(shown[0]) + tail.format(fix=fix)
+    named = shown[:NAMED]
+    text = ". ".join(_decision_lead(d) for d in named)
+    if more := len(parts) - len(named):
+        text += "; " + TEMPLATES["decision.more"].format(n=more)
+    return text + TEMPLATES["decision.tail.several"].format(fix=fix)
+
+
+def _decisions_of(mark: ServedMark) -> list[ServedDecision]:
+    """The open parts' decisions of a decision mark, a part served with none unreadable."""
+    return [p.decision or UNREADABLE_DECISION for p in mark.open_parts]
+
+
+def fenced_decisions(mark: ServedMark) -> ServedMark:
+    """`mark` with what its parts' decisions quote (`_decision_lead`: the scenario, the
+    outcome and the realized one, the successor's scenario and outcome) fenced as data on
+    the line (`prompt_fence.fenced_line`), for lines a client pastes into a prompt as
+    served: a mark reads a decision's text from its record without the record's class,
+    and any of it may be copied, so its text is fenced whatever the class, as the answer's
+    `decision` fields are (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`).
+    `UNREADABLE_SCENARIO` is Loom's and stays. The same mark when no part quotes any."""
+    parts = tuple(_fenced_part(p) for p in mark.parts)
+    if all(a is b for a, b in zip(parts, mark.parts, strict=True)):
+        return mark
+    return replace(mark, parts=parts)
+
+
+def _quoted(label: str, text: str) -> str:
+    """A decision's `text` as a note quotes it on a fenced line."""
+    if not text or text == UNREADABLE_SCENARIO:
+        return text
+    return prompt_fence.fenced_line(label, text)
+
+
+def _fenced_part(p: ServedPart) -> ServedPart:
+    d = p.decision
+    if d is None:
+        return p
+    fenced = replace(
+        d,
+        scenario=_quoted("scenario", d.scenario),
+        outcome=_quoted("outcome", d.outcome),
+        realized_outcome=_quoted("realized_outcome", d.realized_outcome),
+        successor_scenario=_quoted("successor_scenario", d.successor_scenario),
+        successor_outcome=_quoted("successor_outcome", d.successor_outcome),
+    )
+    return p if fenced == d else replace(p, decision=fenced)
+
+
+def _decision_clause(
+    mark: ServedMark, owner: TextOwner, mode: WriteMode, draft_clears: bool
+) -> str:
+    parts = _decisions_of(mark)
+    if note := decision_note(parts, owner, mode, draft_clears=draft_clears):
+        return f" ({note})"
+    unread = any(d.unread for d in parts)
+    return TEMPLATES["hit.decision_unread" if unread else "hit.decision_unreadable"]
+
+
+def decision_close_line(p: ServedPart) -> str:
+    """The stale history's line for a decision part closed because its decision holds no
+    row, or because it is back as the document last saw it; '' for any other close."""
+    how = p.closed.how if p.closed is not None else ""
+    if how == "decision_gone":
+        return TEMPLATES["history.decision_gone"]
+    if how != "decision_returned":
+        return ""
+    d = p.decision
+    if d is None or not d.readable or not d.scenario:
+        return TEMPLATES["history.decision_returned_unread"]
+    return TEMPLATES["history.decision_returned"].format(scenario=d.scenario)
+
+
+def decision_hint(key: str, namespaces: Sequence[str] | None) -> str:
+    """Where else a bare `key` may be named: ` Write <namespace>/<key>.` for each of
+    `namespaces` (those its reader reads that hold it), else how to name another one, as
+    also when they could not be read (None)."""
+    if namespaces:
+        return "".join(TEMPLATES["decision.hint"].format(ns=ns, key=key) for ns in namespaces)
+    return TEMPLATES["decision.hint_any"].format(key=key)
+
+
+def rests_on_message(state: str, **fields: Any) -> str:
+    """One entry of a document's Rests on list in one line: TEMPLATES[`rests_on.<state>`]
+    filled with `fields`."""
+    return _fill(f"rests_on.{state}", **fields)
+
+
+def decision_warning_text(
+    w: LinkWarning,
+    *,
+    doc_namespace: str,
+    loom_held: bool,
+    view: ServedDecision | None,
+    successor: ServedDecision | None,
+    elsewhere: Sequence[str] = (),
+) -> str:
+    """Why a write stored a `decisions` entry and did not link it, or keeps a link to a
+    decision that left, worded for its writer. `view`: the decision as the writer may
+    know of it (still_names_changed: its open part); `successor`: the decision that
+    superseded it (not_live); `elsewhere`: the other namespaces the writer reads that hold
+    a bare key (unknown); `loom_held`: the document's text is written in Loom."""
+    fields = {"declared": w.declared, "detail": w.detail, "doc_ns": doc_namespace}
+    if w.code == "unknown":
+        ref = parse_ref(w.declared, "")
+        ns = ref.namespace if ref is not None and ref.namespace else doc_namespace
+        text = TEMPLATES["decision_warning.unknown"].format(ns=ns, **fields)
+        if ref is not None and not ref.namespace:  # a bare key
+            return text + decision_hint(ref.key, elsewhere)
+        return text
+    if w.code == "not_live":
+        s_scenario = successor_scenario(successor)
+        text = _fill(f"decision_warning.not_live.{w.detail}", s_scenario=s_scenario, **fields)
+        if successor is None or not successor.readable:
+            return text
+        return text + TEMPLATES["decision_warning.name_instead"].format(s_key=successor.printed)
+    if w.code == "still_names_changed":
+        if view is None or not view.readable:
+            text = TEMPLATES["decision_warning.still_names.unreadable"].format(**fields)
+        else:
+            text = _fill(
+                f"decision_warning.still_names.{w.detail}",
+                date=day(view.changed_at),
+                s_key=view.successor_printed,
+                **fields,
+            )
+        return text + TEMPLATES["decision_warning.argument_adds"] if loom_held else text
+    return TEMPLATES[f"decision_warning.{w.code}"].format(max=DECISIONS_MAX, **fields)
+
+
+def merge_warning_text(item: str, code: str, detail: str) -> str:
+    """Why an item of a `decisions` argument was not merged into the document's text:
+    `code` not_a_key, or not_merged with `detail` property, multiline or the fault that
+    left the frontmatter unread."""
+    if code == "not_a_key":
+        return TEMPLATES["decision_merge.not_a_key"].format(item=item)
+    if detail in (PROPERTY, MULTILINE):
+        return TEMPLATES[f"decision_merge.{detail}"].format(item=item)
+    return TEMPLATES["decision_merge.unreadable"].format(item=item, fault=detail)
 
 
 def reason_words(state: str, reason: str) -> str:
@@ -1213,8 +1913,9 @@ def _clauses(
     mode: WriteMode,
     draft_clears: bool,
 ) -> list[str]:
-    """The bracketed clauses of a note: a repository not checked, a change the caller
-    cannot read (whose parts are then left out), and what changed."""
+    """The bracketed clauses of a note: a repository not checked, a code change the
+    caller cannot read (whose parts are then left out), what changed, and each decision
+    mark as its reader may know of it."""
     out: list[str] = []
     unchecked = [c for c in checks if c.state != "checked"]
     if unchecked:
@@ -1227,6 +1928,11 @@ def _clauses(
     lead = _lead(parts, fix_clause(owner, mode, draft_clears=draft_clears))
     if lead:
         out.append(f" ({lead})")
+    out += [
+        _decision_clause(m, owner, mode, draft_clears)
+        for m in marks
+        if m.cause == "decision" and m.open_parts
+    ]
     return out
 
 
@@ -1279,8 +1985,8 @@ def mark_note(
 def trust_class(mark: ServedMark) -> TrustClass:
     """How a list counts the mark: possibly stale when it ranks its section lower, else a
     body change its repository labels, else code moved, else back (every open part
-    returned: counted nowhere)."""
-    if mark.demotes:
+    returned: counted nowhere). A decision mark is always possibly stale."""
+    if mark.cause == "decision" or mark.demotes:
         return "possibly_stale"
     states = {p.state for p in mark.open_parts}
     if "changed" in states:
@@ -1290,9 +1996,15 @@ def trust_class(mark: ServedMark) -> TrustClass:
 
 def cannot_check_note(mark: ServedMark) -> str:
     """Who can check a mark whose change the caller cannot read, naming each repository
-    as the caller may see it; '' when the caller reads it all."""
+    as the caller may see it; '' when the caller reads it all. A decision mark whose
+    decisions could not be read says to try again, never to ask a steward."""
     if mark.change_readable:
         return ""
+    if mark.cause == "decision":
+        parts = _decisions_of(mark)
+        if any(not d.readable and not d.unread for d in parts):
+            return TEMPLATES["cannot_check.decision"]
+        return TEMPLATES["cannot_check.decision_unread"] if any(d.unread for d in parts) else ""
     if mark.cause == "source":
         return TEMPLATES["cannot_check.source"]
     unread = {p.repo_id for p in mark.parts if not p.change_readable}
@@ -1313,7 +2025,13 @@ def synth_stale_line(mark: ServedMark) -> str:
     """The line a synthesis window carries before a section with a demoting mark: the
     first clause of its note (its worst open code part's, as `_lead` orders them) and the
     commit that marked it; for a page built from other documents, its first changed
-    source."""
+    source; for a document resting on decisions, the first change its reader can read,
+    else that one changed."""
+    if mark.cause == "decision":
+        shown = _worded(_decisions_of(mark))
+        if not shown:
+            return TEMPLATES["synth_stale_decision"]
+        return TEMPLATES["synth_stale_decision_lead"].format(what_changed=_decision_lead(shown[0]))
     if mark.cause == "source":
         changed = sorted(
             ((p, mark) for p in mark.open_parts if p.state in _SOURCE_LEAD), key=_source_order
@@ -1632,18 +2350,31 @@ def _documents_fields(repo: str, *, also: str = "") -> dict[str, str]:
     return {"repo": repo, "poss_repo": poss, "repo_arg": shlex.quote(repo), "also": also}
 
 
-def documents_enable_effects(repo: str) -> str:
+def documents_enable_effects(repo: str, *, collection: str = "", named: bool = True) -> str:
     """What turning on the repository's own Markdown files as documents does, for the
-    person who decides."""
-    return TEMPLATES["documents_enable_effects"].format_map(_documents_fields(repo))
+    person who decides: who reads them, the readers of `repo`, or of the `collection` the
+    option writes them into, named only when `named`."""
+    return _effects(_documents_fields(repo), collection, named=named)
 
 
-def documents_off_notice(repo: str, *, can_enable: bool) -> str:
+def _effects(fields: dict[str, str], collection: str, *, named: bool) -> str:
+    if not collection:
+        return TEMPLATES["documents_enable_effects"].format_map(fields)
+    readers = collection if named else TEMPLATES["documents_enable_effects.unnamed"]
+    return TEMPLATES["documents_enable_effects.collection"].format_map(
+        {**fields, "readers": readers}
+    )
+
+
+def documents_off_notice(
+    repo: str, *, can_enable: bool, collection: str = "", named: bool = True
+) -> str:
     """What a person is told once of a repository whose Markdown files are not
     documents: the same text for every client, with no instruction to an agent
-    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name."""
+    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name; `collection` and
+    `named` word who reads them as `documents_enable_effects` does."""
     fields = _documents_fields(repo, also="also ")
-    effects = TEMPLATES["documents_enable_effects"].format_map(fields)
+    effects = _effects(fields, collection, named=named)
     tail = "documents_off.can_enable" if can_enable else "documents_off.ask_admin"
     notice = TEMPLATES["documents_off_notice"].format(repo=repo, effects=effects)
     return notice + TEMPLATES[tail].format_map(fields)

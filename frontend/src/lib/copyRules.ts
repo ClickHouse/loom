@@ -1,5 +1,5 @@
 // What a copy rule selects, in words, what the rule dialog's fields and the schedule form
-// send, and what a preview, a run, a schedule, a rule's last unattended run and a past run
+// send, and what a preview, a run, a schedule, a rule's last run and a past run
 // say. The one place the wording lives: the Copy rules page and its dialogs read it.
 import type { CopyRule, CopyRuleConditions, CopyRuleLastRun, CopyRuleRun } from "../api/copyRules";
 import { ApiError } from "./errors";
@@ -19,6 +19,10 @@ export const RULE_TYPES = ["semantic", "preference", "procedural", "decision", "
 
 /** What a row says in place of a rule's conditions when they cannot be read. */
 export const UNREADABLE = "This server cannot read what this rule selects.";
+
+/** Why a rule whose source the server answered blank is not changed from here: a save
+ *  names the source, and the server names it only to a reader of it. */
+export const SOURCE_UNNAMED = "This rule's source is not named to you, so you can't change the rule.";
 
 /** What the page, and its dialog, say on a server that does not serve copy rules (a replica
  *  of the build before them, during a rolling upgrade). */
@@ -192,11 +196,16 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     pending_review: "Awaiting review in the source",
     not_served: "Not current in the source",
     sensitive: "Marked highly sensitive",
+    private_lesson: "Only durable, non-sensitive shared facts can use share-with-team",
     redacted: "Redacted",
     type_not_copied: "Profiles and definitions are not copied",
     is_a_copy: "Already a copy from another namespace",
     changed: "Changed while the rule ran. The next run looks again.",
     blacklisted: "Blocked by a guardrail of this namespace",
+    label_too_wide: "Its copy's label would name too many namespaces",
+    derived_from_mirror: "Its copy's label would name an access mirror",
+    kind_row_apart:
+      "A decision's or another kind's row cannot be copied apart here. Narrow the rule's type, key prefix or tags, or have this namespace's default label cover the source.",
     held: "The key here is locked",
   },
 };
@@ -259,8 +268,8 @@ export function previewSummary(answer: CopyRuleRun, namespace: string): PreviewS
   if (copied > 0) lines.push(`${fmtInt(copied)} ${isAre(copied)} already in ${namespace}.`);
   if (waits > 0)
     lines.push(
-      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals` +
-        (undecided > 0 ? ` and ${fmtInt(undecided)} ${isAre(undecided)} undecided now.` : "."),
+      `${fmtInt(waits)} ${waits === 1 ? "waits" : "wait"}: a rule holds at most ${RUN_BOUNDS.pending} undecided proposals, counting any that some readers do not see` +
+        (undecided > 0 ? `, and you see ${fmtInt(undecided)} undecided now.` : "."),
     );
   if (held > 0) lines.push(`${fmtInt(held)} ${isAre(held)} held back.`);
   // A count is worded by its code alone: no code is both left as it is and not copied.
@@ -333,7 +342,7 @@ export const whoReads = (namespace: string) =>
   `Everyone who can read ${namespace} can read a proposal before it is decided.`;
 
 export const whoDecides = (namespace: string) =>
-  `An administrator of ${namespace} other than the rule's owner accepts or rejects each one in the review queue.`;
+  `An administrator of ${namespace} accepts or rejects each one in the review queue: one other than the rule's owner where ${namespace} requires independent review. A team publication rule can accept eligible copies automatically.`;
 
 /** What a run answered by a server that only previews says. */
 export const ONLY_PREVIEWS = "Nothing was proposed: this server only previews. Try again in a moment.";
@@ -360,7 +369,7 @@ export function runRefusal(e: unknown): keyof typeof RUN_REFUSED | null {
   return e.serverMessage.includes(RUN_BUSY) ? "busy" : null;
 }
 
-// What a rule's schedule and its last unattended run say, and what the schedule form sends.
+// What a rule's schedule and its last run say, and what the schedule form sends.
 
 /** The hours in a day. */
 const DAY_HOURS = 24;
@@ -418,7 +427,7 @@ export function scheduleHours(form: ScheduleForm): number | null {
 }
 
 /** Under the owner's switch: a scheduled run accepts nothing. */
-export const SCHEDULE_HINT = "Runs propose; someone other than you accepts";
+export const SCHEDULE_HINT = "Runs propose; an administrator accepts";
 
 /** Why the owner's switch is off-limits while the rule is paused. */
 export const SCHEDULE_NEEDS_ENABLED = "Enable the rule to schedule it.";
@@ -461,14 +470,21 @@ export function scheduleUnavailable(answer: Pick<CopyRuleRun, "truncated">): str
   return answer.truncated === false ? null : "Narrow the rule first.";
 }
 
-/** What the last run proposed, with the writes that failed when there were any. */
+/** What the last run proposed that every reader of the namespace reads, with the writes
+ *  that failed when there were any: a labelled proposal is counted for no one. */
 export function lastRunCounts(run: Pick<CopyRuleLastRun, "applied" | "failed">): string {
   const failed = whole(run.failed);
-  return `proposed ${fmtInt(whole(run.applied))}` + (failed > 0 ? `, ${fmtInt(failed)} could not be written` : "");
+  return (
+    `proposed ${fmtInt(whole(run.applied))} that every reader here sees` +
+    (failed > 0 ? `, ${fmtInt(failed)} could not be written` : "")
+  );
 }
 
-/** The rule's undecided proposals when its last run ended. */
-export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) => `Undecided: ${fmtInt(whole(run.pending))}`;
+/** The rule's undecided proposals that every reader of the namespace reads, those the
+ *  last run found and those it wrote: a count that does not depend on who ran it or who
+ *  reads it. */
+export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) =>
+  `Undecided proposals every reader here sees: ${fmtInt(whole(run.pending))}`;
 
 /** Why a run was refused, by its code (`RUN_REASONS` in
  *  `server/memory/domain/copy_rules.py`; `copyRules.test.ts` reads the codes there). */
@@ -496,7 +512,7 @@ export function runWords(outcome: string, reason: string | null | undefined): st
   const unknown = (code: string) => `Stopped for a reason this dashboard does not know (${code}).`;
   if (outcome === "ran") return null;
   if (outcome === "waiting")
-    return `Waiting: ${RUN_BOUNDS.pending} proposals undecided. Decide some and the next run proposes more.`;
+    return `Waiting: the rule holds ${RUN_BOUNDS.pending} undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.`;
   if (outcome !== "refused" && outcome !== "failed") return unknown(outcome);
   if (reason == null) return "Stopped. The reason is shown to the rule's owner and to readers of the source.";
   if (outcome === "failed") return Object.hasOwn(RUN_FAILED_BY, reason) ? RUN_FAILED_BY[reason] : RUN_FAILED;
@@ -525,8 +541,9 @@ export interface PastRun {
   withheld: boolean;
 }
 
-/** What a cell of Past runs reads for a count the record withholds, and the mark such a
- *  record's subject carries as `source_counts`. */
+/** What a cell of Past runs reads for a count the record withholds, the mark such a
+ *  record's subject carries as `source_counts`, and what a rule's row reads for a source
+ *  the server names only to a reader of it. */
 export const WITHHELD = "withheld";
 
 /** What the record of a preview or a run says, from its audit subject; null for a subject

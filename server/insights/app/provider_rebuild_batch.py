@@ -10,15 +10,20 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
+from server.code.app.index.embed_text import clip_for_embedding
 from server.code.domain.extract.lang_reference import unembedded_by_design
 from server.core.repo_base import _CHClient
+from server.embedding._provider import CutPath
+from server.embedding.documents import fit_inputs
 from server.embedding.embedder import Embedder
+from server.insights.app.provider_rebuild_target import RebuildEmbedder
 from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES
 from server.insights.store.provider_staging import session_chunks
 from server.knowledge.domain.chunking import embedding_text
-from server.llm import customer
+from server.knowledge.domain.screen import held_unembedded
+from server.llm import customer, endpoint_posture
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import key_axis_text
 from server.memory.domain.import_keys import is_import_key
@@ -43,6 +48,25 @@ TEXT_COLUMNS = {
 SPECIAL_TEXT_TABLES = frozenset({"categories", "chunks", "code_chunks", "qa_item_embeddings"})
 # Raw-passage tables: a row whose text reads as high is staged without a vector (see rebuild_batch).
 PASSAGE_TABLES = frozenset({"conversation_embeddings", "memory_chunks", "session_summaries"})
+# Tables whose vectors are of queries, compared with a search's query vector: rebuilt as
+# queries, every other table as documents. A cached `code.ask` answer's question was
+# embedded as any query, and is rebuilt as one (`RebuildTarget.embed_queries`).
+QUERY_VECTOR_TABLES = frozenset({"code_answers", "query_nodes"})
+# The query table a search writes, rebuilt as searches (`RebuildTarget.embed_searches`):
+# its stored query text is cut as a search cuts its query (`bounded_embed`). The row keeps
+# only the query as typed, not the dates, HyDE passage or respelling a search may have
+# embedded with it, so the rebuild gives such a node the bare query's vector.
+SEARCH_QUERY_TABLES = frozenset({"query_nodes"})
+# Who a document table's text is cut for, as its write path cuts it; the code tables are
+# cut as code ingest cuts them (`clip_for_embedding`). A knowledge chunk is never cut where
+# it is written, sized for the embedder that wrote it; one past the target's limit is cut
+# as a search cuts a sentence window of such a chunk.
+_CUT_PATHS: dict[str, CutPath] = {
+    "qa_item_embeddings": "tracker",
+    "conversation_embeddings": "conversation",
+    "chunks": "span",
+}
+_CODE_TABLES = frozenset({"code_chunks", "code_summaries"})
 _CALL_BATCH = 64
 
 log = logging.getLogger(__name__)
@@ -53,6 +77,32 @@ def _types(error: BaseException) -> str:
     if isinstance(error, BaseExceptionGroup):
         return ", ".join(sorted({_types(child) for child in error.exceptions}))
     return f"{type(error).__module__}.{type(error).__qualname__}"
+
+
+class RebuildTarget(Embedder, Protocol):
+    """The target embedder of a rebuild: its document vectors (`embed_many`), its query
+    vectors (`embed_queries`) and its search query vectors (`embed_searches`), all
+    uncached."""
+
+    async def embed_queries(self, texts: list[str]) -> list[list[float]]: ...
+
+    async def embed_searches(self, texts: list[str]) -> list[list[float]]: ...
+
+
+async def _embedded(table: str, target: RebuildTarget, texts: list[str]) -> list[list[float]]:
+    """`texts`' vectors with their table's purpose: a query table's as queries, which the
+    target cuts as the table's writer did, a search or `embed`; any other's as documents,
+    each cut to the target's limit as its write path cuts it, so a text the previous
+    embedder took whole is not a failed batch."""
+    if table in SEARCH_QUERY_TABLES:
+        return await target.embed_searches(texts)
+    if table in QUERY_VECTOR_TABLES:
+        return await target.embed_queries(texts)
+    if table in _CODE_TABLES:
+        return await target.embed_many(await clip_for_embedding(texts, target))
+    return await target.embed_many(
+        await fit_inputs(target, texts, path=_CUT_PATHS.get(table, "memory"))
+    )
 
 
 class RebuildBatchError(ValueError):
@@ -136,13 +186,40 @@ def _held_in_session(
     return joined_overlaps_high(chunks)[len(chunks) - len(page) :]
 
 
+def _held_in_streams(
+    stored: Sequence[Mapping[str, Any]], page: Sequence[Mapping[str, Any]]
+) -> list[bool]:
+    """Keep both checks the import made. Another user's text at the same position
+    can break the join between a user's neighbours in the whole session."""
+    parts = [(int(row["chunk_index"]), str(row["content"])) for row in page]
+    held = _held_in_session(stored, parts)
+    by_user: dict[str, list[Mapping[str, Any]]] = {}
+    for row in stored:
+        by_user.setdefault(str(row.get("user_id") or "-"), []).append(row)
+    positions: dict[str, list[int]] = {}
+    for i, row in enumerate(page):
+        positions.setdefault(str(row.get("user_id") or "-"), []).append(i)
+    if len(by_user.keys() | positions.keys()) > 1:
+        for user, indexes in positions.items():
+            flags = _held_in_session(by_user.get(user, []), [parts[i] for i in indexes])
+            for i, flag in zip(indexes, flags, strict=True):
+                held[i] = held[i] or flag
+    return held
+
+
 async def _held_chunks(rows: Sequence[Mapping[str, Any]], ch: _CHClient | None) -> set[int]:
     """The indexes of the memory chunks stored without a vector that are part of a key the
     write path held (`_held_in_session`). Only a plain chunk without a vector needs its
     session read, once per session on the page."""
     columns = _reembed_columns("memory_chunks")
     by_session: dict[tuple[str, str, str], list[int]] = {}
+    held: set[int] = set()
     for index, row in enumerate(rows):
+        # A named evidence import skips failed embeddings. It writes dimension zero
+        # only for a hold, which a pin may have combined file users to produce.
+        if row.get("import_user_id") and row.get("embedding_dim") == 0:
+            held.add(index)
+            continue
         if (
             row.get("tombstoned_at") is None
             and all(column in row for column in columns)
@@ -158,13 +235,12 @@ async def _held_chunks(rows: Sequence[Mapping[str, Any]], ch: _CHClient | None) 
         settings.memory_set_chunk_max_chunks,
         IMPORT_MAX_ITEMS,
     )
-    held: set[int] = set()
     for session, indexes in by_session.items():
-        page = [(int(rows[i]["chunk_index"]), str(rows[i]["content"])) for i in indexes]
-        ats = [at for at, _ in page]
+        page = [rows[i] for i in indexes]
+        ats = [int(row["chunk_index"]) for row in page]
         stored = await session_chunks(*session, max(0, min(ats) - cap), max(ats) + cap, ch=ch)
         # Reading a long session's text is CPU work; it runs off the event loop.
-        flags = await asyncio.to_thread(_held_in_session, stored, page)
+        flags = await asyncio.to_thread(_held_in_streams, stored, page)
         held.update(index for index, hit in zip(indexes, flags, strict=True) if hit)
     return held
 
@@ -183,10 +259,10 @@ def _inputs(
     for index, row in enumerate(rows):
         if "embedding_model" not in row or any(column not in row for column in columns):
             raise RebuildBatchError("incomplete_source_row")
-        if row.get("tombstoned_at") is not None or unembedded_by_design(
-            row.get("embed_last_error")
-        ):
-            continue  # a code row left without a vector on purpose stays without one
+        if row.get("tombstoned_at") is not None or _unembedded(row):
+            # A code row left without a vector on purpose, or a document chunk that holds a
+            # held value's placeholder, stays without one.
+            continue
         text = _source_text(table, row, index, source_texts)
         if table in PASSAGE_TABLES and (index in held or reads_high(text)):
             continue
@@ -254,15 +330,20 @@ def _empty_target_row(table: str, row: Mapping[str, Any], model: str) -> dict[st
     }.items():
         if name in result:
             result[name] = value
-    if unembedded_by_design(row.get("embed_last_error")):
+    if _unembedded(row):
         result["embed_last_error"] = row["embed_last_error"]
     return result
+
+
+def _unembedded(row: Mapping[str, Any]) -> bool:
+    marker = row.get("embed_last_error")
+    return unembedded_by_design(marker) or held_unembedded(marker)
 
 
 async def rebuild_batch(
     table: str,
     rows: Sequence[Mapping[str, Any]],
-    target: Embedder,
+    target: RebuildTarget,
     *,
     source_texts: Mapping[int, str] | None = None,
     ch: _CHClient | None = None,
@@ -271,6 +352,10 @@ async def rebuild_batch(
 
     Model holds leave empty vectors until the coordinator retries this page.
     Verification prevents publishing those rows before their vectors are rebuilt.
+
+    A table of query vectors (`QUERY_VECTOR_TABLES`) is rebuilt as queries, a search's
+    (`SEARCH_QUERY_TABLES`) as searches, every other as documents, each text cut as its
+    write path cuts it.
 
     A raw passage (`PASSAGE_TABLES`) whose text reads as high is staged
     without a vector and never sent to the provider; verification reads its text
@@ -294,7 +379,12 @@ async def rebuild_batch(
     # One call carries one org's texts, of one identity: a model call names a single
     # customer and identity.
     writers = await memory_writers([rows[index] for index, _ in slots])
-    groups = await customer.groups(attribution_for(rows[index], writers) for index, _ in slots)
+    # A switch's target serves only once rebuilt, so the settings do not name its root yet.
+    root = target.root if isinstance(target, RebuildEmbedder) else ""
+    apart = endpoint_posture.keeps_namespaces_apart(root)
+    groups = await customer.groups(
+        (attribution_for(rows[index], writers) for index, _ in slots), apart=apart
+    )
     vectors: list[list[float]] = [[] for _ in texts]
     left: set[int] = set()
     retry_after_s = 0.0
@@ -307,7 +397,7 @@ async def rebuild_batch(
             part = positions[start : start + _CALL_BATCH]
             try:
                 with customer.attributed(who):
-                    produced = await target.embed_many([texts[i] for i in part])
+                    produced = await _embedded(table, target, [texts[i] for i in part])
             except customer.GROUP_HOLDS as error:
                 # Switched off during the batch, or the identity refused, asked to wait
                 # or unread: its rows wait.

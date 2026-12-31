@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/maintenance";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
+import { saveJson } from "../../lib/download";
 import { useStore } from "../../lib/state";
 import { RepairsPanel } from "./Repairs";
 
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../../lib/download", () => ({ saveJson: vi.fn() }));
 vi.mock("../../api/maintenance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/maintenance")>();
   return {
@@ -24,7 +26,7 @@ vi.mock("../../api/maintenance", async (importOriginal) => {
     reembedMemories: vi.fn(async () => ({ processed: 4, left_out: 0, target_model: "m", next_cursor: null })),
     expireAdapterFacts: vi.fn(async () => ({ expired_triples: 5, expired_triple_memories: 2 })),
     rollbackNamespace: vi.fn(async () => ({ reinstate: 3, remove: 1, truncated: false })),
-    snapshotNamespace: vi.fn(async () => ({ snapshot_id: "s1" })),
+    snapshotNamespace: vi.fn(async () => ({ payload: { snapshot_id: "s1" }, leftOut: { admitted: 0, kept: 0 } })),
     restoreNamespace: vi.fn(async () => ({ restored: true, counts: { memories: 7, erased_skipped: 0 } })),
   };
 });
@@ -216,6 +218,26 @@ describe("RepairsPanel", () => {
     expect(first[1]).toBe(new Date("2000-01-02T03:04").toISOString());
   });
 
+  it("a preview that changes nothing the caller reads still asks, and rolls back when confirmed", async () => {
+    // The memories the caller cannot read are not counted: the rollback still returns them.
+    vi.mocked(api.rollbackNamespace)
+      .mockResolvedValueOnce({ reinstate: 0, remove: 0, truncated: false })
+      .mockResolvedValueOnce({ reinstate: 0, remove: 0, truncated: false });
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() => expect(api.rollbackNamespace).toHaveBeenCalledTimes(2));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Every memory you can read already stands as it did then.",
+        confirmLabel: "Roll back",
+      }),
+    );
+    expect(vi.mocked(api.rollbackNamespace).mock.calls.map((c) => c[2])).toEqual([true, false]);
+    expect(toast).toHaveBeenCalledWith("Rolled back: 0 reinstated, 0 removed", "ok");
+    expect(screen.getByRole("button", { name: "Roll back" })).toBeEnabled();
+  });
+
   it("a rollback's confirm says how many memories rest on the rows it changes", async () => {
     // The preview samples 2 of the 4 rows it changes, so the count is a lower bound.
     vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({
@@ -232,6 +254,23 @@ describe("RepairsPanel", () => {
       expect(confirmAction).toHaveBeenCalledWith(
         expect.objectContaining({
           message: expect.stringContaining("At least 12 memories rest on rows this rollback changes."),
+        }),
+      ),
+    );
+  });
+
+  it("a truncated preview's confirm says more change past the bound, not that it counts the first keys", async () => {
+    // The counts can take in memories past the bound, so they may exceed it.
+    vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({ reinstate: 7000, remove: 1, truncated: true });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() =>
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            "7000 memories go back to their version then and 1 created since are deleted. More change past this run's bound: run it again for them.",
         }),
       ),
     );
@@ -407,5 +446,80 @@ describe("RepairsPanel", () => {
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("It is a snapshot of globex:") }),
     );
+  });
+
+  it("saves the payload alone and says on the page what the file leaves out", async () => {
+    vi.mocked(api.snapshotNamespace).mockResolvedValueOnce({
+      payload: { snapshot_id: "s1" },
+      leftOut: { admitted: 0, kept: 1 },
+    });
+    render(<RepairsPanel />);
+    await userEvent.click(screen.getByRole("button", { name: "Download snapshot" }));
+    await waitFor(() => expect(saveJson).toHaveBeenCalledWith({ snapshot_id: "s1" }, "team-snapshot.json"));
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(
+      "The file holds no memory that carries restricted items or is kept for a person: it leaves out 0 memories " +
+        "of them that you can read and 1 memory kept for a person (a memory kept for you is in both counts). " +
+        "They stay in team: they are not in the file, and restoring it does not bring them back.",
+    );
+    expect(status).toHaveTextContent("loom call namespace.snapshot with include_per_item: true carries");
+    expect(status).toHaveTextContent("within the collection's bulk_per_item limit; the deployment's backup");
+    // The command is set as code, never as Markdown the page would show as written.
+    expect(within(status).getByText("loom call namespace.snapshot").tagName).toBe("CODE");
+    expect(status.textContent).not.toContain("`");
+  });
+
+  it("says nothing more after a download that left nothing out", async () => {
+    render(<RepairsPanel />);
+    await userEvent.click(screen.getByRole("button", { name: "Download snapshot" }));
+    await waitFor(() => expect(saveJson).toHaveBeenCalled());
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("counts the rows a restore wrote as the person's content and opens them in Memories", async () => {
+    vi.mocked(api.restoreNamespace).mockResolvedValueOnce({
+      restored: true,
+      snapshot_id: "s1",
+      counts: {
+        memories: 4,
+        erased_skipped: 0,
+        written_as_content: 3,
+        kept: 1,
+        labelled: 1,
+        skipped_foreign_person: 1,
+      },
+    });
+    const searchByTag = vi.fn();
+    useStore.setState({ searchByTag });
+    render(<RepairsPanel />);
+    const file = new File([JSON.stringify({ snapshot_id: "s1" })], "team.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(
+      "3 memories in the file could not be verified and were written as your content: 1 kept in your own scope " +
+        "and 1 labelled with restricted items. Publish a kept one from Memories to share it. For a deleted " +
+        "namespace, the deployment's backup holds its memories with their entries. 1 memory that only another " +
+        "person reads was not written.",
+    );
+    // The file's count less the row only another person reads, which was not written.
+    expect(toast).toHaveBeenCalledWith("Restored 3 memories", "ok");
+    await userEvent.click(within(status).getByRole("button", { name: "Show them in Memories" }));
+    expect(searchByTag).toHaveBeenCalledWith("restored:s1");
+  });
+
+  it("offers no link when no restored row was kept or labelled", async () => {
+    vi.mocked(api.restoreNamespace).mockResolvedValueOnce({
+      restored: true,
+      snapshot_id: "s1",
+      counts: { memories: 2, erased_skipped: 0, written_as_content: 2 },
+    });
+    render(<RepairsPanel />);
+    const file = new File([JSON.stringify({ snapshot_id: "s1" })], "team.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("0 kept in your own scope and 0 labelled with restricted items");
+    // Nothing was kept, so there is nothing to publish.
+    expect(status).not.toHaveTextContent("Publish");
+    expect(within(status).queryByRole("button")).not.toBeInTheDocument();
   });
 });

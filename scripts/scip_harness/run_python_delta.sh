@@ -2,10 +2,11 @@
 # Python compiler-tier pass: scip-python over the checkout, converted +
 # uploaded through the same code.scip_ingest path as the C++ tier.
 #
-# Unlike scip-clang there is no per-TU delta mode — scip-python re-indexes
-# the whole python surface (~2min on the ClickHouse corpus) — so this pass
-# runs the full index and lets the converter's --changed-files filter bound
-# the UPLOAD to the window's changed .py files. Watermark: scip_commit_py
+# A delta with a base indexes the window's changed .py files and the files
+# they import, directly or through other files: a scip-pyrightconfig.json
+# (pyright_window.py) includes only the changed files, and the converter's
+# --changed-files filter bounds the upload to them. A first run (no base)
+# indexes the whole tree. Watermark: scip_commit_py
 # (producer-scoped on apply; never touches the C++ scip_commit).
 #
 # Usage: run_python_delta.sh <checkout> <loom_url>
@@ -37,9 +38,8 @@ fi
 ORG_ARG=${3:-}
 NS_ARG=${4:-}
 SCIP_PYTHON=${SCIP_PYTHON:-scip-python}
-# The node heap scip-python runs under (MB). The default 8 GB
-# was not enough for loom's 2,074 files ("Ineffective mark-compacts near heap
-# limit", SIGABRT after the walk, an empty index uploaded as a 0-file delta).
+# The node heap scip-python runs under (MB): the worker passes code_scip_py_heap_mb,
+# capped inside the sandbox on Linux to fit its data limit.
 SCIP_PYTHON_HEAP_MB=${SCIP_PYTHON_HEAP_MB:-16384}
 if [[ -n "${DELTA_OUT:-}" ]]; then
   BASE=${2:?base sha or --full}
@@ -171,17 +171,45 @@ if [[ ! -f pyrightconfig.json ]]; then
 JSONEOF
 fi
 
+# scip-python reads scip-pyrightconfig.json before pyrightconfig.json. A window
+# config a killed pass left behind would narrow this pass, even a full one, to
+# that pass's window, so it is removed before indexing; this pass's own is
+# removed when the pass ends.
+# shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
+on_exit '"$PYTHON" "$HARNESS_DIR/pyright_window.py" clear '"$(printf %q "$CHECKOUT")"
+"$PYTHON" "$HARNESS_DIR/pyright_window.py" clear "$CHECKOUT"
+
 if [[ -n "$BASE" && ! -s "$WORK/changed.txt" ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"
 else
+  if [[ -n "$BASE" ]]; then
+    "$PYTHON" "$HARNESS_DIR/pyright_window.py" write "$CHECKOUT" "$WORK/changed.txt"
+  fi
+  # scip-python's output also goes to a log: out of memory, node prints its message above a
+  # native stack trace longer than the tier's record keeps, so the harness ends with a fixed
+  # line that names the heap.
+  status=0
   # python_stubs/: packages imported by wildcard that no environment installs
   # (pyright asserts on an unresolved `from x import *`; see its README)
   PYTHONPATH="$PY_STUBS${PYTHONPATH:+:$PYTHONPATH}" \
     NODE_OPTIONS="--max-old-space-size=${SCIP_PYTHON_HEAP_MB}" \
     "$SCIP_PYTHON" index . --project-name clickhouse-py \
-    --environment "$ENV_JSON" --output "$WORK/index.scip" >&2
+    --environment "$ENV_JSON" --output "$WORK/index.scip" 2>&1 \
+    | tee "$WORK/scip-python.log" >&2 || status=$?
+  if ((status != 0)); then
+    # node's two out-of-memory messages, the C++ allocator's, and V8's check on an
+    # allocation the kernel refused
+    if grep -qE \
+      -e 'Allocation failed - (JavaScript heap|process) out of memory' \
+      -e 'std::bad_alloc' \
+      -e 'Check failed: \(result\.ptr\) != nullptr' \
+      "$WORK/scip-python.log"; then
+      echo ">> scip-python ran out of memory: heap ${SCIP_PYTHON_HEAP_MB} MiB" >&2
+    fi
+    exit "$status"
+  fi
 fi
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)

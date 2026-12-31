@@ -8,11 +8,16 @@ drives a failure and the path back from it.
 
 Under the Lite harness (`LOOM_IT_LITE=1`, set by `tests/integration/_lite_server.py`),
 a test marked `lite_differs(reason)` skips with its reason: it needs what Loom Lite does
-not have by design.
+not have by design. A test marked `undeclared` skips there too: Lite boots with mirrored
+sources on, which sets the mirror latch.
 
 A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
 release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
 more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
+
+A test marked `replicated_ch` runs against two or three ClickHouse replicas
+(`two_replica_shape`, `two_replica_shape_pg`, `three_replica_shape`) and skips while their
+compose stack is not running.
 
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
@@ -26,18 +31,28 @@ On failure, the report carries the last Loom requests the test made (method,
 path, status, X-Request-Id, latency) with credentials redacted, so a server
 log line can be found by its request id.
 
+Every request a test sends to a Loom route declares session protection, as does a `loom`
+command it starts: once a mirror exists the deployment refuses an undeclared
+session-content call. A case or file marked `undeclared` declares nothing and needs a
+deployment without the latch: `make test` and CI run those cases before any mirror is made
+(`-m undeclared`), then the rest (`-m "not undeclared"`) (`_session_protection`).
+
 At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
 Without LOOM_CH_HOST there is no store to purge from, and the run warns.
 A source registry row written for a source worker is deleted when its test
 ends (`worker_source_org`): after a ClickHouse restore `loom reconcile` removes
 one whose account Postgres does not hold and refuses one no account can vouch
-for, and the restore drills run before the purge.
+for, and the restore drills run before the purge. Under the Postgres authority the
+session also fails when system.query_log holds a server statement on a ClickHouse
+table moved to Postgres after its copy (`_moved_tables`).
 
 Every async test and fixture runs on one event loop (pyproject.toml). A test that
 leaves this process's Postgres pool or ClickHouse client on another loop (one
 `asyncio.run` opened) fails at its teardown, and that state is forgotten: a later
-`pg.close_pool()` on the shared loop would refuse while it is held.
+`pg.close_pool()` on the shared loop would refuse while it is held. The pool a test
+leaves on the shared loop is closed at its teardown, for the same reason the other way
+round: a later test's close on a loop of its own (`_in_process.run`) would refuse.
 """
 
 from __future__ import annotations
@@ -47,7 +62,7 @@ import collections
 import os
 import time
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import httpx
@@ -55,17 +70,37 @@ import pytest
 import pytest_asyncio
 
 from tests import _loop_state
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
+from tests.integration import _moved_tables, _session_protection
+from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
+from tests.integration._fake_notes import notes  # noqa: F401 — a fixture
 from tests.integration._redact import redact
+from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
+    three_replica_shape,
+    two_replica_shape,
+    two_replica_shape_pg,
+)
+from tests.integration._required_receipts import (  # noqa: F401 — fixtures
+    receipts_required,
+    refusing_receipts,
+)
 from tests.integration._resources import (
     NO_CH_TARGET,
+    SYNCHRONOUS_INSERTS,
     ch_client_from_env,
     ch_target,
     ch_target_configured,
     minted_orgs,
+    place_org,
     purge,
     purge_pg,
     remove_worker_sources,
+    require_mirrored_sources,
+    unique_org,
 )
+from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
+from tests.integration._tracker_loom_store import synced_issues_corpus  # noqa: F401 — a fixture
+from tests.integration._tracker_store_binding import tracker_store_binding  # noqa: F401 — a fixture
 
 _TIERS = {
     "slow": "spends seconds of wall clock on purpose (lapses, retries, refresh cycles)",
@@ -94,37 +129,35 @@ def pytest_configure(config: pytest.Config) -> None:
         config.addinivalue_line("markers", f"{name}: {doc}")
     config.addinivalue_line(
         "markers",
-        "lite_zero_server_uuid: starts a second Loom process on the store, whose "
-        "session-protection proof refuses while the engine reports a zero serverUUID(); "
-        "skips under the Lite harness while it does",
-    )
-    config.addinivalue_line(
-        "markers",
         "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
         "CI runs it once more on the oldest release Loom runs on",
     )
+    config.addinivalue_line(
+        "markers",
+        "replicated_ch: runs against two or three ClickHouse replicas "
+        "(dev/docker-compose.ch-replicas-2.yml, -3.yml); skips while that stack is not "
+        "running (tests/integration/_replica_shapes.py)",
+    )
+
+
+_LITE_LATCHED = (
+    "Loom Lite: boots with mirrored sources on, which sets the mirror latch an undeclared "
+    "client needs absent"
+)
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     # Under the Lite harness, a test that needs what Lite does not have by design
-    # (another ClickHouse user, a second writer killed mid-insert) skips with its
-    # reason, and one that starts a second Loom process on the store skips while the
-    # engine reports a zero serverUUID() (the harness says so).
+    # (another ClickHouse user, a second writer killed mid-insert) skips with its reason.
     lite = os.environ.get("LOOM_IT_LITE") == "1"
-    zero_uuid = lite and os.environ.get("LOOM_IT_LITE_ZERO_SERVER_UUID") == "1"
     for item in items:
         for fixture, tier in _TIER_BY_FIXTURE.items():
             if fixture in getattr(item, "fixturenames", ()):
                 item.add_marker(tier)
         if lite and (differs := item.get_closest_marker("lite_differs")):
             item.add_marker(pytest.mark.skip(reason=f"Loom Lite: {differs.args[0]}"))
-        if zero_uuid and item.get_closest_marker("lite_zero_server_uuid"):
-            item.add_marker(
-                pytest.mark.skip(
-                    reason="Loom Lite: a second Loom process's session-protection proof "
-                    "refuses (LatchUnavailable) while chdb-core reports a zero serverUUID()"
-                )
-            )
+        elif lite and item.get_closest_marker("undeclared"):
+            item.add_marker(pytest.mark.skip(reason=_LITE_LATCHED))
 
 
 @pytest.fixture(scope="session")
@@ -158,6 +191,15 @@ def ch_target_required() -> None:
     ch_target()
 
 
+@pytest_asyncio.fixture
+async def erasure_history(ch_target_required: None) -> AsyncIterator[None]:
+    """A user erasure under Postgres reads names from ClickHouse history too."""
+    from tests.integration._in_process import stores
+
+    async with stores():
+        yield
+
+
 @pytest.fixture
 def require_real_llm(control_plane_url: str) -> None:
     """Skip unless the server under test runs a real LLM (its /v1/health says
@@ -178,14 +220,15 @@ def require_real_embedder(control_plane_url: str) -> None:
 
 
 @pytest_asyncio.fixture
-async def agent(control_plane_url: str):
-    """A Loom Agent in a unique namespace of `test-org`, authenticated with the
+async def agent(control_plane_url: str, request: pytest.FixtureRequest):
+    """A Loom Agent in a unique namespace of the test module's `ORG`, else of `test-org`
+    (the org of the seeded token), authenticated with the
     `LOOM_API_KEY` the root conftest seeds for every test (or the caller's own)."""
     from loom import Agent
 
     ns = f"test-{os.urandom(4).hex()}"
     async with Agent(
-        org="test-org",
+        org=getattr(request.module, "ORG", "test-org"),
         namespace=ns,
         agent="test-agent",
         base_url=control_plane_url,
@@ -227,13 +270,18 @@ def reference_extractor(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def ch_client() -> Iterator[Any]:
     """Sync client on the configured store. Synchronous inserts, and no block
     deduplication: two identical event rows are two events."""
-    client = ch_client_from_env(
-        settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
-    )
+    client = ch_client_from_env(settings=SYNCHRONOUS_INSERTS)
     try:
         yield client
     finally:
         client.close()
+
+
+@pytest.fixture
+def mirrored_sources(control_plane_url: str, mint_test_token: Any) -> None:
+    """Skip unless the server takes new mirrored sources (`require_mirrored_sources`)."""
+    token = mint_test_token(org=unique_org("capabilities"), roles=["viewer"])
+    require_mirrored_sources(control_plane_url, token)
 
 
 @pytest.fixture
@@ -254,7 +302,8 @@ def worker_source_org(ch_client: Any) -> Iterator[Callable[[str], str]]:
 @pytest.fixture(scope="session", autouse=True)
 def _no_implicit_clickhouse() -> Iterator[None]:
     """Without LOOM_CH_HOST, building any ClickHouse client skips the test.
-    The driver's constructors are the choke point: the server package's
+    The driver's constructors, and the server's builder of a client for
+    another ClickHouse, are the choke point: the server package's
     settings default to localhost:8123. Session-scoped, so module fixtures
     that connect are covered too."""
     if ch_target_configured():
@@ -262,12 +311,15 @@ def _no_implicit_clickhouse() -> Iterator[None]:
         return
     import clickhouse_connect
 
+    from server.core import remote_ch
+
     def _refuse(*_: Any, **__: Any) -> Any:
         pytest.skip(NO_CH_TARGET)
 
     mp = pytest.MonkeyPatch()
     mp.setattr(clickhouse_connect, "get_client", _refuse)
     mp.setattr(clickhouse_connect, "get_async_client", _refuse)
+    mp.setattr(remote_ch, "driver_client", _refuse)
     try:
         yield
     finally:
@@ -286,11 +338,14 @@ def _entry(request: httpx.Request, response: httpx.Response | None, started: flo
 
 @pytest.fixture(scope="session", autouse=True)
 def _record_loom_requests() -> Iterator[None]:
-    """Wrap httpx's send so every request a test makes lands in a short ring."""
+    """Wrap httpx's send so every request a test makes lands in a short ring, and a
+    request to a Loom route declares session protection (`_session_protection`), as does
+    a `loom` command a test starts."""
     sync_send, async_send = httpx.Client.send, httpx.AsyncClient.send
 
     def send(self: httpx.Client, request: httpx.Request, **kw: Any) -> httpx.Response:
         started, response = time.monotonic(), None
+        _session_protection.declare(request)
         try:
             response = sync_send(self, request, **kw)
             return response
@@ -299,6 +354,7 @@ def _record_loom_requests() -> Iterator[None]:
 
     async def asend(self: httpx.AsyncClient, request: httpx.Request, **kw: Any) -> httpx.Response:
         started, response = time.monotonic(), None
+        _session_protection.declare(request)
         try:
             response = await async_send(self, request, **kw)
             return response
@@ -308,10 +364,49 @@ def _record_loom_requests() -> Iterator[None]:
     mp = pytest.MonkeyPatch()
     mp.setattr(httpx.Client, "send", send)
     mp.setattr(httpx.AsyncClient, "send", asend)
+    mp.setenv(_session_protection.ENV, "v1")
     try:
         yield
     finally:
         mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def _undeclared_mark(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A case marked `undeclared` tests a client that declares no session protection: none
+    of its requests declares but one that names the header itself, and a `loom` command it
+    starts does not either.
+
+    The mark reaches the case and its function-scoped fixtures alone: a module- or
+    session-scoped fixture is set up before this one, so its own httpx requests and a
+    command it starts with this process's environment declare. The marked files' module
+    fixtures start the plugin under test with an environment they build, which holds no
+    `LOOM_SESSION_PROTECTION`, and the plugin's requests leave from its own process, never
+    through this one's httpx: what they send undeclared is the client under test, and
+    what they send themselves is setup."""
+    if request.node.get_closest_marker("undeclared") is None:
+        yield
+        return
+    with _session_protection.undeclared(), pytest.MonkeyPatch.context() as mp:
+        mp.delenv(_session_protection.ENV, raising=False)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _writes_run_as_an_on_process() -> Iterator[None]:
+    """A pass or a leader write a test runs in this process carries no workers election
+    term, as in an `on` process (`server.core.election_fence`); a test of the fence binds
+    its own. Each test starts with no workers lease set: a pass binds the lease's term over
+    this one, and the `off` lease an in-process lifespan leaves set holds no term, so a
+    later test's fenced writes would match nothing."""
+    from server.core import election_fence
+    from server.workers import leader
+
+    election_fence.bind(election_fence.UNFENCED)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(leader, "_CURRENT", None)
+        yield
+    election_fence.bind(election_fence.NO_TERM)
 
 
 @pytest.fixture(autouse=True)
@@ -331,16 +426,81 @@ def _ch_connected_on() -> Iterator[_loop_state.Connected]:
 
 
 @pytest.fixture(autouse=True)
-def _store_state_on_the_shared_loop(
+async def _store_state_on_the_shared_loop(
     _shared_loop: asyncio.AbstractEventLoop, _ch_connected_on: _loop_state.Connected
-) -> Iterator[None]:
+) -> AsyncIterator[None]:
     """Fail a test that leaves this process's Postgres pool or ClickHouse client on an
     event loop of its own (`asyncio.run`, a private loop), and forget that state, so the
-    tests after it do not fail on it instead (`tests/_loop_state.py`). No autouse fixture
-    takes `monkeypatch`, so what a test patched is put back before it reads."""
+    tests after it do not fail on it instead (`tests/_loop_state.py`). Then close the pool
+    the test left on the shared loop: while it is open, a close on any other loop refuses,
+    `_in_process.run`'s among them. The close runs after the forgetting, since state on
+    another loop makes it refuse too, and under the Postgres authority after the work the
+    test left running, which would open the pool again. No autouse fixture takes
+    `monkeypatch`, so what a test patched is put back before it reads."""
+    from server.core import pg
+    from tests.integration import _in_process
+
     yield
-    if forgotten := _loop_state.forget_state_off(_shared_loop, _ch_connected_on):
+    forgotten = _loop_state.forget_state_off(_shared_loop, _ch_connected_on)
+    if pg.enabled():
+        await _in_process.drain()
+    await pg.close_pool()
+    if forgotten:
         pytest.fail(forgotten, pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+async def _cell_rows_read(_store_state_on_the_shared_loop: None) -> AsyncIterator[None]:
+    """Against a cell (`LOOM_CELL` set, as the fault gate's leakage phase runs) an op a test
+    runs in this process needs what a server reads at boot and then on a timer
+    (`boot.start_cell_gate`): the deployment's id, without which the router places no org,
+    and the cell's rows, without which every route answers 503. The pool the read opened is
+    closed, since a test may run its op on a loop of its own (`_in_process.run`). No timer
+    reads the rows again here, so for the test this process alone takes them for an hour, and
+    with them the revocation list and the signing keys, whose age the same setting bounds: a
+    test may run an op later after its start than a server lets them age."""
+    from server import boot
+    from server.core import cell, pg, pg_profile
+    from server.settings import settings
+
+    if not (settings.cell and pg.enabled()):
+        yield
+        return
+    cell.set_operator_orgs(boot.operator_orgs)
+    try:
+        if not cell.deployment_id():
+            cell.set_deployment_id(await pg_profile.deployment_id())
+        assert await cell.refresh(), cell.read_error()
+    finally:
+        await pg.close_pool()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "jwt_revocation_max_stale_seconds", 3600.0)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_dependency_held() -> Iterator[None]:
+    """A dependency outage an in-process job or turn confirmed (`dependency_holds`) would
+    hold every later pass this process runs: each test ends with none held."""
+    from server.knowledge.app import dependency_holds
+
+    yield
+    dependency_holds._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _label_scope_loader_put_back() -> Iterator[None]:
+    """An in-process lifespan installs the label scope loader and its bot resolver
+    (`boot.start_token_state`) and leaves them set. A search leg a later test calls with a
+    query no search loaded a scope for is refused while a loader is installed
+    (`search_sql.label_of`), and read with the plain filter without one: each test ends
+    with the pair it started with."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+
+    loader, bot_of = label_scope._loader, namespace_labels._bot_of
+    yield
+    label_scope._loader, namespace_labels._bot_of = loader, bot_of
 
 
 @pytest.fixture(autouse=True)
@@ -354,14 +514,6 @@ def _code_registry_read() -> Iterator[None]:
     repos._registry_loaded = True
     yield
     repos._registry_loaded = before
-
-
-@pytest.fixture(autouse=True, scope="session")
-def _operations_imported() -> None:
-    """The server imports every op at boot (`server.transport.http`); in-process calls
-    import them first too, or the first `code.symbol` lead leg imports the registry for
-    its policy gate inside the call, and the definition's bounded reads time out."""
-    import server.operations.registry  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -440,3 +592,75 @@ def _purge_minted_orgs() -> Iterator[None]:
     finally:
         client.close()
     assert not left, f"rows of test orgs survived the purge: {left}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
+    """No write the server made in the run reached a governance table outside
+    `governance_journal.governed_write`, nor wrote a field its inventory does not classify:
+    `ops.health`'s `governance_journal_bypass` check, which only a platform admin reads.
+    It runs before the purge, which then takes what the check's request left."""
+    yield
+    if not _server_used:
+        return
+    from server.auth.jwt import mint_token
+
+    org = unique_org("governance-check")
+    place_org(_server_used[0], org)
+    # The op is an org admin's; the platform role adds the deployment's own checks to it.
+    token = mint_token(
+        subject="test-suite",
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "platform_admin"],
+        ttl_seconds=60,
+    )
+    with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
+        response = c.post(
+            "/v1/ops.health", json={"org": org}, headers={"Authorization": f"Bearer {token}"}
+        )
+    check = next(
+        (
+            c
+            for c in (response.json().get("checks") or [] if response.status_code == 200 else [])
+            if c["name"] == "governance_journal_bypass"
+        ),
+        None,
+    )
+    # A server that refuses the suite's platform admin token, or answers without the check,
+    # has not shown its bypasses: that fails the run as a bypass would.
+    assert check is not None, (
+        f"the server's governance bypasses were not read: ops.health {response.status_code}"
+    )
+
+    def line(s: dict[str, Any]) -> str:
+        value = f" value {s['value']!r}" if s["value"] else ""
+        return f"{s['kind']} {s['table']} {s['field']}{value} from {s['site']} ({s['count']}x)"
+
+    assert check["status"] == "ok", "governance writes outside the journal:\n" + "\n".join(
+        line(s) for s in check["data"]["sites"]
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _moved_tables_left_alone() -> Iterator[None]:
+    """Under the Postgres authority, no server statement of the run named a ClickHouse table
+    the release moved to Postgres once its copy was done (`_moved_tables`)."""
+    yield
+    from server.settings import settings
+
+    dsn = os.environ.get("LOOM_PG_DSN")
+    if settings.storage_authority != "postgres" or not dsn or not ch_target_configured():
+        return
+    done = asyncio.run(_moved_tables.copies_done(dsn))
+    if not done:
+        return
+    client = ch_client_from_env()
+    try:
+        database = os.environ.get("LOOM_CH_DATABASE", "loom")
+        found = _moved_tables.statements_after_copy(client, database, done)
+    finally:
+        client.close()
+    assert not found, "server statements on ClickHouse tables moved to Postgres:\n" + "\n".join(
+        found
+    )

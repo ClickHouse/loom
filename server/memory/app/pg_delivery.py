@@ -1,16 +1,17 @@
-"""Publication of committed revisions a request did not publish, under the Postgres
-authority: by the publication lanes (`server.memory.app.pg_lanes`, each pass
-`lane_pass`), by an admission waiting on them (`pg_admission.wait_searchable`) and by
-`loom reconcile`.
+"""Publication of committed revisions under the Postgres authority: by the publication
+lanes (`server.memory.app.pg_lanes`, each pass `lane_pass`), the first and only sender of
+a commit, by an admission waiting on them (`pg_admission.wait_searchable`) and by `loom
+reconcile`.
 
 A claim publishes from the committed revision: the memory row, its audit row and the search
-document, with the vectors its writer staged, or embedded here from the revision's text when
-it staged none and ClickHouse lacks the writer's document. A pass sends its claims of every
-namespace together, the suspects apart in two halves at once and each isolated claim alone;
-a send ClickHouse refuses goes again in halves by namespace, then one by one, so a revision
-that keeps failing holds back only itself. A send with no outcome counts an attempt only by
-the evidence rule (`_release_unanswered`). The attempts, stubs and parking rules are in
-docs/architecture/storage-authority.md, "Delivery".
+document, with the vectors its writer staged. One its writer staged none for (or under
+another model), and that ClickHouse lacks, is sent as a stub for the embedding worker,
+once its commit is `pg_memory.STAGE_MISS_AFTER_S` old; nothing is embedded here. A pass
+sends its claims of every namespace together, the suspects apart in two halves at once and
+each isolated claim alone; a send ClickHouse refuses goes again in halves by namespace,
+then one by one, so a revision that keeps failing holds back only itself. A send with no
+outcome counts an attempt only by the evidence rule (`_release_unanswered`). The attempts,
+stubs and parking rules are in docs/architecture/storage-authority.md, "Delivery".
 """
 
 from __future__ import annotations
@@ -26,12 +27,15 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed, write_stamps
-from server.core.ch_writes import Partition
+from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed
+from server.core.ch_writes import Partition, partition_blocks
 from server.core.error_summary import error_summary
+from server.core.errors import ErasureUnfinished
+from server.memory.app import record_publish
 from server.memory.store import pg_memory, pg_publish, refusals, visibility
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
+    ROW_SIGNALS,
     IdentityKey,
     identity_key,
     parse_memory_value,
@@ -43,65 +47,58 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
-async def _search_documents(claims: list[Claimed], *, stub: bool = False) -> list[dict[str, Any]]:
-    """The search documents of these claims, built from their revisions with the vectors
-    their writers staged, or embedded here for a claim with none; `stub`: with no vector
-    (`embedding_dim = 0`), for the embedding worker to fill."""
-    from server.embedding import get_embedder
-    from server.memory.domain.embed_text import embedding_texts
+def _search_documents(claims: list[Claimed], *, stub: bool = False) -> list[dict[str, Any]]:
+    """The search documents of these claims (`search_document`); `stub`: each with no
+    vector, whatever its writer staged. The model is the served one's label, read without
+    building its embedder: a delivery embeds nothing."""
+    from server.embedding.embedder import served_model_label
 
     if not claims:
         return []
-    embedder = get_embedder()
-    texts: list[tuple[str, str, str]] = []
-    for c in claims:
-        raw = str(c.row.get("value") or "")
-        texts.append(
-            embedding_texts(c.row["memory_type"], parse_memory_value(raw), raw, c.row["memory_key"])
-        )
-    staged = {
-        _key(c): c.staged
-        for c in claims
-        if not stub and c.staged is not None and c.staged.embedding_model == embedder.model_name
-    }
-    vectors: dict[str, list[float]] = {}
-    if not stub:
-        wanted = sorted(
-            {
-                t
-                for c, (_, embed, key) in zip(claims, texts, strict=True)
-                if _key(c) not in staged
-                for t in (embed, key)
-                if t
-            }
-        )
-        if wanted:
-            vectors = dict(zip(wanted, await embedder.embed_many(wanted), strict=True))
-    # The writer's own document never landed, nor the resolver's mark it may have
-    # carried: one rebuilt here owes the resolver a judgement whenever it runs.
-    mark = None
+    model = served_model_label(settings.embedding_model)
+    return [search_document(c.row, None if stub else c.staged, model) for c in claims]
+
+
+def search_document(
+    row: dict[str, Any], staged: pg_memory.Staged | None, model: str
+) -> dict[str, Any]:
+    """The search document a lane sends for a revision's `row`, with the vectors its writer
+    `staged` when they are of `model`, the embedder's; otherwise a stub with no vector
+    (`embedding_dim = 0`), for the embedding worker to fill. A search scores the same
+    document before the lane sends it (`server.memory.app.search.overlay`)."""
+    from server.memory.domain.embed_text import embedding_texts
+
+    s = staged if staged is not None and staged.embedding_model == model else None
+    # A stub built here never had its writer's resolver mark: it owes the resolver a
+    # judgement whenever it runs.
+    owed_mark = None
     if settings.memory_conflict_resolver_enabled:
         from server.memory.store.conflict_resolver import OWED_MARK
 
-        mark = OWED_MARK
-    docs = []
-    for c, (excerpt, embed, key) in zip(claims, texts, strict=True):
-        embedding = vectors.get(embed, [])
-        key_embedding = vectors[key] if key in vectors else ([] if stub else [0.0] * embedder.dim)
-        if (s := staged.get(_key(c))) is not None:
-            embedding, key_embedding = s.embedding, s.key_embedding or key_embedding
-        docs.append(
-            search_document_row(
-                c.row,
-                conflict_checked_at=mark,
-                embedding_model=embedder.model_name,
-                embedding=embedding,
-                key_embedding=key_embedding,
-                key_text=key,
-                excerpt=excerpt,
-            )
-        )
-    return docs
+        owed_mark = OWED_MARK
+    raw = str(row.get("value") or "")
+    excerpt, _, key = embedding_texts(
+        row["memory_type"], parse_memory_value(raw), raw, row["memory_key"]
+    )
+    embedding = s.embedding if s else []
+    key_embedding = (s.key_embedding or [0.0] * len(embedding)) if s and key else []
+    doc = search_document_row(
+        row,
+        conflict_checked_at=s.mark if s else owed_mark,
+        embedding_model=model,
+        embedding=embedding,
+        key_embedding=key_embedding,
+        key_text=key,
+        excerpt=excerpt,
+    )
+    return {**doc, **{f: row.get(f, doc[f]) for f in ROW_SIGNALS}}
+
+
+def _stage_late(c: Claimed) -> bool:
+    """Whether `c` has no vectors staged yet and its commit is too young for the stage to
+    be lost, or for its writer to have inserted the document itself
+    (`pg_memory.STAGE_MISS_AFTER_S`): it is sent again shortly, not as a stub."""
+    return c.staged is None and c.age_s < pg_memory.STAGE_MISS_AFTER_S
 
 
 async def publish_audit_outbox(limit: int, *, org: str | None = None) -> int:
@@ -182,7 +179,7 @@ async def _publish_audits(rows: list[dict[str, Any]], start_by: float) -> Except
 async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool = False) -> int:
     """Claims of any namespaces in one send: memory rows and audit rows
     (`pg_publish.publish_rows`), then the search documents still owed, the old vectors'
-    retirements, then the deleted decisions' records. Each insert into a partitioned table
+    retirements, then the deleted kind rows' records. Each insert into a partitioned table
     goes in blocks of at most 100 partitions (`split_sends`).
 
     `confirm` (a lane's send) on a replicated ClickHouse: the memory rows and the search
@@ -193,6 +190,8 @@ async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool =
 
     ch = get_client()
     deadline = min(c.deadline for c in claims)
+    # Read before anything is sent: a failure here leaves every target owed for a retry.
+    to_queue = await _rows_to_queue(claims)
     # A holder replaced on a lease that ended within the insert bound may still land its
     # audit row, which a read now would miss: it goes through the outbox, due once it cannot.
     bound = pg.insert_bound_s()
@@ -219,11 +218,12 @@ async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool =
     try:
         # A restore's rows are committed with no search document owed, and a request
         # queues only a batch it published itself. Here, before anything below can fail:
-        # a retry no longer owes the memory row. Never raises.
-        await queue_written(_rows_to_queue(claims), ch=ch)
+        # a retry no longer owes the memory row. The queue never raises.
+        await queue_written(to_queue, ch=ch)
         owed = [c for c in claims if c.targets & pg_memory.SEARCH_DOC]
         docs = await _send_documents(owed, deadline, stub=stub, ch=ch)
-        settled = [c for c in owed if _key(c) not in docs.withheld]
+        waiting = docs.withheld | {_key(c) for c in docs.late}
+        settled = [c for c in owed if _key(c) not in waiting]
         await _clear_published(held_rows, settled, docs, listing)
     except BaseException:
         # The memory rows are in, held back from `publish_rows`: cleared with markers
@@ -235,53 +235,67 @@ async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool =
     old_vectors = await _retire_old_vectors(
         [c for c in claims if c.targets & pg_memory.OLD_VECTORS], deadline, ch=ch
     )
-    unretired = await pg_publish.retire_decision_records(
+    unretired = await pg_publish.retire_kind_records(
         [
             pg_publish.OwedRecord(c.row, (c.org, c.namespace, c.seq), c.lease_token)
             for c in claims
             if c.targets & pg_memory.DECISION_RECORD
         ],
-        deadline=deadline,
-        ch=ch,
+        send=record_publish.send_held,
     )
     failed = refused or old_vectors or unretired
     if failed is not None:
         raise failed  # an attempt that failed, once the rest is in
-    if docs.withheld:
-        await pg_memory.release([c for c in owed if _key(c) in docs.withheld])
-    return len(claims) - len(docs.withheld)
+    # Nothing of a withheld document was sent (its key's head moved between the reads, or
+    # it serves no more): due again shortly, like a late one, not at its lease's end, since
+    # its writer waits for it. The next claim builds it or settles it unsent.
+    await pg_memory.hold_back([*docs.late, *(c for c in owed if _key(c) in docs.withheld)])
+    return len(claims) - len(docs.withheld) - len(docs.late)
 
 
 class _Documents(NamedTuple):
     """What `_send_documents` did, by claim: the search documents ClickHouse already held
     and those it admitted from this send, each with its embedding model; the documents it
-    admitted; and the claims whose built document it did not."""
+    admitted; the claims whose built document it did not; and the claims whose staged
+    vectors it waits for (`_stage_late`)."""
 
     held: dict[tuple[str, str, int], str]
     sent: dict[tuple[str, str, int], str]
     admitted: list[dict[str, Any]]
     withheld: set[tuple[str, str, int]]
+    late: list[Claimed]
 
 
 async def _send_documents(
     owed: list[Claimed], deadline: float, *, stub: bool, ch: Any
 ) -> _Documents:
     """The search documents these claims owe: those ClickHouse already holds at their
-    version are left (`held_document_keys`); the rest are built, but for a claim whose
-    key's head moved on, and sent."""
+    version, or at the version of the newer copy the key's head now serves, are left
+    (`held_document_keys`); the rest are built from their staged vectors, but for a claim
+    whose key's head moved on or whose vectors are late, and sent."""
     import server.memory.store as memory_repo
     from server.memory.app import after_write
 
-    found = await pg_publish.held_document_keys(
-        [pg_publish.document_key(c.row) for c in owed], ch=ch
-    )
-    held = {_key(c): found[doc] for c in owed if (doc := pg_publish.document_key(c.row)) in found}
+    keys = [pg_publish.document_key(c.row) for c in owed]
+    found = await pg_publish.held_document_keys(keys, ch=ch)
+    held = {_key(c): found[doc] for c, doc in zip(owed, keys, strict=True) if doc in found}
     build = await _still_heads([c for c in owed if _key(c) not in held], deadline)
-    docs = await _search_documents(build, stub=stub)
+    asked = set(keys)
+    # A writer that inserts the document itself does so at the head it reads, such as a pin
+    # copied over its revision (`set_after_answer`).
+    served = {_key(c): pg_publish.document_key(c.row) for c in build}
+    if unasked := [doc for doc in served.values() if doc not in asked]:
+        found |= await pg_publish.held_document_keys(unasked, ch=ch)
+    held |= {key: found[doc] for key, doc in served.items() if doc in found}
+    build = [c for c in build if _key(c) not in held]
+    late = [] if stub else [c for c in build if _stage_late(c)]
+    if late:
+        build = [c for c in build if not _stage_late(c)]
+    docs = _search_documents(build, stub=stub)
     admitted: list[dict[str, Any]] = []
     if docs:
         with pg_lease.leased(deadline):
-            for block in pg_publish.blocks(docs, _partitions.get("memory_embeddings")):
+            for block in partition_blocks(docs, _partitions.get("memory_embeddings")):
                 admitted += await memory_repo.insert_embedding_rows(block, ch=ch, delivered=True)
         after_write.index_late_rows(admitted, ch=ch)
     received = {pg_publish.document_key(row) for row in admitted}
@@ -292,7 +306,7 @@ async def _send_documents(
             sent[_key(c)] = str(row.get("embedding_model") or "")
         else:
             withheld.add(_key(c))
-    return _Documents(held, sent, admitted, withheld)
+    return _Documents(held, sent, admitted, withheld, late)
 
 
 async def _clear_published(
@@ -301,14 +315,21 @@ async def _clear_published(
     docs: _Documents,
     listing: unconfirmed.Listing | None,
 ) -> None:
-    """Clear the memory rows `publish_rows` held back for a lane's confirm and the
-    settled documents, one Clear a delivery. With `listing`, what was sent is confirmed
-    first (`_confirmed`); on a replicated ClickHouse what no confirm saw leaves its
-    markers. A document ClickHouse already held was read on one replica, so it is marked;
-    one not built (its key's head moved on) sent nothing and leaves no marker."""
+    """Clear the memory rows `publish_rows` held back for a lane's confirm and the settled
+    documents, one Clear a delivery. With `listing`, what was sent is confirmed first
+    (`_confirmed`), with the documents ClickHouse already held, which were read on one
+    replica (such as the one a `memory.set` stores after its answer); on a replicated
+    ClickHouse what no confirm saw leaves its markers. A document not built (its key's head
+    moved on) sent nothing and leaves no marker."""
+    found_documents = [
+        _held_document(c, docs.held[_key(c)]) for c in settled if _key(c) in docs.held
+    ]
     confirmed = False
-    if listing is not None and (held_rows or docs.admitted):
-        sends = [("memory", [c.row for c in held_rows]), ("memory_embeddings", docs.admitted)]
+    if listing is not None and (held_rows or docs.admitted or found_documents):
+        sends = [
+            ("memory", [c.row for c in held_rows]),
+            ("memory_embeddings", [*docs.admitted, *found_documents]),
+        ]
         confirmed = await _confirmed(sends, listing)
     clears: dict[tuple[str, str, int], pg_memory.Clear] = {}
     for c in held_rows:
@@ -318,7 +339,7 @@ async def _clear_published(
         )
     for c in settled:
         key = _key(c)
-        unmarked = key not in docs.held and (confirmed or key not in docs.sent)
+        unmarked = confirmed or (key not in docs.held and key not in docs.sent)
         clear = clears.get(key, pg_memory.Clear(key, 0, c.lease_token))
         clears[key] = clear._replace(
             done=clear.done | pg_memory.SEARCH_DOC,
@@ -326,6 +347,13 @@ async def _clear_published(
             model=docs.held.get(key) or docs.sent.get(key, ""),
         )
     await pg_memory.complete_each(list(clears.values()))
+
+
+def _held_document(c: Claimed, model: str) -> dict[str, Any]:
+    """The search document ClickHouse held for `c` (`held_document_keys`), as a confirm
+    looks for it: at the version of the claim's row, in the scope a search document takes
+    and under the model of the copy found."""
+    return {**c.row, "scope": "private", "embedding_model": model}
 
 
 # not a setting: how often a lane asks again whether every replica shows its send
@@ -359,12 +387,14 @@ async def _confirmed(
     return confirmed
 
 
-def _rows_to_queue(claims: list[Claimed]) -> list[dict[str, Any]]:
+async def _rows_to_queue(claims: list[Claimed]) -> list[dict[str, Any]]:
     """The memory rows of this publish to queue for the embedding worker
     (`_stored_without_vector`), less those of a key whose newest revision here gets its
     document from a claim of this publish (`_served`): a `memory.set` and a pin of it,
-    or a restored row and a `memory.set` over it. The queue reads the key's head, so
-    its stub would land at that document's version just before the document does."""
+    or a restored row and a `memory.set` over it. Less, too, those of a key whose
+    document an earlier delivery still owes (`pg_memory.keys_owed_document`), which
+    another sender builds from this copy. The queue reads the key's head, so its stub
+    would land at that document's version, beside the document."""
     rows = [c.row for c in claims if _stored_without_vector(c)]
     if not rows:
         return rows
@@ -378,7 +408,11 @@ def _rows_to_queue(claims: list[Claimed]) -> list[dict[str, Any]]:
         for c in claims
         if c.targets & pg_memory.SEARCH_DOC and _served(c, newest) is not None
     }
-    return [row for row in rows if identity_key(row) not in documented]
+    rows = [row for row in rows if identity_key(row) not in documented]
+    if not rows:
+        return rows
+    owed = await pg_memory.keys_owed_document([identity_key(row) for row in rows])
+    return [row for row in rows if identity_key(row) not in owed]
 
 
 def _stored_without_vector(c: Claimed) -> bool:
@@ -419,12 +453,18 @@ async def _still_heads(claims: list[Claimed], deadline: float) -> list[Claimed]:
 
 def _served(c: Claimed, heads: dict[IdentityKey, dict[str, Any]]) -> dict[str, Any] | None:
     """The row `c`'s document is built from (`_still_heads`), None for none."""
-    head = heads.get(identity_key(c.row))
+    return served_row(c.row, heads.get(identity_key(c.row)))
+
+
+def served_row(row: dict[str, Any], head: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The row the search document of revision `row` is built from, given its key's
+    `head`: `row` while it is the head, the head when that is a newer copy of it, else
+    None. A search overlay builds the same (`server.memory.app.search.overlay`)."""
     if head is None or head.get("redacted_at") is not None:
         return None
-    if int(head["version"]) <= int(c.row["version"]):
-        return c.row
-    return head if pg_memory.newer_copy(head, c.row) else None
+    if int(head["version"]) <= int(row["version"]):
+        return row
+    return head if pg_memory.newer_copy(head, row) else None
 
 
 async def _retire_old_vectors(
@@ -509,7 +549,7 @@ class _Pass:
     # The lane stops starting publishes a lease into its pass, well inside its claims'
     # deadline. What it did not start waits for the next pass, uncounted.
     stop_at: float = field(
-        default_factory=lambda: time.monotonic() + settings.pg_delivery_lease_seconds
+        default_factory=lambda: time.monotonic() + settings.pg_publish_lease_seconds
     )
 
     def check_time(self) -> None:
@@ -630,7 +670,7 @@ async def _publish_pass(
     Postgres outage, a cancellation; a lane's cancelled pass keeps the mark of the
     publish that was running, `_Pass`), and a pass that stops holds back what it did not
     send. The claims of a namespace an erasure holds, by its refusal lock
-    (`refusals.RefusalLocked`) or its unfinished ledger row (`refusals.ErasureUnfinished`),
+    (`refusals.RefusalLocked`) or its unfinished ledger row (`errors.ErasureUnfinished`),
     are released the same way; a session erasure's ledger row reaches only its own
     session's claims, each released alone. A claim of an org that is not active now
     (`org_registry.takes_work` against `refused`) gets nothing, not even a release: it
@@ -638,6 +678,8 @@ async def _publish_pass(
     run = _Pass(worker=worker, refused=refused, cut_at=cut_at)
     limit = settings.pg_delivery_max_attempts
     try:
+        await _count_undecoded([c for c in claims if c.undecoded], run)
+        claims = [c for c in claims if not c.undecoded]
         # Past the limit only a stub is published, of a claim owing only its search document.
         held: set[tuple[str, str]] = set()  # namespaces an erasure holds
         for c in [c for c in claims if c.attempts >= limit]:
@@ -649,7 +691,7 @@ async def _publish_pass(
                 continue
             try:
                 await _last_attempt(c, None, run)
-            except (refusals.RefusalLocked, refusals.ErasureUnfinished):
+            except (refusals.RefusalLocked, ErasureUnfinished):
                 await pg_memory.release([c])
                 held.add(_ns(c))
         live = run.takes([c for c in claims if c.attempts < limit])
@@ -752,7 +794,7 @@ def _holds_namespace(error: Exception) -> bool:
     """An erasure holds the whole namespace: its refusal lock, or a ledger row that may
     reach every row of it."""
     return isinstance(error, refusals.RefusalLocked) or (
-        isinstance(error, refusals.ErasureUnfinished) and error.whole_namespace
+        isinstance(error, ErasureUnfinished) and error.whole_namespace
     )
 
 
@@ -763,7 +805,7 @@ async def _refused_namespace(claims: list[Claimed], error: Exception, run: _Pass
         log.info("pg_delivery: an erasure holds %s; its claims wait", _ns(claims[0]))
         await pg_memory.release(claims)
         return
-    if isinstance(error, refusals.ErasureUnfinished):
+    if isinstance(error, ErasureUnfinished):
         log.info("pg_delivery: an erasure holds part of %s; one at a time", _ns(claims[0]))
     else:
         why = error_summary(error)
@@ -795,7 +837,7 @@ async def _publish_alone(c: Claimed, run: _Pass) -> bool:
     error = await _try([c], run, may_count=True)
     if error is None:
         return True
-    if isinstance(error, refusals.RefusalLocked | refusals.ErasureUnfinished):
+    if isinstance(error, refusals.RefusalLocked | ErasureUnfinished):
         await pg_memory.release([c])  # not tried: no attempt counted
         return not _holds_namespace(error)
     if c.attempts + 1 < settings.pg_delivery_max_attempts:
@@ -804,7 +846,7 @@ async def _publish_alone(c: Claimed, run: _Pass) -> bool:
         return True
     try:
         await _last_attempt(c, error, run)  # this one counts, and is the last
-    except (refusals.RefusalLocked, refusals.ErasureUnfinished):
+    except (refusals.RefusalLocked, ErasureUnfinished):
         await pg_memory.release([c])
         return False
     return True
@@ -830,7 +872,7 @@ async def _try(batch: list[Claimed], run: _Pass, *, may_count: bool = False) -> 
         # Read after the await: the suspects' two sends add to it at once.
         run.landed += landed
         return None
-    except (refusals.RefusalLocked, refusals.ErasureUnfinished) as e:
+    except (refusals.RefusalLocked, ErasureUnfinished) as e:
         return e
     except pg.PostgresUnavailableError:
         raise
@@ -852,15 +894,16 @@ async def _try(batch: list[Claimed], run: _Pass, *, may_count: bool = False) -> 
 
 async def _release_unanswered(run: _Pass) -> None:
     """Hand back the claims sends left with no outcome (`pg_memory.release_unanswered`),
-    uncounted unless the evidence rule says otherwise. A lane's: a namespace's write stamp
-    raised since the claim's send started (`write_stamps.newest_age`) shows that ClickHouse
-    took rows from some process meanwhile. Then a claim sent alone counts an attempt: the
-    claim after its last one parks it or sends its stub (`pg_memory.claim_due`), and a stub
-    past the limit parks here. A suspect silent again adds one to its `silent_sends`, and is
-    isolated from now on when its send held only it or at its `_ISOLATE_AFTER`th; until then
-    it stays a suspect, split again next pass. Without that evidence (ClickHouse down or
-    hung for every insert) none counts or is isolated. An admission's or a reconcile's never
-    count nor isolate."""
+    uncounted unless the evidence rule says otherwise. A lane's: another send of the pass
+    that landed, or a send of this process that landed since the claim's send started
+    (`_landed_since`), shows that ClickHouse takes this process's inserts. Then a claim sent
+    alone counts an attempt: the claim after its last one parks it or sends its stub
+    (`pg_memory.claim_due`), and a stub past the limit parks here. A suspect silent again
+    adds one to its `silent_sends`, and is isolated from now on when its send held only it
+    or at its `_ISOLATE_AFTER`th; until then it stays a suspect, split again next pass.
+    Without that evidence (ClickHouse down, hung for every insert, or out of this process's
+    reach) none counts or is isolated. An admission's or a reconcile's never count nor
+    isolate."""
     unanswered = [u for u in run.to_release if run.serves(u.claim)]
     run.to_release = []
     if not unanswered:
@@ -871,18 +914,15 @@ async def _release_unanswered(run: _Pass) -> None:
             [u.claim for u in unanswered], isolate=none, silent=none, counted=none
         )
         return
-    # Read only when it can count or isolate a claim; the clock read before it, so a stamp
-    # newer than the send's start by Postgres's clock is newer by this one too.
-    now, age = time.monotonic(), None
-    if any(u.may_count or u.claim.suspect for u in unanswered):
-        age = await write_stamps.newest_age()
     limit = settings.pg_delivery_max_attempts
     claims: list[Claimed] = []
     isolate: list[bool] = []
     silent: list[bool] = []
     counted: list[bool] = []
     for u in unanswered:
-        seen = age is not None and age < now - u.started
+        # The pass's fresh send lands before its suspects go, so a landing of the pass
+        # counts whenever it came.
+        seen = run.landed > 0 or _landed_since(u.started)
         if u.may_count and seen and u.claim.attempts >= limit:
             await _park(u.claim, u.error, run)
             continue
@@ -936,10 +976,20 @@ async def drain_alone(timeout_s: float) -> None:
     await asyncio.gather(*pending, return_exceptions=True)
 
 
+# When a send of this process last landed (monotonic), for the evidence rule.
+_last_landed = -math.inf
+
+
+def _landed_since(started: float) -> bool:
+    """Whether a send of this process landed after `started` (monotonic)."""
+    return _last_landed > started
+
+
 async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = False) -> int:
     """`_publish`, cut at the claims' deadline or an admission's wait (`TimeoutError`),
     with the claims marked as running while it does: a lane's pass cancelled in it keeps
     them held. A publish that ends, either way, or is cut, clears the mark."""
+    global _last_landed
     keys = {_key(c) for c in claims} if run.worker else set()
     run.running |= keys
     try:
@@ -951,6 +1001,8 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
         run.running -= keys
         raise
     run.running -= keys
+    if landed:
+        _last_landed = time.monotonic()
     if run.worker and landed:
         # A lane's statements name no org: usage_cost_rollup splits their ClickHouse work
         # in an hour by each org's revisions published in it.
@@ -975,7 +1027,7 @@ async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None
             return
     except pg.PostgresUnavailableError:
         raise
-    except refusals.ErasureUnfinished as e:
+    except ErasureUnfinished as e:
         if error is not None:
             counted = await pg_memory.record_failure([c], error)
             run.failed += counted
@@ -999,6 +1051,32 @@ async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None
         error = e
     if error is not None:
         await _park(c, error, run)
+
+
+async def _count_undecoded(claims: list[Claimed], run: _Pass) -> None:
+    """Count an attempt on each claim whose stored revision does not decode, and park it at
+    the last, whatever it owes: no send can be built from it, a stub included. One
+    statement counts the claims of one error, since a lost key fails many at once and the
+    rest of the pass waits for this."""
+    alike: dict[tuple[str, bool], list[Claimed]] = {}
+    for c in run.takes(claims):
+        assert c.undecoded is not None
+        last = c.attempts + 1 >= settings.pg_delivery_max_attempts
+        alike.setdefault((error_summary(c.undecoded), last), []).append(c)
+    for (summary, last), group in alike.items():
+        error = group[0].undecoded
+        assert error is not None
+        counted = await pg_memory.record_failure(group, error, park=last)
+        run.failed += counted
+        if counted:
+            log.log(
+                logging.ERROR if last else logging.WARNING,
+                "pg_delivery: %d claims that do not decode %s: %s: %s",
+                counted,
+                "parked" if last else "counted",
+                summary,
+                ", ".join(f"{_ns(c)} seq {c.seq}" for c in group),
+            )
 
 
 async def _park(c: Claimed, error: Exception, run: _Pass) -> None:

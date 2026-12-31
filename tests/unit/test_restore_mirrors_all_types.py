@@ -11,6 +11,8 @@ stays fail-open. CH-free.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -25,13 +27,14 @@ from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import restore as restore_mod
 from server.memory.app import stack as _stack_mod
+from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.store import EMBEDDING_PERSISTED_COLS, MemoryRow
 from server.memory.store import key_write_lock as kl
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from tests.unit.claims_fake import fake_key_locks
 from tests.unit.clock_fake import ManualClock
-from tests.unit.memory_store import stub_status_before
+from tests.unit.memory_store import stub_key_heads, stub_status_before
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -40,10 +43,15 @@ _TYPES = ("episodic", "profile", "semantic")
 
 
 @pytest.fixture(autouse=True)
-def _key_locks(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The Undo holds the key's write lock, a Keeper lease: here over a fake lease table.
-    # Scheduling must not consume the fake, uncontended lease's admission budget.
-    clock = ManualClock(t=1000.0)
+def _key_locks(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The Undo holds the key's write lock, a Keeper lease: here over a fake lease table, on
+    # the clock the case's own loop runs on (`pg_clock`). Only a wait moves it: a take of a
+    # free key spends none of its wait on a loaded host, and a wait for a key another
+    # holder keeps ends at its bound. A plain function with no `asyncio` mark takes no key
+    # and gets nothing: the fixture reaches it only because it is autouse.
+    if request.node.get_closest_marker("asyncio") is None:
+        return
+    clock: ManualClock = request.getfixturevalue("pg_clock")
     monkeypatch.setattr(kl, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=clock.monotonic))
     table = fake_key_locks(monkeypatch)
@@ -54,6 +62,12 @@ def _key_locks(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_earlier_status(monkeypatch: pytest.MonkeyPatch) -> None:
     # The key held no other status before its retirement.
     stub_status_before(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def key_heads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    # The key holds no version under its other name for a restore to supersede.
+    return stub_key_heads(monkeypatch)
 
 
 def _row(memory_type: str, **over: Any) -> MemoryRow:
@@ -191,7 +205,7 @@ def _restore_input() -> MemoryRestoreInput:
 # ------------------------------------------------ restore after a delete
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("memory_type", _TYPES)
 @pytest.mark.parametrize("emb_row", [_EMBEDDED_ROW, _DIM0_EMB_ROW], ids=["embedded", "dim0"])
 async def test_restore_revives_the_embeddings_row_for_every_type(
@@ -221,7 +235,80 @@ async def test_restore_revives_the_embeddings_row_for_every_type(
     assert any("FROM loom.memory_embeddings" in s for s in ch.sqls)
 
 
-@pytest.mark.asyncio
+_KEY = "alert:disk-full:host-7"
+_PROCEDURE = {"situation": "[prod] disk full, see \\u044f", "steps": ["rotate logs", "page"]}
+
+
+def _deleted_row(memory_type: str, value: Any) -> MemoryRow:
+    return _row(
+        memory_type,
+        value=value,
+        value_text=json.dumps(value),
+        content_sha256=sha256_value(value),
+        tombstoned_at=_NOW - timedelta(days=2),
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restore_brings_an_escaped_vector_back_as_a_stub_of_the_readable_excerpt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    existing = _deleted_row("semantic", "Зоя")
+    ch = _CH([{**_EMBEDDED_ROW, "content_excerpt": f"{json.dumps('Зоя')} (#{_KEY})"}])
+    _wire(monkeypatch, existing, ch)
+
+    assert (await restore_mod.handle_memory_restore(_restore_input())).restored
+
+    (emb,) = ch.rows_for("loom.memory_embeddings")
+    assert (emb["embedding_dim"], emb["embedding"]) == (0, [])
+    assert emb["content_excerpt"] == f'"Зоя" (#{_KEY})'
+    assert emb["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("memory_type", "value", "excerpt"),
+    [
+        ("semantic", "Zoe", f"{json.dumps('Zoe')} (#{_KEY})"),
+        # a procedure's text, whose backslash is the writer's: no escape
+        ("procedural", _PROCEDURE, embedding_texts("procedural", _PROCEDURE, "", _KEY)[0]),
+    ],
+    ids=["ascii", "procedure"],
+)
+async def test_restore_keeps_the_vector_of_an_excerpt_with_no_escape(
+    monkeypatch: pytest.MonkeyPatch, memory_type: str, value: Any, excerpt: str
+) -> None:
+    existing = _deleted_row(memory_type, value)
+    ch = _CH([{**_EMBEDDED_ROW, "content_excerpt": excerpt}])
+    _wire(monkeypatch, existing, ch)
+
+    assert (await restore_mod.handle_memory_restore(_restore_input())).restored
+
+    (emb,) = ch.rows_for("loom.memory_embeddings")
+    assert (emb["embedding_dim"], emb["embedding"]) == (3, _EMBEDDED_ROW["embedding"])
+    assert emb["content_excerpt"] == excerpt
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_by_id_tombstones_restore_serves_its_search_row_at_the_status_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A by-id tombstone stamps `tombstoned`: the memory row and its search row come back at
+    the status of the version below it, which search filters on."""
+    asked = stub_status_before(monkeypatch, "proposed")
+    existing = _row("semantic", tombstoned_at=_NOW - timedelta(days=2), status="tombstoned")
+    ch = _CH([_EMBEDDED_ROW])
+    _wire(monkeypatch, existing, ch)
+    out = await restore_mod.handle_memory_restore(_restore_input())
+    assert out.restored is True
+    assert [row.version for row in asked] == [existing.version]
+    (mem,) = ch.rows_for("loom.memory")
+    (emb,) = ch.rows_for("loom.memory_embeddings")
+    assert mem["status"] == emb["status"] == "proposed"
+    assert mem["tombstoned_at"] is None and emb["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_restore_announces_its_row_when_the_high_fence_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -246,7 +333,7 @@ async def test_restore_announces_its_row_when_the_high_fence_fails(
     assert event == "memory.restored" and row["tombstoned_at"] is None
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(("wrote", "shape"), [(True, "webhook"), (False, "")])
 async def test_an_undelete_is_held_to_the_webhook_budget_only_when_it_wrote_outbox_rows(
     monkeypatch: pytest.MonkeyPatch, wrote: bool, shape: str
@@ -263,7 +350,7 @@ async def test_an_undelete_is_held_to_the_webhook_budget_only_when_it_wrote_outb
     assert out.restored is True and current_budget_shape() == shape
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(("landed_late", "shape"), [(False, "undo"), (True, "")])
 async def test_an_undo_is_held_to_the_undo_budget_only_when_it_writes_its_record(
     monkeypatch: pytest.MonkeyPatch, landed_late: bool, shape: str
@@ -291,7 +378,7 @@ def test_the_types_cover_both_sides_of_the_old_guard() -> None:
     assert {is_searchable_type(t) for t in _TYPES} == {True, False}
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 async def test_restore_writes_no_mirror_row_when_the_table_holds_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -304,7 +391,7 @@ async def test_restore_writes_no_mirror_row_when_the_table_holds_none(
     assert ch.rows_for("loom.memory_embeddings") == []
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("memory_type", _TYPES)
 async def test_restore_mirror_stays_fail_open(
     monkeypatch: pytest.MonkeyPatch, memory_type: str
@@ -320,7 +407,7 @@ async def test_restore_mirror_stays_fail_open(
 # --------------------------------------------- restore after a supersession
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("memory_type", _TYPES)
 async def test_unsupersede_re_emits_the_embeddings_for_every_type(
     monkeypatch: pytest.MonkeyPatch, memory_type: str
@@ -350,7 +437,7 @@ async def test_unsupersede_re_emits_the_embeddings_for_every_type(
     )
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 async def test_unsupersede_failure_leaves_the_memory_row_live(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -376,13 +463,12 @@ def test_the_restore_paths_carry_no_type_guard() -> None:
     assert '.get("embedding")' not in src  # no non-empty-vector guard either
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_restore_inside_an_erasure_records_who_restored_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
-
     from server.auth.context import set_current_auth
+    from tests.unit.principals import principal
 
     class _ErasureCH(_CH):
         async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
@@ -393,7 +479,7 @@ async def test_a_restore_inside_an_erasure_records_who_restored_it(
     existing = _row("semantic", tombstoned_at=_NOW - timedelta(days=2))
     ch = _ErasureCH([])
     _wire(monkeypatch, existing, ch)
-    set_current_auth(SimpleNamespace(org="ops-org", subject="alice", is_service_account=False))
+    set_current_auth(principal(org="ops-org", subject="alice", service_account=False))
     try:
         assert (await restore_mod.handle_memory_restore(_restore_input())).restored
     finally:
@@ -402,6 +488,7 @@ async def test_a_restore_inside_an_erasure_records_who_restored_it(
     assert reversal["restored_by"] == "human:alice"
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("authority", [True, False])
 async def test_a_retry_finishing_a_late_undo_re_emits_only_on_clickhouse(
     monkeypatch: pytest.MonkeyPatch, authority: bool
@@ -431,6 +518,7 @@ async def test_a_retry_finishing_a_late_undo_re_emits_only_on_clickhouse(
     assert calls == ([] if authority else ["unsupersede"])
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     "authority, redacted, mirrored",
     [(False, False, True), (False, True, False), (True, False, False)],
@@ -448,13 +536,22 @@ async def test_a_live_rows_search_repair_runs_on_clickhouse_for_an_unredacted_he
     async def _unmirrored(*_: Any, **__: Any) -> bool:
         return True
 
-    async def _mirror(*_: Any, version: int) -> None:
+    async def _mirror(*_: Any, version: int, status: str) -> None:
         calls.append(version)
 
     monkeypatch.setattr("server.core.pg.enabled", lambda: authority)
     monkeypatch.setattr(restore_mod, "_undelete_left_unmirrored", _unmirrored)
     monkeypatch.setattr(restore_mod, "_restore_embedding_mirror", _mirror)
-    row = {"memory_id": str(existing.memory_id), "version": 100, "memory_type": "semantic"}
-    out = await restore_mod._restore_live(_restore_input(), row, ch=ch)
+    out = await restore_mod._restore_live(_restore_input(), existing, ch=ch)
     assert out.restored is mirrored
     assert calls == ([100] if mirrored else [])
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_the_key_locks_wait_on_the_clock_of_the_cases_own_loop() -> None:
+    """Fails when the locks read a clock that the case's loop does not move: a wait for a
+    key another holder keeps never ends on such a clock."""
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    await asyncio.sleep(1)
+    assert kl.time.monotonic() == leases.time.monotonic() == loop.time() == began + 1

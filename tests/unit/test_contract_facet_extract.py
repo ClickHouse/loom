@@ -387,10 +387,11 @@ def test_java_string_format_url() -> None:
         '  void f() { rest.getForObject(String.format("%s/users/%d", base, id), User.class); }\n'
         '  void g() { rest.getForObject("""\n    /users\n    """, User.class); }\n'
         '  void h() { rest.getForObject(String.format("%s/users/", base) + id, User.class); }\n'
+        '  void k() { rest.getForObject(base + """\n    /users\n    """, User.class); }\n'
         "}\n"
     )
-    # a text block's indentation and line rules are not read; a format call that is one
-    # operand of a concatenation is not the URL's spelling
+    # a text block's indentation and line rules are not read, wherever it stands in the
+    # URL; a format call that is one operand of a concatenation is not the URL's spelling
     assert _facts(JAVA, text) == [("http_call", "^GET /users/{}", 3, 0.8)]
 
 

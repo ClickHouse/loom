@@ -9,16 +9,19 @@ loses every hit to the rule, and a search that reads Postgres without its author
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.core import pg
+from server.core.errors import BackendUnavailableError
 from server.knowledge.app import pg_serving
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.serving import Serving, behind_newest, serves, serves_document
 from server.knowledge.store import pg_documents
+from tests.unit.fusion_fake import DEFAULT_FUSION, DEFAULT_WEIGHTS
 
 _HEAD = Serving(deleted=False, revision=3, chunks_revision=3, chunks_version=30)
 
@@ -157,7 +160,7 @@ async def test_under_clickhouse_a_newer_version_in_a_wider_pool_takes_no_address
         HybridSearchQuery("o", ("n",), "fake", [1.0], 2),
         {"semantic": [old, other, new], "lexical": [old]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     pools, page = await legs.serving([old, other])
     assert page == [old, other]
@@ -190,7 +193,10 @@ async def test_under_clickhouse_a_search_ordered_by_date_keeps_every_live_versio
     assert await pg_serving.served_search("o", fetch, 3, by_date=True) == (ranked, 0)
     assert asked == [3]
     legs = search_legs.LegPools(
-        HybridSearchQuery("o", ("n",), "fake", [1.0], 3, recent=True), {"recent": ranked}, 3, 1.0
+        HybridSearchQuery("o", ("n",), "fake", [1.0], 3, recent=True),
+        {"recent": ranked},
+        3,
+        DEFAULT_FUSION,
     )
     pools, page = await legs.serving(ranked)
     assert page == ranked
@@ -219,7 +225,7 @@ async def test_one_read_of_the_heads_judges_a_page_and_its_wider_pools(
         HybridSearchQuery("o", ("n",), "fake", [1.0], 2),
         {"semantic": [old, other, new], "lexical": [old]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     pools, page = await legs.serving([old, other])
     assert len(asked) == 1
@@ -335,7 +341,7 @@ async def test_a_search_leaves_out_the_stale_version_and_counts_it(
     async def stats(*a: Any, **kw: Any) -> tuple[float, list[float]]:
         return 1.0, [1.0]
 
-    async def first(input: Any, namespaces: list[str], run: Any) -> Any:
+    async def first(input: Any, namespaces: list[str], run: Any, **_kw: Any) -> Any:
         return await run(namespaces)
 
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
@@ -372,7 +378,9 @@ def test_fusion_keeps_two_versions_of_a_chunk_apart_for_the_check() -> None:
 
     old = ChunkHit("n", "a.md", 0, "old", [], distance=0.1, revision=2, doc_version=20)
     new = ChunkHit("n", "a.md", 0, "new", [], distance=0.2, revision=3, doc_version=30)
-    fused = fuse_rrf([old, new], [new, old], top_k=5)
+    fused = fuse_rrf(
+        {"semantic": [old, new], "lexical": [new, old]}, top_k=5, weights=DEFAULT_WEIGHTS, k=60.0
+    )
     assert sorted((h.content, h.doc_version) for h in fused) == [("new", 30), ("old", 20)]
 
 
@@ -400,7 +408,7 @@ async def test_a_search_serves_one_hit_per_chunk_of_a_source_with_no_head(
     async def legs(q: Any) -> list[ChunkHit]:
         return hits[: q.top_k]
 
-    async def first(input: Any, namespaces: list[str], run: Any) -> Any:
+    async def first(input: Any, namespaces: list[str], run: Any, **_kw: Any) -> Any:
         return await run(namespaces)
 
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
@@ -546,6 +554,100 @@ async def test_under_clickhouse_an_outline_and_a_documents_chunks_show_the_newes
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+async def test_a_kept_document_beside_the_shared_one_is_read_apart(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A person's kept document in the derived shadow beside the shared one in the target,
+    at one address: the address's chunks are those of both. The outline of the shared
+    document holds its own chunks. The chunks a synthesis reads are those of the document
+    `knowledge.get` serves, the one whose row holds the higher version: the shared one,
+    whose metadata edit raised its row to version 50 over its chunks' 30, beside the kept
+    one at 40; and none when the kept one, rewritten under another model at 60, holds no
+    chunk under the server's. Fails when the chunks' own versions choose the document, or
+    when the two documents' chunks are interleaved."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.knowledge.api.models_knowledge import KnowledgeOutlineInput
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.chunks import ChunkRow
+
+    shadow = naming.shadow_of("n")
+
+    def row(namespace: str, idx: int, text: str, revision: int, version: int) -> ChunkRow:
+        return ChunkRow(
+            org="o",
+            namespace=namespace,
+            source_uri="a.md",
+            chunk_idx=idx,
+            content=text,
+            chunk_metadata=f'{{"section_path": ["S"], "revision": {revision}}}',
+            ingested_at=datetime(2026, 1, 1),
+            embedding_model="m",
+            created_at=datetime(2026, 1, 1),
+            doc_version=version,
+            label_set_id=0 if namespace == "n" else 7,
+        )
+
+    shared = [row("n", 0, "shared", 3, 30), row("n", 1, "shared tail", 3, 30)]
+    kept = [row(shadow, 0, "kept", 2, 40), row(shadow, 1, "kept tail", 2, 40)]
+    # In position order, as the read lists them.
+    rows = [shared[0], kept[0], shared[1], kept[1]]
+    versions = {"n": 50, shadow: 40}
+
+    async def listed(*a: Any, **kw: Any) -> list[ChunkRow]:
+        return rows
+
+    async def doc(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        return documents_repo.DocumentRow(
+            org="o",
+            namespace=namespace,
+            source_uri="a.md",
+            doc_id="d",
+            content="text",
+            version=versions[namespace],
+            revision=3 if namespace == "n" else 2,
+            ingested_at=datetime(2026, 1, 1),
+            label_set_id=0 if namespace == "n" else 7,
+        )
+
+    async def heads(org: str, sources: Any) -> dict[Any, Serving]:
+        return {
+            ("n", "a.md"): Serving(False, 3, 3, 30),
+            (shadow, "a.md"): Serving(False, 2, 2, 40),
+        }
+
+    async def not_hidden(*a: Any, **kw: Any) -> bool:
+        return False
+
+    async def reads_kept(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    class _Embedder:
+        model_name = "m"
+
+    monkeypatch.setattr(label_scope, "_loader", reads_kept)
+    monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
+    monkeypatch.setattr(document_reads.copy_freshness, "hidden", not_hidden)
+    monkeypatch.setattr(knowledge_repo, "list_for_doc", listed)
+    monkeypatch.setattr(documents_repo, "get_one", doc)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_documents, "serving", heads)
+    out = await document_reads.handle_knowledge_outline(
+        KnowledgeOutlineInput(org="o", namespace="n", source_uri="a.md", section_path=["S"])
+    )
+    assert out.chunk_count == 2 and "kept" not in out.section_content
+    chunks = await document_reads.document_chunks("o", "n", "a.md")
+    assert [c.text for c in chunks] == ["shared", "shared tail"]
+
+    versions[shadow] = 60
+    rows = shared
+    assert await document_reads.document_chunks("o", "n", "a.md") == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("postgres", [True, False])
 async def test_a_memory_stack_serves_only_the_heads_version(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
@@ -622,7 +724,7 @@ async def test_a_read_that_cannot_reach_the_heads_fails_closed(
     async def legs(q: Any) -> list[ChunkHit]:
         return [_hit("n", "a.md", 3, 30)]
 
-    async def first(input: Any, namespaces: list[str], run: Any) -> Any:
+    async def first(input: Any, namespaces: list[str], run: Any, **_kw: Any) -> Any:
         return await run(namespaces)
 
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
@@ -686,6 +788,7 @@ async def test_the_chunks_synthesize_reads_fail_closed(monkeypatch: pytest.Monke
     raises the heads read's 503 rather than return chunks it could not check."""
     from server.knowledge.app import document_reads
     from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
     from server.knowledge.store.chunks import ChunkRow
 
     class _Embedder:
@@ -709,12 +812,64 @@ async def test_the_chunks_synthesize_reads_fail_closed(monkeypatch: pytest.Monke
     async def down(org: str, sources: Any) -> dict[Any, Serving]:
         raise pg.PostgresUnavailableError("connection refused")
 
+    async def doc(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        # The document served at the address, whose chunks the heads then check.
+        return documents_repo.DocumentRow(
+            org="o",
+            namespace=namespace,
+            source_uri=uri,
+            doc_id="d",
+            content="text",
+            version=30,
+            revision=3,
+            ingested_at=datetime(2026, 1, 1),
+        )
+
     monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
     monkeypatch.setattr(knowledge_repo, "list_for_doc", listed)
+    monkeypatch.setattr(documents_repo, "get_one", doc)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "serving", down)
     with pytest.raises(pg.PostgresUnavailableError):
         await document_reads.document_chunks("o", "n", "a.md")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_served_document_stops_the_chunk_read_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The served document's read failing as a store that is down does fails the chunks a
+    synthesis reads, and the address's chunk read beside it is cancelled before the error
+    escapes: fails when that read outlives the call."""
+    from server.knowledge.app import document_reads, source_claims
+    from server.knowledge.store import chunks as knowledge_repo
+
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def hang(*args: Any, **kw: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def down(*args: Any, **kw: Any) -> None:
+        await started.wait()
+        raise BackendUnavailableError("down")
+
+    async def not_hidden(*a: Any, **kw: Any) -> bool:
+        return False
+
+    class _Embedder:
+        model_name = "m"
+
+    monkeypatch.setattr(document_reads, "get_embedder", _Embedder)
+    monkeypatch.setattr(document_reads.copy_freshness, "hidden", not_hidden)
+    monkeypatch.setattr(knowledge_repo, "list_for_doc", hang)
+    monkeypatch.setattr(source_claims, "served_document", down)
+    with pytest.raises(BackendUnavailableError):
+        await document_reads.served_chunks("o", "n", "a.md")
+    assert stopped.is_set()
 
 
 @pytest.mark.parametrize(

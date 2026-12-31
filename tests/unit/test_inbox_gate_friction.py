@@ -68,7 +68,9 @@ async def test_self_accept_and_claim_of_a_triaged_task_name_the_owner(
 ) -> None:
     await _register(fake)
     t = (await _post(fake)).task
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "sa:public-bot")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "sa:public-bot"
+    )
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
             wire.TaskAcceptInput(**_caller("private", "x"), task_id=t.task_id)
@@ -183,9 +185,9 @@ def test_mcp_task_list_defaults_to_the_lean_row_newest_first() -> None:
     mcp_call._scope_arguments("task.get", other, None, False)
     assert "fields" not in other
     # every lean field is a real column (a typo would silently drop it)
-    from server.tasks.store import repo as tasks_repo
+    from server.tasks.store.rows import TASK_FIELDS
 
-    assert set(mcp_call.MCP_TASK_LIST_FIELDS) <= set(tasks_repo.TASK_FIELDS)
+    assert set(mcp_call.MCP_TASK_LIST_FIELDS) <= set(TASK_FIELDS)
 
 
 # ------------------------------------------------------------ LOCKED

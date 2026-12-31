@@ -49,7 +49,6 @@ import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect } from "../lib/hooks";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { oneOf } from "../lib/oneOf";
-import { hasAdminClaim } from "../lib/role";
 import { navigationHref, useIdentity, useStore } from "../lib/state";
 
 // Its chunk loads on the first open, as on the Memories page.
@@ -143,11 +142,11 @@ export function CopyRulePreviewDialog({
   const identity = useIdentity();
   const subject = useStore((s) => s.whoami?.subject ?? "");
   const navigate = useStore((s) => s.navigate);
-  const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // An administrator, who decides the copies a run proposes, is shown the way to the queue
-  // after a run; a writer decides only the session memories it wrote.
-  const decides = hasAdminClaim(whoami) || roleRead.role === "admin";
+  // after a run; a writer decides only the session memories it wrote. An admin claim counts
+  // only where the server admits it (`roleOnNamespace`).
+  const decides = roleRead.role === "admin";
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<PreviewRead | null>(null);
   // The answer of a run that wrote: it takes the preview's place.
@@ -199,8 +198,16 @@ export function CopyRulePreviewDialog({
       const result = await runCopyRule(identity, { ruleId: rule.rule_id, limit: ROWS, revision: answer.revision });
       // Only an answer that says it wrote is a run: a server one build behind ignores the
       // run's fields and previews again.
-      if (result.dry_run === false) setRan(result);
-      else setRefusal({ text: ONLY_PREVIEWS, state: "warning", again: false });
+      if (result.dry_run === false) {
+        setRan(result);
+        // The run is now the rule's last run: the rule is read again so the page's Schedule
+        // cell says so. A read that fails leaves the cell as it was, and the run stays made.
+        listCopyRules(identity, { ruleId: rule.rule_id })
+          .then(({ rules }) => {
+            if (rules[0]) onRule(rules[0]);
+          })
+          .catch(() => undefined);
+      } else setRefusal({ text: ONLY_PREVIEWS, state: "warning", again: false });
     } catch (e) {
       const known = runRefusal(e);
       setRefusal(
@@ -236,7 +243,7 @@ export function CopyRulePreviewDialog({
         rule_id: rule.rule_id,
         from_namespace: rule.from_namespace,
         conditions: rule.conditions,
-        enabled: rule.enabled,
+        enabled: rule.enabled || hours > 0,
         schedule_hours: hours,
         ...(hours > 0 && { schedule_revision: answer.revision }),
       });
@@ -409,7 +416,7 @@ export function CopyRulePreviewDialog({
                     disabled={answer === null}
                     onClick={() => void schedule()}
                   >
-                    {SCHEDULE_LABEL}
+                    {!rule.enabled && form.on ? "Enable and schedule" : SCHEDULE_LABEL}
                   </Button>
                 </Unavailable>
               )}

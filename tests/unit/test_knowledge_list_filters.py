@@ -126,7 +126,11 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         unread=False,
         discovery_sources=sources,
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         current=lambda _item: True,
+        discoverable=lambda _item: True,
     )
 
     def add(uri: str, dated_at: datetime, tags: tuple[str, ...] = ()) -> None:
@@ -144,7 +148,9 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
             "superseded_at": None,
         }
 
-    async def check(candidates: list[dict[str, Any]], *, chunks: bool = False) -> list[Admitted]:
+    async def check(
+        candidates: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
+    ) -> list[Admitted]:
         return [
             Admitted(
                 "team",
@@ -156,7 +162,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         ]
 
     @asynccontextmanager
-    async def discovery(org: str, selected: Any, coarse: Any) -> Any:
+    async def discovery(org: str, selected: Any, coarse: Any, observed_tags: Any = ()) -> Any:
         async def rows() -> Any:
             for ns, stored in sorted(docs):
                 yield {
@@ -169,6 +175,8 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         yield rows()
 
     plan.check = AsyncMock(side_effect=check)
+    # No source of the fixture sets a recheck age.
+    plan.settle = plan.confirm = AsyncMock(side_effect=lambda items: items)
     monkeypatch.setattr(source_documents.pg, "enabled", lambda: False)
     monkeypatch.setattr(source_documents, "list_candidates", discovery)
     monkeypatch.setattr(source_documents, "ordinary_families", AsyncMock(return_value=set()))
@@ -177,7 +185,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
 
 async def _selected(plan: Any, **fields: Any) -> list[str]:
     input = KnowledgeListInput(org="acme", namespace="team", **fields)
-    items = await source_listing.select(plan, input, None, namespaces=["team"])
+    items, _ = await source_listing.select(plan, input, None, namespaces=["team"])
     return sorted(source_listing._family(item)[1] for item in items)
 
 
@@ -211,7 +219,7 @@ async def test_covered_keeps_a_copy_before_the_page_is_cut(mirror: tuple[Any, An
     for uri in ("adr/001", "notes/a", "notes/b"):
         add(uri, SINCE)
     input = KnowledgeListInput(org="acme", namespace="team", limit=1)
-    items = await source_listing.select(
+    items, _ = await source_listing.select(
         plan,
         input,
         None,

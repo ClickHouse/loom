@@ -180,11 +180,22 @@ async def test_replacement_joins_serving_instance_and_guarded_new_participant(mo
         "tenancy_mode": "enforced",
         "fingerprint": json.dumps(value),
     }
-    monkeypatch.setattr(module.instances, "read_live", AsyncMock(return_value=live))
-    ch = SimpleNamespace(query_all=AsyncMock(return_value=[beat]))
-    run = SimpleNamespace(args=SimpleNamespace(cell="first"), row={"is_first": True})
+    read_live = AsyncMock(return_value=live)
+    monkeypatch.setattr(module.instances, "read_live", read_live)
+    conn = SimpleNamespace(fetch=AsyncMock(return_value=[beat]))
+    ch = SimpleNamespace()
+    run = SimpleNamespace(
+        args=SimpleNamespace(cell="first"), row={"is_first": True}, owner=SimpleNamespace(conn=conn)
+    )
     assert await module.replacement(ch, run, rows, captured, target) is (change == "valid")
-    assert "use_query_cache = '0'" in ch.query_all.call_args.args[0]
+    # The live instances over every deployment; their cell rows from the cell's Postgres,
+    # on the command's session.
+    assert read_live.call_args.args == (ch,)
+    assert read_live.call_args.kwargs == {"all_deployments": True}
+    assert conn.fetch.call_args.args == (
+        module.instances._CELL_ROWS,
+        [row["instance_id"] for row in live],
+    )
 
 
 @pytest.mark.asyncio

@@ -92,3 +92,21 @@ def hook_world(monkeypatch: pytest.MonkeyPatch, *, marked: bool = True, **over: 
         files={PATH: IndexedFile("b" * 40, "f" * 40)},
     )
     return install(monkeypatch, replace(world, **over))
+
+
+def copied_hook_world(monkeypatch: pytest.MonkeyPatch) -> World:
+    """`hook_world` with the repository's document written as the mirror writes it
+    (`imported`) and the billing page copied from a source (`external`)."""
+    return hook_world(
+        monkeypatch,
+        documents=[
+            page_document(
+                AUTH,
+                namespace=TRUNK,
+                tags=[KIND_TAG],
+                actor="worker:repo-documents",
+                source_class="imported",
+            ),
+            page_document(BILLING, title="Billing spec", source_class="external"),
+        ],
+    )

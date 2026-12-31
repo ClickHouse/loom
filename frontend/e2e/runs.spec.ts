@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import { installApi, LOADED_ROW, MIN_TARGET_PX, NAMESPACE } from "./fixtures";
 
@@ -34,7 +34,7 @@ test("a run's replay opens and has no WCAG A/AA violations", async ({ page }) =>
   await page.locator("main table tbody button").first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText("recalled keys")).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Recall history" })).toBeVisible();
   await expect(dialog.getByRole("table", { name: "What this run read" })).toBeVisible();
   expect(errors).toEqual([]);
   expect(await violations(page)).toEqual([]);
@@ -77,8 +77,8 @@ test("Back from a document opened from a run restores the run, and so does a rel
 
   // By its whole name: the row's "Report a problem…" button is named with the address too.
   await dialog.getByRole("button", { name: "https://docs.example.com/runbooks/ingest-lag.md", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/library\\?namespace=${NAMESPACE}`));
-  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/documents\\?namespace=${NAMESPACE}`));
+  await expect(page.getByRole("heading", { level: 1, name: "Documents" })).toBeVisible();
 
   await page.goBack();
   await expect(page).toHaveURL(address);
@@ -150,7 +150,7 @@ test.describe("1400 px", () => {
       return range.getBoundingClientRect().right;
     };
     const label = await took.getByRole("button", { name: "Took" }).evaluate(textRight);
-    const number = await table.locator("tbody tr").first().locator("td").nth(5).evaluate(textRight);
+    const number = await table.locator("tbody tr").first().locator("td").nth(6).evaluate(textRight);
     expect(Math.abs(label - number)).toBeLessThanOrEqual(2);
     expect(await violations(page)).toEqual([]);
   });
@@ -228,6 +228,50 @@ test.describe("375 px", () => {
 // every control is 44 px, the toggles fold into the View menu on the filters' row.
 test.describe("a phone with a touch pointer", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+  // Text can clip inside a menu even if the page itself fits the screen.
+  async function fits(control: Locator, width: number) {
+    await expect(control).toBeVisible();
+    const box = await control.boundingBox();
+    expect.soft(box?.x).toBeGreaterThanOrEqual(0);
+    expect.soft((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width);
+    const clipped = await control.evaluate((el) =>
+      [el, ...el.querySelectorAll<HTMLElement>("*")].some((n) => n.scrollWidth > n.clientWidth + 1),
+    );
+    expect.soft(clipped).toBe(false);
+  }
+
+  for (const width of [320, 360, 390]) {
+    test(`hidden runs fit the empty view and the checked View menu at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 });
+      await installApi(page);
+      await page.route("**/v1/run.list", (r) => {
+        const row = {
+          run_id: "run-hidden",
+          goal: "Check the renewal plan",
+          agent: "oncall",
+          status: "completed",
+          started_at: "2026-09-20T01:00:00Z",
+          completed_at: "2026-09-20T01:02:00Z",
+          memories_used: [],
+          memories_written: [],
+        };
+        const runs = r.request().postDataJSON().memory_activity === "with" ? [] : [row];
+        return r.fulfill({ json: { runs, total: runs.length } });
+      });
+      await page.goto("/runs?runs_tab=history");
+      const reveal = page.getByRole("button", { name: "Show hidden runs", exact: true });
+      await fits(reveal, width);
+      await reveal.click();
+      await expect(page.getByRole("button", { name: "Check the renewal plan" })).toBeVisible();
+      await page.getByRole("button", { name: "View", exact: true }).click();
+      const choice = page.getByRole("menuitemcheckbox", { name: "Show hidden runs", exact: true });
+      await expect(choice).toBeChecked();
+      await fits(choice, width);
+      await choice.click();
+      await expect(reveal).toBeVisible();
+    });
+  }
 
   for (const width of [375, 320]) {
     test(`at ${width} px the first run starts within the chrome budget`, async ({ page }) => {

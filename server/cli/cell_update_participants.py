@@ -6,7 +6,7 @@ import asyncio
 import json
 import sys
 import time
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 from server.cli import cell_control
@@ -21,19 +21,6 @@ from server.core.provider_process import (
 )
 from server.insights.store import cell_catalog
 from server.insights.store import provider_participants as participants
-
-
-class CompleteReads:
-    """Pass complete uncached read settings to the existing instance reader."""
-
-    def __init__(self, ch: Any) -> None:
-        self.ch = ch
-
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        return cast(
-            list[dict[str, Any]],
-            await self.ch.query_all(complete(sql, sequential=1), params or {}),
-        )
 
 
 def complete(sql: str, *, sequential: int = 0) -> str:
@@ -179,14 +166,12 @@ async def stopped(ch: Any, initial: dict[str, Any], current: dict[str, Any] | No
 async def replacement(
     ch: Any, run: Any, rows: dict[str, dict[str, Any]], captured: set[str], target: dict[str, Any]
 ) -> bool:
-    reader = CompleteReads(ch)
-    live = await instances.read_live(reader, all_deployments=True)
-    reported = await reader.query_all(
-        f"SELECT instance_id, cell, tenancy_mode, fingerprint FROM {instances.CELL_TABLE} "
-        "WHERE has({ids:Array(String)}, instance_id)",
-        {"ids": [str(row["instance_id"]) for row in live]},
+    # Update runs under the Postgres authority alone, whose instance rows are this cell's
+    # Postgres's.
+    live = await instances.read_live(ch, all_deployments=True)
+    by_instance = await instances.read_cell_rows(
+        [str(row["instance_id"]) for row in live], run.owner.conn
     )
-    by_instance = {str(row["instance_id"]): row for row in reported}
     for instance in live:
         beat = by_instance.get(str(instance["instance_id"]))
         if not beat or not instance["serving"] or beat["cell"] != run.args.cell:

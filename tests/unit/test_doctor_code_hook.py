@@ -6,6 +6,7 @@ the plugin's `tests/code-check.test.mjs`."""
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import os
@@ -21,6 +22,8 @@ import server.cli.install_hooks as hooks
 from server.cli._install_common import RecordSessions
 from server.code.domain.clients import ALLOW_UNVERIFIED, HOOK_CLIENTS
 from server.code.domain.units import LARGE_REPLY_TOOLS
+from tests.unit.login_session import jwt
+from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 pytestmark = pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX sh")
 
@@ -379,7 +382,107 @@ def test_the_real_check_answers_the_doctor(
             f"not inside a git checkout: the hook judges nothing here (checked with {PLUGIN})",
         ),
         ("client:code-hook:reporting", "PASS", "on: nothing waits to be posted"),
+        (
+            "client:code-hook:thresholds",
+            "PASS",
+            "a whole-file read of at most 800 lines runs locally (default); "
+            "a ranged read runs locally (read cap 0, default)",
+        ),
     ]
+
+
+@pytest.mark.skipif(REAL_NODE is None, reason="needs node")
+def test_doctor_uses_the_claude_plugins_read_limits(
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        hooks.shutil, "which", lambda name, path=None, **kw: REAL_NODE if name == "node" else None
+    )
+    _install_claude_plugin(home, PLUGIN)
+    settings = {
+        "LOOM_SHUNT_MAX_LINES": "90",
+        "LOOM_SHUNT_READ_CAP": "400",
+        "LOOM_SHUNT_REPORT": "off",
+    }
+    (home / ".claude" / "settings.json").write_text(json.dumps({"env": settings}))
+    env = {"HOME": str(home), "TMPDIR": str(tmp_path), "PATH": os.environ.get("PATH", "")}
+    lines = {name: text for name, _, text in dc.code_hook_checks(home, env, home)}
+    assert "at most 90 lines" in lines["client:code-hook:thresholds"]
+    assert "longer than 400 lines" in lines["client:code-hook:thresholds"]
+    assert "off by LOOM_SHUNT_REPORT" in lines["client:code-hook:reporting"]
+    assert "LOOM_SHUNT_READ_CAP" not in env
+    env.update(CLAUDECODE="1", LOOM_SHUNT_READ_CAP="0")
+    lines = {name: text for name, _, text in dc.code_hook_checks(home, env, home)}
+    assert "read cap 0, env" in lines["client:code-hook:thresholds"]
+
+
+# ---- no check script beside a token a header cannot carry ---------------------------
+
+NOW = 1_800_000_000.0
+_GOOD = jwt({"sub": "bob", "org": "acme", "exp": NOW + 30 * 86400})
+_CLAIMS = _GOOD.split(".")[1]
+_REFUSED = f"e30.{_CLAIMS}.sk-made\nup-key"
+_KEY_LINE = f"the token from LOOM_API_KEY {NOT_HEADER_TEXT}"
+_NOT_STARTED = "skipped: no check script is started while the token "
+# What the checkout line says for (the flag, the variable); None where the script runs.
+_SCRIPT_CASES = {
+    "a refused variable": (None, _REFUSED, "is refused; the `client:token` line has the fix"),
+    "a good flag beside a refused variable": (
+        _GOOD,
+        _REFUSED,
+        f"a run without --token finds is refused: {_KEY_LINE}",
+    ),
+    "a good variable": (None, _GOOD, None),
+    "a refused flag beside a good variable": (_REFUSED, _GOOD, None),
+}
+
+
+@pytest.mark.parametrize(("flag", "key", "said"), _SCRIPT_CASES.values(), ids=_SCRIPT_CASES)
+def test_no_check_script_is_started_while_the_token_of_a_run_without_the_flag_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, flag: str | None, key: str, said: str | None
+) -> None:
+    """Fails when the client checks start the code hook's check script, which is run
+    with their environment and no flag, while the token a run with that environment and
+    no `--token` finds holds a character outside printable ASCII; leave out the
+    checkout line that says so, the hook's own line or the token line; print a part of
+    the token; or start no script for a token that is printable ASCII."""
+    _install("gemini")
+    started: list[Path] = []
+    run = dc._code_check_lines
+
+    def runner(node: str, script: Path, cwd: Path, env: dict[str, str]) -> list[dc.Check]:
+        started.append(script)
+        return run(node, script, cwd, env)
+
+    monkeypatch.setattr(dc, "_code_check_lines", runner)
+    health = (200, {"status": "ok", "build_commit": "abcdef1234", "problems": []})
+    env = {
+        "HOME": str(home),
+        "PWD": str(home),
+        "PATH": str(home.parent / "bin"),
+        "LOOM_API_KEY": key,
+        "FAKE_CHECK": json.dumps({"checks": [CHECKOUT]}),
+    }
+    checks = dc.client_checks(
+        argparse.Namespace(server_url=None, token=flag, client=True, json=False),
+        get_json=lambda url, token, timeout: health,
+        post_json=lambda base_url, op, body, token, timeout: (200, {"rows": []}),
+        home=home,
+        env=env,
+        tmp=home,
+        now=NOW,
+    )
+    lines = {name: (grade, detail) for name, grade, detail in checks}
+    assert lines["client:code-hook:gemini"][0] == "PASS"
+    assert lines["client:token"][0] == ("FAIL" if (flag or key) == _REFUSED else "PASS")
+    assert all(no_part(detail) and _CLAIMS not in detail for _grade, detail in lines.values())
+    copy = f" (checked with ~/.loom/code-hook/{hooks.bundle_version()})"
+    if said is None:
+        assert len(started) == 1
+        assert lines["client:code-hook:checkout"] == ("PASS", CHECKOUT["detail"] + copy)
+    else:
+        assert started == []
+        assert lines["client:code-hook:checkout"] == ("WARN", _NOT_STARTED + said)
 
 
 # ---- stranded jobs and Codex output limits ----------------------------------------

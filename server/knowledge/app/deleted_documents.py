@@ -5,13 +5,15 @@ document").
 
 A document removed for privacy is left out: its privacy record of that very `doc_id` says
 it is deleted for good. The reason comes from what the page reads (`deleted_reasons`):
-the address's newest delete or move row, and for a page with source copies the active
-sources, their exclusion lists as they stand and the source retirement rows."""
+the address's move row, else its newest delete row, and for a page with source copies
+the active sources, their exclusion lists as they stand and the source retirement
+rows."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -19,6 +21,7 @@ from server.auth.authz import row_in_scope
 from server.core.ch import own_write_reads
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.error_summary import error_summary
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -42,14 +45,21 @@ from server.knowledge.domain.removals import (
     record_doc_id,
     restorable_removal,
 )
+from server.knowledge.domain.source_controls import Controls, ControlsUnreadable, decode_controls
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable, of_source
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tags
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tags
 from server.knowledge.store import deletions, documents, source_exclusions
+from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
+from server.memory.domain import lineage
+from server.memory.domain.provenance import fenced_class
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
+
+log = logging.getLogger(__name__)
 
 # The budget shape of a deleted-documents page (`OP_SHAPE_BUDGETS_P99_MS["knowledge.list"]`).
 DELETED_SHAPE = "deleted"
@@ -65,6 +75,7 @@ class _Why(NamedTuple):
     active: frozenset[str]
     listed: Mapping[str, str]  # address -> the active source whose list names it
     retirements: Sequence[Retirement]
+    sources: Mapping[str, KnowledgeSource]  # the active sources, by name
 
 
 async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
@@ -98,17 +109,27 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
         org, ns, {r["source_uri"]: r["deleted_at"] for r in kept}
     )
     why = await _why(org, ns, kept)
+    past = await _past_retention(org, ns, kept, why.sources)
     writer = await row_in_scope(org, ns, Role.WRITER, hides_answer=False)
+    # Where moves took the page's documents, one check a place: a place named only when
+    # the caller may read it.
+    went = {e.moved_to for e in why.events.values() if e.event_type == "knowledge.move"}
+    seen = {p for p in sorted(went - {""}) if await row_in_scope(org, p, hides_answer=False)}
     entries = [
-        _entry(r, counts.get(r["source_uri"], RestorableCounts()), records, why, writer)
+        _entry(r, counts.get(r["source_uri"], RestorableCounts()), records, why, writer, seen)
         for r in kept
     ]
-    return KnowledgeListOutput(
+    for entry in entries:
+        if days := past.get(entry.source_uri, 0):
+            entry.past_retention, entry.retention_days = True, days
+    output = KnowledgeListOutput(
         rows=document_reads.projected(entries, input.fields),
         next_cursor=(
             _cursor(page[-1], org, ns, input.uri_prefix) if len(rows) > input.limit else None
         ),
     )
+    output._row_cursor = lambda i: _cursor(kept[i], org, ns, input.uri_prefix)
+    return output
 
 
 def _sources(row: Mapping[str, Any]) -> list[str]:
@@ -121,20 +142,13 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     one sources read and one exclusion-lists read, and one retirement read when a copy
     has no event of its own."""
     if not rows:
-        return _Why({}, frozenset(), {}, ())
-    first = min(r["deleted_at"] for r in rows)
-    got = await document_state.removal_events(
-        org, ns, [r["source_uri"] for r in rows], first - RETIREMENT_MATCH
+        return _Why({}, frozenset(), {}, (), {})
+    events = await document_state.removal_events(
+        org, ns, {r["source_uri"]: r["deleted_at"] for r in rows}
     )
-    # An event older than the tombstone is of an earlier deletion a restore undid.
-    events = {
-        r["source_uri"]: got[r["source_uri"]]
-        for r in rows
-        if r["source_uri"] in got and got[r["source_uri"]].ts >= r["deleted_at"] - RETIREMENT_MATCH
-    }
     copies = [r for r in rows if _sources(r)]
     if not copies:
-        return _Why(events, frozenset(), {}, ())
+        return _Why(events, frozenset(), {}, (), {})
     active = {s.name: s for s in await source_store.list_sources(org, ns)}
     names = sorted({n for r in copies for n in _sources(r) if n in active})
     stored = await source_exclusions.read(org, ns, names)
@@ -165,7 +179,57 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
             )
             for x in rows_read
         ]
-    return _Why(events, frozenset(active), listed, retirements)
+    return _Why(events, frozenset(active), listed, retirements, active)
+
+
+async def _past_retention(
+    org: str, ns: str, rows: Sequence[Mapping[str, Any]], active: Mapping[str, KnowledgeSource]
+) -> dict[str, int]:
+    """address -> the retention in days its source's next pass would delete a restored
+    copy under (the test governance applies to a head, here on the metadata keys the row
+    selects that date and type it); absent when none would. The row's source is its first
+    source name, when active. One controls read for the page's sources; an unreadable row
+    or a failed read answers none."""
+    first = {r["source_uri"]: names[0] for r in rows if (names := _sources(r))}
+    names = sorted({n for n in first.values() if n in active})
+    if not names:
+        return {}
+    try:
+        stored = await controls_store.read_controls(org, ns, names)
+    except Exception as e:  # noqa: BLE001 — Recently deleted answers without the retention warning
+        log.warning("knowledge.list deleted: retention unread: %s", e)
+        degradations.partial("knowledge.list", "retention_unread", error_summary(e))
+        return {}
+    controls: dict[str, Controls] = {}
+    for name in names:
+        src, row = active[name], stored.get(name)
+        if row is None:
+            continue  # no retention
+        try:
+            controls[name] = decode_controls(row, kind=src.kind, source_id=src.source_id).controls
+        except ControlsUnreadable:
+            continue  # governance deletes nothing for it
+    now = utc_now()
+    out: dict[str, int] = {}
+    for r in rows:
+        name = first.get(r["source_uri"], "")
+        if (c := controls.get(name)) is None or (cutoff := c.cutoff(now)) is None:
+            continue
+        meta = {
+            "source_kind": r.get("source_kind") or None,
+            "source_created_at": r.get("source_created_at") or None,
+            "source_modified_at": r.get("source_modified_at") or None,
+            "source_item_type": r.get("source_item_type") or None,
+            "ingested_format": r.get("ingested_format") or None,
+        }
+        at = lineage.item_time_of(meta)
+        if (
+            at is not None
+            and at < cutoff
+            and c.in_scope(active[name].kind, lineage.item_type_of(meta))
+        ):
+            out[r["source_uri"]] = c.retention_days
+    return out
 
 
 def _entry(
@@ -174,6 +238,7 @@ def _entry(
     records: Mapping[str, Sequence[Removal]],
     why: _Why,
     writer: bool,
+    seen: Collection[str],
 ) -> _KnowledgeListEntry:
     uri = r["source_uri"]
     sources = _sources(r)
@@ -192,11 +257,17 @@ def _entry(
         retirement=retirement,
     )
     actor = event.actor if event is not None else retirement.actor if retirement else ""
+    moved_to = ""
+    if reason == "moved":
+        # Restored where it went, never here: no restore here brings its decisions back.
+        counts = RestorableCounts(retired=counts.retired)
+        moved_to = event.moved_to if event is not None and event.moved_to in seen else ""
     link, date = source_fields.served(r["source_link"], r["source_modified_at"])
     return _KnowledgeListEntry(
         namespace=r["namespace"],
         source_uri=uri,
         title=r["title"] or "",
+        source_class=fenced_class(r["source_class"]),
         description=r["description"] or "",
         tags=list(r["tags"]),
         ingested_at=r["ingested_at"],
@@ -212,6 +283,7 @@ def _entry(
         deleted_reason=reason,
         deleted_source=source,
         deleted_by=actor if writer and actor != SYNC_WORKER_ACTOR else "",
+        moved_to=moved_to,
         decisions_retired=counts.retired,
         decisions_restorable=counts.restorable,
         decisions_restorable_until=counts.until,

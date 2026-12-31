@@ -1,16 +1,16 @@
 """memory.search vector-ranking service.
 
-Retrieves memories by semantic similarity: query embedding, vector +
-filter SQL against loom.memory_embeddings FINAL, and an additive
-(non-gating) entity-filter boost so entity-named queries surface tagged
-rows even when phrasing is weak.
+Retrieves memories by semantic similarity: query embedding, vector + filter SQL against each
+row's head in loom.memory_embeddings, and an additive (non-gating) entity-filter boost so
+entity-named queries surface tagged rows even when phrasing is weak.
 
-search_trace reuses the same SQL shape with extra columns; keep the two
-paths in lockstep when ranking changes. The handler owns input
+search_trace ranks with the same distance and filters over a `FINAL` read, with extra
+columns; keep the two paths in lockstep when ranking changes. The handler owns input
 validation, Pydantic output, and tracing; the service owns the query.
 
 Modules, each importing only from those listed before it:
 
+- `label`: the label scope a search reads its namespace under.
 - `retry`: the fresh-part empty-block retry and the per-leg span.
 - `key_axis`: whether the fact leg also ranks by the key embedding.
 - `lexical`: the lexical, IDF and BM25 score expressions.
@@ -38,7 +38,6 @@ from server.memory.app.retrieval.graph import (
     fetch_graph_neighbors,
     fetch_triple_matched_memories,
 )
-from server.memory.app.retrieval.key_axis import key_axis_auto_cached
 from server.memory.app.retrieval.pool import chunk_share
 from server.memory.app.retrieval.retry import _is_empty_block_column_error
 from server.memory.app.retrieval.search import vector_search, vector_search_trace
@@ -62,7 +61,6 @@ __all__ = [
     "fetch_session_summaries",
     "fetch_temporal_diff",
     "fetch_triple_matched_memories",
-    "key_axis_auto_cached",
     "summary_entities_present",
     "vector_search",
     "vector_search_trace",

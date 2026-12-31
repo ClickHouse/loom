@@ -8,6 +8,7 @@ into itself.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -21,6 +22,7 @@ _FROM = "facts/source"
 _TO = "facts/renamed"
 _FACT = "Replica lag on the shared tier follows a merge storm; lower the merge pool."
 _OTHER = "The nightly export job writes its parquet files to the cold bucket at two."
+_THIRD = "Only the release captain may restart the ingest proxies during a freeze."
 
 # What the destination row draws for itself: its key, id and times.
 _OWN = {"memory_key", "memory_id", "version", "created_at", "updated_at", "last_reinforced_at"}
@@ -83,6 +85,24 @@ class _Space:
                 parameters={"org": self.me["org"]},
             ).result_rows[0][0]
         )
+
+    async def redirected(self, key: str, to: str) -> dict[str, Any]:
+        """The key's stored head once ClickHouse holds it as a duplicate of `to`."""
+
+        async def stored() -> dict[str, Any]:
+            row = self.row(key)
+            return row if (row.get("status"), row.get("duplicate_of")) == ("duplicate", to) else {}
+
+        return await eventually(stored, description=f"{key} to redirect to {to}")
+
+    async def orphans(self) -> list[str]:
+        """The keys `namespace.validate` reports as orphaned duplicates. The repair's preview
+        lists the same rows."""
+        report = await self.call("namespace.validate")
+        found = next(f for f in report["findings"] if f["check"] == "orphan_duplicates")
+        preview = await self.call("memory.resolve_orphan_duplicates", dry_run=True)
+        assert sorted(preview["memory_ids"]) == sorted(s["memory_id"] for s in found["samples"])
+        return sorted(s["memory_key"] for s in found["samples"])
 
     async def found_by_search(self, text: str) -> list[str]:
         """The keys of the hits that hold `text`: one per row that serves it."""
@@ -166,8 +186,13 @@ async def test_a_move_that_restates_a_third_row_redirects_the_source_to_that_row
     restates a third row merges into it, so the old key redirects to that row and the
     value is stored once. Fails when the move is exempt from the whole check (a second
     row holds the value) or when the merge answers anything but the third row."""
+    # Waiting stores its search document before the move's check reads the documents.
     third = await space.call(
-        "memory.set", memory_key="facts/third", memory_type="semantic", value=_FACT
+        "memory.set",
+        memory_key="facts/third",
+        memory_type="semantic",
+        value=_FACT,
+        wait_for_verdict=True,
     )
     source = await space.call("memory.set", memory_key=_FROM, memory_type="semantic", value=_OTHER)
     assert (third["status"], source["status"]) == ("active", "active")
@@ -189,3 +214,52 @@ async def test_a_move_that_restates_a_third_row_redirects_the_source_to_that_row
     )
     assert await space.found_by_search(_FACT) == ["facts/third"]
     assert space.duplicates_of_themselves() == 0
+
+
+async def test_a_key_moved_twice_stays_redirected_until_the_last_row_goes(space: _Space) -> None:
+    """a -> b -> c, each move with a new text. Fails when the repair takes the first key's
+    canonical, itself a redirect, for a missing one and serves the first text again."""
+    await space.call("memory.set", memory_key="a", memory_type="semantic", value=_FACT)
+    b = await space.call("memory.move", from_key="a", to_key="b", value=_OTHER)
+    c = await space.call("memory.move", from_key="b", to_key="c", value=_THIRD)
+    await space.redirected("a", b["memory_id"])
+    await space.redirected("b", c["memory_id"])
+    assert await space.orphans() == []
+
+    await space.call("memory.delete", memory_key="c")
+
+    async def last_gone() -> bool:
+        return await space.orphans() == ["b"]
+
+    await eventually(last_gone, description="the row that names the deleted one to be listed")
+    repaired = await space.call("memory.resolve_orphan_duplicates")
+    assert repaired["memory_ids"] == [b["memory_id"]]
+    followed = await space.call("memory.get", memory_key="a", follow=True)
+    assert (followed["memory_id"], followed["value"]) == (b["memory_id"], _OTHER)
+    assert await space.found_by_search(_FACT) == []
+
+
+async def test_two_rows_that_redirect_to_each_other_come_back(
+    space: _Space, mint_test_token: Any
+) -> None:
+    """A move there and back, then a rollback of the first key alone to its redirect. Fails
+    when neither row is taken for an orphan (each names a stored row, and none is served), or
+    when a repair of one row at most takes only one of the two."""
+    a = await space.call("memory.set", memory_key="a", memory_type="semantic", value=_FACT)
+    b = await space.call("memory.move", from_key="a", to_key="b", value=_OTHER)
+    redirect = await space.redirected("a", b["memory_id"])
+    await space.call("memory.move", from_key="b", to_key="a", value=_THIRD)
+    await space.redirected("b", a["memory_id"])
+    written = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=redirect["version"] // 1000)
+    admin = mint_test_token(org=space.me["org"], namespaces=["*"], roles=["admin"])
+    space.client.headers["Authorization"] = f"Bearer {admin}"
+    await space.call(
+        "namespace.rollback", as_of=written.isoformat(), memory_keys=["a"], dry_run=False
+    )
+    await space.redirected("a", b["memory_id"])
+    assert await space.orphans() == ["a", "b"]
+
+    await space.call("memory.resolve_orphan_duplicates", limit=1)
+    for key, text in (("a", _FACT), ("b", _OTHER)):
+        got = await space.call("memory.get", memory_key=key)
+        assert (got["status"], got["value"]) == ("active", text), got

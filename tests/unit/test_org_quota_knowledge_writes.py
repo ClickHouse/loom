@@ -2,9 +2,11 @@
 `knowledge_ingest_max_chunks` is refused before anything is embedded or stored, in both
 modes. Under the Postgres authority the commit checks the limit (test_org_usage_counts.py),
 and a write refuses early, before it embeds or fetches, only an org this process saw at its
-limit; a new version of a live source adds none. A ClickHouse-only deployment holds no org
-to a documents limit. The stores here are the ClickHouse fakes; the Postgres tests run only
-the early checks as under that authority."""
+limit; a new version of a live source adds none. A source's turn records the files the
+limit held back in its state, and a write whose usage counters cannot be read names the
+error's kind there. A ClickHouse-only deployment holds no org to a documents limit. The
+stores here are the ClickHouse fakes; the Postgres tests run only the early checks as under
+that authority."""
 
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import asyncpg
 import pytest
 
 from server.core import org_quota
@@ -24,19 +27,21 @@ from server.knowledge.domain.document_gate import NO_NEW_TEXT
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
 from tests.unit.document_admission import admitting
-from tests.unit.test_bulk_add_replace import _entry, _load, _Store
+from tests.unit.document_store_fake import DocumentStore
+from tests.unit.embedder_tokens import set_windows
+from tests.unit.test_bulk_add_replace import _entry, _load
 from tests.unit.test_knowledge_source_sync import DOCS, _file, _source
 
-# The real funnel: `_Store` replaces it with its own.
+# The real funnel: `DocumentStore` replaces it with its own.
 real_insert_many = documents_repo.insert_many
 NOW = datetime(2026, 1, 1, tzinfo=UTC).isoformat()
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
+def store(monkeypatch: pytest.MonkeyPatch) -> DocumentStore:
     """The ClickHouse fakes, with a documents limit of 2 by default."""
     org_quota.reset()
-    store = _Store(monkeypatch)  # the ClickHouse authority
+    store = DocumentStore(monkeypatch)  # the ClickHouse authority
 
     async def publish(rows: list[Any], *, retire_older: Any = frozenset(), ch: Any = None) -> None:
         await store.insert_many(rows, admission=NO_NEW_TEXT, over={}, retire_older=retire_older)
@@ -64,7 +69,7 @@ def counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
 
 
 def test_under_postgres_a_load_past_a_hinted_orgs_limit_is_refused_before_it_is_embedded(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _load(_entry("doc-a"), replace=False)
     reads = counted(monkeypatch, 1)
@@ -86,7 +91,7 @@ def test_under_postgres_a_load_past_a_hinted_orgs_limit_is_refused_before_it_is_
 
 
 def test_clickhouse_only_admits_a_load_past_any_limit_and_reads_none(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A ClickHouse-only deployment holds no documents limit: a load of more new sources
     than the default is written whole, and no limit or count is read."""
@@ -101,10 +106,9 @@ def test_clickhouse_only_admits_a_load_past_any_limit_and_reads_none(
 
 
 def test_one_entry_past_the_chunk_cap_refuses_the_load_before_any_is_embedded(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "knowledge_chunk_size", 100)
-    monkeypatch.setattr(settings, "knowledge_chunk_stride", 100)
+    set_windows(monkeypatch, 32, 1.0)
     monkeypatch.setattr(settings, "knowledge_ingest_max_chunks", 2)
     with pytest.raises(ValidationError) as e:
         _load(_entry("doc-a"), _entry("doc-b", content="word " * 200), replace=False)
@@ -207,6 +211,22 @@ def test_under_postgres_a_sync_reads_a_hinted_orgs_room_once_a_turn(
 
 
 @pytest.mark.usefixtures("limited")
+def test_a_turn_held_at_the_org_limit_records_quota_exceeded_in_the_sources_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn itself ends ok, and the state the source list shows names the files the
+    limit held back."""
+    counted(monkeypatch, 1)
+    org_quota.hold(_source().org, org_quota.DOCUMENTS)
+    turn = sync.TurnResult(room=5)
+    assert _sync_new_files(2, turn) == []
+    detail: dict[str, Any] = {}
+    sync._record_turn(detail, turn, NOW, transcribing=False)
+    assert (detail["status"], detail["changed"]) == ("ok", 0)
+    assert detail["error"] == "quota_exceeded: 2 new files past the org's documents limit"
+
+
+@pytest.mark.usefixtures("limited")
 def test_clickhouse_only_a_sync_holds_no_new_file_back(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unread(*args: object) -> None:
         raise AssertionError("a count was read")
@@ -221,7 +241,7 @@ def test_clickhouse_only_a_sync_holds_no_new_file_back(monkeypatch: pytest.Monke
 def test_a_write_the_org_limit_refuses_after_the_fetch_is_held_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fetch(*args: Any) -> Any:
+    async def fetch(*args: Any, **_kw: Any) -> Any:
         return sync._Fetched("text", "markdown")
 
     async def write(*args: Any, **kw: Any) -> Any:
@@ -247,3 +267,40 @@ def test_a_write_the_org_limit_refuses_after_the_fetch_is_held_back(
     )
     assert (outcome, turn.quota_held, turn.waits) == ("skipped", 1, {})
     assert turn.org_room == 0  # the rest of the turn holds new files back unread
+
+
+def test_a_write_whose_org_counts_cannot_be_read_waits_and_the_state_names_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The commit is the check: with the usage counters unreadable it stores nothing, and
+    the source's state names the error's kind, never a quota the turn did not meet."""
+
+    async def fetch(*args: Any, **_kw: Any) -> Any:
+        return sync._Fetched("text", "markdown")
+
+    async def write(*args: Any, **kw: Any) -> Any:
+        raise asyncpg.exceptions.InsufficientPrivilegeError("permission denied")
+
+    async def current(*args: Any) -> None:
+        pass
+
+    monkeypatch.setattr(sync, "_fetch", fetch)
+    monkeypatch.setattr(sync, "write_document", write)
+    monkeypatch.setattr(sync, "require_current", current)
+    turn = sync.TurnResult(kind_state={sync._PICTURES_CHECKED: {}})
+    outcome = asyncio.run(
+        sync._fetch_and_write(
+            _source(),
+            "token",  # type: ignore[arg-type]
+            _file("f1", DOCS, "r1"),
+            "uri",
+            turn,
+            stored_content_sha256="",
+            permissions=access_list.UNREAD,
+        )
+    )
+    reason = "write_failed:InsufficientPrivilegeError"
+    assert (outcome, turn.waits["f1"][2], turn.quota_held) == ("waiting", reason, 0)
+    detail: dict[str, Any] = {}
+    sync._record_turn(detail, turn, NOW, transcribing=False)
+    assert (detail["status"], detail["error"]) == ("failed", "InsufficientPrivilegeError")

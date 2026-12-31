@@ -227,11 +227,20 @@ LANES: tuple[Lane, ...] = (
         "a billing module: a case class with a companion object, a trait with an abstract "
         "member, an enum, an opaque type, a class with a secondary constructor, a package "
         "object, a top-level extension, calls bound within the file and across it (a Java "
-        "class's too), a test suite and a script's top-level calls bound from the file",
-        limits="a type name binds only to a type in a file it can come from: an import "
-        "resolves to no file, so an imported type name has no edge; a wildcard import whose "
-        "directory declares none of the file's type names, a library's or a repository "
-        "object's, leaves every type name the file neither declares nor imports with no edge, "
+        "class's too), an import resolved to a Java file through the Java root beside the "
+        "Scala one, a test suite and a script's top-level calls bound from the file",
+        limits="an import resolves under the file's source root, the JVM roots beside it and, "
+        "from a test source set, the main roots, so a script outside every source root and a "
+        "class of another sbt subproject resolve to no file; an import of a Scala 3 top-level "
+        "definition names a file only when the file is named after it, or for a lower-case "
+        "name its package's package.scala; a class, trait or type alias a package object "
+        "declares, imported by name, resolves to no file, and so does a lower-case name when "
+        "a directory named by its package's last segment and the name (acme/model/) holds "
+        "files anywhere in the repository; a type name binds only to a type in a file it can "
+        "come from: its import's file, or a file of the own package or of a repository "
+        "package a wildcard imports; a wildcard whose directory declares none of the file's "
+        "type names and whose object file or package.scala does not resolve, a library's "
+        "included, leaves every type name the file neither declares nor imports with no edge, "
         "its own package's included; a type name of both a wildcard's package and a package "
         "in force, of two packages in force, or of two packages the file imports with "
         "wildcards, has no edge, since imports and packaging blocks are read file-wide, and "
@@ -704,7 +713,7 @@ def _summarize() -> dict[str, Any]:
             es.extend(_column_edges(rel, module_scope(rel), statements, pf, gated))
         if pf.lang in ("python", "go", "java", "ruby"):
             # The islands' table edges bind through the
-            # SQL gate, as `ingest._py_island_edges` gates them — a Go caller
+            # SQL gate, as `ingest_edges._sql_lane_edges` gates them — a Go caller
             # may reach a table, a Go call site may not
             if pf.lang == "python":
                 statements, mod = py_sql_units(pf).statements, module_scope(rel)

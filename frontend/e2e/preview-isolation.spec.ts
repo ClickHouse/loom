@@ -157,7 +157,7 @@ async function expectNothingRan(page: Page, probe: Probe) {
 
 test("active and mismatched uploads never run script in the preview", async ({ page }) => {
   const probe = await setup(page);
-  await page.goto("/library", { waitUntil: "domcontentloaded" });
+  await page.goto("/documents", { waitUntil: "domcontentloaded" });
 
   // HTML and SVG: no frame, no image, a download prompt.
   for (const f of FIXTURES.slice(0, 2)) {
@@ -190,9 +190,11 @@ test("active and mismatched uploads never run script in the preview", async ({ p
   await expectNothingRan(asPage, probe);
   await asPage.close();
 
-  // The token is still where it was, unread, and the app itself ran under the policy
-  // without tripping it.
-  expect(await page.evaluate(() => localStorage.getItem("loom_token_v1"))).toBe("e2e-token");
+  // The session stays sealed and the app runs under the policy without tripping it.
+  expect(await page.evaluate(() => localStorage.getItem("loom_token_v1"))).toBeNull();
+  const record = await page.evaluate(() => localStorage.getItem("loom_session_v1"));
+  expect(record).toBeTruthy();
+  expect(record).not.toContain("e2e-token");
   expect(await page.evaluate(() => window.__cspViolations)).toEqual([]);
 });
 
@@ -211,7 +213,7 @@ test("the download URL opened on its own cannot run script", async ({ page }) =>
       body: HTML,
     }),
   );
-  await page.goto("/library", { waitUntil: "domcontentloaded" });
+  await page.goto("/documents", { waitUntil: "domcontentloaded" });
   const standalone = await page.context().newPage();
   await standalone.goto("/v1/knowledge.download?org=dev&namespace=bench&source_uri=docs/html-page&inline=true");
   await expectNothingRan(standalone, probe);

@@ -97,6 +97,7 @@ class HandoffServer:
                         "noop": True,
                         "conflict_verdict": "merge",
                         "merged_into_key": "existing-result",
+                        "label_checked": True,
                     },
                 )
             self.memory = {
@@ -108,7 +109,8 @@ class HandoffServer:
             }
             if self.bad_field:
                 self.memory[self.bad_field] = "wrong"
-            return httpx.Response(200, json={"memory_key": self.key})
+            # A server that applied the write's `labels` says so in `label_checked`.
+            return httpx.Response(200, json={"memory_key": self.key, "label_checked": True})
         if op == "memory.get":
             return httpx.Response(200, json=self.memory or {"found": False})
         if op == "memory.delete":
@@ -160,6 +162,8 @@ async def test_handoff_keeps_an_existing_identical_calculation_separate(
     assert server.task is not None and server.task["status"] == "done"
     written = next(body for op, _, body in server.calls if op == "memory.set")
     assert written["value"] == {"task_id": "task-1", "result": "7 squared is 49"}
+    # The worker's bot read no memory, so it declares the value from outside Loom.
+    assert written["labels"] == []
     assert server.canonical_value == "7 squared is 49"
     assert server.deleted and server.memory is None
     assert all(

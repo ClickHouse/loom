@@ -5,19 +5,31 @@ they keep)."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
-from server.auth import sharing
+from server.auth import namespace_labels, namespace_rows, reach, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
+from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import account_change, collections_change
-from server.core import grant_cache
+from server.core import collection_tree, governance_journal, grant_cache, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    CollectionNameTakenError,
+    LoomServerError,
+    ValidationError,
+)
+from server.core.listed_names import quoted_name, quoted_scope
+from server.core.logging_config import request_id_var
 from server.core.naming import validate_namespace_name
+from server.core.per_item_scope import LIMIT_NAMES
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
+from server.identity.api.models_attribution import OptOutEntryOut
 from server.identity.api.models_collections import (
     CollectionCreateInput,
     CollectionCreateOutput,
@@ -29,7 +41,19 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
-from server.identity.app import registration
+from server.identity.api.models_labels import LabelSettingsOut
+from server.identity.app import (
+    answer_defaults,
+    attribution_settings,
+    decision_categories,
+    embedding_route_opt_in,
+    facet_grouping,
+    label_settings,
+    namespace_lifecycle,
+    per_item_limits,
+    registration,
+    upload_mining,
+)
 from server.identity.app.namespace import (
     delete_namespace,
     insert_admin_grant,
@@ -43,9 +67,12 @@ from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.app import client_channel, document_rules
 from server.knowledge.app.document_reads import document_counts
+from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
+
+log = logging.getLogger(__name__)
 
 
 async def _may(required_role: Role, org: str, namespace: str) -> bool:
@@ -67,8 +94,8 @@ def check_placement(tree: sharing.Tree, child: str, parent: str) -> None:
     lineage = tree.lineage(parent)
     if child in lineage:
         raise ValidationError(f"{parent!r} is inside {child!r}; a collection cannot hold itself")
-    if len(lineage) + tree.height(child) > sharing.MAX_DEPTH:
-        raise ValidationError(f"collections nest at most {sharing.MAX_DEPTH} deep")
+    if len(lineage) + tree.height(child) > collection_tree.MAX_DEPTH:
+        raise ValidationError(f"collections nest at most {collection_tree.MAX_DEPTH} deep")
 
 
 def _check_name(namespace: str) -> None:
@@ -119,24 +146,21 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
     """The parent's document rules first, then the tree row and the creator's grant, the
     directory row last: a create cut short is finished by its creator's retry, and the
     name is never left with no admin."""
-    from server.auth.authz import identity_write
 
     org, parent = input.org, input.parent
     if parent:
         check_placement(await sharing.load_tree(org), namespace, parent)
     await _copy_parent_rules(org, parent, namespace)
     ch = get_client()
-    await collections_repo.write(
-        collections_repo.collection_row(
-            org,
-            namespace,
-            parent=parent,
-            owner=caller,
-            after=await collections_repo.stored_version(org, namespace),
-        ),
-        ch=ch,
-    )
-    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    # Under Postgres the head versions the row above the one it replaces.
+    after = 0 if pg.enabled() else await collections_repo.stored_version(org, namespace)
+    async with grant_cache.clickhouse_announced(org, kind=grant_cache.COLLECTIONS):
+        await collections_repo.write(
+            collections_repo.collection_row(
+                org, namespace, parent=parent, owner=caller, after=after
+            ),
+            ch=ch,
+        )
     await insert_admin_grant(ch, org, namespace, caller)
     row = registry_row(
         NamespaceRegisterInput(
@@ -147,8 +171,7 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
     )
     row["kind"] = "collection"
     row["title"] = input.title
-    with identity_write(org):
-        await ch.insert("loom.namespaces", [row])
+    await namespace_rows.write(org, [row], ch=ch)
 
 
 async def _copy_parent_rules(org: str, parent: str, namespace: str) -> None:
@@ -166,8 +189,6 @@ async def _give_title(org: str, namespace: str, title: str) -> str:
     """The collection's title: its own, else `title`, stored on it then when the
     caller is its admin (it was made with none, by a build without titles or by
     name alone). The caller holds the name's account claim."""
-    from server.auth.authz import identity_write
-
     with own_write_reads():
         row = await namespaces_repo.fetch_row(org, namespace)
     if row is None or row.get("title") or not title:
@@ -176,9 +197,10 @@ async def _give_title(org: str, namespace: str, title: str) -> str:
         return ""  # what everyone who reads it sees is its admin's to name
     # Never behind the row it replaces (on a tie the row inserted last wins); a delete a
     # moment later stamps the same way, so it still wins.
-    stamp = max(naive_utc_now_seconds(), row["updated_at"])
-    with identity_write(org):
-        await get_client().insert("loom.namespaces", [{**row, "title": title, "updated_at": stamp}])
+    titled = {**row, "title": title, "updated_at": max(naive_utc_now_seconds(), row["updated_at"])}
+    await namespace_rows.write(
+        org, [titled], edit=lambda held: held and {**held, "title": title}, ch=get_client()
+    )
     return title
 
 
@@ -190,10 +212,22 @@ def _title_names(title: str, own: str, name: str, held: str) -> bool:
     return name == held and collection_names.spells(title)
 
 
-def _token_writes(org: str, namespace: str) -> bool:
-    """A token that writes only its `ns_write` set is handed nothing outside it."""
+def _claim_shortfall(org: str, namespace: str) -> str:
+    """What the token's own claim must say before it is handed `namespace`, '' when it says
+    it: a token that writes only its `ns_write` set is handed nothing outside it, and a
+    token with a role map (`ns_roles`) nothing its map does not name at writer: it is its
+    own ceiling, as `namespace.register` holds it. Its map and claim, not the gate's check,
+    which refuses every collection nobody holds a grant on yet."""
     auth = current_auth()
-    return auth is None or not auth.write_namespaces or auth.can_write(org, namespace)
+    if auth is None:
+        return ""
+    if auth.has_ns_roles():
+        role = auth.effective_role(org, namespace)
+        if role is None or role.value < Role.WRITER.value:
+            return "its role map (ns_roles) must name it as writer"
+    if auth.write_namespaces and not auth.can_write(org, namespace):
+        return "its write set (ns_write) must include it"
+    return ""
 
 
 async def _titled_sibling(
@@ -209,7 +243,7 @@ async def _titled_sibling(
     for kid in sorted(kids, key=lambda k: k["namespace"]):
         name = kid["namespace"]
         own = labels.get(name, {}).get("title", "")
-        if not _title_names(title, own, name, held) or not _token_writes(org, name):
+        if not _title_names(title, own, name, held) or _claim_shortfall(org, name):
             continue
         # A tree row with no directory row is a create cut short, not a collection.
         with own_write_reads():  # a create on another replica a moment ago
@@ -237,7 +271,7 @@ async def _suggestion(org: str, namespace: str, parent: str, caller: str) -> str
     """A free name like `namespace`, or ''. Read without claims: a hint."""
     base = namespace.removeprefix(COLLECTION_PREFIX)
     for name in collection_names.name_candidates(org, caller, parent, base):
-        if name == namespace or not _token_writes(org, name):
+        if name == namespace or _claim_shortfall(org, name):
             continue
         if await _name_state(org, name, parent, caller) == _FREE:
             return name
@@ -246,9 +280,12 @@ async def _suggestion(org: str, namespace: str, parent: str, caller: str) -> str
 
 async def handle_collection_create(input: CollectionCreateInput) -> CollectionCreateOutput:
     org, parent = input.org, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
+    registration.refuse_platform_creator(caller)
     if parent and not await _may(Role.WRITER, org, parent):
-        raise AuthInsufficientError(f"{caller!r} cannot add a collection to {org}/{parent}")
+        raise AuthInsufficientError(
+            f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
+        )
     if input.derive_name:
         return await _create_titled(input, caller)
     return await _create_named(input, caller)
@@ -257,8 +294,10 @@ async def handle_collection_create(input: CollectionCreateInput) -> CollectionCr
 async def _create_named(input: CollectionCreateInput, caller: str) -> CollectionCreateOutput:
     org, namespace, parent = input.org, input.namespace, input.parent
     _check_name(namespace)
-    if not _token_writes(org, namespace):
-        raise AuthInsufficientError(f"this token may not write {org}/{namespace}")
+    if shortfall := _claim_shortfall(org, namespace):
+        raise AuthInsufficientError(
+            f"this token may not write {quoted_scope(org, namespace)}: {shortfall}"
+        )
     async with account_change(org, namespace), collections_change(org):
         state = await _name_state(org, namespace, parent, caller)
         if state == _MINE:
@@ -292,11 +331,11 @@ async def _create_titled(input: CollectionCreateInput, caller: str) -> Collectio
     every = list(collection_names.name_candidates(org, caller, parent, title))
     # The name the title spells; an untitled collection by it is the title's.
     plain = every[0]
-    names = [n for n in every if _token_writes(org, n)]
-    if not names:  # a token scoped by ns_write lists none of them
+    names = [n for n in every if not _claim_shortfall(org, n)]
+    if not names:  # a token whose claim lists none of them
         raise AuthInsufficientError(
-            f"this token writes only the namespaces it lists in {org}; give the collection "
-            "one of those as its name"
+            f"this token may not write {org}/{plain}, the name the title gives: "
+            f"{_claim_shortfall(org, plain)}; give the collection a name its claim lists"
         )
     for i, namespace in enumerate(names):
         # The first name tried is always claimed: an untitled collection there
@@ -333,7 +372,8 @@ async def _create_titled(input: CollectionCreateInput, caller: str) -> Collectio
                         namespace=namespace, parent=parent, created=False, title=shown
                     )
     raise CollectionNameTakenError(
-        f"no free name derives from the title {title!r} in {org}; give the collection a name"
+        f"no free name derives from the title {title!r} in {quoted_name(org)}; "
+        "give the collection a name"
     )
 
 
@@ -355,9 +395,11 @@ def create_audit_subject(input: CollectionCreateInput, response: Any) -> dict[st
 async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOutput:
     """The transport checked admin on the collection; writer on the new parent here."""
     org, namespace, parent = input.org, input.namespace, input.parent
-    caller = resolve_subject()
+    caller = resolve_subject(org)
     if parent and not await _may(Role.WRITER, org, parent):
-        raise AuthInsufficientError(f"{caller!r} cannot add a collection to {org}/{parent}")
+        raise AuthInsufficientError(
+            f"{quoted_name(caller)} cannot add a collection to {quoted_scope(org, parent)}"
+        )
     async with collections_change(org):
         current = await collections_repo.fetch(org, namespace)
         if current is None:
@@ -374,16 +416,49 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
             created_at=current["created_at"],
             after=current["version"],
         )
-        async with grant_cache.announced(org, kind=grant_cache.COLLECTIONS):
-            await collections_repo.write(row)
+        moved = await _moved(org, current, row) if governance_journal.outbox_store() else None
+        async with grant_cache.clickhouse_announced(org, kind=grant_cache.COLLECTIONS):
+            await collections_repo.write(row, moved=moved)
     return CollectionMoveOutput(namespace=namespace, parent=parent, moved=True)
 
 
+async def _moved(
+    org: str, current: dict[str, Any], row: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The stored and the moved row, each `parent` with the reach the collection's lineage
+    under it grants (`sharing.reach_map`), for the governance journal: a move under a
+    parent fewer subjects reach restricts. The public principal's grant counts on the
+    collection itself alone, the same on both sides, so a move never records one."""
+    tree = await sharing.load_tree(org)
+    namespace = str(row["namespace"])
+    lineages = {
+        parent: {namespace, *(tree.lineage(parent) if parent else ())}
+        for parent in (current["parent"], row["parent"])
+    }
+    # One read of the grants on both sides' lineages, the collection's own once.
+    grants = await grants_repo.lineage_grants(org, sorted(set().union(*lineages.values())))
+
+    def reach(parent: str) -> tuple[str, dict[str, int]]:
+        lineage = lineages[parent]
+        return parent, sharing.reach_map(namespace, (g for g in grants if g[0] in lineage))
+
+    return {**current, "parent": reach(current["parent"])}, {**row, "parent": reach(row["parent"])}
+
+
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:
-    """The collections the caller can read, by name, one page at a time."""
+    """The collections the caller can read, by name, one page at a time. A read they need
+    that failed without an outage leaves only the caller's own (`sharing.readable`):
+    answered 503, retryable, since a shorter list would read as every one it reads."""
     auth = current_auth()
     tree = await sharing.tree(input.org)
-    names = await sharing.readable(auth, input.org) if auth is not None else sorted(tree.parent)
+    if auth is None:
+        names = sorted(tree.parent)
+    else:
+        names, cut = await noting_failures(sharing.readable(auth, input.org))
+        if cut:
+            raise BackendUnavailableError(
+                "which collections you can read cannot be told yet", retryable=True
+            )
     names = [ns for ns in names if ns > (input.cursor or "")]
     page = names[: input.limit]
     if auth is None:
@@ -391,23 +466,44 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    labels, counts, in_sessions, rules = await asyncio.gather(
-        _labels(input.org, authorized),
+    # As `namespace.get` serves them: an audience that narrows the request holds no admin's
+    # role, so it reads no opt-out list and each default set filtered.
+    administered = (
+        []
+        if reach.narrowed()
+        else [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    )
+    titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
+        _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
+        _page_settings(input.org, authorized),
+        # Nested: a gather of seven awaitables loses their types.
+        asyncio.gather(
+            _page_opt_outs(input.org, administered),
+            _page_label_person_writes(input.org, authorized),
+            _page_label_settings(input.org, authorized),
+            _page_answer_defaults(input.org, authorized, administered),
+        ),
     )
+    opt_outs, person_writes, label_rules, defaults = nested
     entries = [
         _CollectionEntry(
             namespace=ns,
             parent=tree.parent.get(ns, ""),
             personal=sharing.is_personal(ns),
             role=role.name.lower(),
-            description=labels.get(ns, {}).get("description", ""),
-            title=labels.get(ns, {}).get("title", ""),
+            description=titles.get(ns, {}).get("description", ""),
+            title=titles.get(ns, {}).get("title", ""),
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
+            attribution_opt_out=opt_outs.get(ns),
+            label_person_writes=person_writes.get(ns),
+            label_settings=label_rules.get(ns),
+            assistant_default_namespaces=defaults.get(ns, []),
+            **page_settings.get(ns, {}),
         )
         for ns in page
         if (role := roles.get(ns)) is not None
@@ -416,7 +512,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     return CollectionListOutput(collections=entries, next_cursor=page[-1] if more else None)
 
 
-async def _labels(org: str, names: list[str]) -> dict[str, dict[str, str]]:
+async def _titles(org: str, names: list[str]) -> dict[str, dict[str, str]]:
     with own_write_reads():  # a collection created on another replica a moment ago
         return await namespaces_repo.labels(org, names)
 
@@ -458,12 +554,103 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
         return {}
 
 
+# The directory columns of a page's settings: the archive, the person grouping, the
+# decision categories, upload mining, the embedding route's host and the per-item limits.
+_PAGE_SETTINGS = (
+    *namespaces_repo.LIFECYCLE_COLUMNS,
+    "facet_person_grouping",
+    decision_categories.FIELD,
+    upload_mining.FIELD,
+    embedding_route_opt_in.FIELD,
+    *LIMIT_NAMES,
+)
+
+
+async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
+    """The archive, the person grouping, the decision categories, upload mining, the
+    embedding route's host and the per-item limits of each of the page's collections, as
+    the caller is served them, from one directory read; none when the read fails, noted: a
+    list answers without them."""
+    try:
+        with own_write_reads():  # settings set on another replica a moment ago
+            rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
+            lifecycles = await namespace_lifecycle.served_rows(org, rows)
+    except Exception as e:  # noqa: BLE001 — the list answers without the settings
+        # One read holds them all, so the archive's reason names the others' loss too.
+        degradations.partial("collection.list", "lifecycle_unread", e)
+        return {}
+    return {
+        ns: {
+            **lifecycle,
+            "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
+            **decision_categories.stored(rows[ns]),
+            **upload_mining.stored(rows[ns]),
+            **embedding_route_opt_in.stored(rows[ns]),
+            **per_item_limits.stored_of(rows[ns]),
+        }
+        for ns, lifecycle in lifecycles.items()
+    }
+
+
+async def _page_label_person_writes(org: str, namespaces: list[str]) -> dict[str, bool]:
+    """Whether people's writes into each of the page's collections are labelled from their
+    runs' reads, from the org's cached label settings; none when they cannot be read, noted:
+    a list answers without them."""
+    try:
+        return {ns: await namespace_labels.label_person_writes(org, ns) for ns in namespaces}
+    except namespace_labels.LabelStateUnavailable as e:
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
+
+
+async def _page_answer_defaults(
+    org: str, namespaces: list[str], administered: list[str]
+) -> dict[str, list[str]]:
+    """The default answer set of each of the page's collections, as the caller is served
+    it; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a set saved on another replica a moment ago
+            return await answer_defaults.served_rows(org, namespaces, administered)
+    except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
+        degradations.partial("collection.list", "answer_defaults_unread", e)
+        return {}
+
+
+async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptOutEntryOut]]:
+    """The attribution opt-out list of each of the page's collections the caller
+    administers; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a list confirmed on another replica a moment ago
+            stored = await namespaces_repo.opt_out_lists(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — the list answers without the opt-out lists
+        degradations.partial("collection.list", "opt_out_unread", e)
+        return {}
+    out: dict[str, list[OptOutEntryOut]] = {}
+    for ns, raw in stored.items():
+        if (entries := attribution_settings.read_back({"attribution_opt_out": raw})) is not None:
+            out[ns] = entries
+    return out
+
+
+async def _page_label_settings(org: str, namespaces: list[str]) -> dict[str, LabelSettingsOut]:
+    """The label settings of each of the page's collections that sets one; none when they
+    cannot be read, noted: a list answers without them."""
+    try:
+        return await label_settings.settings_out_of(
+            org, await namespace_labels.settings_of(org, namespaces)
+        )
+    except Exception as e:  # noqa: BLE001 — the list answers without the label settings
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
+
+
 async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDeleteOutput:
     """Delete a collection (the transport checked admin on it) with what it
     holds: a purging erasure of the namespace first, while its admin still
     reaches it (a saga that fails is retried by the recovery worker), then it
     leaves the directory and the tree, and its children become top-level. A personal
-    collection goes with its user's erasure."""
+    collection goes with its user's erasure. An error of that last part carries
+    `erasure_id`: the erasure is recorded and runs whatever becomes of the collection."""
     from server.erasure.app.handlers import erase_namespace
     from server.knowledge.app.legal_holds import assert_namespace_not_held
 
@@ -472,10 +659,29 @@ async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDe
     # Before the purge; the binding check is delete_namespace's, under the lock a placement
     # writes under: a hold placed during the purge keeps its documents and the collection.
     await assert_namespace_not_held(input.org, input.namespace, removal="delete")
-    erasure = await erase_namespace(
-        input.org, input.namespace, requester=resolve_subject() or "collection.delete"
-    )
-    out = await delete_namespace(input.org, input.namespace)
+    async with governance_journal.removal(
+        "collection.delete",
+        org=input.org,
+        namespace=input.namespace,
+        body={"collection": input.namespace},
+        actor=writer_actor(),
+    ):
+        erasure = await erase_namespace(
+            input.org, input.namespace, requester=resolve_subject(input.org) or "collection.delete"
+        )
+        try:
+            out = await delete_namespace(input.org, input.namespace)
+        except LoomServerError as e:
+            e.extra["erasure_id"] = erasure.erasure_id
+            raise
+        except Exception as e:  # the answer names the recorded erasure
+            log.exception("collection.delete: erasure %s recorded", erasure.erasure_id)
+            raise LoomServerError(
+                "the collection was not removed after its erasure was recorded; send the "
+                "delete again",
+                erasure_id=erasure.erasure_id,
+                request_id=request_id_var.get(),
+            ) from e
     return CollectionDeleteOutput(
         namespace=input.namespace,
         deleted=out.deleted,
@@ -496,24 +702,25 @@ async def retire(org: str, namespace: str) -> bool:
         current = await collections_repo.fetch(org, namespace)
         if current is None:
             return False
-        async with grant_cache.announced(org, kind=grant_cache.COLLECTIONS):
+        async with grant_cache.clickhouse_announced(org, kind=grant_cache.COLLECTIONS):
             await _retire_rows(org, namespace, current)
     return True
 
 
 async def _retire_rows(org: str, namespace: str, current: dict[str, Any]) -> None:
-    """The children become top-level, then the collection's own row is deleted."""
-    for child in await collections_repo.children(org, namespace):
-        await collections_repo.write(
-            collections_repo.collection_row(
-                org,
-                child["namespace"],
-                owner=child["owner"],
-                created_at=child["created_at"],
-                after=child["version"],
-            )
+    """The children become top-level, then the collection's own row is deleted (under
+    Postgres, in one transaction)."""
+    rows = [
+        collections_repo.collection_row(
+            org,
+            child["namespace"],
+            owner=child["owner"],
+            created_at=child["created_at"],
+            after=child["version"],
         )
-    await collections_repo.write(
+        for child in await collections_repo.children(org, namespace)
+    ]
+    rows.append(
         collections_repo.collection_row(
             org,
             namespace,
@@ -524,3 +731,4 @@ async def _retire_rows(org: str, namespace: str, current: dict[str, Any]) -> Non
             after=current["version"],
         )
     )
+    await collections_repo.write_rows(rows)

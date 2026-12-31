@@ -90,7 +90,7 @@ async def test_author_sees_mark_other_does_not(monkeypatch: pytest.MonkeyPatch) 
     uc_mark.apply_user_contradicted([mine], by_key, "n")
     uc_mark.apply_user_contradicted([theirs], by_key, "n", viewer=EVE)
     assert (mine.contradicted_by_user, theirs.contradicted_by_user) == ("2026-11-18", "")
-    assert label("", "", contradicted_on=mine.contradicted_by_user) == (
+    assert label("", "", not_current="", contradicted_on=mine.contradicted_by_user) == (
         "(contradicted by the user on 2026-11-18; confirm first)"
     )
 
@@ -270,13 +270,15 @@ def _file_row(sha: str = SHA, namespace: str = "n") -> dict[str, Any]:
 
 
 async def test_for_file_row_marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core.naming import shadow_of
     from server.memory.app import for_file
 
     _q8(monkeypatch, _said(DANA))
-    rows = [_file_row(), _file_row(namespace="other")]
+    rows = [_file_row(), _file_row(namespace=shadow_of("n")), _file_row(namespace="other")]
     await uc_mark.mark_rows(REQ, rows, uc_mark.launch_contradicted(REQ))
     assert rows[0]["contradicted_by_user"] == "2026-11-18"
-    assert "contradicted_by_user" not in rows[1], "a row of another namespace carries no mark"
+    assert rows[1]["contradicted_by_user"] == "2026-11-18", "a row of the namespace's shadow"
+    assert "contradicted_by_user" not in rows[2], "a row of another namespace carries no mark"
     hit = for_file._MemoryForFileHit.model_construct(memory_key="package_manager")
     row = for_file._with_ids(hit, rows[0])
     assert row["contradicted_by_user"] == "2026-11-18"
@@ -346,7 +348,10 @@ def test_legend_part_names_its_label_and_holds_no_separator() -> None:
     assert "; " not in CONTRADICTED_PART and not CONTRADICTED_PART.endswith(".")
     assert "memory.user_corrections.dismiss" in CONTRADICTED_PART
     # An out-of-date phrase wins over the mark, and the mark over a scope label.
-    assert label("", "", out_of_date="x", contradicted_on="2026-11-18").startswith("(out of date")
-    assert label("", "", contradicted_on="2026-11-18", scope="(this session only)").startswith(
-        "(contradicted"
+    on = "2026-11-18"
+    assert label("", "", not_current="", out_of_date="x", contradicted_on=on).startswith(
+        "(out of date"
     )
+    assert label(
+        "", "", not_current="", contradicted_on=on, scope="(this session only)"
+    ).startswith("(contradicted")

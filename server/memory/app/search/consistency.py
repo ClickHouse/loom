@@ -1,20 +1,19 @@
 """Read-your-writes for search: an empty pool re-runs the search under sequential
 consistency in both storage modes. On ClickHouse alone a namespace whose write key is
 fresh, or a hit ingested seconds ago, re-runs it that way too. Under the Postgres
-authority whether a pass reads sequentially from its start is the barrier's decision
-(`pg_validation.admit`): no write key is read and no fresh hit re-reads.
+authority whether a pass reads sequentially from its start is the gap read's decision
+(`server.memory.app.search.overlay`): no write key is read and no fresh hit re-reads.
 
 The re-run enters through the package's `handle_memory_search`, imported at call
 time: the handler imports this module."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import cut_deadline, pg
 from server.core.ch import sequential_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import VectorInputTooLargeError, caller_text
@@ -107,7 +106,7 @@ async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutpu
     """Phase 2: read-your-writes up front, on ClickHouse alone. A namespace whose write
     key is within the replication window is searched again under sequential
     consistency; the caller returns that result. None = carry on: always under the
-    Postgres authority, whose barrier decides."""
+    Postgres authority, whose gap read decides."""
     from server.memory.app.search import handle_memory_search
     from server.memory.store import read_your_writes_enabled
     from server.settings import settings as _rw_settings
@@ -157,12 +156,12 @@ async def _consistency_reread(
     _rw_window_s = float(_settings.ch_read_your_writes_window_s)
     # One level of re-entry: a pass memory.search already re-entered never re-reads again.
     # A merged pass (loom_search's repository decisions) keeps only the up-front check: the
-    # write key on ClickHouse alone, the barrier under Postgres.
+    # write key on ClickHouse alone, the gap read under Postgres.
     if getattr(input, "_pass_depth", 0) != 0 or getattr(input, "_merged_into_parent", False):
         return None
     reread_input = input.model_copy(update={"_pass_depth": 1})
-    # Under Postgres a hit's age says nothing the barrier did not: it read the deliveries
-    # still owed and the unconfirmed markers of every namespace the pass reads.
+    # Under Postgres a hit's age says nothing the gap read did not: it read the deliveries
+    # not yet settled and the unconfirmed markers of every namespace the pass reads.
     if (
         not pg.enabled()
         and _fresh_hit_reread_wanted(
@@ -231,9 +230,9 @@ async def _sequential_pass(
     with degradations.scoped() as noted:
         try:
             with sequential_reads():
-                result = await asyncio.wait_for(
-                    handle_memory_search(reread_input),
-                    timeout=search_budget.remaining_wall_s(),
+                # the cut declared, so its reranker's wait for a slot ends before it
+                result = await cut_deadline.wait_for(
+                    handle_memory_search(reread_input), search_budget.remaining_wall_s()
                 )
         except TimeoutError as e:  # `memory_search_fallback_max_wall_ms`, a fixed bound
             log.warning("memory.search: %s exceeded the wall budget", what)

@@ -37,12 +37,9 @@ class ExtractedFact:
     # "CORRECT" / "UNCERTAIN" / "WRONG" / "" (judge skipped). WRONG is
     # dropped before bulk-write; UNCERTAIN survives, flagged for review.
     judge_verdict: str = ""
-    # Typed (subject, verb, object) triples → loom.entity_triples.
+    # Typed (subject, verb, object) triples → loom.entity_triples, the verb as the
+    # model wrote it: the triple writer stems it once, as it does a point write's.
     relations: list[tuple[str, str, str]] = field(default_factory=list)
-    # Per relation, the verb as the model wrote it (auxiliaries stripped, not
-    # stemmed): the readable attribute a relation-canonical key spells, so a key
-    # built from the relation matches the one a model writes for the same fact.
-    relation_phrases: list[str] = field(default_factory=list)
     # The key came from a single-valued relation (`relation_canonical_key`): two
     # facts of one batch with such a key are two statements of one attribute.
     key_from_relation: bool = False

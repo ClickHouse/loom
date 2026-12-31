@@ -137,11 +137,11 @@ def test_stored_index_errors_scip_errors_and_details_are_cut_on_read() -> None:
     assert shown_index_error(busy) == busy
     skipped = "skipped: 9000000 bytes > code_ingest_max_file_bytes (2000000)"
     assert shown_index_error(skipped) == skipped  # Loom's own words, kept whole
-    assert ingest._shown_batch_error(f"RuntimeError: {_DRIVER_TEXT}") == "RuntimeError"
-    assert ingest._shown_batch_error("Code: 241. DB::Exception: x") == (
+    assert ingest.shown_batch_error(f"RuntimeError: {_DRIVER_TEXT}") == "RuntimeError"
+    assert ingest.shown_batch_error("Code: 241. DB::Exception: x") == (
         "the apply failed; the error is in the server log"
     )
-    assert ingest._shown_batch_error("") == ""
+    assert ingest.shown_batch_error("") == ""
     from server.code.domain.index.state import shown_detail as shown
 
     assert shown("scip_commit", "base unknown: harness exited 3 in /srv/x") == "base unknown"
@@ -151,6 +151,20 @@ def test_stored_index_errors_scip_errors_and_details_are_cut_on_read() -> None:
     assert shown("bootstrap_stage", reason) == '{"reason": "git clone failed"}'
     assert shown("last_refresh_at", reason) == reason
     assert shown("scip_commit", "b1f0c0de-batch") == "b1f0c0de-batch"  # as stored
+    # A remote loses the user info of its URL under its own key and in the bootstrap
+    # stage's detail; another key's value or detail is as stored.
+    from server.code.domain.index.state import shown_value
+
+    held, cut = "https://ci:EXAMPLE-NOT-A-SECRET@git.example/x.git", "https://git.example/x.git"
+    assert shown_value("repo_remote", held) == cut
+    assert shown_value("repo_branch", held) == held
+    assert shown("bootstrap_stage", f'{{"remote": "{held}"}}') == f'{{"remote": "{cut}"}}'
+    assert shown("last_refresh_at", f'{{"remote": "{held}"}}') == f'{{"remote": "{held}"}}'
+    both = f'{{"reason": "fatal: /srv/loom/x.git", "remote": "{held}"}}'
+    assert shown("bootstrap_stage", both) == (
+        f'{{"reason": "git clone failed", "remote": "{cut}"}}'
+    )
+    assert shown("bootstrap_stage", '{"remote": 7}') == '{"remote": 7}'  # no text to read
 
 
 async def test_code_index_errors_cuts_a_row_an_older_build_wrote(monkeypatch) -> None:

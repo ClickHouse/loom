@@ -13,6 +13,8 @@ from server.auth import claims
 from server.core import ch as ch_module
 from server.core.ch import set_query_tag
 from server.core.error_summary import error_with_code
+from server.core.mode_steps import StepOpen
+from server.core.pg import AuthorityMismatch
 from server.core.secrets_at_rest import unseal
 from server.erasure.app.connected_accounts import require_restore_erased
 from server.knowledge.app import connected_accounts as accounts
@@ -30,10 +32,12 @@ Registration = tuple[str, str, str, str]
 
 
 def failure_text(e: BaseException) -> str:
-    """A restore failure as the restore tools print it: a refusal as it reads, anything
-    else as its type and Loom's own error code, never its message, which can quote a
-    stored value."""
-    return str(e) if isinstance(e, RestoreRefused) else error_with_code(e)
+    """A restore failure as the restore tools print it: a refusal, a store this shell is
+    not set up for, or an upgrade step not yet passed, as it reads; anything else as its
+    type and Loom's own error code, never its message, which can quote a stored value."""
+    if isinstance(e, RestoreRefused | AuthorityMismatch | StepOpen):
+        return str(e)
+    return error_with_code(e)
 
 
 async def offline_refusal(ch: Any) -> str:
@@ -172,11 +176,13 @@ async def _restore_owner(
         return (current, credential) if current is not None else None
 
 
-async def restore_all(*, apply: bool, ch: Any) -> None:
+async def restore_all(*, apply: bool, ch: Any, revoke: bool = True) -> None:
     """Maintenance for the configured deployment; no account survives a restore.
 
     Callers stop serving processes first. Recent worker activity always refuses,
-    including when an unrelated recovery command accepts a live override.
+    including when an unrelated recovery command accepts a live override. Without
+    `revoke`, each connection ends here alone and no provider is called: a restore
+    drill's copy holds grants the deployment it was copied from still serves on.
     """
     if ch is not ch_module.get_client():
         raise RestoreRefused("connected_restore_target_mismatch")
@@ -199,6 +205,8 @@ async def restore_all(*, apply: bool, ch: Any) -> None:
             if ended := await _restore_owner(owner, groups, prefixes, ch):
                 revocations.append(ended)
         await require_restore_erased(ch=ch)
+    if not revoke:
+        return
     deadline = time.monotonic() + settings.knowledge_connected_revoke_timeout_s
     for account, credential in revocations:
         await accounts._revoke(account, credential=credential, deadline=deadline)

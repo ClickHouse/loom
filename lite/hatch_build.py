@@ -1,6 +1,6 @@
 """Loom Lite's dependencies, set when the wheel is built: the packages its pyproject
-names (`requires`: the server release with Lite's extras, and the chDB engine), and
-every package the server runs with at the version the repository's uv.lock holds for
+names (`requires`: the server release with Lite's extras, the chDB engine and Pillow), and
+the remaining packages at the versions the repository's uv.lock holds for
 those extras, so that an install runs what the release was tested with rather than
 whatever each range resolves to on the day. An extra whose packages publish wheels on
 some of Lite's platforms only (`platform_extras`: the extra and a marker naming those
@@ -26,6 +26,8 @@ def locked(root: Path, extras: list[str]) -> list[str]:
 
     argv = [find_uv_bin(), "export", "--frozen", "--no-hashes", "--no-header"]
     argv += ["--no-annotate", "--no-emit-project", "--project", str(root)]
+    # The server builds Pillow from a source URL. Lite pins its wheel in requires.
+    argv += ["--no-emit-package", "pillow"]
     for extra in extras:
         argv += ["--extra", extra]
     out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout

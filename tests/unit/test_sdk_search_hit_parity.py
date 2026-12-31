@@ -51,15 +51,18 @@ def test_hit_keeps_source_role_decision_stage_and_user_contradiction() -> None:
         "similarity": 0.9,
     }
     hit = _parse_search_hit(
-        base | {"said_by": "mixed", "stage": "undecided", "contradicted_by_user": "2026-11-18"}
+        base
+        | {"said_by": "mixed", "stage": "undecided", "contradicted_by_user": "2026-11-18"}
+        | {"access": "per_item"}
     )
+    assert hit.access == "per_item"
     assert (hit.said_by, hit.stage, hit.contradicted_by_user) == (
         "mixed",
         "undecided",
         "2026-11-18",
     )
     bare = _parse_search_hit(base)
-    assert (bare.said_by, bare.stage, bare.contradicted_by_user) == ("", "", "")
+    assert (bare.said_by, bare.stage, bare.contradicted_by_user, bare.access) == ("", "", "", "")
 
 
 def test_hit_keeps_scope_and_out_of_date_event() -> None:
@@ -90,6 +93,23 @@ def test_hit_keeps_scope_and_out_of_date_event() -> None:
     bare = _parse_search_hit(base)
     assert (bare.fact_scope, bare.fact_branch, bare.fact_scope_label) == ("everywhere", "", "")
     assert (bare.fact_scope_ended, bare.event) == (False, None)
+
+
+def test_a_decisions_people_round_trip() -> None:
+    base = {"memory_key": "k", "memory_type": "decision", "content_excerpt": "x"}
+    base |= {"distance": 0.1, "similarity": 0.9}
+    people = {
+        "decision_maker": "Ada",
+        "decision_maker_basis": "stated",
+        "owner": "Grace",
+        "owner_basis": "field",
+        "due": "2030-01-02",
+        "due_basis": "reviewed",
+    }
+    hit = _parse_search_hit(base | people)
+    assert {name: getattr(hit, name) for name in people} == people
+    bare = _parse_search_hit(base)
+    assert {getattr(bare, name) for name in people} == {None}
 
 
 def test_superseded_and_chunk_fields_round_trip() -> None:
@@ -148,3 +168,21 @@ def test_an_upstream_change_reaches_the_hit() -> None:
     # The server leaves both off the wire when nothing the row rests on changed.
     bare = _parse_search_hit(base)
     assert (bare.upstream_changed, bare.upstream_change) == (None, None)
+
+
+def test_decision_confirmation_and_kind_state_reach_the_hit() -> None:
+    base = {"memory_key": "k", "memory_type": "decision", "content_excerpt": "x"}
+    base |= {"distance": 0.1, "similarity": 0.9}
+    confirmation = {
+        "state": "confirmed",
+        "by": [{"actor": "user", "at": "2026-01-02T00:00:00Z", "participant": True}],
+    }
+    kind_state = {
+        "kind": "decision",
+        "status": "decided",
+        "set_aside": {"reason": "scope", "on": "2026-01-03"},
+    }
+    hit = _parse_search_hit(base | {"confirmation": confirmation, "kind_state": kind_state})
+    assert (hit.confirmation, hit.kind_state) == (confirmation, kind_state)
+    bare = _parse_search_hit(base)
+    assert (bare.confirmation, bare.kind_state) == (None, None)

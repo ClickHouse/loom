@@ -1,0 +1,19 @@
+<!--
+  CI only: a local disk that BACKUP ... TO Disk('backups', ...) and RESTORE read
+  and write, for the native backup integration tests that run on a database pair of
+  their own (tests/integration/_backup_database.py) and for
+  tests/integration/test_restore_drill.py.
+-->
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <backups>
+                <type>local</type>
+                <path>/var/lib/clickhouse/backups/</path>
+            </backups>
+        </disks>
+    </storage_configuration>
+    <backups>
+        <allowed_disk>backups</allowed_disk>
+    </backups>
+</clickhouse>

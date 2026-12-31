@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
@@ -308,11 +308,11 @@ describe("MemoryInspector reads what is open", () => {
       ],
     } as MemoryDetail);
     open();
-    await screen.findByText("Linked code");
-    expect(screen.getByText("a::Reader::read")).toBeInTheDocument();
-    expect(screen.getByText("Code changed since abc1234")).toBeInTheDocument();
-    expect(screen.getByText("Suggested: Reader.read returns bytes now")).toBeInTheDocument();
-    expect(screen.getByText("docs/b.md")).toBeInTheDocument();
+    const links = within(await screen.findByRole("region", { name: "Linked code" }));
+    expect(links.getByText("a::Reader::read")).toBeInTheDocument();
+    expect(links.getByText("Code changed since abc1234")).toBeInTheDocument();
+    expect(links.getByText("Suggested: Reader.read returns bytes now")).toBeInTheDocument();
+    expect(links.getByText("docs/b.md")).toBeInTheDocument();
   });
 
   it("names where moved code is now and what the memory was written as", async () => {
@@ -358,7 +358,7 @@ describe("MemoryInspector reads what is open", () => {
     expect(screen.getAllByText(/Written as/)).toHaveLength(1);
   });
 
-  it("Last recalled counts every agent read that served the key, apart from the ranking credit", async () => {
+  it("Last served counts every agent read that served the key, apart from the ranking credit", async () => {
     const base = {
       found: true,
       value: "hello",
@@ -369,7 +369,7 @@ describe("MemoryInspector reads what is open", () => {
       created_at: new Date().toISOString(),
       version: 1,
     };
-    // A context pack served it twice: no ranking credit, yet recalled.
+    // A context pack served it twice: no ranking credit, yet a serving.
     vi.mocked(getMemory).mockResolvedValueOnce({
       ...base,
       recall_count: 0,
@@ -400,7 +400,7 @@ describe("MemoryInspector reads what is open", () => {
     } as MemoryDetail);
     open();
     await screen.findByText("hello");
-    expect(screen.getAllByText("9×")).toHaveLength(2); // Last recalled and Recall credit
+    expect(screen.getAllByText("9×")).toHaveLength(2); // Last served and Recall credit
     cleanup();
     // No served figures (an older server, or a failed lookup) and no credit: unknown.
     vi.mocked(getMemory).mockResolvedValueOnce({ ...base, recall_count: 0 } as MemoryDetail);
@@ -410,7 +410,7 @@ describe("MemoryInspector reads what is open", () => {
     expect(screen.queryByText("No agent read recorded")).not.toBeInTheDocument();
   });
 
-  it("a saved edit re-reads the served figures, so Last recalled keeps its count", async () => {
+  it("a saved edit re-reads the served figures, so Last served keeps its count", async () => {
     useStore.setState({ myNamespaces: [row("ns", "writer")], whoami: { ...viewer, roles: ["WRITER"] } });
     const served = {
       found: true,

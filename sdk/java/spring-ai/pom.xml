@@ -14,7 +14,8 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <loom-client.version>0.1.0-SNAPSHOT</loom-client.version>
-    <spring-ai.version>1.1.8</spring-ai.version>
+    <spring-ai.version>2.0.4</spring-ai.version>
+    <jackson3.version>3.1.9</jackson3.version>
     <junit.version>5.10.3</junit.version>
   </properties>
 
@@ -28,6 +29,18 @@
       <groupId>org.springframework.ai</groupId>
       <artifactId>spring-ai-model</artifactId>
       <version>${spring-ai.version}</version>
+    </dependency>
+    <!-- Consumers do not inherit dependencyManagement. Direct dependencies keep Jackson 3
+         ahead of the older core from jsonschema-generator and annotations from loom-client. -->
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-core</artifactId>
+      <version>${jackson3.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-annotations</artifactId>
+      <version>2.21</version>
     </dependency>
     <dependency>
       <groupId>com.clickhouse</groupId>

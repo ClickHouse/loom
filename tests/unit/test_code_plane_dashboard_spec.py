@@ -59,6 +59,20 @@ def test_every_alert_names_its_condition_and_reason() -> None:
         assert a["name"] and a["condition"] and a["why"], a
 
 
+def test_tiers_failing_alert_names_every_kind_that_pages() -> None:
+    """The failing-tiers tile's why and the runbook's `LoomCodeTiersFailing` row name each
+    kind the alert counts: every kind not the tenant's."""
+    from server.code.domain.index import tier_health
+
+    why = next(t["alert"]["why"] for t in _tiles() if t["id"] == "tiers_failing")
+    runbook = (SPEC.parents[2] / "docs" / "operations" / "monitoring.md").read_text()
+    row = next(line for line in runbook.splitlines() if "[`LoomCodeTiersFailing`]" in line)
+    for kind, owner in tier_health.OWNER_BY_KIND.items():
+        if owner != "tenant":
+            assert re.search(rf"\b{kind}\b", why), kind
+            assert f"`{kind}`" in row, kind
+
+
 def _gauge_ddl() -> str:
     text = (SPEC.parents[2] / "schemas" / "otel" / "clickstack_otel_tables.sql").read_text()
     start = text.index("CREATE TABLE IF NOT EXISTS default.otel_metrics_gauge (")

@@ -8,13 +8,11 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_search import MemorySearchOutput
 from server.memory.domain import memory_stage, served_label
 from server.memory.store.rows import Identity, MemoryRow
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -65,7 +63,7 @@ async def test_list_undecided_only_where(kept: KeptCH) -> None:
     )
     assert count == 1
     others = await reads.list_by_namespace(
-        ident, scope=WHOLE_NAMESPACE, exclude_undecided=True, ch=kept
+        ident, scope=WHOLE_NAMESPACE, standing_only=True, ch=kept
     )
     assert sorted(r.memory_key for r in others) == ["adopted", "direct", "pinned_idea"]
 
@@ -77,11 +75,14 @@ async def test_the_stack_serves_no_undecided_row(
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.app import stack
 
-    async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
         return rows, 0
 
-    async def no_guidance(_org: str, rows: list[Any]) -> tuple[list[Any], list[Any], list[Any]]:
-        return [None] * len(rows), [None] * len(rows), [None] * len(rows)
+    async def no_guidance(
+        _org: str, rows: list[Any]
+    ) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+        return [None] * len(rows), [None] * len(rows), [None] * len(rows), [None] * len(rows)
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
     monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
@@ -92,6 +93,58 @@ async def test_the_stack_serves_no_undecided_row(
     assert sorted(served) == ["adopted", "direct"]
     # every row the stack serves prints the option alone (`decided_value`)
     assert served == {"adopted": json.dumps("adopted"), "direct": json.dumps("direct")}
+
+
+# A refuted hypothesis and a set-aside experiment, each also pinned, and an open hypothesis.
+_REFUTED = ["kind-status:refuted", "kind-status-by:writer"]
+_ASIDE = ["set-aside:priority", "set-aside-on:2026-12-14"]
+KIND_ROWS = _insert(
+    ("hyp_refuted", "hypothesis", _REFUTED, 0, 3),
+    ("exp_aside", "experiment", _ASIDE, 0, 3),
+    ("hyp_refuted_pinned", "hypothesis", _REFUTED, 1, 3),
+    ("exp_aside_pinned", "experiment", _ASIDE, 1, 3),
+    ("hyp_open", "hypothesis", ["kind-status:open"], 0, 3),
+)
+
+
+@needs_clickhouse
+async def test_session_start_and_the_stack_leave_refuted_and_set_aside_rows_out(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the session primer or the stack serve a refuted or set-aside row as
+    standing knowledge, a pinned one included, or when a plain listing no longer finds
+    one."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+    from server.memory.store import reads
+
+    await kept.execute(KIND_ROWS)
+    ident = Identity(org="o", namespace="ns", agent="x")
+    primer = await reads.list_by_namespace(
+        ident, scope=WHOLE_NAMESPACE, standing_only=True, ch=kept
+    )
+    assert sorted(r.memory_key for r in primer) == ["adopted", "direct", "hyp_open", "pinned_idea"]
+    listed = await reads.list_by_namespace(ident, scope=WHOLE_NAMESPACE, ch=kept)
+    assert {"hyp_refuted", "exp_aside", "hyp_refuted_pinned"} <= {r.memory_key for r in listed}
+
+    async def same_rows(_org: str, rows: list[Any], *, requested: bool) -> tuple[list[Any], int]:
+        assert requested is True
+        return rows, 0
+
+    async def no_guidance(
+        _org: str, rows: list[Any]
+    ) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+        return [None] * len(rows), [None] * len(rows), [None] * len(rows), [None] * len(rows)
+
+    monkeypatch.setattr(stack, "current_file_rows", same_rows)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
+    request = MemoryStackInput(org="o", namespace="ns", agent="x")
+    recent = stack._StackFill(budget=4000)
+    await stack._stack_recent(kept, request, recent)
+    assert sorted(e.memory_key for e in recent.entries) == ["adopted", "direct", "hyp_open"]
+    pinned = stack._StackFill(budget=4000)
+    await stack._stack_pinned(kept, request, pinned)
+    assert [e.memory_key for e in pinned.entries] == ["pinned_idea"]
 
 
 def _row(**kw: Any) -> MemoryRow:
@@ -183,51 +236,25 @@ def test_loom_search_lines_print_one_label_under_one_legend() -> None:
     assert not any("undecided" in line for line in _plain_lines(hits[1:2]))
 
 
-# --- the rendered examples of the design ----------------------------------------------
+# --- the rendered examples --------------------------------------------------------------
 # The Redis-sidecar idea a Claude Code session stored in namespace `app`, and the
-# surfaces that print it, word for word. Two departures from the design's text: a line
-# printed from a search hit shows its excerpt, the stored JSON text with the key after it
-# (`build_excerpt`), as before labels; and a decisions line always names its writer
-# (`by=`), so that section's legend carries the writer clause, which the raw reply keeps
-# after the memories section's legend.
+# surfaces that print it, word for word. A line printed from a search hit shows its
+# excerpt, the stored JSON text with the key after it (`build_excerpt`).
 
 _REDIS = "ci_cache_redis_sidecar"
 _IDEA = "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later"
 _IDEA_TAGS = ["source:claude-code", "decision", "decision:proposed", "source_role:assistant"]
-_RUN = "Run the unit suite with pytest -x -q before each commit"
 _SAID = "(undecided, said=assistant)"
 L = (
     "undecided: put forward, never decided; said=assistant: said by the assistant, adopted "
     "by no user turn; lines marked undecided are not rules: ask the user before acting on one."
 )
-L_WRITER = L.replace(
-    "adopted by no user turn;",
-    "adopted by no user turn (by names whose session saved it, not who said it);",
-)
-CI = ".github/workflows/ci.yml"
-_CI_HEAD = f"Loom: 1 memory anchored to {CI} — read before editing:"
 
 
 def _excerpt(value: str, key: str) -> str:
-    """A search hit's excerpt of a string value: its JSON text, then the key."""
-    return f"{json.dumps(value)} (#{key})"
-
-
-def _hit(key: str, memory_type: str, value: str, said_by: str = "assistant") -> Any:
-    return SimpleNamespace(
-        namespace="app",
-        memory_key=key,
-        memory_type=memory_type,
-        content_excerpt=_excerpt(value, key),
-        source="fact",
-        _row_tags=(),
-        source_resource_id="",
-        rank_score=0.9,
-        temporal_anchor="2026-12-09",
-        valid_at="",
-        stage="undecided",
-        said_by=said_by,
-    )
+    """A search hit's excerpt of a string value: its JSON text in its own characters, not
+    as escapes, then the key."""
+    return f"{json.dumps(value, ensure_ascii=False)} (#{key})"
 
 
 def _alice() -> Any:
@@ -238,78 +265,12 @@ def _alice() -> Any:
     )
 
 
-async def _task_pack(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """context.pack (`mode=task`) over a search that answers the idea and an assistant-only
-    preference, both written by the reader; the idea has no decision record."""
-    from server.memory.api.models_context import ContextPackInput
-    from server.memory.app.context_pack import handle_context_pack
-    from server.memory.app.provenance import writer_actor
-    from tests.unit.checked_pack_fakes import install_pack_target
-    from tests.unit.principals import acting_as
-
-    async def _empty(*a: Any, **k: Any) -> Any:
-        return SimpleNamespace(rendered="", blocks=[], entries=[], matches=[], truncated=False)
-
-    for target in (
-        "server.memory.app.working_memory.handle_working_memory_render",
-        "server.memory.app.stack.handle_memory_stack",
-        "server.memory.app.profile.handle_profile_render",
-        "server.memory.app.procedure.handle_procedure_match",
-    ):
-        install_pack_target(monkeypatch, target, _empty)
-    hits = [
-        _hit("test_run_before_commit", "preference", _RUN),
-        _hit(_REDIS, "decision", _IDEA),
-    ]
-
-    async def _search(*a: Any, **k: Any) -> Any:
-        return MemorySearchOutput.model_construct(
-            results=hits,
-            abstain=False,
-            abstain_reason="",
-            retrieval_confidence=0.9,
-            retrieval_risk="low",
-            route_agreement=1.0,
-        )
-
-    async def _no_records(*a: Any, **k: Any) -> dict[str, Any]:
-        return {}
-
-    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
-    monkeypatch.setattr("server.memory.app.decision._decision_records", _no_records)
-    with acting_as(_alice()):
-        mine = writer_actor()
-
-        async def _actors(org: str, keys: Any, **kw: Any) -> Any:
-            row = {"agent": "a", "user_id": "-", "session_id": "-", "actor": mine}
-            return {("app", h.memory_key): [row] for h in hits}
-
-        monkeypatch.setattr("server.memory.store.actors_by_key", _actors)
-        return await handle_context_pack(
-            ContextPackInput(org="o", namespace="app", agent="a", query="ci cache", mode="task")
-        )
-
-
-async def test_rendered_examples(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.memory.app import for_file
-    from server.memory.app.ask.reader_render import render_reader_block
+def test_rendered_examples() -> None:
+    from server.memory.app.ask.reader_render import reader_block
 
     assert served_label.legend([_SAID]) == L
-    assert served_label.legend([_SAID], writer_shown=True) == L_WRITER
 
-    # 1 and 2: the task pack's decisions and memories sections
-    out = await _task_pack(monkeypatch)
-    decision = f"- [app/{_REDIS} by=human:alice@example.com] {_SAID} {_excerpt(_IDEA, _REDIS)}"
-    assert out.sections["decisions"] == f"{L_WRITER}\n{decision}"
-    memory = f"- [memory:app/test_run_before_commit date=2026-12-09] {_SAID} {json.dumps(_RUN)}"
-    assert out.sections["memories"] == f"{L}\n{memory}"
-    # the raw reply prints each legend part once: the decisions section keeps only the
-    # said part with the writer clause, which the memories legend did not print
-    said_writer = served_label.SAID_PART + served_label.WRITER_CLAUSE
-    assert f"<memories>\n{L}\n{memory}\n</memories>" in out.rendered
-    assert f"<decisions>\n{said_writer}.\n{decision}\n</decisions>" in out.rendered
-
-    # 3 and 8: loom_search plain lines
+    # loom_search plain lines
     redis = {
         "memory_key": _REDIS,
         "namespace": "app",
@@ -339,34 +300,10 @@ async def test_rendered_examples(monkeypatch: pytest.MonkeyPatch) -> None:
         f"  - [merge_squash_all] (ns=app) (undecided) {_excerpt(squash, 'merge_squash_all')}",
     ]
 
-    # 4: the reader block
-    assert render_reader_block([redis]) == (
+    # the reader block
+    assert reader_block([redis])[0] == (
         f"{L}\n\n[2026-12-09] [{_REDIS}] (decision) {_SAID} {_excerpt(_IDEA, _REDIS)}"
     )
-
-    # 5 and 6: the pre-edit block, an own row and a teammate's
-    row = {
-        "memory_key": _REDIS,
-        "namespace": "app",
-        "memory_type": "decision",
-        "tags": _IDEA_TAGS,
-        "value": json.dumps(_IDEA),
-        "source_resource_id": "",
-        "actor": "human:dana",
-        "updated_at": datetime(2026, 12, 9, 12),
-    }
-    now = datetime(2026, 12, 12, 12)
-    own, _, _ = for_file.render_block(CI, [row], 10_000, home="app", now=now)
-    assert own == f"{_CI_HEAD}\n{L}\n- {_REDIS}: {_SAID} {_IDEA}"
-    team, _, _ = for_file.render_block(
-        CI, [row | {"namespace": "code-repo"}], 10_000, home="app", now=now
-    )
-    assert team.splitlines()[:3] == [
-        _CI_HEAD,
-        L_WRITER,
-        f"- Team memory (by dana, 3 days ago): {_SAID} {_IDEA} [id: {_REDIS}]",
-    ]
-    assert team.splitlines()[3].startswith("- A team decision wrong or outdated?")
 
 
 @needs_clickhouse
@@ -374,7 +311,7 @@ async def test_rendered_examples(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_rendered_examples_at_session_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
 ) -> None:
-    """Session start prints no line for the idea; pinned, it prints the option alone (9)."""
+    """Session start prints no line for the idea; pinned, it prints the option alone."""
     from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack

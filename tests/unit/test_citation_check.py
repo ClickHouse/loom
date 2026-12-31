@@ -15,13 +15,15 @@ import pydantic
 import pytest
 
 from server.auth import authz
-from server.core import request_work
+from server.core import audit_label, label_scope, naming, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.hashing import canonical_document_text, sha256_text
 from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
+from server.identity.app import restricted_access
 from server.knowledge.api.models_citations import (
     MAX_CITATIONS,
+    MAX_DRAFT_CHARS,
     MAX_QUOTE_CHARS,
     MIN_QUOTE_CHARS,
     Citation,
@@ -31,8 +33,17 @@ from server.knowledge.api.models_citations import (
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.app import citations as app
+from server.knowledge.app.draft_citations import DRAFT_SHAPE
 from server.knowledge.domain import citations as matcher
-from server.knowledge.domain.citations import compared_text, holds, locate_each, text_sha256
+from server.knowledge.domain.citations import (
+    CITATION_STATES,
+    compared_text,
+    holds,
+    locate_each,
+    state_of,
+    text_sha256,
+)
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations import toolsets
 from server.operations.base import Role
@@ -50,8 +61,12 @@ QUOTE = "keeps every  pinned row. It drops"
 CANONICAL = "Retention: the sweep keeps every pinned row. It drops nothing else."
 TOKEN = "21:32:5b6da1045be1a9abbf9f37ca0b562b3f4de28c0ac84425e2b3594761a77b77a0"
 TEXT_SHA = "f0ad4fab6cf3d768dff7fab86471b845b051f3673886a5f6fe8a7af7571daeb5"
-HEADS_SQL = "content.size AS text_bytes"
+# The identifier read: under each name, the served head's version, revision, label
+# columns and the size of its text, with no text.
+HEADS_SQL = "content.size AS content_bytes"
 TEXT_SQL = "SELECT org, namespace, source_uri, doc_id"
+# A read of revisions without text (`documents.revision_heads`), which the check does not send.
+REVISIONS_SQL = "content.size AS text_bytes"
 
 
 # ---- the matcher ------------------------------------------------------------------
@@ -431,8 +446,9 @@ def test_the_descriptions_carry_the_bounds_the_handler_holds() -> None:
 
 def test_the_wire_bounds() -> None:
     assert _input(*[_cite()] * MAX_CITATIONS)
+    # No citation is a draft's request, or neither, which the handler refuses.
+    assert _input().citations == []
     for body in (
-        [],
         [_cite()] * (MAX_CITATIONS + 1),
         [_cite(quote="q" * (MAX_QUOTE_CHARS + 1))],
         [_cite(key="")],
@@ -443,6 +459,11 @@ def test_the_wire_bounds() -> None:
     ):
         with pytest.raises(pydantic.ValidationError):
             _input(*body)
+    draft = {"org": ORG, "namespace": NS, "text": "t" * MAX_DRAFT_CHARS}
+    assert KnowledgeCitationsCheckInput.model_validate(draft)
+    for bad in ({"text": "t" * (MAX_DRAFT_CHARS + 1)}, {"user_id": "u" * 257}):
+        with pytest.raises(pydantic.ValidationError):
+            KnowledgeCitationsCheckInput.model_validate({**draft, **bad})
 
 
 # ---- the handler ------------------------------------------------------------------
@@ -471,6 +492,7 @@ class Documents:
         revision: int = 1,
         text_bytes: int | None = None,
         deleted: bool = False,
+        label_set_id: int = 0,
     ) -> None:
         self.heads[(namespace, key)] = {
             "source_uri": key,
@@ -478,12 +500,15 @@ class Documents:
             "revision": revision,
             "text_bytes": len(text.encode()) if text_bytes is None else text_bytes,
             "deleted": int(deleted),
+            "label_set_id": label_set_id,
         }
-        self.put_text(key, text, namespace=namespace, revision=revision)
+        self.put_text(key, text, namespace=namespace, revision=revision, label_set_id=label_set_id)
         if deleted:
             self.texts[(namespace, key)]["superseded_at"] = datetime(2026, 1, 2)
 
-    def put_text(self, key: str, text: str, *, namespace: str = NS, revision: int = 1) -> None:
+    def put_text(
+        self, key: str, text: str, *, namespace: str = NS, revision: int = 1, label_set_id: int = 0
+    ) -> None:
         self.texts[(namespace, key)] = {
             "org": ORG,
             "namespace": namespace,
@@ -493,6 +518,7 @@ class Documents:
             "version": revision * 10,
             "revision": revision,
             "ingested_at": datetime(2026, 1, 1),
+            "label_set_id": label_set_id,
         }
 
     def lag(self, key: str, *, namespace: str = NS) -> None:
@@ -519,7 +545,7 @@ class Documents:
                 else:
                     row = (self.texts if text else self.heads).get(address)
                 if row is not None:
-                    found.append(row)
+                    found.append(row if text else _head_row(params["ns"], row))
             return found
 
         return rows
@@ -530,12 +556,29 @@ class Documents:
         return ch.install(monkeypatch)
 
 
+def _head_row(namespace: str, head: dict[str, Any]) -> dict[str, Any]:
+    """A head as the identifier read selects it under `namespace`."""
+    return {
+        "source_uri": head["source_uri"],
+        "version": head["version"],
+        "superseded_at": datetime(2026, 1, 2) if head.get("deleted") else None,
+        "namespace": namespace,
+        "revision": head["revision"],
+        "label_set_id": head.get("label_set_id", 0),
+        "input_namespaces": [],
+        "reach_removed": head.get("reach_removed", []),
+        "content_bytes": head["text_bytes"],
+    }
+
+
 @pytest.fixture
 def docs() -> Documents:
     return Documents()
 
 
 async def _check(*citations: dict[str, Any]) -> list[dict[str, Any]]:
+    """The answers without their state, which is checked here against the verdict and
+    reason of each."""
     out = await app.handle_knowledge_citations_check(_input(*citations))
     assert len(out.citations) == len(citations)
     assert set(out.verdict_counts) == {"found", "not_in_cited_revision", "unchecked"}
@@ -545,7 +588,15 @@ async def _check(*citations: dict[str, Any]) -> list[dict[str, Any]]:
     assert not any(c.reason for c in out.citations if c.verdict == "found")
     assert out.reason_counts == Counter(c.reason for c in out.citations if c.reason)
     assert out.note == app.NOTE
-    return [c.model_dump(exclude_defaults=True) for c in out.citations]
+    assert [c.state for c in out.citations] == [
+        state_of(c.verdict, c.reason) for c in out.citations
+    ]
+    assert out.state_counts == {
+        **dict.fromkeys(CITATION_STATES, 0),
+        **Counter(c.state for c in out.citations),
+    }
+    assert out.text_citations == [] and out.text_citations_over_limit == 0
+    return [c.model_dump(exclude_defaults=True, exclude={"state"}) for c in out.citations]
 
 
 FOUND = {"verdict": "found", "recheck": TOKEN, "text_sha256": TEXT_SHA}
@@ -583,6 +634,43 @@ async def test_one_true_and_one_altered_citation(
     assert answers == [FOUND, NOT_FOUND]
 
 
+async def test_each_answer_reports_its_state(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A found quote is `resolved`, a quote the cited text lacks is `quote_not_found`
+    with either reason, a superseded reference is `stale`, and every other unchecked one
+    is `unresolved`; the counts hold the four states and sum to the citations."""
+    docs.put("doc")
+    docs.put("old", revision=2)
+    docs.install(monkeypatch)
+    out = await app.handle_knowledge_citations_check(
+        _input(
+            _cite(),
+            _cite(quote="keeps every locked row. It drops"),
+            _cite(quote="eeps every pinned row. It drops"),
+            _cite("old"),
+            _cite("absent"),
+        )
+    )
+    assert [(c.verdict, c.reason, c.state) for c in out.citations] == [
+        ("found", "", "resolved"),
+        ("not_in_cited_revision", "", "quote_not_found"),
+        ("not_in_cited_revision", "partial_word", "quote_not_found"),
+        ("unchecked", "superseded", "stale"),
+        ("unchecked", "missing", "unresolved"),
+    ]
+    assert out.state_counts == {"resolved": 1, "unresolved": 1, "stale": 1, "quote_not_found": 2}
+
+
+def test_the_state_of_every_verdict_and_reason() -> None:
+    assert state_of("found", "") == "resolved"
+    assert state_of("not_in_cited_revision", "") == "quote_not_found"
+    assert state_of("not_in_cited_revision", "partial_word") == "quote_not_found"
+    assert state_of("unchecked", "superseded") == "stale"
+    for reason in ("missing", "unreadable", "revision_not_recorded", "too_large", "over_budget"):
+        assert state_of("unchecked", reason) == "unresolved"
+
+
 async def test_a_quote_cut_inside_a_word_says_so(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -603,7 +691,7 @@ async def test_a_quote_cut_inside_a_word_says_so(
             _cite(),
         )
     )
-    answers = [c.model_dump(exclude_defaults=True) for c in out.citations]
+    answers = [c.model_dump(exclude_defaults=True, exclude={"state"}) for c in out.citations]
     assert answers == [PARTIAL_WORD, PARTIAL_WORD, NOT_FOUND, NOT_FOUND, FOUND]
     assert out.verdict_counts == {"found": 1, "not_in_cited_revision": 4, "unchecked": 0}
     assert out.reason_counts == {"partial_word": 2}
@@ -634,7 +722,7 @@ async def test_the_document_hash_is_not_a_wire_field(
     found, altered = out.citations
     assert (found.verdict, found._doc_sha256) == ("found", "d" * 64)
     assert (altered.verdict, altered._doc_sha256) == ("not_in_cited_revision", "")
-    assert found.model_dump() == FOUND | {"reason": "", "discussion": None}
+    assert found.model_dump() == FOUND | {"reason": "", "discussion": None, "state": "resolved"}
     assert "d" * 64 not in out.model_dump_json()
     assert set(CitationAnswer.model_json_schema()["properties"]) == {
         "verdict",
@@ -642,6 +730,7 @@ async def test_the_document_hash_is_not_a_wire_field(
         "recheck",
         "text_sha256",
         "discussion",
+        "state",
     }
     # A body cannot set it: the answer model reads no private attribute from input.
     assert CitationAnswer.model_validate({"verdict": "found", "_doc_sha256": "x"})._doc_sha256 == ""
@@ -683,7 +772,7 @@ async def test_a_kept_reference_is_checked_again_for_the_reader(
     assert len(ch.statements(HEADS_SQL)) == len(ch.statements(TEXT_SQL)) == 1
 
     [again] = await app.recheck_pointers(ORG, "elsewhere", references)
-    assert again.model_dump(exclude_defaults=True) == FOUND
+    assert again.model_dump(exclude_defaults=True) == FOUND | {"state": "resolved"}
     assert len(ch.statements(HEADS_SQL)) == len(ch.statements(TEXT_SQL)) == 2
     # No token, no check.
     assert await app.recheck_pointers(ORG, NS, references[1:]) == []
@@ -691,7 +780,10 @@ async def test_a_kept_reference_is_checked_again_for_the_reader(
     # Under a reader the gate refuses, the same reference answers as an absent one.
     _refuse(monkeypatch, NS)
     [refused] = await app.recheck_pointers(ORG, NS, references)
-    assert refused.model_dump(exclude_defaults=True) == _unchecked("unreadable")
+    assert refused.model_dump(exclude_defaults=True) == {
+        **_unchecked("unreadable"),
+        "state": "unresolved",
+    }
 
 
 async def test_input_only_reasons_issue_no_statement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -740,6 +832,268 @@ async def test_reference_without_revision_or_hash(
     answers = await _check(_cite(version=0), _cite(version=0, sha256=TEXT_SHA))
     assert answers == [_unchecked("revision_not_recorded"), FOUND]
     assert len(ch.calls) == 2
+
+
+SHADOW = naming.shadow_of(NS)
+LABELLED, OTHER = 7, 8  # the labelled document's label set, and another set of the shadow
+
+
+def _shadow_scope(monkeypatch: pytest.MonkeyPatch, *readable: int, noted: bool = False) -> None:
+    """A loader whose scope of a namespace reads the sets `readable` of its derived shadow,
+    having loaded both sets there, so no set is read by its id. With `noted`, it notes the
+    sets the scope lets in on the running read, as the request's loader does
+    (`namespace_labels._note_taken`)."""
+    from server.auth import namespace_labels
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = [naming.shadow_of(t) for t in targets or ()]
+        found = label_scope.LabelScope(
+            targets=targets,
+            shadows=dict.fromkeys(shadows, readable),
+            loaded=dict.fromkeys(shadows, frozenset({LABELLED, OTHER})),
+        )
+        if noted:
+            namespace_labels._note_taken(found)
+        return found
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _labelled(docs: Documents, *, text_bytes: int | None = None) -> None:
+    """What a labelled write of `doc` leaves: the document at revision 2 in the derived
+    shadow under its set, and under the namespace the tombstone of revision 1."""
+    docs.put("doc", deleted=True)
+    docs.put("doc", namespace=SHADOW, revision=2, label_set_id=LABELLED, text_bytes=text_bytes)
+
+
+def _notes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The rows the request notes for its audit rows."""
+    noted: list[Any] = []
+    monkeypatch.setattr(audit_label, "note", lambda row, namespace="": noted.append(row))
+    return noted
+
+
+async def test_a_labelled_document_stored_in_the_shadow_is_checked_there(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check reads the namespace alone: a document a labelled write stored
+    in the derived shadow, which `knowledge.get` serves the caller, answers `missing`, to
+    a quote and to a kept token alike. Its head is read under both names, its text under
+    the shadow alone, and the head served is noted for the audit rows."""
+    _labelled(docs)
+    _shadow_scope(monkeypatch, LABELLED)
+    noted = _notes(monkeypatch)
+    ch = docs.install(monkeypatch)
+    again = {"ref": {"key": "doc", "version": 2}, "recheck": TOKEN}
+    assert await _check(_cite(version=2), again, _cite(version=1)) == [
+        FOUND,
+        FOUND,
+        _unchecked("superseded"),
+    ]
+    assert [s.params["ns"] for s in ch.statements(HEADS_SQL)] == [NS, SHADOW]
+    assert [s.params["ns"] for s in ch.statements(TEXT_SQL)] == [SHADOW]
+    assert [(r["namespace"], r["label_set_id"]) for r in noted] == [(SHADOW, LABELLED)]
+
+
+async def test_a_check_notes_its_rows_aside_so_its_record_still_takes_every_admitted_set(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the structured check notes its document rows as the reply's own: its
+    reply also serves what no read notes (the turns of a meeting it cites), and a reply
+    that notes a row records the sets of the noted rows alone (`run_reads`). Noted beside
+    the reply's rows, the served document's set is recorded and the reply, which noted
+    none, still records every set its label scopes admit."""
+    from server.memory.app import run_reads
+
+    _labelled(docs)
+    _shadow_scope(monkeypatch, LABELLED, noted=True)
+    docs.install(monkeypatch)
+    with request_work.collect_served() as served:
+        out = await app.handle_knowledge_citations_check(_input(_cite(version=2)))
+    assert [c.verdict for c in out.citations] == ["found"]
+    assert served.namespaces == set() and served.aside == {NS}
+    assert served.label_sets == {(SHADOW, LABELLED)}
+    assert served.admitted == {SHADOW: {LABELLED}}
+    assert not run_reads._served_none(OPERATIONS_BY_NAME["knowledge.citations.check"], out)
+
+
+@pytest.mark.parametrize("readable", [(LABELLED, OTHER), (OTHER,)], ids=["served", "hidden"])
+async def test_a_check_notes_the_head_and_the_row_it_compares_after_a_noted_row(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, readable: tuple[int, ...]
+) -> None:
+    """In a reply that has already noted a row of its own (a memory row), so its record
+    takes the noted rows' sets alone, the check notes each document row it serves with
+    its label columns: the head it identifies and the row it compares, which a write
+    between the two reads can have stored under another set the caller reads. Fails when
+    the compared row's set is left off. A document the scope hides is served and noted
+    by neither read."""
+    _labelled(docs)
+    docs.put_text("doc", TEXT, namespace=SHADOW, revision=2, label_set_id=OTHER)
+    _shadow_scope(monkeypatch, *readable)
+    docs.install(monkeypatch)
+    cited = [Citation.model_validate(_cite(version=2))]
+    with request_work.collect_served() as served:
+        request_work.note_served_row(NS, label_set_id=0, reach_removed=[])
+        out = await app.check_citations(ORG, NS, cited)
+    assert served.namespaces == {NS}
+    if LABELLED in readable:
+        assert [c.verdict for c in out.citations] == ["found"]
+        assert served.label_sets == {(SHADOW, LABELLED), (SHADOW, OTHER)}
+        assert served.aside == {NS}
+    else:
+        assert [c.reason for c in out.citations] == ["missing"]
+        assert served.label_sets == set() and served.aside == set()
+
+
+@pytest.mark.parametrize("oversized", [False, True], ids=["fits", "oversized"])
+async def test_a_shadow_document_the_scope_does_not_admit_reads_as_an_absent_one(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, oversized: bool
+) -> None:
+    """A document stored in the shadow under a set the caller does not read answers as an
+    address that holds nothing, whatever revision is cited and whatever its size: the
+    same answers, the same statements in the same order, no text read and nothing noted.
+    Its size comes from the row that is not served, so an answer that turned on it
+    (`too_large`) would tell the caller the document is there."""
+    _shadow_scope(monkeypatch, OTHER)
+    noted = _notes(monkeypatch)
+    ch = docs.install(monkeypatch)
+    cited = (_cite(version=2), _cite(version=1))
+    absent = await _check(*cited)
+    asked = [(s.sql, s.params) for s in ch.calls]
+    ch.calls.clear()
+    _labelled(docs, text_bytes=app.MAX_DOCUMENT_BYTES + 1 if oversized else None)
+    assert await _check(*cited) == absent == [_unchecked("missing")] * 2
+    assert [(s.sql, s.params) for s in ch.calls] == asked
+    assert [s.params["ns"] for s in ch.calls] == [NS, SHADOW]
+    assert noted == []
+
+
+async def test_a_shadow_head_whose_set_the_scope_did_not_load_reads_as_an_absent_one(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow head under a set the scope's loader did not read, past the shadow's cap,
+    is judged as `knowledge.get` judges it, on the columns the head read selects: not
+    served, with no read of the set by its id. So it answers as an absent document, with
+    the same statements, and a failing read of label sets refuses nothing."""
+    from server.auth import namespace_labels
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = [naming.shadow_of(t) for t in targets or ()]
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=dict.fromkeys(shadows, (LABELLED,)),
+            loaded=dict.fromkeys(shadows, frozenset({LABELLED})),
+            capped=frozenset(shadows),
+        )
+
+    by_id: list[Any] = []
+
+    async def sets_by_id(*args: Any) -> Any:
+        by_id.append(args)
+        raise ConnectionError("label sets")
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    noted = _notes(monkeypatch)
+    ch = docs.install(monkeypatch)
+    cited = (_cite(version=2), _cite(version=1))
+    absent = await _check(*cited)
+    asked = [(s.sql, s.params) for s in ch.calls]
+    ch.calls.clear()
+    docs.put("doc", deleted=True)
+    docs.put("doc", namespace=SHADOW, revision=2, label_set_id=OTHER)
+    assert await _check(*cited) == absent == [_unchecked("missing")] * 2
+    assert [(s.sql, s.params) for s in ch.calls] == asked
+    assert [s.params["ns"] for s in ch.calls] == [NS, SHADOW]
+    assert by_id == [] and noted == []
+
+
+@pytest.mark.parametrize("state", ["at_clickhouse", "published_ahead", "owed"])
+async def test_under_postgres_a_hidden_shadow_head_costs_what_knowledge_get_sends(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Under the Postgres authority a shadow head the scope does not admit answers
+    `missing`, and its reads cost what `knowledge.get` sends for the head's state
+    (`source_claims.served_document`): the same ClickHouse statements, sequential or not,
+    and the same reads of heads and of `purged` removal records. A head at ClickHouse's
+    version costs nothing more; a published head ClickHouse lacks costs a sequential
+    read; an owed head costs a read of the records at its address, beside which
+    `knowledge.get` alone reads the head's text, which the check never reads."""
+    from server.knowledge.app import source_claims
+    from server.knowledge.store import document_removals, pg_documents
+
+    purged: list[Any] = []
+
+    async def no_record(addresses: list[Any], *, ch: Any = None) -> list[Any]:
+        purged.append(list(addresses))
+        return []
+
+    monkeypatch.setattr(document_removals, "purges", no_record)
+    _shadow_scope(monkeypatch, OTHER)
+    noted = _notes(monkeypatch)
+    _labelled(docs)
+    ch = docs.install(monkeypatch)
+    heads = _heads_of(docs)
+    if state != "at_clickhouse":
+        ahead = {**docs.texts[(SHADOW, "doc")], "version": 30, "revision": 3}
+        heads[(SHADOW, "doc")] = pg_documents.Head(ahead, owed=state == "owed")
+    postgres = _postgres(monkeypatch, heads)
+
+    def sent() -> tuple[Any, ...]:
+        cost = ([s.params["ns"] for s in ch.calls], list(docs.sequential), list(postgres))
+        ch.calls.clear(), docs.sequential.clear(), postgres.clear()
+        return (*cost, purged.copy())
+
+    assert await _check(_cite(version=2), _cite(version=3)) == [_unchecked("missing")] * 2
+    checked = sent()
+    purged.clear()
+    assert await source_claims.served_document(ORG, NS, "doc") is None
+    served = sent()
+    text = [("text", SHADOW)] if state == "owed" else []
+    assert checked[:2] == served[:2] and checked[3] == served[3]
+    assert checked[2] + text == served[2]
+    again = state == "published_ahead"
+    assert checked[:2] == ([NS, SHADOW, *[SHADOW] * again], [False, False, *[True] * again])
+    assert bool(checked[3]) is (state == "owed") and noted == []
+
+
+async def test_unreadable_label_state_serves_no_shadow_document(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the namespace's label state cannot be read, the scope reads no shadow, as for
+    `knowledge.get`: a document stored there answers `missing` and only the namespace is
+    read."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows_unread=True)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    _labelled(docs)
+    ch = docs.install(monkeypatch)
+    assert await _check(_cite(version=2)) == [_unchecked("missing")]
+    assert [s.params["ns"] for s in ch.calls] == [NS]
+
+
+async def test_a_newer_shadow_version_the_scope_does_not_admit_hides_the_document(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head served is each name's newest row: a revision the caller reads, replaced
+    under the shadow by a larger one under a set the caller does not read, answers
+    `missing` with the statements of an absent document, never `too_large` or the older
+    revision's answer."""
+    _shadow_scope(monkeypatch, LABELLED)
+    noted = _notes(monkeypatch)
+    ch = docs.install(monkeypatch)
+    cited = (_cite(version=2), _cite(version=3))
+    absent = await _check(*cited)
+    asked = [(s.sql, s.params) for s in ch.calls]
+    ch.calls.clear()
+    _labelled(docs)
+    big = app.MAX_DOCUMENT_BYTES + 1
+    docs.put("doc", namespace=SHADOW, revision=3, label_set_id=OTHER, text_bytes=big)
+    assert await _check(*cited) == absent == [_unchecked("missing")] * 2
+    assert [(s.sql, s.params) for s in ch.calls] == asked
+    assert noted == []
 
 
 async def test_missing_document(docs: Documents, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -796,6 +1150,7 @@ async def test_unreadable_citation_returns_no_token_and_no_hash(
             "recheck": "",
             "text_sha256": "",
             "discussion": None,
+            "state": "unresolved",
         }
     ] * 2
     assert out.citations[2].verdict == "found"
@@ -852,7 +1207,8 @@ async def test_which_reads_are_sequential_under_each_authority(
     """Under the ClickHouse authority the identifier read and the text read run with
     sequential consistency, as `knowledge.get` reads, so a check sent right after a
     write is answered for that write on any replica. Under the Postgres authority, with
-    a head for every document, neither does. The scope ends with each read."""
+    a head for every document, neither does. The scope ends with each read. No read of
+    revisions is sent: the identifier read takes each size beside its head."""
     docs.put("doc")
     docs.put("doc", namespace="team")
     ch = docs.install(monkeypatch)
@@ -861,14 +1217,17 @@ async def test_which_reads_are_sequential_under_each_authority(
     assert await _check(_cite(), _cite(namespace="team")) == [FOUND, FOUND]
     assert len(ch.statements(HEADS_SQL)) == 2 and len(ch.statements(TEXT_SQL)) == 2
     assert docs.sequential == [authority == "clickhouse"] * 4
+    assert not ch.statements(REVISIONS_SQL)
     assert not sequential_reads_active()
 
 
 async def test_statement_bound_per_namespace(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under the ClickHouse authority a readable namespace costs one identifier read,
-    and one text read when a document is compared: at most 8 for a request."""
+    """Under the ClickHouse authority a readable namespace costs one identifier read of
+    each name it reads, the namespace and, when the label scope may read a row there, its
+    derived shadow, and one text read of each name a compared document is stored under:
+    at most 4, so 16 for a request."""
     namespaces = [NS, "a", "b", "c"]
     for ns in namespaces:
         for key in ("one", "two", "three"):
@@ -882,11 +1241,20 @@ async def test_statement_bound_per_namespace(
     assert len(ch.statements(HEADS_SQL)) == 4 and len(ch.statements(TEXT_SQL)) == 4
     assert len(ch.calls) == 2 * app.MAX_NAMESPACES
     for statement in ch.statements(HEADS_SQL):
-        assert "FINAL" in statement.sql and statement.params["n"] == 4
+        assert "FINAL" in statement.sql and len(statement.params["uris"]) == 4
     # A namespace with nothing to compare costs the identifier read alone.
     ch.calls.clear()
     assert await _check(_cite("absent", namespace="a")) == [_unchecked("missing")]
     assert len(ch.calls) == 1
+
+    # A scope that reads the shadows, with documents compared under both names.
+    _shadow_scope(monkeypatch, LABELLED)
+    for ns in namespaces:
+        docs.put("four", namespace=naming.shadow_of(ns), label_set_id=LABELLED)
+    ch.calls.clear()
+    citations = [_cite(key, namespace=ns) for key in ("one", "four") for ns in namespaces]
+    assert await _check(*citations) == [FOUND] * 8
+    assert len(ch.calls) == 4 * app.MAX_NAMESPACES
 
 
 def _heads_of(docs: Documents, *, owed: bool = False) -> dict[tuple[str, str], Any]:
@@ -900,40 +1268,42 @@ def _postgres(
     monkeypatch: pytest.MonkeyPatch, heads: dict[tuple[str, str], Any]
 ) -> list[tuple[str, str]]:
     """The Postgres authority, holding `heads` by `(namespace, key)`. Returns the reads
-    and head deletes it was sent, in order."""
+    it was sent, in order."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
     calls: list[tuple[str, str]] = []
-
-    async def head_revisions(
-        org: str, namespace: str, held: dict[str, int]
-    ) -> dict[str, pg_documents.HeadRevision]:
-        calls.append(("head_revisions", namespace))
-        found = {}
-        for uri, version in held.items():
-            if (namespace, uri) in heads:
-                row = heads[(namespace, uri)].row
-                size = len(row["content"].encode()) if row["version"] > version else 0
-                deleted = row.get("superseded_at") is not None
-                found[uri] = pg_documents.HeadRevision(
-                    row["version"], row["revision"], deleted, size
-                )
-        return found
 
     async def read_heads(
         org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
     ) -> dict[str, pg_documents.Head]:
         calls.append(("heads", namespace))
-        return {uri: heads[(namespace, uri)] for uri in uris if (namespace, uri) in heads}
+        found = {uri: heads[(namespace, uri)] for uri in uris if (namespace, uri) in heads}
+        if CONTENT_BYTES not in columns:
+            return found
+        # The size a head keeps beside its text.
+        return {
+            uri: head._replace(row={**head.row, CONTENT_BYTES: len(head.row["content"].encode())})
+            for uri, head in found.items()
+        }
 
-    async def drop_unbacked(org: str, namespace: str, uri: str, version: int) -> None:
-        calls.append((f"drop {uri}@{version}", namespace))
+    async def text_at(
+        org: str,
+        namespace: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        # An owed head's text, as its commit's delivery holds it.
+        calls.append(("text", namespace))
+        owed = [u for u, (_, o) in at.items() if o]
+        rows = {u: {c: heads[(namespace, u)].row.get(c, "") for c in columns} for u in owed}
+        return rows
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
-    monkeypatch.setattr(pg_documents, "drop_unbacked", drop_unbacked)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     return calls
 
 
@@ -942,10 +1312,10 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
 ) -> None:
     """Under the Postgres authority each of the two reads also reads the heads: a
     readable namespace costs two ClickHouse and two Postgres statements, none of them
-    sequential. A published head ClickHouse does not show costs the text read one more
-    ClickHouse read with sequential consistency, and the delete of that head when that
-    read does not find it either: what `get_many_by_uris` does for every reader. A
-    source with no head costs each read one more sequential ClickHouse read."""
+    sequential. A published head ClickHouse does not show costs each read one more
+    ClickHouse read with sequential consistency and no Postgres statement more: what
+    `get_many_by_uris` does for every reader. A source with no head costs each read one
+    more sequential ClickHouse read."""
     from server.knowledge.store import pg_documents
 
     namespaces = [NS, "a", "b", "c"]
@@ -959,9 +1329,7 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     assert await _check(*citations) == [FOUND] * 8
     assert len(ch.statements(HEADS_SQL)) == 4 and len(ch.statements(TEXT_SQL)) == 4
     assert docs.sequential == [False] * 8
-    assert sorted(postgres) == sorted(
-        (read, ns) for read in ("head_revisions", "heads") for ns in namespaces
-    )
+    assert sorted(postgres) == sorted(("heads", ns) for ns in namespaces for _ in range(2))
 
     # A published head at a version ClickHouse does not hold.
     ch.calls.clear()
@@ -969,10 +1337,11 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     docs.sequential.clear()
     heads[(NS, "one")] = pg_documents.Head({**docs.texts[(NS, "one")], "version": 999}, owed=False)
     assert await _check(_cite("one"), _cite("two")) == [FOUND] * 2
-    assert len(ch.statements(HEADS_SQL)) == 1 and len(ch.statements(TEXT_SQL)) == 2
+    assert len(ch.statements(HEADS_SQL)) == 2 and len(ch.statements(TEXT_SQL)) == 2
+    assert ch.statements(HEADS_SQL)[1].params["uris"] == ["one"]
     assert ch.statements(TEXT_SQL)[1].params["uris"] == ["one"]
-    assert postgres == [("head_revisions", NS), ("heads", NS), ("drop one@999", NS)]
-    assert docs.sequential == [False, False, True]
+    assert postgres == [("heads", NS), ("heads", NS)]
+    assert docs.sequential == [False, True, False, True]
 
     # No document has a head, as before the authority mover copies them: the worst case.
     ch.calls.clear()
@@ -989,7 +1358,7 @@ async def test_under_postgres_a_source_with_no_head_is_confirmed_sequentially(
     docs: Documents, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Postgres holds no head of a source with no row left (a commit taken back by
-    `drop_version`, a head `drop_unbacked` deleted), of an erased one, of one written
+    `drop_version`), of an erased one, of one written
     before the namespace had heads, or of a key it cannot store. A replica behind may
     still show such a source live, so a live answer read without sequential consistency
     is read again with it: a source since taken back or erased is missing, never
@@ -1033,16 +1402,26 @@ async def test_under_postgres_a_head_backed_check_reads_without_sequential_consi
 ) -> None:
     """Every write that made a document live committed its head, and the head answers
     for it: a commit no replica has yet is answered by version, with no sequential
-    read."""
-    from server.knowledge.store import pg_documents
+    read of the documents. The head is still owed above ClickHouse's row, so each read
+    asks once for the `purged` privacy removal records at its address, as
+    `knowledge.get` does, and with none there the head answers."""
+    from server.knowledge.store import document_removals, pg_documents
+
+    asked: list[list[tuple[str, str, str]]] = []
+
+    async def no_record(addresses: list[tuple[str, str, str]], *, ch: Any = None) -> list[Any]:
+        asked.append(list(addresses))
+        return []
 
     docs.put("doc")
     ch = docs.install(monkeypatch)
     newer = {**docs.texts[(NS, "doc")], "version": 20, "revision": 2}
     _postgres(monkeypatch, {(NS, "doc"): pg_documents.Head(newer, owed=True)})
+    monkeypatch.setattr(document_removals, "purges", no_record)
     assert await _check(_cite(version=2)) == [FOUND]
     assert len(ch.statements(HEADS_SQL)) == 1 and len(ch.statements(TEXT_SQL)) == 1
     assert docs.sequential == [False, False]
+    assert asked == [[(ORG, NS, sha256_text("doc"))]] * 2
     assert not sequential_reads_active()
 
 
@@ -1050,17 +1429,42 @@ async def test_under_postgres_a_published_write_a_lagging_replica_lacks_is_confi
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Right after a write is published its head is owed nothing, so a replica behind it
-    costs the text read one sequential read, which finds the write: the head stays. The
-    identifier read is answered by the head."""
+    costs each read one sequential read, which finds the write: the head stays."""
     docs.put("doc")
     docs.lag("doc")
     docs.put("doc", revision=2)
     ch = docs.install(monkeypatch)
     postgres = _postgres(monkeypatch, _heads_of(docs))
     assert await _check(_cite(version=2)) == [FOUND]
-    assert docs.sequential == [False, False, True]
+    assert docs.sequential == [False, True, False, True]
+    assert ch.statements(HEADS_SQL)[1].params["uris"] == ["doc"]
     assert ch.statements(TEXT_SQL)[1].params["uris"] == ["doc"]
-    assert postgres == [("head_revisions", NS), ("heads", NS)]
+    assert postgres == [("heads", NS), ("heads", NS)]
+
+
+async def test_under_postgres_a_head_clickhouse_does_not_hold_answers_as_knowledge_get(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A published head whose version ClickHouse does not hold, as after a restore of
+    ClickHouse to an earlier point and before the reconcile, is confirmed with
+    sequential consistency and left out, so ClickHouse's own row answers, as
+    `knowledge.get` serves it: its revision is found, and the head's is superseded. Fails
+    when the size is read apart from the head and the two reads disagree on the
+    revision, which answers `missing`."""
+    from server.knowledge.store import pg_documents
+
+    docs.put("doc")
+    ch = docs.install(monkeypatch)
+    ahead = {**docs.texts[(NS, "doc")], "version": 20, "revision": 2, "content": "x" * 99}
+    _postgres(monkeypatch, {(NS, "doc"): pg_documents.Head(ahead, owed=False)})
+    again = {"ref": {"key": "doc", "version": 1}, "recheck": TOKEN}
+    assert await _check(_cite(version=1), again, _cite(version=2)) == [
+        FOUND,
+        FOUND,
+        _unchecked("superseded"),
+    ]
+    assert docs.sequential == [False, True, False, True]
+    assert ch.statements(HEADS_SQL)[1].params["uris"] == ["doc"]
 
 
 async def test_under_postgres_a_taken_back_copy_answers_its_earlier_row(
@@ -1275,7 +1679,7 @@ async def test_one_audit_row_for_each_restricted_namespace_named(
         noted.append((op, namespace, transport))
         return True
 
-    monkeypatch.setattr(app, "note_restricted_access", note)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
     request_work.begin().admitted = (ORG, NS)
     assert await _check(_cite(), _cite(namespace="team")) == [FOUND] * 2
     assert noted == [(OP, "team", "citation")]
@@ -1289,8 +1693,9 @@ async def test_a_call_past_the_usual_one_is_priced_as_its_shape(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The usual call names one namespace and compares at most one document's bound of
-    text. More of either is the `bulk` shape, which has a budget of its own."""
-    assert set(OP_SHAPE_BUDGETS_P99_MS[OP]) == {app.BULK_SHAPE}
+    text. More of either is the `bulk` shape, which has a budget of its own, as a draft's
+    `draft` shape has."""
+    assert set(OP_SHAPE_BUDGETS_P99_MS[OP]) == {app.BULK_SHAPE, DRAFT_SHAPE}
     docs.put("doc")
     docs.put("half", text_bytes=app.MAX_DOCUMENT_BYTES // 2)
     docs.put("other-half", text_bytes=app.MAX_DOCUMENT_BYTES // 2 + 1)
@@ -1369,7 +1774,7 @@ async def test_revision_heads_under_postgres_takes_the_newer_head(
         }
 
     ch = RecordingCH().on(
-        HEADS_SQL,
+        REVISIONS_SQL,
         [
             row("published", 20, 2, 200),
             row("behind", 10, 1, 100),
@@ -1397,7 +1802,7 @@ async def test_revision_heads_under_postgres_takes_the_newer_head(
         "unpublished": documents_repo.RevisionHead(1, 40, 444),
     }
     # Superseded rows are read too: a deleted row's version is what a head is newer than.
-    assert "superseded_at IS NULL" not in ch.statements(HEADS_SQL)[0].sql
+    assert "superseded_at IS NULL" not in ch.statements(REVISIONS_SQL)[0].sql
     assert asked == [
         {
             "published": 20,
@@ -1408,6 +1813,61 @@ async def test_revision_heads_under_postgres_takes_the_newer_head(
             "absent": 0,
         }
     ]
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_sized_head_read_measures_the_text_of_the_row_it_answers(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """`head_reach` with `sized` reads each head's text size in the statement that reads
+    the head, from ClickHouse's size stream, so the size is always of the revision
+    answered. Under the Postgres authority a head newer than ClickHouse's row answers with
+    the size it keeps beside its text, and one at ClickHouse's version with ClickHouse's.
+    Without `sized` no size is read."""
+    from server.core import pg
+    from server.knowledge.store import document_removals, pg_documents
+    from server.knowledge.store import documents as documents_repo
+
+    def row(uri: str, size: int) -> dict[str, Any]:
+        return _head_row(NS, {"source_uri": uri, "version": 10, "revision": 1, "text_bytes": size})
+
+    ch = RecordingCH().on(HEADS_SQL, [row("newer", 7), row("same", 7)])
+    ch.on("SELECT source_uri, version, superseded_at, namespace", [])
+    asked: list[tuple[str, ...]] = []
+    if authority == "postgres":
+
+        async def read_heads(
+            org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
+        ) -> dict[str, pg_documents.Head]:
+            asked.append(columns)
+            return {
+                "newer": pg_documents.Head(
+                    {"source_uri": "newer", "version": 20, "revision": 2, CONTENT_BYTES: 99},
+                    owed=True,
+                ),
+                "same": pg_documents.Head({**row("same", 5), CONTENT_BYTES: 5}, owed=False),
+            }
+
+        async def no_record(addresses: Any, *, ch: Any = None) -> list[Any]:
+            return []
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_documents, "heads", read_heads)
+        monkeypatch.setattr(document_removals, "purges", no_record)
+    else:
+        monkeypatch.setattr(pg, "enabled", lambda: False)
+    found = await documents_repo.head_reach(ORG, NS, ["newer", "same"], sized=True, ch=ch)
+    sizes = {uri: (r["revision"], r[CONTENT_BYTES]) for uri, r in found.items()}
+    if authority == "postgres":
+        assert sizes == {"newer": (2, 99), "same": (1, 7)}
+        assert all(CONTENT_BYTES in columns for columns in asked)
+    else:
+        assert sizes == {"newer": (1, 7), "same": (1, 7)}
+    [statement] = ch.statements(HEADS_SQL)
+    assert "FROM loom.documents FINAL" in statement.sql and "content," not in statement.sql
+    ch.calls.clear()
+    await documents_repo.head_reach(ORG, NS, ["newer"], ch=ch)
+    assert ch.calls and not ch.statements("content.size")
 
 
 async def test_head_revisions_measures_only_a_head_newer_than_clickhouse(
@@ -1432,7 +1892,8 @@ async def test_head_revisions_measures_only_a_head_newer_than_clickhouse(
         "b": pg_documents.HeadRevision(10, 1, True, 0),
     }
     sql, *args = sent[0]
-    assert "CASE WHEN h.version > s.version THEN octet_length(h.row->>'content')" in sql
+    # A head keeps the measure plain beside its ciphertext.
+    assert "CASE WHEN h.version > s.version THEN (h.row->>'content_bytes')::bigint" in sql
     # A key Postgres cannot store holds no head and is not sent.
     assert args == [ORG, NS, ["a", "b"], [20, 10]]
     assert await pg_documents.head_revisions(ORG, NS, {}) == {} and len(sent) == 1
@@ -1464,9 +1925,12 @@ def test_help_row_requires_citations_and_purpose_fits() -> None:
 
     op = OPERATIONS_BY_NAME[OP]
     row = mcp_op._row(op, mcp_op._purpose(op))
-    assert row["required"] == ["citations"] and row["optional"] == ["include_turns"]
+    # One of `citations` and `text`, which the handler holds to exactly one.
+    assert row["required"] == []
+    assert {"citations", "text", "include_turns"} <= set(row["optional"])
     purpose = row["purpose"]
-    assert purpose.endswith("citations=[{ref:{key,version},quote}].")
+    assert "citations=[{ref:{key,version},quote}]" in purpose and "text" in purpose
+    assert not purpose.endswith("…")
     assert TOOL_DESCRIPTIONS[OP].startswith(purpose + " ")
     # The example in the description is a call the model can send as written.
     example = {
@@ -1480,7 +1944,7 @@ def test_help_row_requires_citations_and_purpose_fits() -> None:
 def test_help_lists_both_citation_ops_with_distinct_purposes() -> None:
     rows = {row["op"]: row for row in mcp_op.catalog("verify citations")["ops"]}
     assert OP in rows and "code.verify_citations" in rows
-    assert rows[OP]["purpose"].startswith("Verify document citations")
+    assert rows[OP]["purpose"].startswith("Verify citations")
     assert "document" not in rows["code.verify_citations"]["purpose"]
 
 
@@ -1492,17 +1956,24 @@ async def test_lean_result_keeps_zero_counts_and_drops_empty_fields(
     docs.put("doc")
     docs.install(monkeypatch)
     out = await app.handle_knowledge_citations_check(_input(_cite()))
+    states = dict.fromkeys(CITATION_STATES, 0)
     assert lean_result(out.model_dump(mode="json"), {}) == {
-        "citations": [FOUND],
+        "citations": [{**FOUND, "state": "resolved"}],
         "verdict_counts": {"found": 1, "not_in_cited_revision": 0, "unchecked": 0},
         "note": app.NOTE,
+        "state_counts": {**states, "resolved": 1},
+        "text_citations": [],
+        "text_citations_over_limit": 0,
     }
     out = await app.handle_knowledge_citations_check(_input(_cite("absent")))
     assert lean_result(out.model_dump(mode="json"), {}) == {
-        "citations": [_unchecked("missing")],
+        "citations": [{**_unchecked("missing"), "state": "unresolved"}],
         "verdict_counts": {"found": 0, "not_in_cited_revision": 0, "unchecked": 1},
         "reason_counts": {"missing": 1},
         "note": app.NOTE,
+        "state_counts": {**states, "unresolved": 1},
+        "text_citations": [],
+        "text_citations_over_limit": 0,
     }
 
 
@@ -1618,17 +2089,90 @@ def test_a_check_indexes_a_meeting_once_for_all_its_quotes(monkeypatch: pytest.M
     assert built == [] and all(a._quote_doc_span is None for a in plain.values())
 
 
+def test_a_check_keeps_the_stored_words_each_passage_was_cut_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a found answer asked with its passage does not carry the stored words
+    the passage was cut from: the passage itself where the compared form differs from the
+    text in whitespace alone, with no index of the text built, else a run of the text's
+    whole words whose compared form holds the passage, no wider than the words that hold
+    it, from one index of the text for all its quotes, shared with the place of a
+    meeting's quotes. Fails also when words that cannot be placed or that run past the
+    bound are kept, or when an answer asked without its passage carries any."""
+    from server.knowledge.domain import discussion
+
+    built: list[int] = []
+    raw_index = discussion.raw_index
+
+    def counted(text: str, canonical: str) -> Any:
+        built.append(len(text))
+        return raw_index(text, canonical)
+
+    monkeypatch.setattr(discussion, "raw_index", counted)
+    quotes = ["Redis session cache", "final build drops it", "ship on Tuesday", "not said here"]
+    citing = [_pending(i, quotes[i % 4]) for i in range(50)]
+
+    def found(text: str, **asked: Any) -> list[CitationAnswer]:
+        answers = app._verdicts(citing, text, 3, **asked)
+        kept = [answer for answer in answers.values() if answer.verdict == "found"]
+        assert len(kept) == 38
+        return kept
+
+    lines = (
+        "We keep the Redis session cache for now.",
+        "The final build drops it.",
+        "Then we ship on Tuesday.",
+    )
+    # The compared form differs in a no-break space, a tab and a run of spaces alone.
+    spaced = "\t".join(lines).replace("Redis ", "Redis\u00a0").replace("final ", "final   ")
+    assert compared_text(spaced) == " ".join(lines) != spaced
+    for answer in found(spaced, passages=True):
+        assert answer._passage and answer._passage_source == answer._passage
+    assert built == []
+
+    # One ellipsis: the compared form holds three full stops in its place.
+    apart = " filler" * 2 * matcher.PASSAGE_AROUND
+    folded = f"{lines[0][:-1]}\u2026{apart} {lines[1]}{apart} {lines[2]}"
+    words = " ".join(folded.split())
+    assert compared_text(folded) != words
+    for place in (False, True):
+        built.clear()
+        for answer in found(folded, passages=True, place=place):
+            source = answer._passage_source
+            assert source is not None and f" {source} " in f" {words} "
+            assert answer._passage in compared_text(source)
+            # No wider: the passage's own words, the ellipsis as the text holds it.
+            assert source == answer._passage.replace("...", "\u2026")
+            assert (answer._quote_doc_span is not None) is place
+        assert built == [len(folded)]
+
+    with monkeypatch.context() as unplaced:
+        unplaced.setattr(discussion, "raw_index", lambda text, canonical: None)
+        assert all(a._passage_source is None for a in found(folded, passages=True))
+    with monkeypatch.context() as bounded:
+        bounded.setattr(app, "_STORED_WORDS_MAX", matcher.PASSAGE_AROUND)
+        assert all(a._passage_source is None for a in found(folded, passages=True))
+    assert all(a._passage_source is None and not a._passage for a in found(folded))
+
+
 def test_only_a_found_quote_of_a_meeting_is_placed() -> None:
     """`_cited_span` records the stored address, revision and served link and date of a
-    found meeting quote, and nothing for a document that is no meeting or chat."""
-    from types import SimpleNamespace
+    found meeting quote, and nothing when the check passes no discussion kind."""
+    from server.knowledge.store.documents import DocumentRow
 
-    row = SimpleNamespace(
+    # a recording source's meeting
+    row = DocumentRow(
+        org="acme",
         namespace="team",
         source_uri="https://api.zoom.us/v2/meetings/abc/recordings",
-        revision=3,
+        doc_id="d",
         title="Weekly sync",
-        metadata='{"discussion_kind": "meeting", "source_link": "http://insecure", '
+        content=_MEETING,
+        version=1,
+        revision=3,
+        ingested_at=datetime.fromisoformat("2026-11-03T15:00:00"),
+        metadata='{"source_kind": "recording", "source_name": "weekly", '
+        '"ingested_format": "transcript", "source_link": "http://insecure", '
         '"source_modified_at": "2026-11-03T14:00:00+00:00"}',
     )
     answer = app._verdicts([_pending(0, "ship on Tuesday")], _MEETING, 3, place=True)[0]
@@ -1678,5 +2222,5 @@ async def test_a_quote_checked_without_a_hidden_passage_names_its_meeting_and_no
         -1,
         -1,
     )
-    said = discussion_hits.hit_discussion(None, answer._cited, all_turns=False)
+    said = discussion_hits.hit_discussion(None, answer._cited, all_turns=False, link_on=True)
     assert (said.kind, said.turns) == ("meeting", [])

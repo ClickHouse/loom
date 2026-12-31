@@ -11,12 +11,16 @@ import logging
 import re
 from typing import Any, Protocol
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.core.ch import as_analyst, own_write_reads, uncaptured
 from server.core.ch_errors import error_code
 from server.core.ch_names import database, quote
 from server.core.repo_base import _CHClient, _default_client
 from server.core.sql_literal import sql_string
 from server.insights.domain import analysis as boundary
+from server.insights.domain import doc_sets
+from server.insights.domain.doc_sets import DocSetForm
 from server.insights.domain.observation_policy import analyst_policy_catalog_allows_writes
 
 log = logging.getLogger(__name__)
@@ -31,14 +35,21 @@ class _AnalystClient(_CHClient, Protocol):
     and types, which only these reads ask for."""
 
     async def query_columns(
-        self, sql: str, params: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        external_data: ExternalData | None = None,
     ) -> tuple[list[str], list[str], list[tuple[Any, ...]]]: ...
 
 
-def _analyst_client() -> _AnalystClient:
-    from server.core.ch import get_client
+async def _analyst_client() -> _AnalystClient:
+    """The client of the compute insights.query runs on (LOOM_CH_ANALYST_HOST, else the
+    serving one). The entity writes stay on the serving client: access entities are
+    replicated, and only the serving user holds access management."""
+    from server.core.ch import analyst_client
 
-    return get_client()
+    return await analyst_client()
 
 
 async def setting_prefix(*, ch: _CHClient | None = None) -> str | None:
@@ -231,7 +242,7 @@ async def own_version(
     ch: _AnalystClient | None = None,
 ) -> int:
     """The version stamped on the analyst's profile, read as the analyst (0 for none)."""
-    ch = ch or _analyst_client()
+    ch = ch or await _analyst_client()
     with as_analyst(boundary.ANALYST_USER, password, extra):
         try:
             _, _, rows = await ch.query_columns(f"SELECT toString(getSetting('{names.version}'))")
@@ -240,6 +251,17 @@ async def own_version(
                 return 0  # no stamp yet: the setting is unknown
             raise
     return int(str(rows[0][0]).strip("'"))
+
+
+async def own_profiles(
+    *, password: str, extra: dict[str, Any], ch: _AnalystClient | None = None
+) -> frozenset[str]:
+    """The settings profiles in force for the analyst, inherited ones included, read as
+    the analyst (`currentProfiles()` would leave the inherited ones out)."""
+    ch = ch or await _analyst_client()
+    with as_analyst(boundary.ANALYST_USER, password, extra):
+        _, _, rows = await ch.query_columns("SELECT enabledProfiles()")
+    return frozenset(str(name) for name in rows[0][0])
 
 
 _GRANT = re.compile(
@@ -266,7 +288,7 @@ async def own_grants(
     """The (table, column) pairs the analyst's own SHOW GRANTS names; any grant
     of another shape (a whole table, another privilege) comes back as
     ("*", <the grant>) so it can never match the allowlist."""
-    ch = ch or _analyst_client()
+    ch = ch or await _analyst_client()
     with as_analyst(boundary.ANALYST_USER, password, extra):
         _, _, rows = await ch.query_columns("SHOW GRANTS")
     out: set[tuple[str, str]] = set()
@@ -327,10 +349,13 @@ REFUSED_READS = {
 }
 
 
-async def count_rows(table: str, *, password: str, extra: dict[str, Any]) -> int:
-    """`count()` of one of Loom's tables as the analyst, under `extra`."""
+async def count_rows(
+    table: str, *, password: str, extra: dict[str, Any], ch: _AnalystClient | None = None
+) -> int:
+    """`count()` of one of Loom's tables as the analyst, under `extra`, on `ch` (the
+    analyst compute's client unless named)."""
     _, _, rows = await run_statement(
-        f"SELECT count() FROM {target_database()}.{table}", password=password, extra=extra
+        f"SELECT count() FROM {target_database()}.{table}", password=password, extra=extra, ch=ch
     )
     return int(rows[0][0])
 
@@ -351,10 +376,43 @@ async def read_unsigned(table: str, *, password: str) -> None:
 
 
 async def run_statement(
-    sql: str, *, password: str, extra: dict[str, Any], ch: _AnalystClient | None = None
+    sql: str,
+    *,
+    password: str,
+    extra: dict[str, Any],
+    ch: _AnalystClient | None = None,
+    params: dict[str, Any] | None = None,
+    external_data: ExternalData | None = None,
 ) -> tuple[list[str], list[str], list[tuple[Any, ...]]]:
     """Column names, column types and rows of one statement run as the analyst
-    user with `extra` (the signed scope and the caps) as its settings."""
-    ch = ch or _analyst_client()
+    user with `extra` (the signed scope and the caps) as its settings, with the
+    document sets it reads as `params` or as `external_data`."""
+    ch = ch or await _analyst_client()
     with as_analyst(boundary.ANALYST_USER, password, extra):
-        return await ch.query_columns(sql)
+        return await ch.query_columns(sql, params, external_data=external_data)
+
+
+async def count_doc_set_probe(form: DocSetForm, *, password: str, extra: dict[str, Any]) -> int:
+    """The rows the analyst counts in the probe set sent in `form`: 1 when the form
+    works. ClickHouse's refusal is raised."""
+    row = doc_sets.PROBE_ROW
+    if form == "external":
+        params, tables = (
+            None,
+            ExternalData(
+                file_name=doc_sets.table(doc_sets.PROBE_SET),
+                data=doc_sets.external_line(row),
+                fmt="JSONEachRow",
+                structure=doc_sets.DOC_SET_STRUCTURE,
+            ),
+        )
+    else:
+        params, tables = {doc_sets.table(doc_sets.PROBE_SET): [doc_sets.param_value(row)]}, None
+    _, _, rows = await run_statement(
+        doc_sets.probe_statement(form),
+        password=password,
+        extra=extra,
+        params=params,
+        external_data=tables,
+    )
+    return int(rows[0][0])

@@ -107,6 +107,7 @@ def llm_setup_settings(
             "code_search_concept_expand_model",
             "code_bisect_llm_rerank_model",
             "code_summary_model",
+            "code_draft_doc_model",
             "tracker_dupcheck_rerank_model",
             "tracker_dupcheck_judge_model",
             "retrieval_judge_model",

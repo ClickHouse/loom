@@ -11,7 +11,7 @@ from typing import Any
 from server.core import cell, pg
 from server.core.ch import query_tag
 from server.core.ch_errors import error_code, is_shared_memory_limit
-from server.core.ratelimit import admit_route
+from server.core.ratelimit import Slot, admit_route
 from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.store import capacity as store
@@ -40,21 +40,30 @@ def model() -> dict[str, object]:
     }
 
 
-def selection_valid(org: str | None, namespace: str | None) -> bool:
-    """A paired explicit selector, never a wildcard or enumeration request."""
-    if org is None and namespace is None:
-        return True
-    return cell.named_org(org) is not None and all(
+def _explicit(value: str | None) -> bool:
+    """One name selected explicitly, never a wildcard or enumeration request."""
+    return (
         isinstance(value, str)
-        and value
+        and bool(value)
         and value not in cell.ORG_FREE
         and value == value.strip()
         and "*" not in value
         and not pg.unstorable(value)
         and not any(ord(char) < 32 for char in value)
         and len(value.encode("utf-8")) <= 255
-        for value in (org, namespace)
     )
+
+
+def selection_valid(org: str | None, namespace: str | None) -> bool:
+    """A paired explicit selector, never a wildcard or enumeration request."""
+    if org is None and namespace is None:
+        return True
+    return org_valid(org) and _explicit(namespace)
+
+
+def org_valid(org: str | None) -> bool:
+    """An org named explicitly, by the rule each name of a paired selector meets."""
+    return cell.named_org(org) is not None and _explicit(org)
 
 
 def _unknown(source: str, reason: str = "unavailable") -> dict[str, object]:
@@ -236,8 +245,9 @@ async def observe(
         return out
     _reading = True
     try:
-        # One fixed diagnostic bucket, rather than one entry per supplied selector.
-        admit_route("insights.query", "-", org="*", actor=None, label="capacity")
+        # One fixed diagnostic slot, rather than one entry per supplied selector: it
+        # names no caller and no org, and draws no org's bucket.
+        admit_route("insights.query", Slot("capacity"), org="", actor=None, label="capacity")
         with query_tag("capacity.observe"):
             out["write_requests"] = await _rates(ch)
             if org and namespace and authorize is not None:

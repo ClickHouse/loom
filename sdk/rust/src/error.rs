@@ -53,14 +53,26 @@ impl fmt::Display for ErrorCategory {
 }
 
 /// The class of an API error, as the other SDKs pick an exception class: a
-/// known `detail.code` picks it, else the HTTP status does.
+/// `detail.reason` with a class of its own under its code picks it, else a known
+/// `detail.code` does, else the HTTP status. [`ErrorKind::is_auth`] and
+/// [`ErrorKind::is_validation`] count a reason's class with the class of its code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
     /// `VALIDATION_FAILED`, or HTTP 400 or 422 without a known code.
     Validation,
+    /// `VALIDATION_FAILED` whose reason refuses a write for the label the server would
+    /// store it under: nothing was stored. [`ApiError::namespaces`] names the namespaces
+    /// the write read; empty for a refusal that names none, such as a per-item or
+    /// disclosure refusal.
+    LabelRefused,
     /// `AUTH_INVALID`, `AUTH_INSUFFICIENT`, or HTTP 401 or 403 without a known code.
     Auth,
+    /// `AUTH_INVALID` whose reason is `delegation_required`: the person the call acts for
+    /// has not approved the bot, or their consent ended. Show them
+    /// [`ApiError::consent_link`], to them alone. The client neither renews the token nor
+    /// resends the call for it.
+    DelegationRequired,
     /// `RESOURCE_NOT_FOUND`, or HTTP 404 without a known code.
     NotFound,
     /// `PRECONDITION_FAILED`, or HTTP 409 or 412 without a known code. Read
@@ -69,44 +81,46 @@ pub enum ErrorKind {
     /// `IDEMPOTENT_CONFLICT`: an Idempotency-Key was reused with a different body.
     IdempotentConflict,
     /// `WRONG_CELL`: the org lives in another cell of the deployment. Nothing
-    /// was written; [`ApiError::org`] and [`ApiError::cell`] name where to call.
+    /// was written; [`ApiError::org`], [`ApiError::cell`] and [`ApiError::host`] name
+    /// where to call, and [`ApiError::reason`] why the org is not here.
     WrongCell,
     /// HTTP 429.
     RateLimited,
     /// `IDEMPOTENT_IN_PROGRESS`: the first request with this key still runs.
     IdempotentInProgress,
-    /// HTTP 5xx.
+    /// HTTP 5xx, `ORG_MOVING` (the org is moving between cells: resend after the
+    /// server's Retry-After) among them.
     BackendUnavailable,
     /// Any other code on any other status, such as `OVERRIDE_NOT_STORED` or 423 `LOCKED`.
     Other,
 }
 
 impl ErrorKind {
-    fn of(status: u16, code: &str) -> Self {
-        let class = match code {
-            "VALIDATION_FAILED" => Self::Validation,
-            "AUTH_INVALID" | "AUTH_INSUFFICIENT" => Self::Auth,
-            "RESOURCE_NOT_FOUND" => Self::NotFound,
-            "RATE_LIMITED" => Self::RateLimited,
-            "IDEMPOTENT_CONFLICT" => Self::IdempotentConflict,
-            "WRONG_CELL" => Self::WrongCell,
-            "IDEMPOTENT_IN_PROGRESS" => Self::IdempotentInProgress,
-            "PRECONDITION_FAILED" => Self::PreconditionFailed,
-            // ClickHouse refused to store an override: no precondition.
-            "OVERRIDE_NOT_STORED" => Self::Other,
-            "BACKEND_UNAVAILABLE"
-            | "OVERLOADED"
-            | "BACKEND_TIMEOUT"
-            | "SCHEMA_PENDING"
-            | "CODED_WIDTH_MISMATCH" => Self::BackendUnavailable,
-            _ => match status {
-                400 | 422 => Self::Validation,
-                401 | 403 => Self::Auth,
-                404 => Self::NotFound,
-                409 | 412 => Self::PreconditionFailed,
-                _ => Self::Other,
-            },
-        };
+    /// An authentication or authorization refusal, [`ErrorKind::DelegationRequired`] included.
+    pub fn is_auth(self) -> bool {
+        matches!(self, Self::Auth | Self::DelegationRequired)
+    }
+
+    /// A refused request, [`ErrorKind::LabelRefused`] included.
+    pub fn is_validation(self) -> bool {
+        matches!(self, Self::Validation | Self::LabelRefused)
+    }
+
+    /// The class a refusal reason has of its own (`REASON_CLASSES`), when `code` is the
+    /// code that class extends: a reason under another code is another refusal.
+    fn of_reason(reason: &str, code: &str) -> Option<Self> {
+        let (_, name) = crate::wire_models::REASON_CLASSES
+            .iter()
+            .find(|(known, _)| *known == reason)?;
+        match (*name, code) {
+            ("DelegationRequired", "AUTH_INVALID") => Some(Self::DelegationRequired),
+            ("LabelRefused", "VALIDATION_FAILED") => Some(Self::LabelRefused),
+            _ => None,
+        }
+    }
+
+    fn of(status: u16, code: &str, reason: &str) -> Self {
+        let class = Self::of_reason(reason, code).unwrap_or_else(|| Self::of_code(status, code));
         if status == 429 {
             Self::RateLimited
         } else if status >= 500
@@ -117,16 +131,66 @@ impl ErrorKind {
             class
         }
     }
+
+    fn of_code(status: u16, code: &str) -> Self {
+        match code {
+            // A document write whose text holds a credential-shaped value under a secret
+            // policy of refuse: `ApiError::code` reads SECRET_REFUSED.
+            "VALIDATION_FAILED" | "SECRET_REFUSED" => Self::Validation,
+            "AUTH_INVALID" | "AUTH_INSUFFICIENT" => Self::Auth,
+            "RESOURCE_NOT_FOUND" => Self::NotFound,
+            "RATE_LIMITED" => Self::RateLimited,
+            "IDEMPOTENT_CONFLICT" => Self::IdempotentConflict,
+            "WRONG_CELL" => Self::WrongCell,
+            "IDEMPOTENT_IN_PROGRESS" => Self::IdempotentInProgress,
+            "PRECONDITION_FAILED" => Self::PreconditionFailed,
+            // The store refused an override: no precondition.
+            "OVERRIDE_NOT_STORED" => Self::Other,
+            "BACKEND_UNAVAILABLE"
+            | "OVERLOADED"
+            | "BACKEND_TIMEOUT"
+            | "SCHEMA_PENDING"
+            | "CODED_WIDTH_MISMATCH"
+            | "ORG_MOVING" => Self::BackendUnavailable,
+            _ => match status {
+                400 | 422 => Self::Validation,
+                401 | 403 => Self::Auth,
+                404 => Self::NotFound,
+                409 | 412 => Self::PreconditionFailed,
+                _ => Self::Other,
+            },
+        }
+    }
+}
+
+/// Whether an error answer's body refuses for a consent only the person can give
+/// ([`ErrorKind::DelegationRequired`], picked by reason and code as for an error): a
+/// renewed token or a resend cannot pass it, so a 401 of this reason ends the call and
+/// keeps the token.
+pub(crate) fn delegation_required(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|payload| {
+        let field = |name: &str| {
+            payload
+                .get("detail")
+                .and_then(|detail| detail.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        ErrorKind::of_reason(field("reason"), field("code")) == Some(ErrorKind::DelegationRequired)
+    })
 }
 
 /// 5xx codes the SDK never resends, with their class.
-const NEVER_RETRIED: [(&str, ErrorCategory); 7] = [
+const NEVER_RETRIED: [(&str, ErrorCategory); 10] = [
     ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
     ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
     ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+    ("EGRESS_REFUSED", ErrorCategory::Configuration),
     ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
     ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+    ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
     ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+    ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
     ("TENANCY_REFUSED", ErrorCategory::Configuration),
 ];
 
@@ -152,7 +216,13 @@ pub struct ApiError {
 
 impl fmt::Debug for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The methods resolve the class in effect; the fields show what the server sent.
+        // The methods resolve the class in effect; the fields show what the server sent,
+        // but a consent link, which goes to the person the call acts for alone: `unwrap`
+        // and a `main` that returns the error print this to standard error.
+        let mut detail = self.detail.clone();
+        if let Some(link) = detail.get_mut("consent_link") {
+            *link = Value::from("<redacted>");
+        }
         f.debug_struct("ApiError")
             .field("status", &self.status)
             .field("code", &self.code)
@@ -162,13 +232,38 @@ impl fmt::Debug for ApiError {
             .field("retry_after_s", &self.retry_after_s)
             .field("retry_after", &self.retry_after)
             .field("request_id", &self.request_id)
-            .field("detail", &self.detail)
+            .field("detail", &detail)
             .finish()
     }
 }
 
+/// The message of an [`ApiError`] for a response with a redirect status. It holds
+/// no part of the response's body or of its `Location` header.
+const REDIRECT_MESSAGE: &str = "the server answered a redirect, which the client does not follow: \
+                                set base_url to the address it redirects to";
+
 impl ApiError {
     pub(crate) fn from_response(status: u16, headers: &HeaderMap, body: &[u8]) -> Self {
+        let request_id = headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            // The body of a redirect is not the server's error: no code, category,
+            // retry hint or detail is read from it.
+            return Self {
+                status,
+                code: "HTTP_ERROR".into(),
+                message: REDIRECT_MESSAGE.into(),
+                category: None,
+                retryable: Some(false),
+                retry_after_s: None,
+                retry_after: None,
+                request_id,
+                detail: Value::Null,
+                sdk_class: None,
+            };
+        }
         let payload: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let detail = payload.get("detail").cloned().unwrap_or(Value::Null);
         let text = |key: &str| detail.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -198,10 +293,7 @@ impl ApiError {
             retryable: detail.get("retryable").and_then(Value::as_bool),
             retry_after_s: seconds,
             retry_after,
-            request_id: headers
-                .get("x-request-id")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
+            request_id,
             detail,
             sdk_class: None,
         }
@@ -219,11 +311,41 @@ pub(crate) fn parse_retry_after(raw: &str, now: SystemTime) -> Option<f64> {
 }
 
 impl ApiError {
-    /// The typed class derived from the code and HTTP status. HTTP 429 is
-    /// always [`ErrorKind::RateLimited`]. HTTP 5xx is
+    /// The typed class derived from the reason, the code and the HTTP status. HTTP 429
+    /// is always [`ErrorKind::RateLimited`]. HTTP 5xx is
     /// [`ErrorKind::BackendUnavailable`] unless the code is `IDEMPOTENT_IN_PROGRESS`.
     pub fn kind(&self) -> ErrorKind {
-        ErrorKind::of(self.status, &self.code)
+        ErrorKind::of(self.status, &self.code, self.reason().unwrap_or(""))
+    }
+
+    /// The server's `detail.reason`: which refusal of its code this is, the word to
+    /// branch on. Of a [`ErrorKind::WrongCell`] answer it says why the org is not here:
+    /// `moved` (it moved to the cell [`ApiError::cell`] names), `incoming` (it is moving
+    /// here and that cell still serves it), or empty when no move is why. `None` when the
+    /// body names none.
+    pub fn reason(&self) -> Option<&str> {
+        self.detail.get("reason").and_then(Value::as_str)
+    }
+
+    /// The page that asks the person the call acts for to approve the bot, of a
+    /// [`ErrorKind::DelegationRequired`] answer: show it to that person alone, never in a
+    /// log. `None` for every other class and when the server signed none.
+    pub fn consent_link(&self) -> Option<&str> {
+        self.detail_of(ErrorKind::DelegationRequired, "consent_link")
+            .filter(|link| !link.is_empty())
+    }
+
+    /// The namespaces a write read, of a [`ErrorKind::LabelRefused`] answer, as the body
+    /// lists them; empty for every other class and when the body names none.
+    pub fn namespaces(&self) -> Vec<&str> {
+        if self.kind() != ErrorKind::LabelRefused {
+            return Vec::new();
+        }
+        self.detail
+            .get("namespaces")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
     }
 
     /// Whose move the error is: the category the server declared, else the
@@ -268,6 +390,12 @@ impl ApiError {
         self.detail_of(ErrorKind::WrongCell, "cell")
     }
 
+    /// The host to call for the org of a [`ErrorKind::WrongCell`] answer; `None`
+    /// for every other class and when the server named none.
+    pub fn host(&self) -> Option<&str> {
+        self.detail_of(ErrorKind::WrongCell, "host")
+    }
+
     /// The SDK's class for a body that names none: a code it never retries
     /// keeps that code's class, else the HTTP status alone decides.
     fn fallback_class(&self) -> (ErrorCategory, bool) {
@@ -298,7 +426,10 @@ impl ApiError {
     }
 
     pub(crate) fn forbids_retry(&self) -> bool {
-        self.category.as_deref() == Some("configuration") || never_retried(&self.code).is_some()
+        // A consent only the person gives: no resend passes it.
+        self.kind() == ErrorKind::DelegationRequired
+            || self.category.as_deref() == Some("configuration")
+            || never_retried(&self.code).is_some()
     }
 
     /// A detail field of one class only, so a value of another class is not read as its own.
@@ -357,15 +488,27 @@ pub enum Error {
     #[display("{_0}")]
     Api(Box<ApiError>),
     /// The request asked the operation for another time (`known_as_of`, `as_of` or
-    /// `version`) and the answer carries no coverage block: the server that answered
-    /// did not read the time field, as an older build during a rolling upgrade does
-    /// not, and served today's state. The answer is not one for the time asked; send
+    /// `version`) and the answer carries no coverage block for that time: the server that
+    /// answered did not read the time field, as an older build during a rolling upgrade
+    /// does not, and served today's state. The answer is not one for the time asked; send
     /// the request again. `fields` names the time fields the request sent.
     #[display(
-        "{op} was sent {fields} and its answer carries no coverage block: the server that answered did not read the time field and served today's state"
+        "{op} was sent {fields} and its answer carries no coverage block for that time: the server that answered did not read the time field and served today's state"
     )]
     #[non_exhaustive]
     PastTimeNotAnswered { op: String, fields: String },
+    /// A 2xx answer shows the server did not apply request fields the operation checks:
+    /// it does not know them, as an older build during a rolling upgrade does not.
+    /// `fields` names them in the operation's order; `stored` is true when a write was
+    /// stored without them, and then a resend writes it again. The failure's metadata
+    /// carries the answer's `ignored_args`.
+    #[display("{}", crate::not_applied::message(op, fields, *stored))]
+    #[non_exhaustive]
+    NotApplied {
+        op: String,
+        fields: Vec<String>,
+        stored: bool,
+    },
     /// A client with a session protection store withheld an answer: the answer could
     /// not be checked for the server's `mirrored` mark, or the store did not confirm
     /// the protected state. Also returned for a call of
@@ -379,6 +522,9 @@ pub enum Error {
     /// attempt of the same call was, and the failure carries that attempt's metadata.
     #[display("automatic session capture is suppressed")]
     AutomaticCaptureSuppressed,
+    /// A reply was truncated and offers no cursor that can advance the walk.
+    #[display("page was truncated without a usable continuation cursor; reduce limit or increase reply_chars")]
+    TruncatedPage,
 }
 
 impl Error {
@@ -395,8 +541,9 @@ impl Error {
     /// `Dependency`, an invalid response `Internal`, and an invalid request or
     /// client configuration `Input`. Credential failures are `Auth` when a
     /// new login is needed and `Dependency` when renewal can be retried. A
-    /// withheld answer (`SessionProtectionUnavailable`) is `Dependency` and a
-    /// suppressed automatic call `Input`.
+    /// withheld answer (`SessionProtectionUnavailable`) and an answer that did
+    /// not apply a sent field (`NotApplied`) are `Dependency`, and a suppressed
+    /// automatic call `Input`.
     pub fn category(&self) -> ErrorCategory {
         match self {
             Self::Credentials { retryable, .. } => {
@@ -412,6 +559,7 @@ impl Error {
             | Self::Timeout
             | Self::FileIo(_)
             | Self::PastTimeNotAnswered { .. }
+            | Self::NotApplied { .. }
             | Self::SessionProtectionUnavailable => ErrorCategory::Dependency,
             Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
@@ -426,7 +574,8 @@ impl Error {
     /// For file ingestion this describes the failed request, not permission
     /// to restart the workflow. Resume a known job before considering resubmission.
     /// Neither session protection error is retryable: a withheld answer of a
-    /// write may follow a write.
+    /// write may follow a write. An answer that did not apply a sent field is
+    /// retryable only when nothing was stored.
     pub fn retryable(&self) -> bool {
         match self {
             Self::Credentials { retryable, .. } => *retryable,
@@ -434,6 +583,7 @@ impl Error {
             Self::Ingest { source, .. } => source.retryable(),
             Self::Transport(source) => source.is_connect(),
             Self::PastTimeNotAnswered { .. } => true,
+            Self::NotApplied { stored, .. } => !*stored,
             _ => false,
         }
     }
@@ -676,6 +826,11 @@ mod tests {
                 ErrorKind::Validation,
             ),
             (422, json!({}), ErrorKind::Validation),
+            (
+                422,
+                json!({"code": "SECRET_REFUSED"}),
+                ErrorKind::Validation,
+            ),
             (401, json!({}), ErrorKind::Auth),
             (403, json!({"code": "MODEL_CALL_REFUSED"}), ErrorKind::Auth),
             (404, json!({"code": "AUTH_INSUFFICIENT"}), ErrorKind::Auth),
@@ -715,8 +870,94 @@ mod tests {
                 ErrorKind::Other,
             ),
             (423, json!({"code": "LOCKED"}), ErrorKind::Other),
+            (
+                401,
+                json!({"code": "AUTH_INVALID", "reason": "delegation_required"}),
+                ErrorKind::DelegationRequired,
+            ),
+            (
+                422,
+                json!({"code": "VALIDATION_FAILED", "reason": "label_too_wide"}),
+                ErrorKind::LabelRefused,
+            ),
+            // A reason under another code is another refusal.
+            (
+                403,
+                json!({"code": "AUTH_INSUFFICIENT", "reason": "delegation_required"}),
+                ErrorKind::Auth,
+            ),
+            (
+                401,
+                json!({"code": "AUTH_INVALID", "reason": "token_expired"}),
+                ErrorKind::Auth,
+            ),
+            (
+                503,
+                json!({"code": "AUTH_INVALID", "reason": "delegation_required"}),
+                ErrorKind::BackendUnavailable,
+            ),
         ] {
-            assert_eq!(api(status, detail).kind(), expected);
+            assert_eq!(api(status, detail.clone()).kind(), expected, "{detail}");
+        }
+    }
+
+    #[test]
+    fn a_reason_s_class_reads_its_own_fields() {
+        let link = "https://loom.example/consent/abc";
+        let refused = api(
+            401,
+            json!({"code": "AUTH_INVALID", "reason": "delegation_required",
+                   "message": "the person has not approved this bot", "consent_link": link}),
+        );
+        assert_eq!(refused.kind(), ErrorKind::DelegationRequired);
+        assert!(refused.kind().is_auth() && !refused.kind().is_validation());
+        assert_eq!(refused.reason(), Some("delegation_required"));
+        assert_eq!(refused.consent_link(), Some(link));
+        assert!(!refused.to_string().contains(link));
+        let debugged = format!("{refused:?}");
+        assert!(
+            !debugged.contains(link) && debugged.contains("<redacted>"),
+            "{debugged}"
+        );
+        assert!(refused.namespaces().is_empty());
+
+        let label = api(
+            422,
+            json!({"code": "VALIDATION_FAILED", "reason": "derivation_required",
+                   "namespaces": ["ns-a", "ns-b"], "consent_link": link}),
+        );
+        assert_eq!(label.kind(), ErrorKind::LabelRefused);
+        assert!(label.kind().is_validation());
+        assert_eq!(label.namespaces(), ["ns-a", "ns-b"]);
+        assert_eq!(label.consent_link(), None);
+
+        let plain = api(
+            422,
+            json!({"code": "VALIDATION_FAILED", "namespaces": ["ns-a"]}),
+        );
+        assert_eq!(plain.reason(), None);
+        assert!(plain.namespaces().is_empty());
+        assert_eq!(
+            api(
+                401,
+                json!({"code": "AUTH_INVALID", "reason": "delegation_required"})
+            )
+            .consent_link(),
+            None
+        );
+
+        assert!(delegation_required(
+            br#"{"detail":{"code":"AUTH_INVALID","reason":"delegation_required"}}"#
+        ));
+        for body in [
+            &b"{}"[..],
+            b"not json",
+            br#"{"detail":"delegation_required"}"#,
+            br#"{"detail":{"reason":"token_expired"}}"#,
+            br#"{"detail":{"reason":"delegation_required"}}"#,
+            br#"{"detail":{"code":"AUTH_INSUFFICIENT","reason":"delegation_required"}}"#,
+        ] {
+            assert!(!delegation_required(body));
         }
     }
 
@@ -746,9 +987,12 @@ mod tests {
             ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
             ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
             ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+            ("EGRESS_REFUSED", ErrorCategory::Configuration),
             ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
             ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+            ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
             ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+            ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
             ("TENANCY_REFUSED", ErrorCategory::Configuration),
         ] {
             let error = api(503, json!({"code": code}));
@@ -857,6 +1101,20 @@ mod tests {
             json!({"code": "PRECONDITION_FAILED", "org": "acme", "cell": "eu"}),
         );
         assert_eq!((home.org(), home.cell()), (None, None));
+        let moved = api(
+            409,
+            json!({"code": "WRONG_CELL", "host": "acme.example.com", "reason": "moved"}),
+        );
+        assert_eq!(
+            (moved.host(), moved.reason()),
+            (Some("acme.example.com"), Some("moved"))
+        );
+        let moving = api(
+            503,
+            json!({"code": "ORG_MOVING", "org": "acme", "state": "moving"}),
+        );
+        assert_eq!(moving.kind(), ErrorKind::BackendUnavailable);
+        assert!(moving.retryable());
 
         let mut error = api(503, json!({"code": "OVERLOADED"}));
         error.mark_maybe_applied(false);

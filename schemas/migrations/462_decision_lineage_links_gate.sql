@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- sends a mined decision's lineage links (DECISION_LINKS_MIGRATION in
+-- server/memory/domain/decision_lineage_links.py) and deletes them with the decision it
+-- purges and with a source a privacy removal takes from it. An older build purges and
+-- keeps decisions without touching their links, so a row naming the removed item would
+-- stay; a lineage link is written only once every live process runs this version
+-- (machines.fleet_at).

@@ -27,10 +27,19 @@ EMBEDDINGS = [
     "INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8",
     "INDEX version_minmax version TYPE minmax GRANULARITY 1",
     "INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1",
+    "INDEX content_excerpt_text content_excerpt_lc TYPE text(tokenizer = splitByNonAlpha) "
+    "GRANULARITY 100000000",
+    "INDEX content_excerpt_stem_text content_excerpt_stem TYPE text(tokenizer = splitByNonAlpha) "
+    "GRANULARITY 100000000",
+    "INDEX content_excerpt_lemma_text content_excerpt_lemma "
+    "TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000",
 ]
 VERSIONS = [
     "INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4",
     "INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4",
+    "INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4",
+    "INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) "
+    "TYPE bloom_filter(0.01) GRANULARITY 4",
 ]
 
 

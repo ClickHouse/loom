@@ -130,21 +130,66 @@ async def test_a_folder_pages_with_its_cursor(control_plane_url: str) -> None:
         assert r.json()["detail"]["code"] == "CURSOR_ORDER_CHANGED", r.text
 
 
+async def test_a_scheme_address_is_listed_under_its_first_folder(control_plane_url: str) -> None:
+    """The top lists `doc://kb/policy.md` under `doc://kb/`, a prefix that ends inside
+    `doc://` lists the same entries, and `doc://kb/` holds the document and its
+    subfolder; read one entry a page, the top's entries are those of one page. Fails
+    when a '/' of `doc://` ends a folder, so the top answers `doc:/`, or when a page
+    boundary passes an entry."""
+    org = unique_org("browse-scheme")
+    uris = ("doc://kb/policy.md", "doc://kb/hr/leave.md", "doc://ops/x.md", "docs/a.md")
+    expected = [(NS, "doc://kb/", 2), (NS, "doc://ops/", 1), (NS, "docs/", 1)]
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        for uri in uris:
+            await _op(
+                c, "knowledge.add", org, source_uri=uri, title=uri, content=f"The text of {uri}."
+            )
+        top = await _op(c, "knowledge.list", org, delimiter="/")
+        assert (_uris(top), _prefixes(top)) == ([], expected)
+        for prefix in ("doc:", "doc:/", "doc://"):
+            under = await _op(c, "knowledge.list", org, uri_prefix=[prefix], delimiter="/")
+            assert (_uris(under), _prefixes(under)) == ([], expected[:2]), prefix
+        folder = await _op(c, "knowledge.list", org, uri_prefix=["doc://kb/"], delimiter="/")
+        assert _uris(folder) == ["doc://kb/policy.md"]
+        assert _prefixes(folder) == [(NS, "doc://kb/hr/", 1)]
+
+        paged: list[tuple[str, str, int]] = []
+        cursor = None
+        for _ in range(10):
+            page = await _op(
+                c,
+                "knowledge.list",
+                org,
+                delimiter="/",
+                limit=1,
+                **({"cursor": cursor} if cursor else {}),
+            )
+            paged += _prefixes(page)
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+        assert paged == expected
+
+
 async def test_get_lines_reads_a_range_and_the_line_count(control_plane_url: str) -> None:
     """Lines 2-3 of a five-line text with carriage returns are its second and third
-    lines without them, with `line_count` 5; `revision` and `content_sha256` stay the
-    whole text's. Fails when a range keeps a carriage return, counts a trailing line
-    feed as a line, or answers a hash of the range."""
+    lines without them, with `line_count` 5 as on the whole read, and a `range` naming
+    where they lie in the text; `revision` and `content_sha256` stay the whole text's.
+    At the document's one revision the text is the exact past answer, read by lines as
+    today's. Fails when a range keeps a carriage return, counts a trailing line feed as
+    a line, answers a hash of the range, or refuses a range of a past text."""
     org = unique_org("browse-lines")
     text = "# Runbook\r\nStep one.\r\nStep two.\r\n\r\nDone.\r\n"
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
         await _op(c, "knowledge.add", org, source_uri="runbook.md", content=text)
         whole = await _op(c, "knowledge.get", org, source_uri="runbook.md")
-        assert whole["line_count"] is None
+        assert (whole["line_count"], whole["body_total"], whole["complete"]) == (5, 42, True)
         part = await _op(
             c, "knowledge.get", org, source_uri="runbook.md", lines={"start": 2, "end": 3}
         )
         assert (part["content"], part["line_count"]) == ("Step one.\nStep two.", 5)
+        assert part["range"] == {"char_start": 11, "char_end": 33, "line_start": 2, "line_end": 3}
+        assert (part["complete"], part["evidence"]) == (False, "partial")
         same = ("revision", "content_sha256", "title", "doc_id")
         assert {k: part[k] for k in same} == {k: whole[k] for k in same}
 
@@ -153,7 +198,7 @@ async def test_get_lines_reads_a_range_and_the_line_count(control_plane_url: str
         )
         assert r.status_code == 422, r.text
         assert r.json()["detail"]["reason"] == "bad_lines", r.text
-        r = await _post(
+        past = await _op(
             c,
             "knowledge.get",
             org,
@@ -161,8 +206,8 @@ async def test_get_lines_reads_a_range_and_the_line_count(control_plane_url: str
             revision=1,
             lines={"start": 1, "end": 2},
         )
-        assert r.status_code == 422, r.text
-        assert r.json()["detail"]["code"] == "PAST_TIME_UNSUPPORTED", r.text
+        assert (past["as_recorded"], past["content"]) == ("exact", "# Runbook\nStep one.")
+        assert past["range"] == {"char_start": 0, "char_end": 22, "line_start": 1, "line_end": 2}
 
 
 async def test_get_lines_past_the_end(control_plane_url: str) -> None:
@@ -179,3 +224,18 @@ async def test_get_lines_past_the_end(control_plane_url: str) -> None:
             c, "knowledge.get", org, source_uri="short.md", lines={"start": 4, "end": 9}
         )
         assert (past["found"], past["content"], past["line_count"]) == (True, "", 3)
+
+
+async def test_get_lines_serves_a_range_of_any_length(control_plane_url: str) -> None:
+    """A range of 10,000 lines is served whole to a call with no reply budget. Fails
+    when a long range is refused."""
+    org = unique_org("browse-lines-long")
+    text = "".join(f"line {n}\n" for n in range(1, 10_501))
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        await _op(c, "knowledge.add", org, source_uri="long.md", content=text)
+        part = await _op(
+            c, "knowledge.get", org, source_uri="long.md", lines={"start": 2, "end": 10_001}
+        )
+        assert part["content"] == "\n".join(f"line {n}" for n in range(2, 10_002))
+        assert (part["line_count"], part["truncated"], part.get("cut")) == (10_500, False, None)
+        assert (part["range"]["line_start"], part["range"]["line_end"]) == (2, 10_001)

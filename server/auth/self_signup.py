@@ -1,19 +1,25 @@
 """Browser-driven namespace self-signup endpoint.
 
-Gated by `LOOM_SELF_SIGNUP=open`. When enabled, any caller reaching
-`POST /v1/auth/self-signup` can mint a JWT scoped to a namespace they
-choose. The token carries:
+Gated by `LOOM_SELF_SIGNUP=open`, except for a sign-up through an org admin's invitation
+link (`invite`), which needs no setting. When enabled, any caller reaching
+`POST /v1/auth/self-signup` can claim a namespace they choose, as a password
+account, and gets the sign-in session a password sign-in starts
+(`oauth.password_session`). Its token carries:
     sub        = the namespace name (caller's identity going forward)
-    org        = settings.self_signup_org (a request naming another is refused)
+    org        = settings.self_signup_org (a request naming another is refused), or
+                 with `invite` the link's org
     namespaces = [<the namespace>]
     roles      = ['writer']: a name a setting or a grant empowers cannot
                  be claimed (`refuse_empowered`)
-    sa         = false  (user token, not service account)
+    sid        = the session, which the dashboard refreshes and ends at sign-out
 
 For trusted-network deployments where reachability is the access
 boundary. Hardened deployments should front this with a federated
-upstream (oauth2-proxy, Cloudflare Access, custom) that mints
-short-lived Loom JWTs from verified identity claims.
+upstream that mints short-lived Loom JWTs from verified identity claims.
+
+With `invite`, the account is made under the email the invitation was made for, and takes
+the invitation's role in the same request (`SignupInvites`). Single sign-on closes this way
+in too.
 """
 
 from __future__ import annotations
@@ -26,28 +32,41 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol, Self
 from urllib.parse import urlencode
 
 import idna
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from server.auth import tenancy
+from server.auth import namespace_rows, oauth, org_host, pg_service_accounts, tenancy
 from server.auth.attempts import Attempts, client_address
 from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token
+from server.auth.login import session_refused
 from server.auth.passwords import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
-from server.core import grant_cache, leases, write_deadline
-from server.core.ch import get_client, sequential_reads, set_query_tag
+from server.core import (
+    governance_journal,
+    grant_cache,
+    leases,
+    mode_steps,
+    pg,
+    pg_grants,
+    pg_registry,
+    write_deadline,
+)
+from server.core.ch import decision_reads, get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import GrantBusyError
+from server.core.errors import BackendUnavailableError, GrantBusyError, SelfSignupDisabledError
+from server.core.grant_sql import refuse_undecided
+from server.core.listed_names import quoted_name
+from server.core.principals import is_public
 from server.settings import settings
 
 router = APIRouter()
@@ -56,6 +75,7 @@ _EMAIL_ATOM = r"(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]|[^\x00-\x7f])+"
 _SIGNUP_EMAIL_LOCAL = re.compile(rf"{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*")
 
 
+@pg_registry.landing()
 async def provision_account(
     *,
     org: str,
@@ -67,6 +87,7 @@ async def provision_account(
     tags: list[str] | None = None,
     ch: Any = None,
     index_role: str = "member",
+    owner_grant: bool = True,
 ) -> None:
     """Create a loom.namespaces row + the owner's admin self-grant.
 
@@ -76,10 +97,12 @@ async def provision_account(
     can't drift. password_hash="" = no password sign-in. `ch` defaults to
     the server's client. An account with a contact email gets its row in the router's
     email-to-org index first (`identity_index.account_added`), as `index_role`: `owner`
-    for an org's first owner, '' for a caller that posted it already.
+    for an org's first owner, '' for a caller that posted it already. Under Postgres the
+    registry write waits for its mirror row after the grant, or at the end of the caller's
+    `pg_registry.landing()`. `owner_grant=False` writes the row alone: a namespace no
+    subject administers (the security canary's).
     """
     from server.auth import identity_index
-    from server.auth.authz import identity_write
 
     ch = ch or get_client()
     now = naive_utc_now_seconds()
@@ -88,78 +111,155 @@ async def provision_account(
             await identity_index.account_added(
                 contact_email, org, role=index_role, verified=not password_hash
             )
-        with identity_write(org):
-            await ch.insert(
-                "loom.namespaces",
-                [
-                    {
-                        "org": org,
-                        "namespace": namespace,
-                        "owner_email": subject,
-                        "contact_email": contact_email,
-                        "password_hash": password_hash,
-                        "description": description,
-                        "tags": list(tags or []),
-                        "active": True,
-                        "conflict_threshold": None,
-                        "retention_days": 0,
-                        "warm_days": 0,
-                        "visibility": "private",
-                        "classification": "standard",
-                        "join_policy": "inherit",
-                        "created_at": now,
-                        "updated_at": now,
-                    }
-                ],
-            )
-    await insert_owner_grant(org, namespace, subject, ch=ch)
+        row = {
+            "org": org,
+            "namespace": namespace,
+            "owner_email": subject,
+            "contact_email": contact_email,
+            "password_hash": password_hash,
+            "description": description,
+            "tags": list(tags or []),
+            "active": True,
+            "conflict_threshold": None,
+            "retention_days": 0,
+            "warm_days": 0,
+            "visibility": "private",
+            "classification": "standard",
+            "join_policy": "inherit",
+            "created_at": now,
+            "updated_at": now,
+        }
+        await namespace_rows.write(org, [row], ch=ch)
+    if owner_grant:
+        await insert_owner_grant(org, namespace, subject, ch=ch)
 
 
 async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any = None) -> None:
     """The owner's admin self-grant a provisioned account starts with."""
-    ch = ch or get_client()
-    await ch.insert(
-        "loom.namespace_grants",
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "subject": subject,
-                "role": "admin",
-                "granted_at": naive_utc_now_seconds(),
-                "granted_by": subject,
-                "revoked_at": None,
-                "version": time.time_ns(),
-            }
-        ],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
-    await grant_cache.changed(org)
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "subject": subject,
+        "role": "admin",
+        "granted_at": naive_utc_now_seconds(),
+        "granted_by": subject,
+        "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
+        "version": time.time_ns(),
+    }
+    await _write_grant(row, ch or get_client())
+
+
+async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None = None) -> None:
+    if pg.enabled():
+        pg_grants.refuse([row])  # refuses an undecided row too
+    else:
+        refuse_undecided([row])
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_grants.write([row])
+            return
+        await ch.insert(
+            "loom.namespace_grants",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+        await grant_cache.changed(row["org"], subjects)
+
+    await governance_journal.governed_write("loom.namespace_grants", [row], write)
 
 
 class SelfSignupInput(BaseModel):
     namespace: Annotated[str, Field(min_length=1, max_length=128)]
-    org: str | None = None  # defaults to settings.self_signup_org
-    email: Annotated[str, Field(min_length=3, max_length=320)]
+    # settings.self_signup_org, the only org a sign-up without `invite` may name; with
+    # `invite`, the link's org, sent with it.
+    org: str | None = None
+    # Needed without `invite`; with it the account takes the invitation's email, and one
+    # sent must be that one.
+    email: Annotated[str, Field(max_length=320)] = ""
     # argon2id-hashed before storage; repr=False keeps it out of logs and tracebacks
     password: Annotated[
         str, Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH, repr=False)
     ]
-    ttl_days: Annotated[int, Field(ge=1, le=3650)] = 365
+    # Served and ignored, and named in the answer's `ignored_args`: the sign-up's token is a
+    # session's, which lasts `oauth_access_token_ttl_seconds` and refreshes.
+    ttl_days: int | None = None
+    # An invitation link's secret and the namespace it names
+    # (`/spaces#invite=<secret>&org=<org>&namespace=<namespace>`), sent together.
+    invite: Annotated[str, Field(max_length=128, repr=False)] = ""
+    invite_namespace: Annotated[str, Field(max_length=128)] = ""
+
+    @model_validator(mode="after")
+    def _link_or_email(self) -> Self:
+        # Refused before any claim: an empty email would key every such sign-up's email
+        # claim alike. Its shape is checked with the account (`valid_signup_email`).
+        if self.invite or self.invite_namespace:
+            if not (self.invite and self.invite_namespace and self.org):
+                raise ValueError("an invitation link's secret, namespace and org are sent together")
+        elif not self.email.strip():
+            raise ValueError("an email is needed without an invitation link")
+        return self
 
 
 class SelfSignupOutput(BaseModel):
+    # The session's access token, and the refresh token that replaces it at `/oauth/token`
+    # (client `loom-dashboard`) and ends the session at `/oauth/revoke`, as a sign-in's.
     token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
     namespace: str
     org: str
     subject: str
     namespaces: list[str] = []
+    # When the access token ends (UTC); the refresh token outlives it.
     expires_at: datetime | None = None
+    ignored_args: list[str] = []
+    # With `invite`: whether the account took the invitation's role. False when the grant
+    # failed after the account was made: the link is open again, for the account to accept.
+    invite_accepted: bool = False
 
 
-def _signup_gate() -> None:
+class SignupInvites(Protocol):
+    """The invitations a sign-up through a link reads and spends
+    (`server.identity.app.invites.LinkSignups`), handed in by the composition root
+    (`server.wiring`)."""
+
+    async def email(self, org: str, namespace: str, secret: str) -> str:
+        """The email the invitation `secret` to `namespace` was made for; 404 when there is
+        none."""
+        ...
+
+    async def sign_up(self, input: SelfSignupInput, org: str, handle: str) -> tuple[int, bool]:
+        """Spend the link for the account `handle`, make the account (`make_account`), then
+        give it the invitation's role: `make_account`'s answer, and whether the account took
+        the role."""
+        ...
+
+
+_invites: SignupInvites | None = None
+
+
+def use_invites(invites: SignupInvites) -> None:
+    global _invites
+    _invites = invites
+
+
+def _wired_invites() -> SignupInvites:
+    if _invites is None:
+        raise BackendUnavailableError("invitations are not wired in this process")
+    return _invites
+
+
+def admits(org: str) -> bool:
+    """Whether self-signup itself makes accounts in `org`."""
+    return settings.self_signup_served() and org == settings.self_signup_org
+
+
+def _signup_gate(*, invited: bool = False) -> None:
     """The two doors self-signup checks before doing anything (shared by the
-    human and the agent routes)."""
+    human and the agent routes); with an invitation link, `invites.LinkSignups`
+    decides the second by the link's maker."""
     # One way in: when the deployment is configured for SSO, identity comes from
     # the IdP (JIT-provisioned on first login). Leaving password self-signup open
     # would be an SSO bypass — so the single oidc toggle closes it.
@@ -171,16 +271,10 @@ def _signup_gate() -> None:
                 "message": "this deployment uses SSO; sign in via your identity provider",
             },
         )
-    if not settings.self_signup_served():
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "code": "SELF_SIGNUP_DISABLED",
-                "message": (
-                    "self-signup is off; ask the operator to set "
-                    "LOOM_SELF_SIGNUP=open or to mint you a token via the CLI"
-                ),
-            },
+    if not invited and not settings.self_signup_served():
+        raise SelfSignupDisabledError(
+            "self-signup is off; ask the operator to set "
+            "LOOM_SELF_SIGNUP=open or to mint you a token via the CLI"
         )
 
 
@@ -196,24 +290,75 @@ async def _org_signup_gate(org: str) -> None:
 @router.post("/v1/auth/self-signup", response_model=SelfSignupOutput)
 async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOutput:
     set_query_tag("auth.self_signup")  # these routes are not under the transports
-    _signup_gate()
-    org = signup_org(input.org)
+    _signup_gate(invited=bool(input.invite))
+    org = _link_org(input.org or "") if input.invite else signup_org(input.org)
     await _org_signup_gate(org)
     namespace = claimable_namespace(input.namespace)
     if not await human_signups.allow(client_address(request)):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
+    if input.invite:
+        await _check_link(input, org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one),
     # checked after the per-address limit so a refused sign-up costs a counted attempt.
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
-    # The name's claim, then the email's: each check-then-insert runs under its
-    # deployment-wide claim, so a second sign-up on any replica is refused.
-    # The account claim too, which namespace.register holds (order: `grant_claims`).
+    accepted = False
+    if input.invite:
+        since, accepted = await _wired_invites().sign_up(input, org, namespace)
+    else:
+        since = await make_account(input, org, namespace)
+    out = await _signed_in(input, org, namespace, since, client_address(request))
+    out.invite_accepted = accepted
+    return out
+
+
+def _link_org(named: str) -> str:
+    """The org a sign-up through an invitation link makes its account in: the link's, which
+    the request names. On an org host only the host's org, as a password sign-in there
+    reads only its accounts (`login.password_org`)."""
+    host = org_host.current()
+    if host and named != host:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "SIGNUP_ORG_FIXED",
+                "message": f"this address signs up accounts in org {quoted_name(host)} only: "
+                "open the invitation link at its own org's address",
+            },
+        )
+    return named
+
+
+async def _check_link(input: SelfSignupInput, org: str) -> None:
+    """Refuse a link no invitation holds (404) and an email sent that is not the
+    invitation's (400). Read before the org is held, so a made-up link neither records an
+    org on a cell nor learns where one is placed."""
+    email = await _wired_invites().email(org, input.invite_namespace, input.invite)
+    sent = input.email.strip().lower()
+    if sent and sent != email:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "INVITE_EMAIL_MISMATCH",
+                "message": "this invitation was made for another email: leave the email "
+                "out, and the account takes the invitation's",
+            },
+        )
+
+
+async def make_account(input: SelfSignupInput, org: str, namespace: str) -> int:
+    """Write the account `namespace` with `input`'s email and password; the time just before
+    it was written, which its session's issue reads revocations since (`_signed_in`). The
+    name's claim, then the email's: each check-then-insert runs under its deployment-wide
+    claim, so a second sign-up on any replica is refused. The account claim too, which
+    namespace.register holds (order: `grant_claims`)."""
     async with signup_claims(org, namespace, input.email):
         return await _claim_account(input, org, namespace)
 
 
-async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> SelfSignupOutput:
+async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> int:
+    """Write the account; the time just before it was written, which its session's issue
+    reads revocations since."""
     subject = namespace
 
     # First-claim-wins. If the namespace already exists, refuse — without
@@ -251,17 +396,10 @@ def valid_signup_email(email: str) -> bool:
 
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
-) -> SelfSignupOutput:
-    existing = await ch.query_one(
-        """
-        SELECT toString(ifNull(owner_email, '')) AS owner
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    if existing is not None or await directory().in_use(org, namespace, ch=ch):
+) -> int:
+    if await namespace_rows.registered(org, namespace, ch=ch) or await directory().in_use(
+        org, namespace, ch=ch
+    ):
         raise _name_claimed(namespace)
     await refuse_empowered(ch, org, namespace)
 
@@ -286,17 +424,7 @@ async def _claim_checked(
                 ),
             },
         )
-    ttl_seconds = int(input.ttl_days) * 86400
-    # Sign-up confers no role: the email is unverified and a platform-admin
-    # handle cannot be claimed here (`refuse_empowered`).
-    token = mint_token(
-        subject=subject,
-        org=org,
-        namespaces=[namespace],
-        roles=["writer"],
-        ttl_seconds=ttl_seconds,
-        is_service_account=False,
-    )
+    since = int(time.time())
     await provision_account(
         org=org,
         namespace=namespace,
@@ -305,37 +433,67 @@ async def _claim_checked(
         password_hash=await hash_password_off_loop(input.password),
         description="Created via self-signup.",
     )
+    return since
 
-    # Approximate expiry; mint_token uses time.time() internally.
-    expires_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(
-        seconds=ttl_seconds
-    )
 
+async def _signed_in(
+    input: SelfSignupInput, org: str, namespace: str, since: int, address: str
+) -> SelfSignupOutput:
+    """The new account's sign-in session (`oauth.password_session`, which counts it against
+    the session limits of the account and of `address`), started after its claims are
+    released and any invitation's role is given. A sign-up sent again finds the name taken,
+    so one whose session could not be issued sends the person to sign in."""
+    # Sign-up confers no role: the email is unverified and a platform-admin
+    # handle cannot be claimed here (`refuse_empowered`).
+    try:
+        with sequential_reads():  # the account, which a replica may not have yet
+            issued = await oauth.password_session(
+                (namespace, org, [namespace], ["writer"]), since, address=address
+            )
+    except oauth.OAuthError as e:
+        # A session limit that refused it refuses a sign-in from this address now too.
+        when = " later" if e.status_code == 429 else ""
+        unfinished = (
+            "the account was created, but its sign-in did not finish; sign in with your"
+            f" email and password{when}"
+        )
+        raise session_refused(e, unfinished=unfinished, resend=False) from None
     return SelfSignupOutput(
-        token=token,
+        token=issued.body["access_token"],
+        refresh_token=issued.body["refresh_token"],
         namespace=namespace,
         namespaces=[namespace],
         org=org,
-        subject=subject,
-        expires_at=expires_at,
+        subject=namespace,
+        expires_at=datetime.fromtimestamp(issued.expires_at, UTC).replace(tzinfo=None),
+        ignored_args=["ttl_days"] if input.ttl_days is not None else [],
     )
 
 
 async def email_in_use(ch: Any, org: str, contact_email: str) -> bool:
     """Whether an active password account of `org` already has `contact_email`. One email
     is one human: sharing it across accounts lets login pick one arbitrarily, an
-    account-takeover surface."""
-    existing = await ch.query_one(
-        """
-        SELECT count() AS n
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String}
-          AND lower(contact_email) = {ce:String}
-          AND active = 1
-          AND password_hash != ''
-        """,
-        params={"org": org, "ce": contact_email},
-    )
+    account-takeover surface. A decision statement: a sign-up provisions an account for an
+    email it answers False for."""
+    if pg.enabled():
+        return await pg_registry.matches(
+            f"org = $1 AND {pg_registry.equals(pg_registry.folded('contact_email'), '$2')} "
+            "AND active AND password_hash <> ''",
+            org,
+            contact_email,
+        )
+    with decision_reads():
+        existing = await ch.query_one(
+            """
+            SELECT count() AS n
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String}
+              AND lower(contact_email) = {ce:String}
+              AND active = 1
+              AND password_hash != ''
+            """,
+            params={"org": org, "ce": contact_email},
+        )
     return bool(existing and int(existing.get("n") or 0) > 0)
 
 
@@ -372,8 +530,9 @@ def claimable_namespace(name: str) -> str:
     shared namespace shape — so it can never spell an email, a service-account
     `sa:` subject or a wildcard that grants under that subject would honour.
     `personal-*` is reserved for per-subject auto-provisioning and a collection name for
-    `collection.create`, as `namespace.register` refuses it. (SSO's `u-`
-    names need no check here: self-signup is closed whenever SSO is on.)"""
+    `collection.create`, as `namespace.register` refuses it, and `public` is a reserved
+    subject no token carries. (SSO's `u-` names need no check here: self-signup is closed
+    whenever SSO is on.)"""
     from server.auth.sharing import is_collection
     from server.core.naming import validate_namespace_name
 
@@ -399,8 +558,84 @@ def claimable_namespace(name: str) -> str:
                 "message": "'personal-' names are reserved for auto-provisioned namespaces",
             },
         )
+    if is_public(namespace):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "reason": "public_reserved",
+                "message": "'public' is a reserved name: pick a different one",
+            },
+        )
     return namespace
 
+
+# The legs of the name-in-use read (`refuse_empowered`): an unrevoked grant or a namespace
+# and an unrevoked token (read in Postgres under the Postgres authority, where their heads
+# live), and the task plane's names. The account and token legs end with UNION ALL, so that
+# under the Postgres authority the task legs open the read.
+_HELD_ACCOUNTS = """
+        SELECT 1 AS held
+        FROM loom.namespace_grants FINAL
+        WHERE org = {org:String} AND lower(subject) = {name:String} AND revoked_at IS NULL
+        LIMIT 1
+        UNION ALL
+        SELECT 1 AS held
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND lower(owner_email) = {name:String}
+        LIMIT 1
+        UNION ALL
+"""
+_HELD_TOKENS = """
+        SELECT 1 AS held
+        FROM loom.service_accounts FINAL
+        WHERE org = {org:String} AND lower(created_by) = {name:String} AND revoked_at IS NULL
+        LIMIT 1
+        UNION ALL
+"""
+_HELD_TASKS = """
+        SELECT 1 AS held
+        FROM loom.task_inboxes FINAL
+        WHERE org = {org:String} AND is_deleted = 0
+          AND (has(arrayMap(p -> lower(p), posters), {name:String})
+               OR lower(created_by) IN ('human:' || {name:String}, 'process:' || {name:String}))
+        LIMIT 1
+        UNION ALL
+        SELECT 1 AS held
+        FROM loom.task_poster_policies FINAL
+        WHERE org = {org:String} AND is_deleted = 0 AND lower(poster) = {name:String}
+        LIMIT 1
+"""
+
+# A task the name posted, under ClickHouse-only: the task row, which no retention deletes,
+# so it outlives every event a poster cursor serves.
+_CH_TASK_POSTED = """        UNION ALL
+        SELECT 1 AS held
+        FROM loom.tasks
+        WHERE org = {org:String} AND lower(from_subject) = {name:String}
+        LIMIT 1
+        """
+# Under the Postgres authority, an event of a task the name posted: the retention of ended
+# tasks deletes the Postgres row, and its events stay in ClickHouse, where a poster cursor
+# serves them to whoever holds the subject.
+_CH_TASK_EVENT_POSTED = """        UNION ALL
+        SELECT 1 AS held
+        FROM loom.task_events
+        WHERE org = {org:String} AND lower(from_subject) = {name:String}
+        LIMIT 1
+        """
+# Under the Postgres authority, the legs whose rows are Postgres heads: an unrevoked grant,
+# a namespace the name owns, an unrevoked token it made, and a task it posted, found
+# through tasks_poster's prefix (its created event may not have reached ClickHouse yet).
+_HEADS_HELD = (
+    "SELECT EXISTS (SELECT 1 FROM loom.namespace_grants WHERE org = $1"
+    " AND lower(subject) = $2 AND revoked_at IS NULL)"
+    " OR EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1"
+    f" AND {pg_registry.equals(pg_registry.folded('owner_email'), '$2')})"
+    " OR EXISTS (SELECT 1 FROM loom.service_accounts WHERE org = $1"
+    f" AND {pg_registry.folded('created_by')} = $2 AND revoked_at IS NULL)"
+    " OR EXISTS (SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2)"
+)
 
 _LIVE_ORG_ADMIN = """
         UNION ALL
@@ -414,8 +649,8 @@ _LIVE_ORG_ADMIN = """
 async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
     grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
-    rule or a task it posted in the org, read case-folded as grants are;
-    docs/architecture/security.md has why."""
+    rule or a task it posted in the org (under the Postgres authority, or an event of
+    one), read case-folded as grants are; docs/architecture/security.md has why."""
     from server.core import org_admins
 
     trusted = {s.lower() for s in settings.trusted_callers_set}
@@ -426,44 +661,19 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     if settings.cell and await org_admins.is_admin(org, name):
         raise _name_claimed(name)
     admins = _LIVE_ORG_ADMIN if org_admins.local() else ""
-    reserved = await ch.query_one(
-        """
-        SELECT 1 AS held
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND lower(subject) = {name:String} AND revoked_at IS NULL
-        LIMIT 1
-        UNION ALL
-        SELECT 1 AS held
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND lower(owner_email) = {name:String}
-        LIMIT 1
-        UNION ALL
-        SELECT 1 AS held
-        FROM loom.service_accounts FINAL
-        WHERE org = {org:String} AND lower(created_by) = {name:String} AND revoked_at IS NULL
-        LIMIT 1
-        UNION ALL
-        SELECT 1 AS held
-        FROM loom.task_inboxes FINAL
-        WHERE org = {org:String} AND is_deleted = 0
-          AND (has(arrayMap(p -> lower(p), posters), {name:String})
-               OR lower(created_by) IN ('human:' || {name:String}, 'process:' || {name:String}))
-        LIMIT 1
-        UNION ALL
-        SELECT 1 AS held
-        FROM loom.task_poster_policies FINAL
-        WHERE org = {org:String} AND is_deleted = 0 AND lower(poster) = {name:String}
-        LIMIT 1
-        UNION ALL
-        SELECT 1 AS held
-        FROM loom.tasks
-        WHERE org = {org:String} AND lower(from_subject) = {name:String}
-        LIMIT 1
-        """
-        + admins,
-        params={"org": org, "name": name},
-    )
-    if reserved is not None:
+    if pg.enabled():
+        # The grants, namespaces, tokens and tasks are Postgres rows; a posted task's events
+        # stay in ClickHouse.
+        await mode_steps.ready(pg_service_accounts.STEP)
+        if not pg.unstorable([org, name]) and await pg.fetchval(_HEADS_HELD, org, name):
+            raise _name_claimed(name)
+        sql = _HELD_TASKS + _CH_TASK_EVENT_POSTED
+    else:
+        sql = _HELD_ACCOUNTS + _HELD_TOKENS + _HELD_TASKS + _CH_TASK_POSTED
+    # A decision statement: a claim takes a name it finds nothing held under.
+    with decision_reads():
+        held = await ch.query_one(sql + admins, params={"org": org, "name": name})
+    if held is not None:
         raise _name_claimed(name)
 
 
@@ -639,6 +849,16 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
                 "message": "name must contain a letter or digit; it becomes agent-<slug>",
             },
         )
+    if pg.enabled() and pg.unstorable(input.name):
+        # Its token row names it as given, and Postgres cannot store a NUL or a lone
+        # surrogate: refused before anything is written.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": "name cannot hold a NUL character or a lone surrogate",
+            },
+        )
     org = signup_org(input.org)
     await _org_signup_gate(org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one).
@@ -664,6 +884,7 @@ async def _single_user_agent(input: AgentSignupInput, request: Request) -> Agent
         roles=["writer"],
         ttl_seconds=ttl_seconds,
         is_service_account=False,
+        credential_kind="agent",
     )
     return AgentSignupOutput(
         token=token,
@@ -678,22 +899,16 @@ async def _single_user_agent(input: AgentSignupInput, request: Request) -> Agent
     )
 
 
+@pg_registry.landing()
 async def _provision_agent(
     input: AgentSignupInput, request: Request, org: str, namespace: str
 ) -> AgentSignupOutput:
     from server.auth.authz import identity_write
 
     ch = get_client()
-    existing = await ch.query_one(
-        """
-        SELECT 1 AS x
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    if existing is not None or await directory().in_use(org, namespace, ch=ch):
+    if await namespace_rows.registered(org, namespace, ch=ch) or await directory().in_use(
+        org, namespace, ch=ch
+    ):
         raise _name_claimed(namespace)
     # A person claims the account later under the name, as its subject.
     await refuse_empowered(ch, org, namespace)
@@ -712,6 +927,7 @@ async def _provision_agent(
         roles=["writer"],
         ttl_seconds=ttl_seconds,
         is_service_account=True,
+        credential_kind="agent",
     )
     await provision_account(
         org=org,
@@ -722,47 +938,46 @@ async def _provision_agent(
         description=input.purpose.strip() or AGENT_DESCRIPTION,
         tags=["agent"],
     )
-    await ch.insert(
-        "loom.namespace_grants",
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "subject": sa_subject,
-                "role": "writer",
-                "granted_at": now,
-                "granted_by": namespace,
-                "revoked_at": None,
-                "version": time.time_ns(),
-            }
-        ],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
-    await grant_cache.changed(org, [sa_subject])
-    with identity_write(org):
-        await ch.insert(
-            "loom.service_accounts",
-            [
-                {
-                    "org": org,
-                    "name": f"{AGENT_NAME_PREFIX}{input.name.strip()}",
-                    "sa_subject": sa_subject,
-                    "namespaces": [namespace],
-                    "roles": ["writer"],
-                    "ttl_days": int(input.ttl_days or 0),
-                    "created_by": namespace,
-                    "created_at": now,
-                    "expires_at": expires_at,
-                    "revoked_at": None,
-                    "revoked_by": "",
-                    "version": time.time_ns(),
-                    "kind": "agent",
-                    "client": AGENT_CLIENT,
-                    "inherit_creator_grants": False,
-                    "ns_roles": json.dumps({namespace: "writer"}),
-                }
-            ],
-        )
+    grant = {
+        "org": org,
+        "namespace": namespace,
+        "subject": sa_subject,
+        "role": "writer",
+        "granted_at": now,
+        "granted_by": namespace,
+        "revoked_at": None,
+        # The token's own expiry ends what it reaches.
+        "expires_at": None,
+        "reason": "",
+        "version": time.time_ns(),
+    }
+    await _write_grant(grant, ch, [sa_subject])
+    token_row = {
+        "org": org,
+        "name": f"{AGENT_NAME_PREFIX}{input.name.strip()}",
+        "sa_subject": sa_subject,
+        "namespaces": [namespace],
+        "roles": ["writer"],
+        "ttl_days": int(input.ttl_days or 0),
+        "created_by": namespace,
+        "created_at": now,
+        "expires_at": expires_at,
+        "revoked_at": None,
+        "revoked_by": "",
+        "kind": "agent",
+        "client": AGENT_CLIENT,
+        "inherit_creator_grants": False,
+        "ns_roles": json.dumps({namespace: "writer"}),
+    }
+
+    async def write_token() -> None:
+        with identity_write(org):
+            if pg.enabled():
+                await pg_service_accounts.upsert(token_row)
+            else:
+                await ch.insert("loom.service_accounts", [{**token_row, "version": time.time_ns()}])
+
+    await governance_journal.governed_write("loom.service_accounts", [token_row], write_token)
     return AgentSignupOutput(
         token=token,
         namespace=namespace,

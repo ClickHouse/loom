@@ -10,7 +10,10 @@ of their full vectors, at or above the embedder's calibrated duplicate threshold
 chunks' spans, their pages of vectors and the same texts are read side by side, a read
 that fails stopping the others, and a page is projected while the next one is read. The
 default report compares up to `SECTIONS_INLINE` sections and skips the rule above that,
-naming the finding mode, which compares up to `SECTIONS_MAX`.
+naming the finding mode, which compares up to `SECTIONS_MAX`. A person's kept document in
+the derived shadow and the shared one in the target at one address are two compared
+documents, each with its own sections; being two versions of one address, they are never
+a pair of each other.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch_params import FIELD_BYTES
 from server.embedding import get_embedder
 from server.knowledge.domain import near_duplicates as nd
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.near_duplicates import Group, Node
 from server.knowledge.domain.section_split import SEPARATOR
 from server.knowledge.domain.sections import DocSection, SectionLookup, from_record
@@ -115,7 +119,7 @@ async def find(org: str, namespace: str, *, source_uri: str, full: bool) -> Near
         notes.append(
             f"{other} documents have chunks under another embedding model, which were not compared"
         )
-    found, addresses = await _grouped(org, namespace, verified, same)
+    found, addresses = await _grouped(org, verified, same)
     return NearDuplicates(
         groups=found,
         addresses=addresses,
@@ -126,10 +130,11 @@ async def find(org: str, namespace: str, *, source_uri: str, full: bool) -> Near
 
 @dataclass(frozen=True)
 class _Row:
-    """A compared section: its span and its document's ordinal."""
+    """A compared section: its span and the ordinals of its document and its address."""
 
     span: SectionSpan
-    doc: int
+    doc: int  # among the documents compared
+    address: int  # among their addresses
 
 
 async def _verified(
@@ -140,17 +145,22 @@ async def _verified(
     threshold: float,
     source_uri: str,
 ) -> tuple[list[tuple[_Row, _Row, float]], bool]:
-    """The pairs of sections of different documents whose full vectors' cosine reaches
-    `threshold`, among the candidates the projection found (with `source_uri`, those of
-    a section of that document), and whether candidates were left for want of room."""
+    """The pairs of sections of documents at different addresses whose full vectors'
+    cosine reaches `threshold`, among the candidates the projection found (with
+    `source_uri`, those of a section of a document there), and whether candidates were
+    left for want of room."""
     # with source_uri its sections are the queries: none when it has no chunk under the model
     if not any(not source_uri or c["source_uri"] == source_uri for c in compared):
         return [], False
     dim = max(c["dim"] for c in compared)
-    versions = [(c["source_uri"], c["doc_version"]) for c in compared]
-    ordinal = {uri: i for i, (uri, _) in enumerate(versions)}
+    # A readable shadow's copy may lack a chunk: the statements read its chunks' own
+    # vectors beside (`store.section_vectors_page`, `store.section_vectors`).
+    copy = vector_copy.complete(namespace)
+    versions = [(c["namespace"], c["source_uri"], c["doc_version"]) for c in compared]
+    ordinal = {(ns, uri): i for i, (ns, uri, _) in enumerate(versions)}
+    address = {uri: i for i, uri in enumerate(dict.fromkeys(uri for _, uri, _ in versions))}
     pages = nd.vector_pages(
-        [(c["source_uri"], c["doc_version"], c["idx_end"]) for c in compared],
+        [(c["namespace"], c["source_uri"], c["doc_version"], c["idx_end"]) for c in compared],
         nd.page_rows(dim),
         widths=store.page_widths,
         field_bytes=FIELD_BYTES,
@@ -165,19 +175,20 @@ async def _verified(
             limit=sum(c["sections"] for c in compared),
         )
     )
-    projected = asyncio.ensure_future(_projected(org, namespace, model, dim, pages))
+    projected = asyncio.ensure_future(_projected(org, namespace, model, dim, pages, copy=copy))
     await gather_or_cancel(spanned, projected)
     spans, sums = spanned.result(), projected.result()
     rows = [
-        _Row(sp, ordinal[sp["source_uri"]])
+        _Row(sp, ordinal[(sp["namespace"], sp["source_uri"])], address[sp["source_uri"]])
         for sp in spans
-        if (ordinal[sp["source_uri"]], sp["section_idx"]) in sums
     ]
+    rows = [r for r in rows if (r.doc, r.span["section_idx"]) in sums]
     if len(rows) < 2:
         return [], False
     x, kept = nd.unit_rows(np.stack([sums[(r.doc, r.span["section_idx"])] for r in rows]))
     rows = [rows[i] for i in kept]
-    doc = np.array([r.doc for r in rows], np.int64)
+    # The two documents of one address are never a pair.
+    doc = np.array([r.address for r in rows], np.int64)
     queries = (
         np.array([i for i, r in enumerate(rows) if r.span["source_uri"] == source_uri], np.int64)
         if source_uri
@@ -196,7 +207,8 @@ async def _verified(
         model=model,
         dim=dim,
         sections=[_section(rows[i].span) for i in need],
-        versions=dict(versions[rows[i].doc] for i in need),
+        versions={(ns, uri): v for ns, uri, v in (versions[rows[i].doc] for i in need)},
+        copy=copy,
     )
     o, v = nd.decode_section_vectors(data, dim)
     full = np.zeros((len(need), dim), np.float32)
@@ -214,16 +226,19 @@ async def _verified(
 
 
 async def _projected(
-    org: str, namespace: str, model: str, dim: int, pages: list[nd.VectorPage]
+    org: str, namespace: str, model: str, dim: int, pages: list[nd.VectorPage], *, copy: bool
 ) -> dict[tuple[int, int], nd.Floats]:
-    """Each section's projected sum by (document ordinal, section_idx). PAGES_IN_FLIGHT
-    pages are read or projected at once, so one page's projection overlaps the next
-    page's read; a page's bytes go once it is projected."""
+    """Each section's projected sum by (document ordinal, section_idx), its vectors read
+    from the copy with `copy`. PAGES_IN_FLIGHT pages are read or projected at once, so one
+    page's projection overlaps the next page's read; a page's bytes go once it is
+    projected."""
     sums: dict[tuple[int, int], nd.Floats] = {}
     adding = threading.Lock()  # a section split across pages is summed by one page at a time
 
     async def project(page: nd.VectorPage) -> None:
-        raw = await store.section_vectors_page(org, namespace, model=model, dim=dim, page=page)
+        raw = await store.section_vectors_page(
+            org, namespace, model=model, dim=dim, page=page, copy=copy
+        )
         await asyncio.to_thread(_add_page, sums, adding, page, raw, dim)
 
     await bounded_gather(nd.PAGES_IN_FLIGHT, (project(p) for p in pages))
@@ -243,8 +258,13 @@ def _add_page(
         nd.add_projections(sums, projected)
 
 
-def _section(span: SectionSpan) -> tuple[str, int, str]:
-    return span["source_uri"], span["section_idx"], span["path_raw"]
+def _section(span: SectionSpan) -> tuple[str, str, int, str]:
+    return span["namespace"], span["source_uri"], span["section_idx"], span["path_raw"]
+
+
+def _key(span: SectionSpan) -> tuple[str, str]:
+    """The document of a compared section: the namespace that stores it, its address."""
+    return span["namespace"], span["source_uri"]
 
 
 def _path(span: SectionSpan) -> tuple[str, ...]:
@@ -284,31 +304,34 @@ def node_of(span: SectionSpan, record: Record) -> tuple[Node, str]:
 
 async def _grouped(
     org: str,
-    namespace: str,
     verified: list[tuple[_Row, _Row, float]],
     same: list[document_parses.IdenticalBody],
 ) -> tuple[list[Group], dict[Node, str]]:
     """The groups of the verified pairs and the same texts, and the address of each of
     their nodes. In a report of one document every pair and every text holds a section of
-    it, so every group does."""
-    uris = {r.span["source_uri"] for pair in verified for r in pair[:2]}
-    uris |= {uri for b in same for uri, _ in b["places"]}
-    read = await document_parses.sections_of_many(org, [(namespace, u) for u in sorted(uris)])
-    records = {uri: Record(from_record(cols)) for (_, uri), cols in read.items()}
+    it, so every group does. A verified section is named by the parse record of its own
+    document, under the namespace that stores it, and a same text's place by the record
+    that holds it."""
+    keys = {_key(r.span) for pair in verified for r in pair[:2]}
+    keys |= {(stored_in, uri) for b in same for uri, _, stored_in in b["places"]}
+    read = await document_parses.sections_of_many(org, sorted(keys))
+    records = {key: Record(from_record(cols)) for key, cols in read.items()}
     addresses: dict[Node, str] = {}
     pairs: list[tuple[Node, Node, float | None]] = []
     for a, b, cosine in verified:
-        na, addr_a = node_of(a.span, records.get(a.span["source_uri"], _NO_RECORD))
-        nb, addr_b = node_of(b.span, records.get(b.span["source_uri"], _NO_RECORD))
+        na, addr_a = node_of(a.span, records.get(_key(a.span), _NO_RECORD))
+        nb, addr_b = node_of(b.span, records.get(_key(b.span), _NO_RECORD))
         addresses[na], addresses[nb] = addr_a, addr_b
         pairs.append((na, nb, cosine))
     shared: dict[Node, int] = {}
     for body in same:
-        nodes = [(uri, key) for uri, key in body["places"]]
-        for n in nodes:
+        nodes = [(uri, key) for uri, key, _ in body["places"]]
+        for uri, key, stored_in in body["places"]:
+            n = (uri, key)
             shared[n] = max(shared.get(n, 0), body["documents"])
             if n not in addresses:
-                addresses[n] = records.get(n[0], _NO_RECORD).lookup.address(n[1])
+                record = records.get((stored_in, uri), _NO_RECORD)
+                addresses[n] = record.lookup.address(key)
         pairs += _same_text_pairs(nodes)
     return nd.groups(pairs, shared=shared), addresses
 

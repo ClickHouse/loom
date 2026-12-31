@@ -36,7 +36,12 @@ async def fold_ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def _no_acted(_ch: Any, result: Any, **_kw: Any) -> Any:
         return result
 
+    # Each pass goes on from the cursor the test gives it, whatever the store's fleet runs.
+    async def _behind(_ch: Any, _migration: int) -> bool:
+        return False
+
     monkeypatch.setattr(usage_fold, "acted_pass", _no_acted)
+    monkeypatch.setattr(usage_fold, "fleet_at", _behind)
     usage_fold.reset_watermark()
     ch = get_client()
     await ch.connect()
@@ -60,18 +65,11 @@ async def _pass(ch: Any, cursor: str) -> str:
     return ctx.cursor
 
 
-def _totals(ch_client: Any, org: str, mid: str, at: datetime, recall: int) -> None:
+def _totals(ch_client: Any, org: str, mid: str, at: datetime, evidence: int) -> None:
     ch_client.insert(
         "loom.memory_usage_totals",
-        [[org, "n", uuid.UUID(mid), recall, at, at]],
-        column_names=[
-            "org",
-            "namespace",
-            "memory_id",
-            "recall_count",
-            "last_recalled_at",
-            "bumped_at",
-        ],
+        [[org, "n", uuid.UUID(mid), evidence, at]],
+        column_names=["org", "namespace", "memory_id", "evidence_count", "bumped_at"],
     )
 
 

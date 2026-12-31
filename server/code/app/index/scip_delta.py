@@ -16,17 +16,20 @@ re-applying the same delta converges to the same live set.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import Callable, Generator
-from typing import Annotated, Any, Literal, Protocol
+from contextlib import AbstractAsyncContextManager
+from typing import Annotated, Any, Literal, Protocol, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.code.app.index.entry_lock import check_held
 from server.code.domain.extract.treesitter import symbol_id
 from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
+from server.core.numbers import float32
 from server.workers import pass_context
 
 DELTA_VERSION = 1
@@ -56,6 +59,9 @@ class ScipSymbol(BaseModel):
     decl_paths: list[str] = Field(default_factory=list)
 
 
+_ByteOffset = Annotated[int, Field(strict=True, ge=0, le=0xFFFFFFFF)]
+
+
 class ScipEdge(BaseModel):
     edge_kind: Literal["calls", "includes", "inherits", "overrides", "uses_type"] = "calls"
     from_qualified_name: str
@@ -68,6 +74,18 @@ class ScipEdge(BaseModel):
     # the type is exact, the overload is not, so the converter emits one edge per
     # overload at 0.8. Absent from the wire when 1.0.
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    site_ranges: list[tuple[_ByteOffset, _ByteOffset]] = Field(default_factory=list, fail_fast=True)
+
+    @model_validator(mode="after")
+    def _ordered_calls(self) -> Self:
+        if self.site_ranges and (self.edge_kind != "calls" or self.line < 1):
+            raise ValueError("an invocation needs a call edge and a source line")
+        previous = None
+        for span in self.site_ranges:
+            if span[0] >= span[1] or (previous is not None and span <= previous):
+                raise ValueError("expected distinct ordered nonempty invocation ranges")
+            previous = span
+        return self
 
 
 class ScipFile(BaseModel):
@@ -183,15 +201,10 @@ def _indexable_prefixes(org: str, ns: str) -> tuple[str, ...]:
 async def _declaration_line_test(
     repo: CodeRepo, org: str, ns: str, path: str
 ) -> Callable[[int], bool] | None:
-    """Cross-tier validation: scip-clang 0.4.0 emits no enclosing_range, so
-    the converter attributes references to the nearest preceding function
-    definition — which turns member-function DECLARATIONS in class bodies
-    into false call edges from whatever inline method precedes them
-    (e.g. ReplicatedMergeTreeSink::getName 'calling' commitPart from the
-    declaration in ReplicatedMergeTreeSink.h). The treesitter
-    chunker DOES know body extents: a reference line inside a class
-    skeleton but inside no function body is a declaration, not a call.
-    Returns None when the file has no treesitter coverage (keep all edges)."""
+    """Without source or enclosing ranges, conversion can assign a method
+    declaration to the preceding inline function. Check the stored class
+    and function spans before accepting that call. Keep all edges when
+    the parser has no coverage of this file."""
     try:
         spans = await repo.chunk_spans_for_path(org, ns, path)
     except Exception:  # noqa: BLE001 — validation is best-effort
@@ -264,11 +277,19 @@ def _has_round_reads(repo: Any) -> bool:
 
 
 async def apply_delta(
-    repo: CodeRepo, org: str, ns: str, delta: _Delta, *, tier: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: _Delta,
+    *,
+    tier: str,
+    leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop;
     its deleted paths go last. `tier` is the compiler tier the delta comes from: its
-    skipped files are marked stale under it (`_mark_stale`)."""
+    skipped files are marked stale under it (`_mark_stale`). Each write phase (a round,
+    the stale marks, each constructor-call record) runs in `leased()`: a caller that
+    holds a job renews it there and bounds the phase's inserts by the renewed lease."""
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
@@ -303,7 +324,8 @@ async def apply_delta(
         # skipped document leaves marks, but the claim waits, as the converter's does, for a
         # full run that skips none. Before the rounds, as a claim is recorded after them: a
         # run without the claim that stops partway leaves no claim over what it wrote.
-        await _record_ctor_calls(repo, org, ns, delta.commit, "0")
+        async with leased():
+            await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     reading = False
@@ -325,7 +347,8 @@ async def apply_delta(
             if not batch:
                 continue
             refreshed.update(f.path for f in batch)
-            await _apply_files(repo, org, ns, delta.commit, batch, stats)
+            async with leased():
+                await _apply_files(repo, org, ns, delta.commit, batch, stats)
             del batch  # freed before the next round is read
     finally:
         # a failed apply releases the read's file now; a read cancelled while it runs in
@@ -337,9 +360,11 @@ async def apply_delta(
     # file would come to clear it
     skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
-    await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
+    async with leased():
+        await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
     if claims:
-        await _record_ctor_calls(repo, org, ns, delta.commit, "1")
+        async with leased():
+            await _record_ctor_calls(repo, org, ns, delta.commit, "1")
         stats.ctor_calls_recorded = True
     return stats
 
@@ -620,7 +645,8 @@ async def _diff_edges(
         ): r
         for r in existing_edges
     }
-    new_edge_keys: set[tuple[str, str, str, str, int]] = set()
+    grouped: dict[tuple[str, str, str, str, int], ScipEdge] = {}
+    extra: dict[tuple[str, str, str, str, int], set[tuple[int, int]]] = {}
     edge_rows = []
     is_declaration_line = None
     if not f.deleted and f.edges:
@@ -644,10 +670,23 @@ async def _diff_edges(
             fid = symbol_id(e.from_qualified_name, e.from_signature)
             tid = symbol_id(e.to_qualified_name, e.to_signature)
             ekey = (str(e.edge_kind), fid, tid, f.path, e.line)
-            if ekey in new_edge_keys:
+            if ekey in grouped:
+                if e.site_ranges:
+                    extra.setdefault(ekey, set()).update(e.site_ranges)
                 continue
-            new_edge_keys.add(ekey)
-            if ekey in existing_edge_keys:
+            grouped[ekey] = e
+        for ekey, e in grouped.items():
+            _, fid, tid, _, _ = ekey
+            ranges = e.site_ranges
+            if ekey in extra:
+                ranges = sorted(extra[ekey].union(ranges))
+            live = existing_edge_keys.get(ekey)
+            # Adding an overload can lower a factory call's confidence at the same site.
+            if (
+                live is not None
+                and live.get("site_ranges", []) == ranges
+                and float32(live["confidence"]) == float32(e.confidence)
+            ):
                 continue
             edge_rows.append(
                 build_row(
@@ -663,13 +702,14 @@ async def _diff_edges(
                     from_qualified_name=e.from_qualified_name,
                     to_qualified_name=e.to_qualified_name,
                     confidence=float(e.confidence),
+                    site_ranges=ranges,
                     indexed_commit=commit,
                 )
             )
     edge_tombstones = [
         CodeRepo.tombstone_of("code_edges", row)
         for ekey, row in existing_edge_keys.items()
-        if ekey not in new_edge_keys
+        if ekey not in grouped
     ]
     stats.edges_new += len(edge_rows)
     stats.edges_tombstoned += len(edge_tombstones)

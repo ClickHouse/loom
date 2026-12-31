@@ -70,7 +70,8 @@ class KeyState:
     exists: bool  # the history holds a version of the key (False: erased or never written)
     live: bool  # a decision row is live at the key now (Postgres heads count)
     stage: KeyStage  # of the current record
-    ordinal: int  # distinct record ids at the key: one per decision.record or decision.outcome
+    # The highest `revision` a record of the key stores, else the record ids written at it.
+    ordinal: int
     claims: str  # 32 hex claims digest of the current record; '' with none
     outcome: str  # 32 hex outcome digest of the current record; '' with none
     success: bool | None  # the current record's `success`
@@ -169,10 +170,10 @@ async def _read(
     for i in upstream.lagging_ids(read.versions, read.heads):
         lagging.setdefault(i[3], set()).add(i)
     heads: dict[str, list[tuple[KeyId, int]]] = {}
-    for i, (_memory_id, version) in read.heads.items():
+    for (_name, i), (_memory_id, version) in read.heads.items():
         heads.setdefault(i[3], []).append((i, version))
     current = _current(active)
-    rows = {k: upstream.key_rows(read, k) for k in wanted}
+    rows = {k: upstream.key_rows(read, k, now=at) for k in wanted}
     live = {k: _live_ids(rows[k], lagging.get(k, set()), at) for k in wanted}
     left = {k: _departure(k, rows[k], at) if not live[k] else None for k in wanted}
     # A superseded key's successor row, by id: its key is read in the same namespace.

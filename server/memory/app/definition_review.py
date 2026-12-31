@@ -18,6 +18,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_lifecycle import MemoryPromoteInput
@@ -25,8 +26,14 @@ from server.memory.app import promote
 from server.memory.app.sensitivity_level import decoded_text, detect_level
 from server.memory.domain import definition_review as plan
 from server.memory.domain.definition_check import sensitivity_lapse
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, definition_names, fold_name
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    definition_names,
+    fold_name,
+    writer_fence,
+)
 from server.memory.domain.delete_marks import correction_of
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -124,9 +131,9 @@ async def promote_candidate(
                     ),
                 )
             )
-        except ChecksRequiredError:
-            # A required suite refuses before any insert: nothing is on its way, the
-            # draft stays pending and the writer fence is released now.
+        except (ChecksRequiredError, MemoryProtectedError):
+            # A required suite and the memory protection refuse before any insert: nothing is
+            # on its way, the draft stays pending and the writer fence is released now.
             uncertain(False)
             raise
         uncertain(False)
@@ -169,14 +176,20 @@ async def promote_candidate(
 
 
 async def _scrub(org: str, namespace: str, cid: str) -> None:
-    """Blank one private candidate, serially with its review decision."""
-    from server.core import leases
+    """Blank one private candidate, serially with its review decision. Under the Postgres
+    authority the blank is one statement under the org's definition lock, so it takes no
+    writer fence; the review claim still keeps it from running between a review's read
+    and its publication."""
+    from server.core import leases, pg
     from server.memory.store import learnings
 
     async with leases.holding(f"definition.review/{org}/{namespace}/{cid}", ttl_s=30) as held:
         if not held:
             raise OverloadedError("a draft is being reviewed; retry redaction", retry_after_s=1)
-        async with lease_writes.fenced(f"definition.writer/{org}") as uncertain:
+        if pg.enabled():
+            await learnings.scrub_private_candidate(org, namespace, cid)
+            return
+        async with lease_writes.fenced(writer_fence(org)) as uncertain:
             uncertain(True)
             await learnings.scrub_private_candidate(org, namespace, cid)
             uncertain(False)
@@ -188,32 +201,42 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
 
     A definition's drafts are found by the text's hash or the row's `candidate-id:` tag.
     The fact an accepted curator draft became names its candidate in its `source_trace`
-    under any key, so that candidate is read by id and no page is scanned."""
+    under any key, so that candidate is read by id and no page is scanned. Drafts and
+    plans are filed under the target a caller names, while the version they published
+    may be stored in its derived shadow, so they are read under the target."""
     from server.core.ch import set_query_tag
     from server.memory.app import curator_draft_review
     from server.memory.store import learnings
 
     if head is not None and head.content_sha256 == target.content_sha256:
         return
+    home = target_of(target.namespace)
     # A version an accepted plan published, the named one or a copy scrubbed with it:
     # the plan item holds the same text.
     traces = {target.source_trace}
-    for copy in copies:
+    if copies:
         set_query_tag("memory.redact.candidates")
-        held = await memory_repo.find_history_target(org, target.memory_id, copy)
-        traces.add(held.source_trace if held is not None else "")
+        key = (
+            org,
+            target.namespace,
+            target.agent,
+            target.user_id,
+            target.session_id,
+            target.memory_key,
+        )
+        traces |= await memory_repo.copy_traces(key, target.memory_id, min(copies), max(copies))
     for trace in sorted(traces):
         published = correction_of(trace)
         if published is not None:
             from server.knowledge.app import corrections
 
-            await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
+            await corrections.redact_item(org, home, *published, target.content_sha256)
     drafted = curator_draft_review.candidate_of(target.agent, target.source_trace)
     if drafted:
         set_query_tag("memory.redact.candidates")
-        candidate = await learnings.find_candidate(org, target.namespace, drafted)
+        candidate = await learnings.find_candidate(org, home, drafted)
         if candidate is not None and candidate.get("source_kind") == CURATOR_DRAFT_KIND:
-            await _scrub(org, target.namespace, drafted)
+            await _scrub(org, home, drafted)
         return
     if (target.agent, target.user_id, target.session_id) != (
         "-",
@@ -225,7 +248,7 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
     after = ""
     while True:
         set_query_tag("memory.redact.candidates")
-        rows = await learnings.private_candidates_after(org, target.namespace, after)
+        rows = await learnings.private_candidates_after(org, home, after)
         if not rows:
             return
         for row in rows:
@@ -239,5 +262,5 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
                 matches = False
             if not matches and cid not in tagged:
                 continue
-            await _scrub(org, target.namespace, cid)
+            await _scrub(org, home, cid)
         after = rows[-1]["candidate_id"]

@@ -48,6 +48,7 @@ from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     CURATOR_DRAFT_MIGRATION,
     DEFINITION_DRAFT_KINDS,
+    LIVE_OPERATION_DRAFT_KIND,
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.store import learnings as repository
@@ -212,7 +213,11 @@ async def test_every_visibility_use_takes_the_private_tuple(
 ) -> None:
     """Fails when a list, quality, erasure or scrub statement, the queue's erasure fence
     or the lineage gate still filters on the definition kinds alone."""
-    assert PRIVATE_CANDIDATE_KINDS == (*DEFINITION_DRAFT_KINDS, CURATOR_DRAFT_KIND)
+    assert PRIVATE_CANDIDATE_KINDS == (
+        *DEFINITION_DRAFT_KINDS,
+        CURATOR_DRAFT_KIND,
+        LIVE_OPERATION_DRAFT_KIND,
+    )
     private = list(PRIVATE_CANDIDATE_KINDS)
     ch = RecordingCH(strict=False)
     ch.install(monkeypatch)
@@ -334,6 +339,50 @@ async def test_reject_needs_admin_only(
     # The decided row keeps the draft's pointer and its first proposal time.
     assert row["evidence"] == json.dumps(POINTER) and row["proposed_at"] == datetime(2026, 1, 1)
     assert row["version"] > 10**19
+
+
+@pytest.mark.parametrize("unread", [True, False], ids=["classification unread", "no grant"])
+async def test_an_admin_review_marks_the_hidden_draft_only_when_its_check_could_not_be_verified(
+    monkeypatch: pytest.MonkeyPatch, unread: bool
+) -> None:
+    """Fails when an administrator's review, whose admin check through the real gate could
+    not read the namespace's classification, answers other than the 404 of a refusal,
+    decides the draft or leaves the request the caller's; or when a sure refusal (a
+    restricted namespace with no direct grant) marks it."""
+    from server.auth import authz, fail_closed
+    from server.auth.directory import ClassificationUnavailable
+    from server.core import request_work
+
+    class Directory:
+        async def is_restricted(self, org: str, namespace: str) -> bool:
+            if unread:
+                raise ClassificationUnavailable(org)
+            return True
+
+    async def find(*a: Any, **kw: Any) -> dict[str, Any]:
+        return draft()
+
+    async def no_grants(*a: Any, **kw: Any) -> Any:
+        return SimpleNamespace(rank=lambda ns: 0)
+
+    decisions: list[dict[str, Any]] = []
+
+    async def decide_row(row: dict[str, Any]) -> None:
+        decisions.append(row)
+
+    monkeypatch.setattr(authz, "directory", Directory)
+    monkeypatch.setattr(authz.CachedGate, "grants", no_grants)
+    monkeypatch.setattr(learnings.learnings_repo, "find_candidate", find)
+    monkeypatch.setattr(learnings.learnings_repo, "insert_row", decide_row)
+    request_work.begin()
+    with pytest.raises(HTTPException) as missing:
+        await decide(ALICE, "reject")
+    assert (missing.value.status_code, missing.value.detail) == (
+        404,
+        {"code": "RESOURCE_NOT_FOUND"},
+    )
+    assert not decisions
+    assert fail_closed.answered_unverified() is unread
 
 
 async def test_an_accepted_draft_is_a_cited_row(review: dict[str, Any]) -> None:
@@ -809,13 +858,13 @@ async def test_a_committed_write_awaiting_publication_closes_the_draft_with_the_
 
 
 def test_the_audit_subject_holds_no_rewrite_text() -> None:
-    """Fails when the audit row of a rewrite keeps the reviewer's text and not its hash
-    and length."""
+    """Fails when the audit row of a rewrite keeps the reviewer's text, or a hash of it,
+    and not its length alone: the text is marked `LedgerWithheld`."""
     with acting_as(ALICE):
         subject = learnings.learnings_review_audit_subject(
             request("rewrite", approved_sha256=SHA, value=REWRITE), None
         )
-    assert subject["value"] == {"sha256": served_content_sha256(REWRITE), "chars": len(REWRITE)}
+    assert subject["value"] == {"chars": len(REWRITE)}
     assert (subject["decision"], subject["approver"]) == ("rewrite", "human:Alice")
     assert REWRITE not in json.dumps(subject)
 

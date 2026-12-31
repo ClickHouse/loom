@@ -29,6 +29,16 @@ describe("generated table", () => {
 });
 
 describe("LoomClient", () => {
+  it.each([
+    [{}, "loom login --profile staging"],
+    [{ baseUrl: "https://loom.staging.example" }, "loom login --server https://loom.staging.example --profile staging"],
+  ])("built on a profile that holds no session with %j, names the whole sign-in", (given, named) => {
+    // The home of this file holds no stored session.
+    expect(() => new LoomClient({ profile: "staging", ...given })).toThrow(
+      `not signed in (profile 'staging'); run \`${named}\``,
+    );
+  });
+
   it("routes call() and the group accessors to the dotted op path", async () => {
     const { c, calls } = client();
     await c.call("memory.search", { org: "o", namespace: "n", query: "q" });
@@ -40,6 +50,36 @@ describe("LoomClient", () => {
       "http://x/v1/knowledge.bulk_add",
     ]);
     expect(calls[1].body.query).toBe("q2");
+  });
+
+  it("returns the exact reviewed versions for proposal decisions and timer changes", async () => {
+    const exact = "1798216111000000007";
+    const sent: Array<Record<string, unknown>> = [];
+    const fetch = async (url: string, init: RequestInit) => {
+      sent.push(JSON.parse(init.body as string));
+      const body = url.endsWith("/memory.get_by_id")
+        ? `{"found":true,"memory_id":"m","version":${exact},"version_text":"${exact}"}`
+        : `{"touched":true,"version":${exact},"version_text":"${exact}"}`;
+      return new Response(body, { status: 200 });
+    };
+    const c = new LoomClient(new Transport({ baseUrl: "http://x", fetch }));
+    const team = { org: "o", namespace: "n" };
+    const target = { ...team, agent: "a", memory_key: "clock" };
+    const timer = await c.call("memory.touch", { ...target, ttl_seconds: 3600 });
+    expect(String(timer.version)).not.toBe(exact);
+    await c.call("memory.touch", { ...target, clear_expiry_at_version: timer.version_text ?? "" });
+    expect(sent[1].clear_expiry_at_version).toBe(exact);
+    const fact = await c.call("memory.get_by_id", { org: team.org, memory_id: "m" });
+    expect(String(fact.version)).not.toBe(exact);
+    await c.call("memory.proposal_decide", {
+      ...team,
+      decision: "reject",
+      memory_keys: ["k"],
+      approved_rows: {
+        k: { memory_id: "m", version: fact.version_text ?? "", content_sha256: "a".repeat(64) },
+      },
+    });
+    expect(sent[3].approved_rows).toMatchObject({ k: { version: exact } });
   });
 
   it("passes a read's version_text to memory.delete_version exactly", async () => {
@@ -171,6 +211,37 @@ describe("Agent / Datapack", () => {
     const a = new Agent("o", "n", "a", { baseUrl: "http://x", fetch: async () => new Response("{}") });
     expect(a.client).toBeInstanceOf(LoomClient);
     expect(a.identity()).toEqual({ org: "o", namespace: "n", agent: "a", user_id: "-", session_id: "-", run_id: "-" });
+  });
+});
+
+describe("author filter", () => {
+  it("a generic call reads every agent's rows where the op's agent defaults to them", async () => {
+    // memory.search reads `agent` as an author filter: the Agent's own name there would
+    // answer only the rows it wrote, while recall() and the server's default read them all.
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetch = async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(init.body as string));
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    };
+    const bot = new Agent("o", "n", "reader-bot", { baseUrl: "http://x", fetch });
+    await bot.call("memory.search", { query: "q" });
+    await bot.call("memory.search", { query: "q" }, { agentId: "writer-bot" });
+    await bot.call("memory.search", { query: "q", agent: "writer-bot" } as never);
+    await bot.call("memory.set", { memory_key: "k", value: "v" });
+    await bot.recall("q");
+    // A write addressed by key stays on this Agent's row.
+    await bot.outcome("k", "positive");
+    expect(bodies.map((body) => body.agent)).toEqual([
+      "*",
+      "writer-bot",
+      "writer-bot",
+      "reader-bot",
+      "*",
+      "reader-bot",
+    ]);
+    const marked = OPS.filter((op) => op.everyAgent).map((op) => op.name);
+    expect(marked).toEqual(expect.arrayContaining(["memory.search", "memory.ask"]));
+    expect(marked).not.toContain("memory.outcome");
   });
 });
 

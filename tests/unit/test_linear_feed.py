@@ -1,11 +1,12 @@
 """A copied Linear team keeps contract identities and complete newest-first windows."""
 
-import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from server.tracker.domain import linear_feed as feed
+from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.item_ids import item_id
 
 NOW = datetime(2025, 1, 2, tzinfo=UTC)
 TEAM = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
@@ -18,6 +19,7 @@ def stamp(seconds: int = 0) -> str:
 
 def issue(number=7, **fields):
     return {
+        "id": "9c4e2f10-7d1a-4b3e-8a55-1f2e3d4c5b6a",
         "number": float(number),
         "title": "Retention decision",
         "description": "Keep an explicit retention period.",
@@ -51,7 +53,8 @@ def comment(**fields):
 def test_issue_maps_onto_the_github_issue_contract():
     row = feed.item_row("acme/ENG", issue(), TEAM)
     assert row["source_id"] == "acme/ENG#7" and row["number"] == 7
-    assert row["id"] == uuid.uuid5(uuid.NAMESPACE_DNS, "github_issue:acme/ENG#7")
+    assert row["upstream_id"] == "9c4e2f10-7d1a-4b3e-8a55-1f2e3d4c5b6a"
+    assert row["id"] == item_id("issue", "9c4e2f10-7d1a-4b3e-8a55-1f2e3d4c5b6a")
     assert row["url"] == "https://linear.app/acme/issue/ENG-7"
     assert row["title"] == "Retention decision"
     assert row["body"] == "Keep an explicit retention period."
@@ -61,6 +64,23 @@ def test_issue_maps_onto_the_github_issue_contract():
     assert row["closed_at"] == feed.EPOCH and row["state_reason"] == ""
     assert row["has_test"] is None and row["is_private"] == 0
     assert row["triage_component"] == "" and row["fix_versions"] == []
+
+
+def test_a_fed_issue_names_every_column_an_issue_table_reads():
+    row = feed.item_row("acme/ENG", issue(), TEAM)
+    assert set(row) == set(COLUMNS_READ["github_issues"])
+
+
+def test_an_issue_moved_to_another_team_keeps_its_id():
+    """A move changes the issue's identifier and keeps its own id, which the item id follows."""
+    moved = feed.item_row("acme/OPS", issue(number=3, team={"id": OTHER_TEAM}), OTHER_TEAM)
+    assert moved["source_id"] == "acme/OPS#3"
+    assert moved["id"] == feed.item_row("acme/ENG", issue(), TEAM)["id"]
+
+
+def test_an_issue_without_its_own_id_follows_its_identifier():
+    row = feed.item_row("acme/ENG", issue(id=None), TEAM)
+    assert row["upstream_id"] == "" and row["id"] == item_id("issue", "acme/ENG#7")
 
 
 def test_an_issue_of_another_team_is_refused():
@@ -196,6 +216,13 @@ def test_first_window_reads_everything_and_complete_scan_advances_to_newest():
     assert feed.next_window(state, [], complete=True) is None
 
 
+def test_a_stream_started_at_a_time_reads_from_it_and_spends_its_budget_down_to_it():
+    state = feed.start_at(NOW)
+    assert feed.window(state) == (NOW, feed.FAR_FUTURE)
+    cut = feed.next_window(state, rows(9, 7, 5), complete=False)
+    assert feed.window(cut) == (NOW, NOW + timedelta(seconds=5))
+
+
 def test_spent_budget_backfills_down_then_resumes_from_the_first_turns_newest():
     first = feed.next_window(None, rows(9, 7, 5), complete=False)
     assert first == {
@@ -212,6 +239,17 @@ def test_spent_budget_backfills_down_then_resumes_from_the_first_turns_newest():
 def test_completed_backfill_resumes_even_when_its_window_is_empty():
     state = {"since": NOW.isoformat(), "until": stamp(5), "next": stamp(9)}
     assert feed.next_window(state, [], complete=True) == {"since": stamp(9)}
+
+
+def test_only_a_complete_scan_of_a_window_with_no_until_reads_up_to_now():
+    """A backfill stops at its `until`: even a complete one leaves unread what changed
+    after the turn that started it, which the next turn reads."""
+    backfill = {"since": NOW.isoformat(), "until": stamp(5), "next": stamp(9)}
+    assert feed.caught_up(None, complete=True)
+    assert feed.caught_up(feed.start_at(NOW), complete=True)
+    assert not feed.caught_up(feed.start_at(NOW), complete=False)
+    assert not feed.caught_up(backfill, complete=True)
+    assert feed.caught_up(feed.next_window(backfill, [], complete=True), complete=True)
 
 
 def test_one_timestamp_filling_the_budget_is_a_capacity_error():

@@ -66,6 +66,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => LIVE),
+    getMemoryById: vi.fn(),
     setMemory: vi.fn(),
     pinMemory: vi.fn(),
     memoryHistory: vi.fn(async () => ({ rows: HISTORY })),
@@ -82,7 +83,7 @@ vi.mock("../api/upstream", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/upstream")>()),
   countDependents: vi.fn(async () => 12),
 }));
-import { getMemory, memoryHistory, pinMemory, setMemory } from "../api";
+import { getMemory, getMemoryById, memoryHistory, pinMemory, setMemory } from "../api";
 import { toast, toastWithId } from "./Toast";
 
 const identity = { org: "dev", namespace: "team", agent: "*" };
@@ -100,6 +101,30 @@ afterEach(() => {
 });
 
 describe("MemoryInspector history labels", () => {
+  it.each(["active", "conflicted"])("uses this session's own status for a %s memory", async (status) => {
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, session_id: "claim-session-8", status });
+    useStore.setState({ identity, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    const warning = screen.queryByText("Check this conflict before relying on the memory.");
+    if (status === "conflicted") expect(warning).toBeVisible();
+    else expect(warning).toBeNull();
+  });
+
+  it.each(["claim-session-7", "-", "*", ""])("identifies the session from the saved memory (%s)", async (session) => {
+    vi.mocked(getMemory).mockResolvedValue({ ...LIVE, session_id: session });
+    useStore.setState({ identity, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    const label = screen.queryByText("Session ID");
+    if (session === "claim-session-7") {
+      expect(label).toBeVisible();
+      expect(label?.nextElementSibling).toHaveTextContent(session);
+    } else {
+      expect(label).toBeNull();
+    }
+  });
+
   it("compares a version with its own memory's previous version, not the adjacent row", async () => {
     useStore.setState({ identity, inspectedMemoryKey: "k" });
     render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
@@ -128,6 +153,19 @@ describe("MemoryInspector history labels", () => {
     expect(shown[0].className).toContain("whitespace-pre-wrap");
     // The rejected version is the newest: its row is the one labelled Current.
     expect(within(shown[0].parentElement as HTMLElement).getByText("Current")).toBeInTheDocument();
+  });
+
+  it("says a version a review marked wrong was marked in a review, without the review's id", async () => {
+    const reason = "marked wrong in review 0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    vi.mocked(memoryHistory).mockImplementation(async () => ({
+      rows: [row({ version: 2, status: "rejected", rejection_reason: reason }), row({ version: 1 })],
+    }));
+    useStore.setState({ identity, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    const shown = await screen.findAllByTestId("history-rejection-reason");
+    expect(shown[0].textContent).toBe("Marked wrong in a review");
   });
 });
 
@@ -305,7 +343,9 @@ describe("MemoryInspector history restore", () => {
 
   it("a restore is refused where an edit is", async () => {
     // A read_only lock in force: the button is there, unavailable, and opens nothing.
-    await openVersion(/"team"/, { head: { ...HEAD, lock_mode: "read_only", lock_reason: "audited" } });
+    await openVersion(/"team"/, {
+      head: { ...HEAD, lock_mode: "read_only", lock_reason: "audited" },
+    });
     expect(await restoreButton()).toHaveAccessibleDescription("Locked read only: unlock it to restore a version.");
     await userEvent.click(await restoreButton());
     expect(screen.queryByRole("dialog", { name: RESTORE })).toBeNull();
@@ -453,7 +493,13 @@ const OLDEST_5 = { rows: versions(5, 5) };
 async function openList(role: MyNamespaceEntry["role"] = "writer", head: MemoryDetail = LIVE) {
   vi.mocked(getMemory).mockImplementation(async () => head);
   resetNamespaceRoleCache();
-  useStore.setState({ authed: true, whoami: person, myNamespaces: [grant(role)], identity, inspectedMemoryKey: "k" });
+  useStore.setState({
+    authed: true,
+    whoami: person,
+    myNamespaces: [grant(role)],
+    identity,
+    inspectedMemoryKey: "k",
+  });
   const view = render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: /History/ }));
   await waitFor(() => expect(historyRows().length).toBeGreaterThan(0));
@@ -551,7 +597,12 @@ describe("MemoryInspector history paging and rows", () => {
     const rounded = Number("1790000000000000002");
     expect(rounded).toBe(Number("1790000000000000000"));
     const pair = [
-      row({ memory_id: "m-a", version: rounded, version_text: "1790000000000000002", value: "owner is A" }),
+      row({
+        memory_id: "m-a",
+        version: rounded,
+        version_text: "1790000000000000002",
+        value: "owner is A",
+      }),
       row({
         memory_id: "m-a",
         version: rounded,
@@ -584,7 +635,12 @@ describe("MemoryInspector history paging and rows", () => {
           head,
           { ...period, valid_from: from, valid_basis: "stated", valid_to: to },
           { ...amendment, amend: true },
-          { ...redacted, value: null, redacted_at: retired, redaction_reason: "card number|human:ana" },
+          {
+            ...redacted,
+            value: null,
+            redacted_at: retired,
+            redaction_reason: "card number|human:ana",
+          },
           { ...gone, retired_at: retired },
           { ...withheld, value: null, withheld: "refused" },
           plain,
@@ -621,10 +677,24 @@ describe("MemoryInspector history paging and rows", () => {
 
   it("a delete shows no period line", async () => {
     const [head, deleted, older] = versions(3, 3);
-    const period = { valid_from: "2026-08-01T00:00:00Z", valid_basis: "stated", valid_to: "2026-08-15T00:00:00Z" };
+    const period = {
+      valid_from: "2026-08-01T00:00:00Z",
+      valid_basis: "stated",
+      valid_to: "2026-08-15T00:00:00Z",
+    };
     servePages({
       "": {
-        rows: [head, { ...deleted, ...period, amend: true, value: null, tombstoned_at: "2026-09-02T00:00:00Z" }, older],
+        rows: [
+          head,
+          {
+            ...deleted,
+            ...period,
+            amend: true,
+            value: null,
+            tombstoned_at: "2026-09-02T00:00:00Z",
+          },
+          older,
+        ],
       },
     });
     await openList();
@@ -637,7 +707,14 @@ describe("MemoryInspector history paging and rows", () => {
     // Its rows carry a redaction reason and none of the period fields, and its answer
     // carries no cursor.
     const rows = versions(20, 20).map((h, i) =>
-      i === 3 ? { ...h, value: null, redacted_at: "2026-09-02T00:00:00Z", redaction_reason: "card number|" } : h,
+      i === 3
+        ? {
+            ...h,
+            value: null,
+            redacted_at: "2026-09-02T00:00:00Z",
+            redaction_reason: "card number|",
+          }
+        : h,
     );
     servePages({ "": { rows } });
     await openList();
@@ -801,6 +878,173 @@ describe("MemoryInspector history at another time", () => {
 
   afterEach(() => window.history.replaceState({}, "", "/"));
 
+  it.each([
+    "earlier namesake",
+    "unresolved ID",
+    "pending ID",
+    "no namespace on value",
+    "different coverage",
+    "absence elsewhere",
+    "blank user and session",
+    "blank current owner",
+    "unnamed owner became named",
+    "blank user on named record",
+    "blank session on named record",
+    "valid",
+    "blank key",
+    "restored elsewhere",
+    "changed writer",
+    "another user",
+    "another session",
+    "reused key",
+    "different key",
+    "no coverage",
+    "high",
+  ])("binds the answer for a past date to the linked memory (%s)", async (scenario) => {
+    const key = scenario === "blank key" ? "" : "k";
+    const unowned = ["blank user and session", "blank current owner", "unnamed owner became named"].includes(scenario);
+    const filedUnder = { ...identity, agent: "a", user_id: unowned ? "-" : "u", session_id: unowned ? "-" : "s" };
+    window.history.replaceState({}, "", "/memories?known_as_of=2026-09-01T00%3A00%3A00Z&as_of=2026-08-31");
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.known_as_of
+        ? { ...THEN, agent: "other", memory_id: "wrong", value: "Different writer at that time" }
+        : {
+            ...LIVE,
+            ...filedUnder,
+            memory_id: "linked",
+            ...(scenario === "blank current owner" ? { user_id: "", session_id: "" } : {}),
+          },
+    );
+    const absent = {
+      found: false,
+      value: null,
+      verdict: "no_recorded_assertion",
+      namespace: "",
+      memory_id: "",
+      coverage: { ...COVERAGE, namespace: "" },
+    };
+    const mismatch = {
+      "unresolved ID": absent,
+      "pending ID": { ...absent, verdict: "pending" },
+      "no namespace on value": { coverage: absent.coverage },
+      "different coverage": { coverage: { ...COVERAGE, namespace: "other" } },
+      "absence elsewhere": { ...absent, coverage: { ...COVERAGE, namespace: "other" } },
+      "blank user and session": { user_id: "", session_id: "" },
+      "unnamed owner became named": { user_id: "u" },
+      "blank user on named record": { user_id: "" },
+      "blank session on named record": { session_id: "" },
+      "restored elsewhere": { namespace: "other" },
+      "changed writer": { agent: "other" },
+      "another user": { user_id: "other" },
+      "another session": { session_id: "other" },
+      "reused key": { memory_id: "other" },
+      "different key": { memory_key: "other" },
+      "no coverage": { coverage: undefined },
+      high: { sensitivity: "high" },
+    } as Record<string, object>;
+    const historical = {
+      ...THEN,
+      ...filedUnder,
+      memory_id: "linked",
+      memory_key: key,
+      ...mismatch[scenario],
+      ...(scenario === "earlier namesake" ? { found: false, value: null, verdict: "no_recorded_assertion" } : {}),
+    };
+    vi.mocked(getMemoryById).mockResolvedValue(historical);
+    useStore.setState({ identity: filedUnder, inspectedMemoryKey: key });
+    render(
+      <MemoryInspector
+        identity={filedUnder}
+        memoryKey={key}
+        expectedId="linked"
+        verifyWriter
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    await waitFor(
+      () =>
+        expect(getMemoryById).toHaveBeenCalledWith(
+          "dev",
+          "linked",
+          expect.objectContaining({
+            known_as_of: "2026-09-01T00:00:00Z",
+            as_of: "2026-08-31",
+            omit_high_value: true,
+          }),
+        ),
+      { timeout: 550 },
+    );
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    if (["valid", "blank key", "blank user and session", "blank current owner"].includes(scenario))
+      expect(await screen.findByText("text of then")).toBeVisible();
+    else {
+      if (scenario === "earlier namesake" || scenario === "unresolved ID")
+        expect(await screen.findByText("Nothing was recorded under this key at that time.")).toBeVisible();
+      else if (scenario === "pending ID") expect(await screen.findByText(/too recent to be settled/)).toBeVisible();
+      else if (scenario === "no coverage") await screen.findByText(/did not answer for the time asked/);
+      else if (scenario === "high") await screen.findByText(/sensitive version/i);
+      else await screen.findByText(/couldn.t match the historical record/i);
+      expect(screen.queryByText("text of then")).toBeNull();
+    }
+    expect(screen.queryByText("Different writer at that time")).toBeNull();
+  });
+
+  it.each(["verified", "missing", "by key"])("checks a writer's history with the current ID %s", async (scenario) => {
+    const graph = scenario !== "by key";
+    const filedUnder = { ...identity, agent: "a", user_id: "u", session_id: "s" };
+    window.history.replaceState({}, "", `/${graph ? "graph" : "memories"}?known_as_of=2026-09-01T00%3A00%3A00Z`);
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.known_as_of
+        ? { ...THEN, ...filedUnder, agent: graph ? "other" : "a", memory_id: "prior" }
+        : { ...LIVE, ...filedUnder, memory_id: scenario === "missing" ? "" : "current" },
+    );
+    vi.mocked(getMemoryById).mockResolvedValue({
+      ...THEN,
+      ...filedUnder,
+      found: false,
+      value: null,
+      memory_id: "current",
+      memory_key: "k",
+      verdict: "no_recorded_assertion",
+    });
+    render(
+      <MemoryInspector
+        identity={filedUnder}
+        memoryKey="k"
+        verifyWriter
+        onInspectMemory={graph ? vi.fn() : undefined}
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    if (!graph) {
+      expect(await screen.findByText("text of then")).toBeVisible();
+      expect(getMemoryById).not.toHaveBeenCalled();
+      return;
+    }
+    if (scenario === "missing") {
+      expect(await screen.findByText(/couldn.t verify the memory ID/i)).toBeVisible();
+      expect(getMemoryById).not.toHaveBeenCalled();
+    } else {
+      expect(await screen.findByText("Nothing was recorded under this key at that time.")).toBeVisible();
+      expect(getMemoryById).toHaveBeenCalledWith(
+        "dev",
+        "current",
+        expect.objectContaining({
+          known_as_of: "2026-09-01T00:00:00Z",
+          omit_high_value: true,
+        }),
+      );
+    }
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("text of then")).toBeNull();
+  });
+
   it("shows the value as recorded then, its since badge and what the answer covers", async () => {
     await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", THEN);
     expect(await screen.findByText("text of then")).toBeInTheDocument();
@@ -829,8 +1073,13 @@ describe("MemoryInspector history at another time", () => {
     );
   });
 
-  it("shows an error, never today's value, when the answer carries no coverage", async () => {
-    const today: MemoryDetail = { ...LIVE, value: "today's text read as then" };
+  // Fails when a block alone passes for an answer of then: every read answers one, and a
+  // read of today's has no `clock`.
+  it.each([
+    ["carries no coverage", undefined],
+    ["carries today's coverage", { complete: true, summary: "Searched memory." }],
+  ])("shows an error, never today's value, when the answer %s", async (_, coverage) => {
+    const today: MemoryDetail = { ...LIVE, value: "today's text read as then", coverage };
     await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", today);
     expect(await screen.findByRole("alert")).toHaveTextContent("its answer carries no coverage");
     expect(screen.queryByText("today's text read as then")).toBeNull();

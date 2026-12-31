@@ -1,27 +1,36 @@
-"""loom.read_receipts: one row per item an agent read's answer carried, with the
-revision the read held. Identifiers and a hash only: no content and no query text."""
+"""loom.read_receipts and loom.read_receipts_private: one row per item an agent read's
+answer carried, with the revision the read held. Identifiers and a hash only: no content
+and no query text."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings
+from server.core.ch import without_quota_key
+from server.core.ch_writes import async_insert_settings, quorum_async_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.naming import SENTINEL, named
 from server.core.repo_base import _CHClient
-from server.memory.domain.read_receipts import Item, Noted
+from server.insights.domain.audit_chain import MarkRemoved
+from server.memory.domain.read_receipts import DOCUMENT, LIST_ENTRY, SOURCE_COPY, Item, Noted
+from server.settings import settings
 
 TABLE = "loom.read_receipts"
+# The receipts of an answer that read a mirror or ran as private work, and of each item
+# under a reserved name: filed under each item's namespace, as in TABLE, which refuses
+# those names.
+PRIVATE_TABLE = "loom.read_receipts_private"
 
-# The migration that adds the table; an older replica's erasure has no step for it.
-MIGRATION = 122  # tests/unit/test_read_receipts.py ties it to the file
-# The table's TTL in days, in that migration (tests/unit/test_read_receipts_cursor.py
-# checks the two agree): a read bound by it holds exactly the rows a merge would keep,
-# whatever whole monthly parts still hold past it.
-RECEIPT_TTL_DAYS = 190  # not a setting: migration 122's TTL fixes it
+# The migration that creates TABLE (tests/unit/test_read_receipts.py ties it to the file).
+MIGRATION = 122
+# The migration that adds the reader, source and leg columns and creates PRIVATE_TABLE.
+# Every receipt write waits until each live replica is at it: an older replica's erasure
+# knows neither the private table nor the person and audience a row names.
+MIGRATION_V2 = 276  # tests/unit/test_read_receipts.py ties it to the file
 
 
 @dataclass(frozen=True)
@@ -42,20 +51,34 @@ class Reader:
     # The record time of a read that carried a time field, in epoch nanoseconds; 0 for
     # a read of today's state.
     as_of_ns: int = 0
+    # The bot behind the read, by its bare name (`server.auth.agents.bot_of`); '' for none.
+    bot: str = ""
+    # The person the read was made for: the unmapped person a trusted caller named
+    # (`unmapped:<id>`), else the person the request's reach reads as or for; '' for none.
+    person: str = ""
+    # The one principal the answer was addressed to (`Audience.wire`: `user:<handle>`,
+    # `group:<id>`, `everyone` or `public`); () when the caller read for itself.
+    audience: tuple[str, ...] = ()
 
 
-def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dict[str, Any]]:
-    """The rows of one answer: each item under the namespace that holds it."""
+def build_rows(
+    reader: Reader, served: Sequence[tuple[Item, Noted]], *, private: bool = False
+) -> list[dict[str, Any]]:
+    """The rows of one answer: each item under the namespace that holds it, each with an
+    id of its own. A private row keeps no content hash: the private store holds which item
+    was read, never a value that could confirm what it says."""
     now = naive_utc_now_seconds()
+    audience = list(reader.audience)
     return [
         {
+            "receipt_id": uuid.uuid4(),
             "ts": now,
             "org": reader.org,
             "namespace": item.namespace,
             "kind": item.kind,
             "item_key": item.key,
             "version": int(noted.version),
-            "content_sha256": noted.sha256,
+            "content_sha256": "" if private else noted.sha256,
             "doc_version": int(noted.doc_version),
             "chunk_idx": int(item.chunk_idx),
             "operation": reader.operation,
@@ -68,17 +91,108 @@ def build_rows(reader: Reader, served: Sequence[tuple[Item, Noted]]) -> list[dic
             "session_id": reader.session_id or SENTINEL,
             "consumer": reader.consumer,
             "as_of_ns": int(reader.as_of_ns),
+            "bot": reader.bot,
+            "person": reader.person,
+            "audience": audience,
+            "source_id": item.source_id,
+            "leg": item.leg,
+            "credential_mode": item.credential_mode,
+            "op_digest": item.op_digest,
+            "rows": int(item.rows),
+            "bytes": int(item.bytes),
         }
         for item, noted in served
     ]
 
 
-async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+async def delete_for_source(
+    org: str, namespace: str, source_id: str, *, mark: MarkRemoved, ch: _CHClient | None = None
+) -> None:
+    """Delete the receipts of both stores that name one source's items in `namespace`: a
+    lightweight delete on the namespace's key prefix, filtered by the source id's bloom
+    index, waited for on every replica, so a repeat deletes nothing more. Each store's
+    delete runs once `mark` has written the audit chain's markers of the receipts it takes,
+    and not at all when it raises."""
+    from server.core.repo_base import _default_client
+
+    client = ch or _default_client()
+    where = "org = {org:String} AND namespace = {ns:String} AND source_id = {source_id:String}"
+    params = {"org": org, "ns": namespace, "source_id": source_id}
+    for table in (TABLE, PRIVATE_TABLE):
+        await mark(table, where, params, client)
+        await client.execute(
+            f"DELETE FROM {table} WHERE {where} SETTINGS lightweight_deletes_sync = 2", params
+        )
+
+
+async def delete_for_addresses(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    mark: MarkRemoved,
+    recalled_only: bool = False,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete the receipts of both stores in `namespace` whose item is a document at one
+    of `uris`, whatever source id they carry (a recalled document's carries none): a
+    recalled document's, a source's copy a fetch served and an entry `knowledge.list`
+    listed (a `memory.list` entry's key is a memory key); with `recalled_only`, a recalled
+    document's alone. A lightweight delete on the ordinary store's key and the private
+    store's address index, waited for on every replica, so a repeat deletes nothing
+    more. Each store's delete runs once `mark` has written the audit chain's markers of
+    the receipts it takes, and not at all when it raises."""
+    if not uris:
+        return
+    from server.core.repo_base import _default_client
+
+    params: dict[str, Any] = {"org": org, "ns": namespace, "uris": list(uris), "doc": DOCUMENT}
+    if recalled_only:
+        items = "kind = {doc:String}"
+    else:
+        items = (
+            "(kind IN ({doc:String}, {copy:String})"
+            " OR (kind = {listed:String} AND operation = {op:String}))"
+        )
+        params |= {"copy": SOURCE_COPY, "listed": LIST_ENTRY, "op": "knowledge.list"}
+    client = ch or _default_client()
+    where = (
+        "org = {org:String} AND namespace = {ns:String}"
+        f" AND item_key IN {{uris:Array(String)}} AND {items}"
+    )
+    for table in (TABLE, PRIVATE_TABLE):
+        await mark(table, where, params, client)
+        await client.execute(
+            f"DELETE FROM {table} WHERE {where} SETTINGS lightweight_deletes_sync = 2", params
+        )
+
+
+async def insert(
+    rows: list[dict[str, Any]], *, table: str = TABLE, ch: _CHClient | None = None
+) -> None:
+    """Write the read batch's rows to `table` (TABLE or PRIVATE_TABLE) in the background
+    window: no read waits on them."""
     from server.core.repo_base import _default_client
 
     await (ch or _default_client()).insert(
-        TABLE, rows, settings=async_insert_settings(background=True)
+        table, rows, settings=async_insert_settings(background=True)
     )
+
+
+async def insert_committed(
+    table: str, rows: list[dict[str, Any]], *, ch: _CHClient | None = None
+) -> None:
+    """Write a read's rows to `table` (TABLE or PRIVATE_TABLE) before its reply: one waited
+    async insert whose buffer every process's such reads into the table share, written
+    within `audit_receipt_commit_ms` and answered once a majority of the table's replicas
+    hold it. It sends no caller's quota key, which would give each caller a buffer of its
+    own (`without_quota_key`). Raises what the client raises."""
+    from server.core.repo_base import _default_client
+
+    with without_quota_key():
+        await (ch or _default_client()).insert(
+            table, rows, settings=quorum_async_insert_settings(settings.audit_receipt_commit_ms)
+        )
 
 
 async def insert_cursor(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -93,8 +207,10 @@ async def insert_cursor(rows: list[dict[str, Any]], *, ch: _CHClient | None = No
 async def cursor_watermark(
     org: str, namespace: str, kind: str, item_key: str, actor: str, *, ch: _CHClient | None = None
 ) -> int:
-    """The highest version of `actor`'s receipts of one item inside the table's TTL: the
-    newest position kept for it, 0 for none. One range of the sort key."""
+    """The highest version of `actor`'s receipts of one item inside the receipt retention
+    (`retention_read_receipts_days`): the newest position kept for it, 0 for none. A read
+    bound by it holds exactly the rows retention keeps, whatever whole monthly parts still
+    hold past it. One range of the sort key."""
     from server.core.repo_base import _default_client
 
     row = await (ch or _default_client()).query_one(
@@ -111,7 +227,7 @@ async def cursor_watermark(
             "kind": kind,
             "key": item_key,
             "actor": actor,
-            "ttl": RECEIPT_TTL_DAYS,
+            "ttl": settings.retention_read_receipts_days,
         },
     )
     return int((row or {}).get("watermark") or 0)
@@ -161,6 +277,57 @@ async def request_items(
         },
     )
     return {(str(r["kind"]), str(r["item_key"])) for r in rows}
+
+
+async def card_reads(
+    org: str,
+    cards: Sequence[tuple[str, str]],
+    *,
+    kind: str,
+    actor: str,
+    bot: str,
+    person: str,
+    audience: Sequence[str],
+    days: int,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], int]:
+    """How many receipts of `kind` each of `cards`, `(namespace, item_key)`, has in `org`
+    from the last `days` days that name exactly `actor`, `bot`, `person` and `audience`;
+    a card with none is left out. A receipt filed for an end user is of a read made for
+    another party, and is not counted. Each card is one prefix of the sort key cut to the
+    window. No card, no statement."""
+    from server.core.repo_base import _default_client
+
+    pairs = list(dict.fromkeys((str(ns), str(key)) for ns, key in cards))
+    if not pairs:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT namespace, item_key, count() AS reads
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND kind = {kind:String}
+          AND (namespace, item_key) IN {cards:Array(Tuple(String, String))}
+          AND actor = {actor:String} AND user_id = {no_user:String}
+          AND bot = {bot:String} AND person = {person:String}
+          AND audience = {audience:Array(String)}
+          AND ts >= now() - toIntervalDay({days:UInt16})
+        GROUP BY namespace, item_key
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "kind": kind,
+            "cards": pairs,
+            "actor": actor,
+            "no_user": SENTINEL,
+            "bot": bot,
+            "person": person,
+            "audience": list(audience),
+            "days": days,
+            "n": len(pairs),
+        },
+    )
+    return {(str(r["namespace"]), str(r["item_key"])): int(r["reads"]) for r in rows}
 
 
 async def keys_served_to_run(

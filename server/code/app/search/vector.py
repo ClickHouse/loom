@@ -12,6 +12,8 @@ from server.code.app.search.state import _POOL, _model_name
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index import CodeRepo
+from server.core.diagnostics import public_diagnostics
+from server.core.errors import ModelEndpointInsecure
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -24,8 +26,9 @@ _DEFAULT_VECTOR_MODEL_WARNED: set[str] = set()
 
 def _warn_default_vector_model_once(spec: str) -> None:
     """A misconfigured served default degrades to the full scan and says so once per
-    process, not once per search."""
-    if spec not in _DEFAULT_VECTOR_MODEL_WARNED:
+    process, not once per search. Where diagnostics are not public the line is dropped,
+    so it keeps no key."""
+    if public_diagnostics() and spec not in _DEFAULT_VECTOR_MODEL_WARNED:
         _DEFAULT_VECTOR_MODEL_WARNED.add(spec)
         logger.warning(
             "code.search: LOOM_CODE_SEARCH_VECTOR_MODEL_DEFAULT=%r is not usable "
@@ -86,6 +89,7 @@ async def _vector_leg_rows(
     embedder: Any,
     vec_embedder: Any,
     run_vector: bool,
+    locations_only: bool = False,
     shortlist_n: int,
     path_prefix: str,
     scope: SearchScope | None,
@@ -94,19 +98,23 @@ async def _vector_leg_rows(
 ) -> tuple[list[dict[str, Any]], list[float] | None]:
     """The vector leg: the served scan, or a shortlist on the second model's or the
     twin's vectors rescored exactly on the served ones; an empty shortlist falls back to
-    the scan."""
+    the scan. Returns the rows and the query vector of the leg's read on the served
+    model's vectors, None when the leg did not reach that read: track_path scores the
+    served model's rows with it."""
     rows: list[dict[str, Any]] = []
-    qvec: list[float] | None = None
+    served_qvec: list[float] | None = None
     if not run_vector:
-        return rows, qvec
+        return rows, served_qvec
     if vec_embedder is None:
         work["vector_leg_failed"] = 1
-        return rows, qvec
+        return rows, served_qvec
     # the embedding call is the stage wall's `embed`
     with code_span("search.vector_leg") as sp:
         try:
-            qvec = await query_vec(vec_embedder)
+            qvec: list[float] = await query_vec(vec_embedder)
             work["vector_queries"] += 1
+            if vec_embedder is embedder:
+                served_qvec = qvec
             if shortlist_n > 0 and vec_embedder is not embedder:
                 # The second model shortlists, the served model's vectors rank the
                 # shortlist exactly.
@@ -119,7 +127,7 @@ async def _vector_leg_rows(
                     path_prefix=path_prefix,
                     scope=scope,
                 )
-                qvec = await query_vec(embedder)
+                served_qvec = await query_vec(embedder)
                 work["vector_queries"] += 1
                 work["vector_shortlist"] = len(short)
                 if short:
@@ -127,7 +135,7 @@ async def _vector_leg_rows(
                         org,
                         ns,
                         model,
-                        qvec,
+                        served_qvec,
                         [(str(r["path"]), str(r["chunk_id"])) for r in short],
                         pool=_POOL,
                     )
@@ -139,10 +147,11 @@ async def _vector_leg_rows(
                         org,
                         ns,
                         model,
-                        qvec,
+                        served_qvec,
                         path_prefix=path_prefix,
                         pool=_POOL,
                         scope=scope,
+                        locations_only=locations_only,
                     )
             else:
                 rows = await repo.vector_search_chunks(
@@ -155,20 +164,21 @@ async def _vector_leg_rows(
                     path_prefix=path_prefix,
                     pool=_POOL,
                     scope=scope,
+                    locations_only=locations_only,
                 )
-                if vec_embedder is not embedder:
-                    # a second model's query vector cannot score the
-                    # served model's rows (track_path reads those)
-                    qvec = None
+        except ModelEndpointInsecure as e:
+            # held unsent (logged where held): lexical-only, as for a failed leg
+            degradations.partial("code_index", "vector_leg_dropped", e)
+            work["vector_leg_failed"] = 1
         except customer.HOLDS:
-            raise
+            raise  # any other hold is the request's answer
         except Exception as e:  # noqa: BLE001 — lexical-only degrade
             logger.warning("code.search vector leg failed: %s", e)
             # An embedder failure is already counted by the embedder's client.
             degradations.partial("code_index", "vector_leg_dropped", e)
             work["vector_leg_failed"] = 1
         span_attrs(sp, results=len(rows))
-    return rows, qvec
+    return rows, served_qvec
 
 
 def _resolve_vector_arm(

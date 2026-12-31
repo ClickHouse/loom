@@ -6,6 +6,7 @@ stub CH client (no server)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from server.memory.api.models_search import SearchTraceLogInput, SearchTraceLogOutput
 from server.memory.app.search import trace as ms
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 _ROW = {
     "ts": datetime(2026, 7, 9, 12, 0, 0),
@@ -77,6 +79,20 @@ async def test_search_trace_log_maps_rows_and_filters(monkeypatch):
     assert "run_id = {rid:String}" in fake.sql and fake.params["rid"] == "pr_1"
     assert "agent = {agent:String}" in fake.sql and fake.params["agent"] == "clickgap"
     assert fake.params["h"] == 6
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [("asserted", ""), ("derived", ""), ("external", "external"), ("", "imported")],
+)
+async def test_a_row_names_the_class_of_a_copied_query(monkeypatch, stored, served):
+    """The log stores the class of each query: a copied one, and one logged before the log
+    stored a class, are named so their text is fenced; a caller's own query names none."""
+    fake = _FakeCH([_ROW | {"source_class": stored}])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    assert [r.source_class for r in out.rows] == [served]
+    assert "source_class" in fake.sql
 
 
 def _as(monkeypatch, subject: str, *, admin: bool) -> None:
@@ -257,3 +273,35 @@ async def test_a_role_check_that_raises_answers_no_reason(monkeypatch):
     with pytest.raises(RuntimeError, match="grants unreadable"):
         await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
     assert fake.calls == 0
+
+
+def _trace_row(query: str) -> str:
+    # One INSERT a row, so each is its own part, and every row in the same second.
+    return (
+        "INSERT INTO loom.search_trace_log (ts, org, namespace, agent, query) "
+        f"VALUES (toStartOfHour(now()), 'o', 'n', 'agent-a', '{query}')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("stored", [("a", "b", "c"), ("c", "b", "a")], ids=["rising", "falling"])
+def test_rows_of_one_second_come_in_one_order(
+    monkeypatch: pytest.MonkeyPatch, stored: tuple[str, ...]
+) -> None:
+    """A cut answer continues by replaying the call, so rows written in the same second
+    come in one order on every call, whichever order the table stores them in, and a
+    later page serves each once."""
+    from server.auth.context import set_current_auth
+
+    ch = LocalCH(ddl("search_trace_log"), *(_trace_row(f"query {q}") for q in stored))
+    monkeypatch.setattr(ms, "get_client", lambda: ch)
+    _as(monkeypatch, "ops", admin=True)
+    try:
+        out = asyncio.run(
+            ms.handle_memory_search_trace_log(
+                SearchTraceLogInput(org="o", namespace="n", since_hours=2)
+            )
+        )
+    finally:
+        set_current_auth(None)
+    assert [r.query for r in out.rows] == ["query a", "query b", "query c"]

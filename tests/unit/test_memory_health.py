@@ -138,6 +138,53 @@ def test_a_recall_credit_counts_for_its_own_row_only() -> None:
     assert (out["recalled_ever"], out["silent"]) == (1, 1)
 
 
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_a_report_s_type_names_are_fenced_as_data_by_the_mcp_reply_writer(
+    monkeypatch: pytest.MonkeyPatch, explain: bool
+) -> None:
+    """The report counts its live rows by memory type and names the type of each most
+    recalled row, over rows of every class and with no class of them. A type is text a
+    row's writer chose, so the MCP reply writer fences each type name as data, in the
+    text block and in `structuredContent`, a name shaped like a fence marker inside its
+    block, and serves one of Loom's own type names as written; a row's key and the counts
+    are the report's. The report itself, which HTTP sends, holds every name as written.
+    Fails when a type a writer chose is served as written over MCP, when one of Loom's
+    own is fenced, or when a count or a key changes."""
+    from server.memory.api.models_admin import MemoryHealthOutput
+    from tests.unit.test_untrusted_fence import (
+        _MARKED_NAME,
+        _OWN_TYPE,
+        _WRITER_S_TYPE,
+        _count_name,
+        _mcp_reply,
+    )
+
+    rows = [
+        _r("a", t=_WRITER_S_TYPE, rc=5, uc=2, last=_NOW),
+        _r("b", t=_WRITER_S_TYPE),
+        _r("c", t=_OWN_TYPE, rc=3, last=_NOW),
+        _r("d", t=_MARKED_NAME, rc=1, last=_NOW),
+    ]
+    out = MemoryHealthOutput(**summarise(rows, silent_after_days=30, top_k=3))
+    counted = {_WRITER_S_TYPE: (2, 1), _OWN_TYPE: (1, 1), _MARKED_NAME: (1, 1)}
+    recalled = [("a", _WRITER_S_TYPE, 5), ("c", _OWN_TYPE, 3), ("d", _MARKED_NAME, 1)]
+
+    def served(report: dict, name) -> None:
+        by_type = {r["memory_type"]: (r["live"], r["recalled"]) for r in report["by_type"]}
+        assert by_type == {name(kind): counts for kind, counts in counted.items()}
+        top = [
+            (r["memory_key"], r["memory_type"], r["recall_count"]) for r in report["top_recalled"]
+        ]
+        assert top == [(key, name(kind), count) for key, kind, count in recalled]
+
+    served(out.model_dump(mode="json"), lambda kind: kind)
+    shown, noted = _mcp_reply(monkeypatch, "memory.health", out, explain=explain)
+    for report in shown:
+        served(report, lambda kind: _count_name("memory_type", kind))
+        assert report["live"] == 4
+    assert noted
+
+
 # --- the out-of-date memories (`staleness.event_*`) ---------------------------------------
 
 WIDGETS = "https://github.com/acme/widgets.git"
@@ -314,9 +361,9 @@ async def test_health_reports_conflicted_from_the_review_count(monkeypatch, revi
 
     reads: list[tuple[str, str]] = []
 
-    async def count_review(org: str, namespace: str, **_: object) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: object) -> tuple[int, int, int]:
         reads.append((org, namespace))
-        return 4, 2
+        return 4, 2, 3
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)
     out, _ = await _health(monkeypatch)
@@ -331,7 +378,7 @@ async def test_health_answers_without_conflicted_when_the_count_fails(
     from server.memory.store import conflicts as conflicts_repo
     from server.observability import degradations
 
-    async def count_review(*_: object, **__: object) -> tuple[int, int]:
+    async def count_review(*_: object, **__: object) -> tuple[int, int, int]:
         raise ConnectionError("ClickHouse is down")
 
     monkeypatch.setattr(conflicts_repo, "count_review", count_review)

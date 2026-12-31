@@ -34,7 +34,11 @@ def _fresh_fold_state(monkeypatch: pytest.MonkeyPatch):
     async def _no_acted(ch, result, **_kw):
         return None
 
+    async def _behind(ch, migration):
+        return False
+
     monkeypatch.setattr(usage_fold, "acted_pass", _no_acted)
+    monkeypatch.setattr(usage_fold, "fleet_at", _behind)
     usage_fold.reset_watermark()
     get_registry().reset()
     yield
@@ -58,7 +62,13 @@ async def test_ask_credits_its_citations_as_used_cited(monkeypatch: pytest.Monke
     seen: list[str] = []
 
     async def fake(
-        org: str, ns_keys: dict[str, list[str]], *, event_type: str, agent: str = "", ch: Any = None
+        org: str,
+        ns_keys: dict[str, list[str]],
+        *,
+        event_type: str,
+        agent: str = "",
+        label: Any = None,
+        ch: Any = None,
     ) -> int:
         seen.append(event_type)
         return 1
@@ -90,7 +100,7 @@ async def test_fold_weighs_used_cited_at_the_used_weight_by_default(
     _seed_active_pass(ch, totals=[_totals_row(recall=1, used=2)], idents=[ident])
     result = await run_pass(ch=ch)
     assert result.folded == 1
-    assert _rc(ch) == 1 + 1 + 3 * 2 + 3 * 4  # base + recall + w*used + w*used_cited
+    assert _rc(ch) == 1 + 3 * 2 + 3 * 4  # base + w*used + w*used_cited
     ident_sql = ch.query_all_calls[1][0]
     assert "event_type = 'used_cited'" in ident_sql and "LEFT JOIN" in ident_sql
     assert "toString(m.memory_id) AS mid" in ident_sql and "AS memory_id" not in ident_sql
@@ -331,7 +341,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
         ["n"],
     )
     rows_sql, rows_params = ch.calls[0]
-    assert "user_id = {uid:String}" in rows_sql and rows_params["uid"] == "u1"
+    assert "user_id = {user_id:String}" in rows_sql and rows_params["user_id"] == "u1"
     assert fact.reinforcement_count == 4
 
 
@@ -468,6 +478,10 @@ def test_loom_search_text_appends_why_only_under_explain() -> None:
     ]
     plain = "\n".join(mcp_tools._memory_section_lines({}, hits, top_k=5))
     assert "why" not in plain
+    # A hit that carries its explanation, as a page of a call that sent `explain: true`
+    # does, prints none on a call without it.
+    explained = [{**hits[0], "explanation": "key_match"}]
+    assert "key_match" not in "\n".join(mcp_tools._memory_section_lines({}, explained, top_k=5))
     text = "\n".join(mcp_tools._memory_section_lines({}, hits, top_k=5, explain=True))
     assert "[user_hobby] (ns=ns) hiking [why: key_match+0.25]" in text
     assert "[user_pet] (ns=ns) dog" in text and "user_pet] (ns=ns) dog [why" not in text
@@ -528,13 +542,13 @@ def test_admin_consumers_window_carries_the_tagging_rows(monkeypatch: pytest.Mon
     app.include_router(admin_router)
     client = TestClient(app)
 
-    async def _consumers(since, limit, *, orgs=None, operator=False, ch=None):
+    async def _consumers(since, limit, *, orgs=None, hidden=(), operator=False, ch=None):
         return []
 
-    async def _outcomes(since, limit, *, orgs=None, ch=None):
+    async def _outcomes(since, limit, *, orgs=None, hidden=(), ch=None):
         return []
 
-    async def _tagging(since, limit, *, orgs=None, operator=False, ch=None):
+    async def _tagging(since, limit, *, orgs=None, hidden=(), operator=False, ch=None):
         return [
             {
                 "org": "clickhouse",
@@ -557,12 +571,16 @@ def test_admin_consumers_window_carries_the_tagging_rows(monkeypatch: pytest.Mon
     assert row["agent"] == "clickgap" and row["tagged"] == 117 and row["untagged"] == 2808
     assert row["tagged_ratio"] == 0.04 and row["tag"] == "clickgap"
 
-    async def _boom(since, limit, *, orgs=None, ch=None):
+    failed: list[int] = []
+
+    async def _boom(since, limit, *, orgs=None, hidden=(), operator=False, ch=None):
+        failed.append(since)
         raise RuntimeError("no column")
 
     monkeypatch.setattr(admin_repo, "consumer_tagging", _boom)
     body = client.post("/v1/admin/consumers", json={"windows_seconds": [86400]}).json()
     assert body["windows"][0]["tagging"] == []  # additive: a failed read leaves the window intact
+    assert failed == [86400]  # the read that failed is the tagging statement's own
 
 
 # ---------------------------------------------------------------- the SDK payload builder

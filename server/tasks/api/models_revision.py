@@ -6,13 +6,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.operations.reply_shape import ReplyResume
 from server.tasks.domain.revision_comparison import NOTE, TASK_SET_VALUES
 
 
-class RunRevisionRunsInput(BaseModel):
+class RunRevisionRunsInput(ReplyResume):
     """The revisions of one memory, document or skill that reads were served in a window,
     with the reads and readers of each and the runs that read it, by grade and by reliance.
 
@@ -33,8 +35,8 @@ class RunRevisionRunsInput(BaseModel):
     # The id of a problem report (`knowledge.reports.submit`), sent instead of `kind` and
     # `key`: the answer is the one for the memory key or document the report is about.
     report_id: str = Field(default="", max_length=64)
-    # Start of the window; unset = 30 days before `until`. A window spans at most 190
-    # days, as long as a read receipt is kept.
+    # Start of the window; unset = 30 days before `until`. A window spans at most
+    # `retention_read_receipts_days` (190 by default), as long as a read receipt is kept.
     since: datetime | None = None
     # End of the window, exclusive; unset or later than now = now.
     until: datetime | None = None
@@ -209,13 +211,12 @@ _TaskSetValues = Annotated[
 ]
 
 
-class RunCompareRevisionsTaskSet(BaseModel):
+class RunCompareRevisionsTaskSet(ClosedModel):
     """The runs a comparison counts, by what their run rows hold. Each field lists up
     to 20 exact values; an empty list takes any value, and an empty string in a list
     takes the runs that recorded none."""
 
     # A field that is not one of the four is refused: ignored, it would filter nothing.
-    model_config = ConfigDict(extra="forbid")
 
     # The agents whose runs are counted.
     agent: _TaskSetValues = Field(default_factory=list)
@@ -227,7 +228,7 @@ class RunCompareRevisionsTaskSet(BaseModel):
     consumer: _TaskSetValues = Field(default_factory=list)
 
 
-class RunCompareRevisionsInput(BaseModel):
+class RunCompareRevisionsInput(ReplyResume):
     """Two revisions of one memory, document or skill compared by the runs each was
     served in a window: for each, the runs by grade, the pass share with its 95% Wilson
     interval and the durations. Each side also lists the agents, environments, models
@@ -257,8 +258,8 @@ class RunCompareRevisionsInput(BaseModel):
     # collection). Each must be one the caller may read as a viewer, else the call is
     # refused (403). Empty: the item's namespace alone.
     run_namespaces: NamedNamespaces = Field(default_factory=list)
-    # Start of the window; unset = 30 days before `until`. A window spans at most 190
-    # days, as long as a read receipt is kept.
+    # Start of the window; unset = 30 days before `until`. A window spans at most
+    # `retention_read_receipts_days` (190 by default), as long as a read receipt is kept.
     since: datetime | None = None
     # End of the window, exclusive; unset or later than now = now.
     until: datetime | None = None

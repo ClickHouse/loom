@@ -119,7 +119,7 @@ describe("Check a quote", () => {
     const { container } = open();
     await check("Invoices go out on Mondays.");
     const status = screen.getByRole("status");
-    expect(status).toHaveTextContent("Not found");
+    expect(status).toHaveTextContent("Quote not found");
     expect(status).toHaveTextContent("The match is exact, so a retyped or reworded quote is not found.");
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -129,7 +129,7 @@ describe("Check a quote", () => {
     open();
     await check("voices go out on Fridays");
     const status = screen.getByRole("status");
-    expect(status).toHaveTextContent("Not found");
+    expect(status).toHaveTextContent("Quote not found");
     expect(status).toHaveTextContent(
       "These words appear in this document's text only as part of longer words: quote whole words.",
     );
@@ -137,7 +137,7 @@ describe("Check a quote", () => {
 
   it.each([
     ["superseded", "The document changed after it was opened here."],
-    ["missing", "This library stores no live document at this address."],
+    ["missing", "No live document is stored at this address."],
     ["unreadable", "You can no longer read this document."],
     ["revision_not_recorded", "This document has no revision number yet"],
     ["quote_too_short", "The quote is shorter than 12 characters"],
@@ -151,6 +151,38 @@ describe("Check a quote", () => {
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("Not checked");
     expect(status).toHaveTextContent(words);
+  });
+
+  // The badge follows the verdict and its reason, so a server that sends no `state` reads the
+  // same, and a state code never stands in for the words.
+  it.each([
+    [{ verdict: "found", reason: "", state: "resolved" }, "Found", "These words are in this document's text."],
+    [
+      { verdict: "not_in_cited_revision", reason: "", state: "quote_not_found" },
+      "Quote not found",
+      "These words are not in this document's text.",
+    ],
+    [
+      { verdict: "unchecked", reason: "superseded", state: "stale" },
+      "Not checked",
+      "The document changed after it was opened here.",
+    ],
+    [
+      { verdict: "unchecked", reason: "missing", state: "unresolved" },
+      "Not checked",
+      "No live document is stored at this address.",
+    ],
+  ])("words the verdict, never the state: %o", async (reply, badge, words) => {
+    for (const answer of [reply, { verdict: reply.verdict, reason: reply.reason }]) {
+      api.checkQuote.mockResolvedValue(answer);
+      open();
+      await check(QUOTE);
+      const status = screen.getByRole("status");
+      expect(status).toHaveTextContent(badge);
+      expect(status).toHaveTextContent(words);
+      expect(status).not.toHaveTextContent(/Resolved|Unresolved|Stale/);
+      cleanup();
+    }
   });
 
   it("refuses a quote outside the lengths the check takes, without a call", async () => {

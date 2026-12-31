@@ -11,8 +11,10 @@ repository's reads, a lesson read asks `mirror_here` or `mirrors.present_dir`, a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any
@@ -30,7 +32,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.declaration import edit_pattern
 from server.code.domain.definitions import definitions
 from server.code.domain.extract.treesitter import ParsedFile
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
@@ -39,8 +41,11 @@ from server.code.domain.index.repos import (
     repo_members,
 )
 from server.code.domain.index.state import StateEntry
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index import CodeRepo
+from server.code.store.index.edges import USE_COUNT_IDS_MAX
 from server.code.store.index.files import GLOB_PREFIXES_MAX
+from server.core import governance_journal
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -66,15 +71,15 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
     if not wanted:
         return ""
     for cfg in configured_repos():
-        if cfg.org == org and repo_tag(cfg.git_remote or cfg.repo) in wanted:
+        if cfg.org == org and entry_tag(cfg.git_remote, cfg.repo) in wanted:
             return trunk_namespace(org, cfg.namespace)
     return ""
 
 
 def trunk_entries(org: str) -> dict[str, RepoConfig]:
     """`repo:` tag -> the trunk entry of the org's repository it names, for the tag of
-    every entry's own remote (a fork's too), in one pass over one registry snapshot.
-    Where two repositories share a remote, the first configured entry's decides."""
+    every entry (a fork's too), in one pass over one registry snapshot. Where two
+    repositories share an id, the first configured entry's decides."""
     entries = [cfg for cfg in configured_repos() if cfg.org == org]
     members: dict[str, list[RepoConfig]] = {}
     for cfg in entries:
@@ -82,7 +87,7 @@ def trunk_entries(org: str) -> dict[str, RepoConfig]:
     trunks = {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
     by_tag: dict[str, RepoConfig] = {}
     for cfg in entries:
-        by_tag.setdefault(repo_tag(cfg.git_remote or cfg.repo), trunks[cfg.repo])
+        by_tag.setdefault(entry_tag(cfg.git_remote, cfg.repo), trunks[cfg.repo])
     return by_tag
 
 
@@ -104,20 +109,45 @@ def configured_code_namespaces() -> list[list[str]]:
 
 
 async def indexed_head(org: str, namespace: str) -> str:
-    """The commit the namespace's fast tier has ingested; '' before its first pass."""
+    """The commit the namespace's fast tier has ingested; '' before its first pass. For
+    an entry another Loom instance indexes, read inside a code call that read its state,
+    the head of those rows (`shipments.recorded_state`): the call makes no other read of
+    that state."""
+    from server.code.app import shipments
+
+    if shipments.external(org, namespace):
+        state = shipments.recorded_state(org, namespace)
+        if state is not None:
+            return shipments.watch_of(state).head
     return await CodeRepo().get_state(org, namespace, "git_head")
 
 
 async def caught_up_heads(org: str, namespaces: Sequence[str]) -> dict[str, str]:
-    """Indexed heads that include the latest fetched tip of their branch."""
+    """Indexed heads that include the latest fetched tip of their branch. An entry
+    whose shipped index is half applied is not caught up: its head and tip name the
+    commit before, over rows of the shipment's commit (`shipment_unfinished`).
+
+    Another process applies a shipment and writes the row that names it, so a replica
+    that is behind that process must not answer for such an entry. When any namespace
+    asked is another Loom instance's to index, the read is sequentially consistent: the
+    one statement, for every namespace asked."""
     from server.code.app.common import mirror_fetch_overdue
     from server.code.app.index_status import published_clone_head
+    from server.code.domain.index.state import shipment_unfinished
+    from server.core.ch import sequential_reads
 
-    states = await CodeRepo().all_state_many([(org, ns) for ns in namespaces])
+    cfgs = {ns: repo_for_namespace(org, ns) for ns in namespaces}
+    shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
+    with sequential_reads() if shipped else contextlib.nullcontext():
+        states = await CodeRepo().all_state_many([(org, ns) for ns in namespaces])
     caught_up = {}
     for (_, ns), state in states.items():
-        cfg = repo_for_namespace(org, ns)
-        if cfg is None or mirror_fetch_overdue((state.get("clone_head") or {}).get("updated_at")):
+        cfg = cfgs.get(ns)
+        fetched = (state.get("clone_head") or {}).get("updated_at")
+        external = externally_indexed(cfg)
+        if cfg is None or mirror_fetch_overdue(fetched, external=external):
+            continue
+        if shipment_unfinished(state, external=external):
             continue
         tip = published_clone_head(state, cfg.git_branch)
         if tip and (state.get("git_head") or {}).get("value") == tip:
@@ -334,6 +364,73 @@ async def candidates(
     return _definitions(rows)
 
 
+async def symbol_ids_at(
+    org: str, namespace: str, places: Sequence[tuple[str, str]], *, members: bool = False
+) -> dict[tuple[str, str], list[str]]:
+    """`SymbolsMixin.ids_at_paths`: (path, qualified name) -> the ids its edges name."""
+    return await CodeRepo().ids_at_paths(org, namespace, places, members=members)
+
+
+# not settings: the call sites read of one symbol, and the symbols one statement reads,
+# each with that room of its own
+SITES_PER_SYMBOL = 200
+_SYMBOLS_PER_READ = 100
+# a name-only match is graded below it (`edges_for_symbols`)
+_RESOLVED = 0.8
+
+
+async def one_hop(
+    org: str,
+    namespace: str,
+    symbol_ids: Iterable[str],
+    *,
+    direction: str,
+    first_paths: Sequence[str] = (),
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """The resolved calls and reads that product code makes of `symbol_ids` (`callers`) or
+    that they make (`callees`), at most `SITES_PER_SYMBOL` a symbol, those in `first_paths`
+    first, and the symbols that filled that room."""
+    repo, edges, full = CodeRepo(), list[dict[str, Any]](), set[str]()
+    of = "to_symbol_id" if direction == "callers" else "from_symbol_id"
+    for some in batched(symbol_ids, _SYMBOLS_PER_READ):
+        rows = await repo.edges_for_symbols(
+            org,
+            namespace,
+            list(some),
+            direction=direction,
+            edge_kinds=["calls", "reads"],
+            min_confidence=_RESOLVED,
+            production_only=True,
+            per_match=SITES_PER_SYMBOL,
+            limit=SITES_PER_SYMBOL * _SYMBOLS_PER_READ,
+            first_paths=first_paths,
+        )
+        edges += rows
+        full |= {i for i, n in Counter(str(r[of]) for r in rows).items() if n >= SITES_PER_SYMBOL}
+    return edges, full
+
+
+async def utilities(
+    org: str, namespace: str, definitions: Mapping[tuple[str, str], Collection[str]]
+) -> set[tuple[str, str]]:
+    """Those of `definitions`, (path, qualified name) -> its symbol ids, that
+    `code_symbol_uses_hub_fan_in` or more definitions outside tests use (0: none is), under
+    all its ids together: an unchanged caller names the id from before a change of
+    signature, and the compiler tier's ids have no counted use. A definition that uses
+    several overloads counts once for each. Counted on the edges: the weekly statistics are
+    off by default and count no reads."""
+    threshold = settings.code_symbol_uses_hub_fan_in
+    if not threshold:
+        return set()
+    repo, uses = CodeRepo(), dict[str, int]()
+    every = sorted({i for ids in definitions.values() for i in ids})
+    for some in batched(every, USE_COUNT_IDS_MAX):
+        uses |= await repo.use_counts(org, namespace, some, excluded_paths=TEST_PATH_PATTERN)
+    return {
+        place for place, ids in definitions.items() if sum(uses.get(i, 0) for i in ids) >= threshold
+    }
+
+
 async def symbol_definitions(
     org: str, namespace: str, mention: str, *, file: str, limit: int
 ) -> tuple[list[Definition], bool]:
@@ -350,10 +447,38 @@ async def file_candidates(
 ) -> list[Definition]:
     """`candidates` defined in `path`, read from that file's rows alone: a bare name the
     whole repository defines costs what its definitions in `path` cost."""
+    found = await indexed_file_definitions(
+        org, namespace, path, names=names, qualified_names=qualified_names
+    )
+    return [d for d, _ in found]
+
+
+# not a setting: the stored signature of a definition, its overloads' together
+SIGNATURE_CHARS = 500
+
+
+async def indexed_file_definitions(
+    org: str, namespace: str, path: str, *, names: list[str], qualified_names: list[str]
+) -> list[tuple[Definition, str]]:
+    """`file_candidates` with each definition's signature: the signatures of the name's
+    overloads in `path` in line order, joined by a newline and cut at `SIGNATURE_CHARS`,
+    so the same rows give the same text on every read."""
     rows = await CodeRepo().file_parser_definitions(
         org, namespace, path, names=names, qualified_names=qualified_names
     )
-    return _definitions(rows)
+    signatures: dict[str, list[str]] = {}
+    for r in rows:
+        signatures.setdefault(str(r["qualified_name"]), []).append(str(r.get("signature") or ""))
+    return [
+        (d, "\n".join(signatures[d.qualified_name])[:SIGNATURE_CHARS]) for d in _definitions(rows)
+    ]
+
+
+async def names_in_file(org: str, namespace: str, path: str, *, limit: int) -> list[str]:
+    """The names of the live symbols `path` defines, each once, in name order, from at
+    most `limit` rows."""
+    rows = await CodeRepo().symbol_names_for_paths(org, namespace, [path], limit=limit)
+    return list(dict.fromkeys(str(r["name"]) for r in rows))
 
 
 def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:
@@ -677,21 +802,32 @@ async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
     await CodeRepo().set_state("", namespace, name, value)
 
 
-async def last_commits(
+async def path_commits(
     org: str, namespace: str, base: str, head: str, paths: Sequence[str]
-) -> dict[str, gitrepo.CommitRef]:
-    """path -> the newest first-parent commit of `base..head` that changed it (`base` ''
-    reads `head`'s history); {} without a mirror or when git cannot tell."""
+) -> dict[str, list[gitrepo.CommitRef]]:
+    """path -> the newest first-parent commits of `base..head` that changed it, newest
+    first; {} without a mirror or when git cannot tell."""
     cfg = repo_for_namespace(org, namespace)
     if cfg is None or not head or not paths:
         return {}
     try:
-        return await gitrepo.last_commits(cfg.git_dir, base, head, paths)
+        return await gitrepo.path_commits(cfg.git_dir, base, head, paths)
     except gitrepo.GitError as e:
-        log.warning(
-            "document anchors: commits of %s..%s in %s unread: %s", base, head, namespace, e
-        )
+        log.warning("code anchors: commits of %s..%s in %s unread: %s", base, head, namespace, e)
         return {}
+
+
+async def ranked_commit(org: str, namespace: str, sha: str, head: str) -> gitrepo.CommitRef | None:
+    """`sha` with its rank in `head`'s first-parent log; None without a mirror or when git
+    cannot tell."""
+    cfg = repo_for_namespace(org, namespace)
+    if cfg is None:
+        return None
+    try:
+        return await gitrepo.ranked_commit(cfg.git_dir, sha, head)
+    except gitrepo.GitError as e:
+        log.warning("code anchors: commit %s in %s unread: %s", sha, namespace, e)
+        return None
 
 
 async def index_states(
@@ -728,7 +864,22 @@ async def worker_cursors(prefix: str, *, namespace: str) -> dict[str, str]:
     return await CodeRepo().state_with_prefix("", namespace, prefix)
 
 
+async def named_worker_cursors(names: Sequence[str], *, namespace: str) -> dict[str, str]:
+    """name -> value of those of a worker's cursors under `namespace` that are set."""
+    return await CodeRepo().state_of_keys("", namespace, list(names))
+
+
+async def write_worker_cursors(values: Mapping[str, str], *, namespace: str) -> None:
+    """Several of a worker's cursors: one version read and one insert for each group of
+    names one parameter carries (`CodeRepo.set_states`)."""
+    if values:
+        await CodeRepo().set_states("", namespace, dict(values))
+
+
 async def delete_worker_cursors(names: Sequence[str], *, namespace: str) -> None:
-    """Every version of those cursors."""
+    """Every version of those cursors. A worker's cursors and owed items are its own
+    rows, which no reader is served, so their delete is housekeeping whichever pass or op
+    calls it; a delete of any other state row stays outside this path."""
     if names:
-        await CodeRepo().delete_state_keys("", namespace, list(names))
+        with governance_journal.not_journalled("store.settled"):
+            await CodeRepo().delete_state_keys("", namespace, list(names))

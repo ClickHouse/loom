@@ -64,8 +64,9 @@ async def test_pipecat_text_example_recalls_and_stores_the_real_turn(
     async with Agent(
         org, namespace, app, base_url=control_plane_url, api_key=admin, auto_run=False
     ) as setup:
-        await setup.namespaces.register(owner_email="pipecat-demo@example.test")
-        await setup.memory.set("seat", "I prefer aisle seats.", user_id=user)
+        await setup.namespaces.register(owner_email="pipecat-demo-setup")
+        # The setup bot has read nothing: the seeded fact is from outside Loom.
+        await setup.memory.set("seat", "I prefer aisle seats.", user_id=user, labels=[])
     scope = {"org": org, "namespace": namespace, "agent": app, "user": user}
     sql = (
         "SELECT evidence_id,org,namespace,agent,user_id,session_id,role,content,actor,source_type "

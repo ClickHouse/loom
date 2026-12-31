@@ -17,21 +17,27 @@ import server.clients._http  # noqa: F401
 from server.cli import cell_restore
 from server.cli import restore as reconciliation
 from server.core import ch as ch_module
-from server.core import pg
+from server.core import pg, pg_cursors
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers
 from server.erasure.store import ledger
+from server.knowledge.domain.sources import SYNC_STATE_COPY
+from server.memory.store import pg_memory
+from server.memory.store.pg_publish import audit_row_for
+from server.memory.store.rows import build_first_version_row, next_version
 from server.router import directory
 from server.settings import settings
 from tests.integration import test_cell_place as placement
 from tests.integration._resources import unique_org
+from tests.integration._review_rule import rules_off
 from tests.integration.test_restore_reconcile import _PG_TABLES
 
 TABLES = ("tenancy", *_PG_TABLES)
 
 
 class ScratchClickHouse:
-    """Real I/O with singleton identity, receipts and audit isolated in exact tables."""
+    """Real I/O with singleton identity, receipts and audit isolated in exact tables, and
+    the thread projection the reconcile rebuilds from this test's heads in one too."""
 
     def __init__(self, real, aliases):
         self.real, self.aliases = real, aliases
@@ -53,7 +59,7 @@ class ScratchClickHouse:
         return await self.real.execute(self.sql(sql), params, **kwargs)
 
     async def insert(self, table, rows, **kwargs):
-        return await self.real.insert(self.aliases.get(table, table), rows, **kwargs)
+        return await self.real.insert(self.sql(table), rows, **kwargs)
 
     def __getattr__(self, name):
         return getattr(self.real, name)
@@ -72,21 +78,24 @@ async def ch(stores, monkeypatch):
     real = ch_module.get_client()
     await real.connect()
     tag = uuid.uuid4().hex
+    # Restore refuses while a participant is live, and the integration server's processes
+    # beat into the shared table: the test reads an empty table of its own.
     aliases = {
         f"loom.{name}": f"loom.restore_reconcile_{tag}_{name}"
-        for name in ("storage_authority", "erasure_requests", "audit_log", "instances")
+        for name in (
+            "storage_authority",
+            "erasure_requests",
+            "audit_log",
+            "conversation_threads",
+            "_provider_participants",
+        )
     }
     stack = contextlib.AsyncExitStack()
     stack.push_async_callback(real.disconnect)
     try:
+        # The instance rows are the private Postgres database's.
         for source, target in aliases.items():
-            if source == "loom.instances":
-                # A KeeperMap clone would share the running server's heartbeat keys.
-                await real.execute(
-                    f"CREATE TABLE {target} ENGINE = Memory AS SELECT * FROM {source} LIMIT 0"
-                )
-            else:
-                await real.execute(f"CREATE TABLE {target} AS {source}")
+            await real.execute(f"CREATE TABLE {target} AS {source}")
             stack.push_async_callback(real.execute, f"DROP TABLE IF EXISTS {target}")
         await real.insert(
             aliases["loom.storage_authority"],
@@ -102,6 +111,14 @@ async def ch(stores, monkeypatch):
             expected = unquote(urlsplit(stores["first"]).path.removeprefix("/"))
             assert await pg.fetchval("SELECT current_database()") == expected
             assert await conn.fetchval("SELECT current_database()") == expected
+            # The sync states' copy has ended, as a boot leaves it: the erasure's
+            # knowledge step waits for it.
+            await conn.execute(
+                "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+                "VALUES ('', $1, '', '', $2)",
+                SYNC_STATE_COPY,
+                pg_cursors.DONE,
+            )
         yield paired
     except BaseException:  # Cleanup must preserve the erasure or repair failure.
         with contextlib.suppress(BaseException):
@@ -156,29 +173,31 @@ def connected_source_orgs(client):
 
 async def write_and_erase(org, ns):
     value = "content erased after the backup"
-    async with pg.dedicated() as conn:
-        await conn.execute(
-            "INSERT INTO loom.memory_current "
-            "(org,namespace,agent,user_id,session_id,memory_key,memory_id,version,seq,content_sha256,row) "
-            "VALUES($1,$2,'fixture','user','session','key',$3,1,1,$4,$5)",
-            org,
-            ns,
-            uuid.uuid4(),
-            hashlib.sha256(value.encode()).hexdigest(),
-            # A stored row carries its identity, as a real write's does.
-            {
-                "org": org,
-                "namespace": ns,
-                "agent": "fixture",
-                "user_id": "user",
-                "session_id": "session",
-                "memory_key": "key",
-                "tags": [],
-                "value": value,
-                "actor": "restore-fixture",
-                "source_class": "imported",
-            },
-        )
+    # A stored row carries its identity, as a real write's does.
+    row = build_first_version_row(
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": "fixture",
+            "user_id": "user",
+            "session_id": "session",
+            "memory_key": "key",
+            "value": value,
+            "content_sha256": hashlib.sha256(value.encode()).hexdigest(),
+            "actor": "restore-fixture",
+            "source_class": "imported",
+            "version": next_version(),
+        },
+        now=datetime.now(UTC),
+    )
+    # The store's commit writes the head sealed under its content key: the erasure opens it.
+    await pg_memory.commit_versions(
+        [row],
+        [audit_row_for(row, request_id="", writer="restore-fixture")],
+        writer="restore-fixture",
+        rules=rules_off([row]),
+        protection=frozenset(),
+    )
     output = await handlers.handle_erasure_request(
         ErasureRequestInput(
             org=org,
@@ -224,7 +243,11 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
         await ch.execute("TRUNCATE TABLE loom.erasure_requests")
         assert await ledger.completed_since(point) == []
     repaired = await cell_restore.Restore(
-        argparse.Namespace(cell="first", wait=30), placement.ROUTER, cell_restore.Budget(30)
+        argparse.Namespace(
+            cell="first", wait=30, postgres_point=None, clickhouse_point=None, accept_loss=[]
+        ),
+        placement.ROUTER,
+        cell_restore.Budget(30),
     ).run(ch)
     assert repaired["inserted_tenancy"] == 1 and repaired["snapshot_orgs"] == 1
     result = await reconciliation.reconcile(
@@ -244,7 +267,9 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
             uuid.UUID(erasure_id),
         )
         assert entry["completed_at"] is not None
-        assert {"pg_memory.delete", "pg_knowledge.delete"} <= set(entry["pg_steps"])
+        marked = set(entry["pg_steps"])
+        assert {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"} <= marked
+        assert "pg_corrections.delete" in marked
         assert (
             await pg.fetchval("SELECT fenced_at FROM loom.idempotency_fences WHERE org=$1", org)
             > erased_fence

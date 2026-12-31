@@ -4,11 +4,12 @@
  * New collection. Loaded with the dialog.
  *
  * It owns the pick and its two reads: who can see the pick, which is the Library header's
- * read (`useAudience`, over its grants and each parent's), and whether the pick takes
- * sources. The dialog gets one `destination` and sends every call to it. Nothing here
- * authorizes: the server authorizes each call on the place it names.
+ * read (`useAudience`, over its grants and each parent's), and the pick's source list, for
+ * whether it takes sources and what it offers a source added there (`SourceSwitches`).
+ * The dialog gets one `destination` and sends every call to it. Nothing here authorizes: the
+ * server authorizes each call on the place it names.
  */
-import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -17,6 +18,7 @@ import { listKnowledgeSources } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { CollectionsListNote } from "../components/ui/CollectionsListNote";
 import { Loading } from "../components/ui/Loading";
+import type { ModalProps } from "../components/ui/Modal";
 import { CREATE_COLLECTION_PARENT_ID, CreateCollectionDialog } from "../flows/CreateCollectionDialog";
 import { AddSourceDialog, type AudienceConfirmed, type SourceDestination } from "../flows/KnowledgeSourceDialog";
 import { ErrorNote } from "../flows/TaskDialogFrame";
@@ -25,7 +27,13 @@ import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { mySpellings, namesMe } from "../lib/grantSubject";
 import { useAbortableEffect } from "../lib/hooks";
-import type { PlaceNoun } from "../lib/knowledgeSources";
+import {
+  NO_SOURCE_SWITCHES,
+  sourceSwitches,
+  type PlaceNoun,
+  type SourceForm,
+  type SourceSwitches,
+} from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import { wait } from "../lib/wait";
@@ -62,8 +70,9 @@ export function audienceStamp(grants: ReadAt[], above: string | null): string {
   ]);
 }
 
-/** Whether the place picked takes a new source: read once per pick, from its source list. */
-type Takes = { namespace: string; answer: "yes" | "no" | { error: unknown } };
+/** Whether the place picked takes a new source, and what it offers one added there: read
+ *  once per pick, from its source list. */
+type Takes = { namespace: string; answer: "yes" | "no" | { error: unknown }; switches: SourceSwitches };
 
 /** Whether this deployment adds document sources, as the source list of a person's own
  *  place answers it. */
@@ -98,6 +107,7 @@ function ParentAudience({
   const audience = useAudience({
     org,
     collection: parent,
+    inheritedOnly: true,
     byName,
     repeated,
     truncated,
@@ -106,7 +116,7 @@ function ParentAudience({
   });
   return (
     <div role="status" aria-busy={audience.reading || undefined} className="space-y-1">
-      <p>{`Everyone who can see ${distinctTitle(parent, repeated)} will see it.`}</p>
+      {!audience.signInOff && <p>{`Access inherited from ${distinctTitle(parent, repeated)}.`}</p>}
       <div className="flex">{audience.line}</div>
     </div>
   );
@@ -121,22 +131,42 @@ export function AddSourceToDestination({
   onOpenChange,
   onAdded,
   onAssigned,
+  seed,
+  layer,
+  onRouteCustomerRequests,
+  onUploadMail,
 }: {
   org: string;
   /** The place the dialog opened from: offered first, whatever the list's state. Null from a
-   *  person's own place (`own`), which takes no source: nothing is picked yet. */
-  opened: { namespace: string; label: string; noun: PlaceNoun } | null;
+   *  person's own place (`own`), which takes no source: nothing is picked yet. `switches`:
+   *  what its source list, which the view that opened the dialog read, offers. */
+  opened: { namespace: string; label: string; noun: PlaceNoun; switches?: SourceSwitches } | null;
   /** The person's own place, when the dialog opened from it. */
   own?: string;
   /** The caller administers the place it opened from. */
   admin: boolean;
   destinations: SourceDestinations;
   onOpenChange: (open: boolean) => void;
-  /** `shared`: everyone who can see `to` reads the source's copies. */
-  onAdded: (name: string, to: { namespace: string; title: string }, shared: boolean) => void;
+  /** `shared`: everyone who can see `to` reads the source's copies. `complete`: false when
+   *  the server stored the source without a field the form sent, which the dialog says. */
+  onAdded: (
+    name: string,
+    to: { namespace: string; title: string },
+    shared: boolean,
+    complete: boolean,
+    mining: string,
+  ) => void;
   /** A source was assigned to a worker subject at `to`. `answered`: the server answered the
    *  save; false when its answer was lost. */
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
+  /** The form the dialog opens with, in place of an empty one. */
+  seed?: SourceForm;
+  /** Opened over another dialog. */
+  layer?: ModalProps["layer"];
+  /** Opens a second Add a source with this form, for a tracker's customer requests. */
+  onRouteCustomerRequests?: (form: SourceForm) => void;
+  /** Opens the Library's upload of the place it opened from, for mail exported as files. */
+  onUploadMail?: () => void;
 }) {
   const subject = useStore((s) => s.whoami?.subject ?? "");
   const { collections } = destinations;
@@ -147,6 +177,12 @@ export function AddSourceToDestination({
   const selectId = useId();
   const describedBy = useId();
   const focusSelect = () => document.getElementById(selectId)?.focus();
+  // Every button in the select's description is a Retry. Kept as one function, so the
+  // dialog's focus effect does not run again on each render.
+  const focusField = useCallback(() => {
+    const retry = document.getElementById(describedBy)?.querySelector("button");
+    (retry ?? document.getElementById(selectId))?.focus();
+  }, [describedBy, selectId]);
 
   // A person's own place offers Add with no source read behind it, so its source list is
   // read here, once, before a collection can be made for a source this deployment refuses.
@@ -218,7 +254,7 @@ export function AddSourceToDestination({
       for (const c of last.current.created) {
         const empty = c.made && c.namespace !== addedTo.current && c.namespace !== adding.current;
         const left = empty ? last.current.byName.get(c.namespace) : undefined;
-        if (left) toast(`${distinctTitle(left, last.current.repeated)} stays in the Library, with no source.`, "info");
+        if (left) toast(`${distinctTitle(left, last.current.repeated)} stays in Documents, with no source.`, "info");
       }
     },
     [],
@@ -307,12 +343,17 @@ export function AddSourceToDestination({
       for (let attempt = 1; ; attempt++) {
         try {
           const r = await listKnowledgeSources({ org, namespace: elsewhere }, { signal });
-          if (live()) setTakes({ namespace: elsewhere, answer: r.accepts_sources !== false ? "yes" : "no" });
+          if (live())
+            setTakes({
+              namespace: elsewhere,
+              answer: r.accepts_sources !== false ? "yes" : "no",
+              switches: sourceSwitches(r),
+            });
           return;
         } catch (error) {
           if (!live()) return;
           if (!fresh || attempt >= REFRESH_TRIES || !notYet(error)) {
-            setTakes({ namespace: elsewhere, answer: { error } });
+            setTakes({ namespace: elsewhere, answer: { error }, switches: NO_SOURCE_SWITCHES });
             return;
           }
         }
@@ -323,6 +364,17 @@ export function AddSourceToDestination({
   );
   // The opening place offered Add, so it takes sources.
   const taking = elsewhere === null ? "yes" : takes?.namespace === elsewhere ? takes.answer : "reading";
+  // What the pick's source list offers: the opening place's as its view read it, another
+  // pick's once that place's list has answered. Nothing before that, when the read failed,
+  // or with nothing picked.
+  const switches =
+    elsewhere !== null
+      ? takes?.namespace === elsewhere
+        ? takes.switches
+        : NO_SOURCE_SWITCHES
+      : pick !== null
+        ? (opened?.switches ?? NO_SOURCE_SWITCHES)
+        : NO_SOURCE_SWITCHES;
 
   // Who can see the pick, in the review's words, and what a check of it answers for. A
   // collection the list does not hold, or whose grants are unread, has neither.
@@ -406,7 +458,7 @@ export function AddSourceToDestination({
   };
   const parents = useMemo(() => (rows ?? []).filter(canHold), [rows]);
 
-  const field = (
+  const field = (readers?: string) => (
     <div className="space-y-1.5">
       <div className="flex items-end gap-2">
         <div className="min-w-0 flex-1">
@@ -434,15 +486,17 @@ export function AddSourceToDestination({
           New collection
         </Button>
       </div>
-      {/* The select's description: who can see the pick, and whether it takes a source. */}
+      {/* The select's description: who can see the pick, who reads the copies when the form
+          decides it, and whether the pick takes a source. */}
       <div
         id={describedBy}
         role="status"
         aria-busy={audience.reading || earlyReading || taking === "reading" || undefined}
         className="space-y-1 text-sm text-text-muted"
       >
-        {pick !== null && !isCollection && <p>{who}</p>}
+        {pick !== null && !isCollection && !readers && <p>{who}</p>}
         {collection && !early && <div className="flex">{audience.line}</div>}
+        {pick !== null && readers && <p>{readers}</p>}
         {earlyReading && <p>Reading who can see it…</p>}
         {early && !earlyReading && (
           <p className="flex flex-wrap items-center gap-1.5">
@@ -520,6 +574,7 @@ export function AddSourceToDestination({
     admin: pick !== null && pick === openedNamespace ? admin : collection?.role === "admin",
     hint,
     confirm,
+    focus: focusField,
     adding,
     closed,
   };
@@ -532,11 +587,18 @@ export function AddSourceToDestination({
         label={opened?.label ?? ""}
         noun={openedNoun ?? "collection"}
         destination={destination}
+        slackPrivateChannels={switches.slackPrivateChannels}
+        slackPrivateChannelMembers={switches.slackPrivateChannelMembers}
+        linearPrivateTeamMembers={switches.teamMembers}
+        seed={seed}
+        layer={layer}
+        onRouteCustomerRequests={onRouteCustomerRequests}
+        onUploadMail={onUploadMail}
         onOpenChange={onOpenChange}
-        onAdded={(name, to, shared) => {
+        onAdded={(name, to, shared, complete, mining) => {
           if (!to) return;
           addedTo.current = to.namespace;
-          onAdded(name, to, shared);
+          onAdded(name, to, shared, complete, mining);
         }}
         onAssigned={(name, to, answered) => {
           if (!to) return;
@@ -546,11 +608,13 @@ export function AddSourceToDestination({
           onAssigned?.(name, to, answered);
         }}
       />
-      {/* Mounted per open, at the top level: its own Create is the only thing that makes one. */}
+      {/* Mounted per open, at the top level: its own Create is the only thing that makes one.
+          On the add's layer, so it is drawn above the add. */}
       {creating && (
         <CreateCollectionDialog
           open
           onOpenChange={setCreating}
+          layer={layer}
           org={org}
           parents={parents}
           claimCreateVersion={() => {

@@ -5,6 +5,7 @@ const { Agent } = require("@clickhouse/loom");
 const { HumanMessage, AIMessage } = require("@langchain/core/messages");
 const { LoomChatHistory } = require("../dist/nodes/LoomMemory/LoomChatHistory.js");
 const { LoomMemory } = require("../dist/nodes/LoomMemory/LoomMemory.node.js");
+const { workflowProtection } = require("../dist/nodes/client.js");
 
 test("conversation messages are stored, resumed and cleared in a local Loom deployment", {
   skip: !process.env.LOOM_BASE_URL,
@@ -15,13 +16,22 @@ test("conversation messages are stored, resumed and cleared in a local Loom depl
     apiKey: process.env.LOOM_API_KEY || undefined,
     logLevel: "off",
   });
-  const history = new LoomChatHistory(agent, "trip", "alice");
+  const reader = new Agent(org, "default", "n8n", {
+    baseUrl: process.env.LOOM_BASE_URL,
+    apiKey: process.env.LOOM_API_KEY || undefined,
+    logLevel: "off",
+    headers: { "X-Loom-Read": "automatic" },
+  });
+  const protection = workflowProtection({ getWorkflowStaticData: () => ({}) });
+  const reads = { reader, perItem: "own", warn: (message) => assert.fail(message), protection };
+  const history = new LoomChatHistory(agent, "trip", "alice", reads);
   const memoryFor = async (userId) => {
     const context = {
       getCredentials: async () => ({ baseUrl: process.env.LOOM_BASE_URL, apiKey: process.env.LOOM_API_KEY || "" }),
       getNodeParameter: (name) =>
         ({ org, namespace: "default", agent: "n8n", userId, sessionId: "normalized", contextWindowLength: 2 })[name],
       getWorkflow: () => ({ id: "normalization-check" }),
+      getWorkflowStaticData: () => ({}),
     };
     return (await new LoomMemory().supplyData.call(context, 0)).response;
   };
@@ -29,12 +39,12 @@ test("conversation messages are stored, resumed and cleared in a local Loom depl
   try {
     await history.addMessage(new HumanMessage("I prefer an aisle seat"));
     await history.addMessage(new AIMessage("x".repeat(5000)));
-    const resumed = new LoomChatHistory(agent, "trip", "alice");
+    const resumed = new LoomChatHistory(agent, "trip", "alice", reads);
     assert.deepEqual(
       (await resumed.getMessages()).map((m) => m.content),
       ["I prefer an aisle seat", "x".repeat(5000)],
     );
-    assert.deepEqual(await new LoomChatHistory(agent, "trip", "bob").getMessages(), []);
+    assert.deepEqual(await new LoomChatHistory(agent, "trip", "bob", reads).getMessages(), []);
     await resumed.clear();
     assert.deepEqual(await history.getMessages(), []);
     for (const edge of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {

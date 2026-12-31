@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { OFF_RECORDERS, RECORDERS, WAITED } from "../hooks/loom-record.mjs";
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
-import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
+import { OFF_GOAL, offAllows, sendBlocked } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { A_OFF, agentLine, confirmationText } from "../lib/session-switches.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -45,17 +45,20 @@ const OFF_RECORD_HOOKS = {
   "loom-code-shunt": "held",
   "loom-file-context": "held",
   "loom-prompt-recall": "held",
+  "loom-error-recall": "held",
   "loom-prompt-pack": "held",
   "loom-prompt-rows": "held",
   "loom-blast-radius": "held",
   "loom-test-gate": "held",
   "loom-validate-gate": "held",
   "loom-namespace-health": "held",
+  "loom-pr-offer": "held",
   "loom-session-switch": "local",
   "loom-tool-hold": "local",
   "loom-test-limit": "local",
   "loom-test-report": "local",
   "loom-mentor-hint": "local",
+  "loom-code-note": "local",
 };
 
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -91,8 +94,11 @@ test("every script a wiring starts or the launcher runs is classified for an off
   for (const row of Object.values(WAITED).flat()) {
     assert.equal(row.local === true, OFF_RECORD_HOOKS[row.script] === "local", row.script);
   }
-  // What the launcher runs while off records the mark, or cleans up and sends nothing.
-  for (const s of Object.values(OFF_RECORDERS).flat()) assert.notEqual(OFF_RECORD_HOOKS[s], "local", s);
+  // What the launcher runs while off records the mark, or cleans up and sends nothing: a
+  // local script starts from its WAITED row alone, but for its cleanup before a compaction.
+  for (const [event, scripts] of Object.entries(OFF_RECORDERS)) {
+    if (event !== "PreCompact") for (const s of scripts) assert.notEqual(OFF_RECORD_HOOKS[s], "local", s);
+  }
   assert.deepEqual(OFF_RECORDERS.UserPromptSubmit, ["loom-run"]);
 });
 
@@ -119,6 +125,19 @@ test("the send gate lets out a run's turn and wait and nothing else it reports",
   for (const key of ["checks", "commits", "pr_number", "summary"]) {
     assert.equal(offAllows("run.complete", { ...done, [key]: [] }), false, key);
   }
+});
+
+test("a blocked send answers code OFF_RECORD, so a hand-off reads it as never sent", () => {
+  const env = { LOOM_GATE_OFF: "1" };
+  assert.deepEqual(sendBlocked("http://h/v1/memory.set_from_messages", { messages: [] }, { env }), {
+    status: 0,
+    body: null,
+    error: "off the record",
+    code: "OFF_RECORD",
+  });
+  const mark = { org: "o", namespace: "n", session_id: "s", run_id: "r", waiting: "" };
+  assert.equal(sendBlocked("http://h/v1/run.progress", mark, { env }), null);
+  assert.equal(sendBlocked("http://h/v1/memory.set_from_messages", {}, { env: {} }), null);
 });
 
 /** A session record that holds the session off from its start. */

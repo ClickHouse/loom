@@ -1,0 +1,15 @@
+{
+ "version": 1,
+ "cohorts": [
+  {
+   "name": "decision_questions",
+   "question_pattern": "\\b(what (did we|was) decide[d]?|who (owns|is responsible for|decided)|(when|how) did .{1,80} change|why did we (choose|decide|pick)|decision (on|about))\\b"
+  },
+  {
+   "name": "general",
+   "attribute": "service.name",
+   "equals": "agent-a"
+  }
+ ],
+ "question_attribute": "session.id"
+}

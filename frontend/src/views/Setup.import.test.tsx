@@ -49,7 +49,6 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
     listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
-    countMemories: vi.fn(async () => 12),
     listCodeRepos: vi.fn(async () => []),
     listBlacklist: vi.fn(async () => ({ rows: [] })),
     importCuratedDoc: vi.fn(async (): Promise<ImportCuratedResult> => RESULT),
@@ -62,7 +61,14 @@ vi.mock("../api/webhooks", async (importOriginal) => ({
 import { importCuratedDoc } from "../api";
 
 const WAIT = { timeout: 5000 };
-const admin: WhoAmI = { authenticated: true, subject: "a@x", org: "dev", roles: ["ADMIN"] };
+const admin: WhoAmI = {
+  authenticated: true,
+  subject: "a@x",
+  org: "dev",
+  roles: ["ADMIN"],
+  namespaces: ["*"],
+  reads_org: true,
+};
 
 describe("Setup's import form", () => {
   beforeEach(() => {

@@ -86,3 +86,70 @@ describe("a tracker's Settings: what fills it", () => {
     expect(valueOf(group, "database")).toHaveTextContent("qa_intelligence");
   });
 });
+
+describe("a tracker's Settings: the answer templates it provides", () => {
+  afterEach(cleanup);
+
+  it("counts them and opens to each one not provided with the inputs it needs", async () => {
+    const group = mount({
+      contract: {
+        ok: true,
+        summary: "ok",
+        checked_at: "",
+        optional_present: [],
+        features: {},
+        readiness: { ready: 18, not_provided: [{ template: "escalation_context", missing: ["support_cases"] }] },
+      },
+    });
+    const cell = valueOf(group, "templates");
+    expect(cell).toHaveTextContent("18 ready · 1 not provided");
+    const list = within(cell).getByRole("list", { name: "Templates not provided", hidden: true });
+    expect(list).toHaveTextContent("escalation_context needs support_cases");
+    expect(await axeViolations(group)).toEqual([]);
+  });
+
+  it("adds no row while unchecked, or from a server that does not send it", () => {
+    for (const readiness of [null, undefined]) {
+      const group = mount({
+        contract: { ok: null, summary: "unchecked", checked_at: "", optional_present: [], features: {}, readiness },
+      });
+      expect(within(group).queryByText("templates")).toBeNull();
+      cleanup();
+    }
+  });
+});
+
+describe("a tracker's Settings: the store it reads", () => {
+  afterEach(cleanup);
+
+  const loom: Partial<TrackerSource> = {
+    store: "loom",
+    mode: "loom",
+    host: "",
+    port: 0,
+    database: "",
+    freshness: {},
+    store_spec: { read_namespaces: ["team"] },
+  };
+
+  it("on Loom's store names it, with no host or database row when it keeps none", () => {
+    const group = mount(loom);
+    expect(valueOf(group, "store")).toHaveTextContent("Loom's store · reads team");
+    expect(within(group).queryByText("host", { selector: "dt" })).toBeNull();
+    expect(within(group).queryByText("database", { selector: "dt" })).toBeNull();
+  });
+
+  it("names the external database it keeps for switching back, with its host and database rows", () => {
+    const group = mount({ ...loom, host: "db.example.com", port: 8443, database: "team_db" });
+    expect(valueOf(group, "store")).toHaveTextContent(
+      "Loom's store · reads team · keeps team_db on db.example.com for switching back",
+    );
+    expect(valueOf(group, "database")).toHaveTextContent("team_db");
+  });
+
+  it("an external tracker reads as before", () => {
+    const group = mount({ database: "team_db" });
+    expect(valueOf(group, "store")).toHaveTextContent("Loom's views");
+    expect(valueOf(group, "database")).toHaveTextContent("team_db");
+  });
+});

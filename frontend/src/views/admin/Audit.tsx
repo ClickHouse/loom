@@ -4,27 +4,37 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type Ref,
 } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { autoResolveReasonText, listAuditLog, type AuditEntry } from "../../api";
-import { ErasuresPanel } from "./Erasures";
+import { listKnowledgeSources } from "../../api/knowledgeSources";
+import { listOntologyNames, type OntologyKind } from "../../api/structure";
 import { ExposurePanel } from "./Exposure";
+import { AuditEvidencePack } from "./AuditEvidencePack";
+import { AuditReads } from "./AuditReads";
 import { setViewParam, useStore, useIdentity } from "../../lib/state";
+import { oneOf } from "../../lib/oneOf";
+import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
+import { canSeeReads } from "../../lib/namespaceUpdate";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { callReason } from "../../lib/callReason";
+import { callReason, roleReason } from "../../lib/callReason";
+import { parseChTime } from "../../lib/chTime";
 import { Alert } from "../../components/ui/Alert";
 import { Chip } from "../../components/ui/Chip";
 import { focusInMain, ListState } from "../../components/ui/ListState";
@@ -45,6 +55,26 @@ import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
 import { PageHeader, TabTrigger } from "../../components/ui";
 import * as words from "../../lib/auditWords";
 import { REQUEST_LINK } from "../../lib/runsWords";
+import {
+  eventLabel,
+  exclusionLabel,
+  groupKey,
+  groupLabel,
+  groupLine,
+  groupRows,
+  isPreview,
+  letsBackInOnly,
+  mergeRows,
+  retentionLabel,
+  rulesLabel,
+  subjectRecord,
+  type AuditItem,
+  type SourceKinds,
+} from "./auditGroups";
+import { CHECK_DOCUMENT, CheckDocument, type CheckSource } from "./CheckDocument";
+import { ORG_ONTOLOGY_EVENTS, ontologySentence, parseTerm, termWords } from "./ontologyAudit";
+
+export { eventLabel };
 
 // Events recorded by the control plane that don't represent a user
 // or agent action — operator observability that pollutes the user-
@@ -52,45 +82,43 @@ import { REQUEST_LINK } from "../../lib/runsWords";
 // them for operators who want them.
 const SYSTEM_EVENT_TYPES = new Set<string>(["budget.violated", "ratelimit.exceeded", "worker.failed"]);
 
-/** A row's `subject` is JSON text (an already-parsed object is taken as is). Anything that
- *  is not an object once parsed (garbage, "null", an array) reads as an empty subject. */
-function subjectRecord(raw: unknown): Record<string, unknown> {
-  let v = raw;
-  if (typeof raw === "string") {
-    try {
-      v = JSON.parse(raw);
-    } catch {
-      return {};
-    }
-  }
-  return isRecord(v) ? v : {};
-}
-
 /**
  * Format the audit row into one human-readable line.
  *
  * The raw `subject` blob is the event's subject: for an audited op without
- * its own `audit_subject`, its input with text values hashed
+ * its own `audit_subject`, its input with text values kept as their length
  * (`audit.input_subject`) — useful for debugging but unreadable in a feed.
  * This formatter pulls 1-3 load-bearing fields per event type and
  * synthesizes a sentence.
  *
  * Unknown event types fall through to a generic, readable fallback.
  */
-export function summarize(event_type: string, subject: Record<string, unknown>, actor = ""): string {
-  // A hashed text value is `{sha256, chars}`: it reads as no value, never "[object Object]".
+export function summarize(event_type: string, subject: Record<string, unknown>, actor = "", org = ""): string {
+  // A text kept as `{chars}` or `{sha256, chars}` reads as no value, never "[object Object]".
   const s = (k: string) => {
     const v = subject[k];
     return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
   };
   const slack = slackAudit(event_type, subject, actor);
   if (slack) return slack.summary;
+  const term = ontologySentence(event_type, subject, org);
+  if (term) return term;
 
   switch (event_type) {
     case "namespace.register": {
       const ns = s("namespace");
-      const vis = s("visibility") || "private";
-      return `Created namespace ${ns} (${vis})`;
+      // A call that wrote nothing, whether or not the namespace was registered: a dry run, or
+      // a previewed change sent without the dry run's value, which answers `registered: false`.
+      if (subject["dry_run"] === true || subject["registered"] === false) {
+        return `Previewed a registration of namespace ${ns}`;
+      }
+      // `created` says whether the call created the namespace or wrote a registered one's
+      // settings. A row a server stored without it says neither, so it reads as either.
+      const sent = s("visibility");
+      if (subject["created"] === true) return `Created namespace ${ns} (${sent || "private"})`;
+      // The row holds a visibility only when the call sent one; the stored one stays otherwise.
+      const did = subject["created"] === false ? "Changed the settings of" : "Created or changed";
+      return sent ? `${did} namespace ${ns} (${sent})` : `${did} namespace ${ns}`;
     }
     case "namespace.join": {
       const ns = s("namespace");
@@ -104,6 +132,24 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "namespace.leave":
       return `Left ${s("namespace")}`;
+    case "governance.declassified": {
+      if (subject["reviewed"] === true) {
+        const run = s("run");
+        return `Marked the Declared complete writes of ${run ? `run ${run}` : "no run"} in ${s("target")} reviewed`;
+      }
+      const dropped = Array.isArray(subject["dropped"])
+        ? subject["dropped"].filter((d): d is string => typeof d === "string")
+        : [];
+      // The row names only the dropped namespaces its reader reads, and counts the others.
+      const hidden = typeof subject["dropped_hidden"] === "number" ? subject["dropped_hidden"] : 0;
+      const unseen = hidden > 0 ? `${hidden} ${hidden === 1 ? "namespace" : "namespaces"} you cannot see` : "";
+      const named = [dropped.join(", "), unseen].filter(Boolean).join(" and ");
+      return `Declassified ${s("count") || "0"} rows in ${s("target")} (dropped ${named || "none"})`;
+    }
+    case "memory.disclosed": {
+      const count = Number(subject["item_count"]) || 0;
+      return `Disclosed ${count} ${count === 1 ? "item" : "items"} to ${s("target")}`;
+    }
     case "namespace.cancel_request": {
       const ns = s("namespace");
       const cleared = s("cleared_role");
@@ -122,6 +168,8 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "memory.delete": {
       const key = s("memory_key");
+      // A delete that failed or was cancelled: the memory may or may not be gone.
+      if (s("outcome") === "unconfirmed") return `Tried to delete memory "${key}". Outcome unconfirmed`;
       const reason = s("reason");
       return reason ? `Deleted "${key}" — ${reason}` : `Deleted memory "${key}"`;
     }
@@ -136,7 +184,7 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "memory.promote":
       return `Promoted "${s("memory_key")}" to ${s("target_status") || "active"}`;
     case "memory.demote":
-      return `Demoted "${s("memory_key")}" back to private`;
+      return `Demoted "${s("memory_key")}" back to the namespace's own rows`;
     case "memory.cross_promote":
       return `Cross-promoted "${s("memory_key")}" to ${s("target_namespace") || s("namespace")}`;
     case "memory.copy_rule.run": {
@@ -153,10 +201,18 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "memory.touch":
       return `Touched "${s("memory_key")}"`;
-    case "decision.review":
-      return s("action") === "withdraw" ? "Confirmation withdrawn" : "Decision confirmed";
+    case "decision.review": {
+      const action = s("action");
+      if (action === "correct") return "Decision edited and confirmed";
+      if (action === "reject") return "Decision marked wrong";
+      if (action === "withdraw" && subject["as_admin"] === true) return "Decision reopened by a namespace admin";
+      if (action === "withdraw" && subject["reopened"] === true) return "Decision reopened";
+      return action === "withdraw" ? "Confirmation withdrawn" : "Decision confirmed";
+    }
     case "decision.review.projection":
       return "Confirmation shown on the decision updated";
+    case "decision.review.reconcile":
+      return "Review applied by the review worker";
     case "memory.auto_supersede": {
       // A retirement the re-read after the write could not confirm is not counted as done.
       const entries = Array.isArray(subject["retired"]) ? (subject["retired"] as unknown[]) : [];
@@ -195,12 +251,42 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
         (Array.isArray(subject["source_uris"]) ? (subject["source_uris"] as unknown[]).length : null);
       return n != null ? `Bulk-deleted ${n} documents` : `Bulk-deleted documents`;
     }
+    case "knowledge.source.set_retention":
+      return `${retentionLabel(subject)} for ${s("name")}`;
+    case "knowledge.source.set_rules":
+      // Ids and kinds only: the row never holds a rule's value or note.
+      return `${rulesLabel(subject)} for ${s("name")}`;
+    case "knowledge.source.exclude": {
+      // Counts only: the row holds the addresses' hashes, never an address or a title.
+      const docs = (k: string) => {
+        const n = Number(subject[k] ?? 0);
+        return `${n} ${n === 1 ? "document" : "documents"}`;
+      };
+      const label = exclusionLabel(subject);
+      if (letsBackInOnly(subject)) return `${label}: ${docs("remove")} of ${s("name")}`;
+      const back = Number(subject["remove"] ?? 0) > 0 ? `; let back in: ${docs("remove")}` : "";
+      return `${label}: ${docs("add")} of ${s("name")}${back}`;
+    }
     case "conflicts.resolve":
       return `Resolved conflict — kept ${s("kept_memory_key") || s("winner")}`;
     case "grants.create":
-      return `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
+      // A dry run of a grant to public counts what it would open and grants nothing.
+      return subject["dry_run"] === true
+        ? `Previewed granting ${s("role")} on ${s("namespace")} to ${s("subject")}`
+        : `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
+    case "grants.public_preview": {
+      // The dry run's record its confirm reads back: counts only, the place is the row's.
+      // It counts only the documents with no removal entry: a lower bound of what the grant opens.
+      const counts = isRecord(subject["counts"]) ? subject["counts"] : {};
+      const n = Number(counts["items_without_removals"]);
+      const docs = Number.isFinite(n) ? ` (${n} document${n === 1 ? "" : "s"} with no removal entry)` : "";
+      return `Previewed granting a collection to public${docs}`;
+    }
     case "grants.revoke":
-      return `Revoked access for ${s("subject")} on ${s("namespace")}`;
+      // A dry run counts what the revoke would withhold and changes nothing.
+      return subject["dry_run"] === true
+        ? `Previewed revoking access for ${s("subject")} on ${s("namespace")}`
+        : `Revoked access for ${s("subject")} on ${s("namespace")}`;
     case "grants.approve": {
       const decision = s("decision");
       const subject = s("subject");
@@ -226,7 +312,30 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       return `Received ${part}exact cross-file calls${ns ? ` for ${ns}` : ""}`;
     }
     case "erasure.request":
+      // A speaker erasure's subject holds the person's hashes, never an identifier.
+      if (s("scope_type") === "speaker") return "Speaker erasure";
       return `Erasure request for ${s("subject_id") || s("user_id")}`;
+    case "speaker.suppressed": {
+      const n = Number(s("turns"));
+      return `Kept ${n} turn${n === 1 ? "" : "s"} of an erased person out of a document`;
+    }
+    case "knowledge.document.rewritten":
+      return s("cause") === "retention"
+        ? "Older messages removed from a thread for retention"
+        : "Document rewritten by a speaker erasure";
+    case "governance.restore_not_reapplied":
+      return restoreNotReapplied(subject, s);
+    case "erasure.suppressions_remove":
+      // `removed: false`: the entry was already removed, and the call changed nothing.
+      return subject["removed"] === false ? "Words-kept-out entry already removed" : "Words-kept-out entry removed";
+    case "knowledge.reports.request_removal":
+      // The subject names the request and what it asks, never the item's words.
+      return "Removal requested";
+    case "erasure.speaker_preview": {
+      // The subject holds the namespaces and counts, never an identifier.
+      const n = Number(s("documents"));
+      return `Speaker erasure previewed${s("documents") ? ` (${n} document${n === 1 ? "" : "s"})` : ""}`;
+    }
     case "claim_release":
       return `Released namespace ${s("namespace")} for re-claim`;
     case "auth.signup":
@@ -250,16 +359,43 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   }
 }
 
-/** A slack source's attested add, channels added or channels read again, as its label and
- *  summary line; null for any other row. "confirmed … were told" words the statement as
- *  one: Loom records what the person said, not that the members were told. */
+/** A widening change a restore did not re-apply: the change in the event's own words, the
+ *  ids it names and what makes it again. The subject holds ids and those words, never a
+ *  value, so nothing else is read from it. The redo text marks op names as code (`op`),
+ *  which a line of plain text prints bare. */
+function restoreNotReapplied(subject: Record<string, unknown>, s: (k: string) => string): string {
+  const ids = isRecord(subject["ids"])
+    ? Object.entries(subject["ids"])
+        .filter(([, v]) => typeof v === "string")
+        .map(([k, v]) => `${k} ${String(v)}`)
+        .join(", ")
+    : "";
+  const control = s("control");
+  const how = s("redo").replaceAll("`", "");
+  const redo = control && control !== "—" ? `Redo in ${control}: ${how}` : `Redo: ${how}`;
+  const notes = [
+    // The restored row could not be read by its key: the change may still be held.
+    subject["checked"] === false ? "not checked: confirm before redoing" : "",
+    s("superseded_by") ? "superseded by a later restriction; do not redo" : "",
+    s("reverses") ? `reverses ${s("reverses")}` : "",
+    // Filed on the org: the namespace it was made in was not restored, and is not named.
+    subject["namespace_missing"] === true ? "its namespace was not restored" : "",
+  ].filter(Boolean);
+  const named = ids ? ` (${ids})` : "";
+  return `Not re-applied after a restore: ${s("label")}${named}. ${redo}${notes.length ? `. ${notes.join("; ")}` : ""}`;
+}
+
+/** A slack source's attested add, channels added or channels read again, or its opt-out
+ *  reaction set or cleared, as its label and summary line; null for any other row.
+ *  "confirmed … were told" words the statement as one: Loom records what the person said,
+ *  not that the members were told. */
 export function slackAudit(
   event_type: string,
   subject: Record<string, unknown>,
   actor: string,
 ): { label: string; summary: string } | null {
-  if (subject["members_notified"] !== true) return null;
   const name = typeof subject["name"] === "string" ? subject["name"] : "";
+  if (subject["members_notified"] !== true) return optoutAudit(event_type, subject, name);
   const who = actor || "someone";
   const count = (k: string) => (Array.isArray(subject[k]) ? (subject[k] as unknown[]).length : 0);
   const channels = (n: number) => (n === 1 ? "1 channel" : `${n} channels`);
@@ -282,27 +418,27 @@ export function slackAudit(
       summary: `Read ${n === 1 ? "1 Slack channel" : `${n} Slack channels`} again in ${name}; ${who} confirmed their members were told`,
     };
   }
-  return null;
+  return optoutAudit(event_type, subject, name);
 }
 
-/** The words an event type's group reads as, where the dashboard calls it something else. */
-const GROUP_NOUN: Record<string, string> = {
-  knowledge: "Library",
-  grants: "Access",
-  blacklist: "Guardrail",
-  code: "Repository",
-};
-
-/** A plain label for an event type the summary has no sentence for: "memory.restore" reads
- *  "Memory restore", "knowledge.restore" "Library restore"; a type with no group is "Other event". */
-export function eventLabel(eventType: string): string {
-  const dot = eventType.indexOf(".");
-  if (dot <= 0) return "Other event";
-  const group = eventType.slice(0, dot);
-  const noun = GROUP_NOUN[group] ?? group.charAt(0).toUpperCase() + group.slice(1).replace(/_/g, " ");
-  // "code.repo.add" reads "Repository add", not "Repository repo add".
-  const method = eventType.slice(dot + 1).replace(/^repo\./, "");
-  return `${noun} ${method.replace(/[_.]/g, " ")}`;
+/** An update that set or cleared a Slack source's opt-out reaction: the subject's
+ *  `optout_reaction` is the name stored, "" when cleared, and absent from any other update. */
+function optoutAudit(
+  event_type: string,
+  subject: Record<string, unknown>,
+  name: string,
+): { label: string; summary: string } | null {
+  const emoji = subject["optout_reaction"];
+  if (event_type !== "knowledge.source.update" || typeof emoji !== "string") return null;
+  if (!emoji)
+    return {
+      label: "Opt-out reaction cleared",
+      summary: `Cleared the opt-out reaction of ${name}`,
+    };
+  return {
+    label: "Opt-out reaction set",
+    summary: `Set the opt-out reaction of ${name} to :${emoji}:`,
+  };
 }
 
 const DAY_MS = 24 * 3600_000;
@@ -313,12 +449,56 @@ const ACTIVITY_FIELDS = ["ts", "event_type", "actor", "subject", "namespace", "r
 const AUDIT_WRITES_DROPPED = "audit_writes_dropped";
 
 const FIRST_SCREEN_ROWS = 12;
+// An expanded group reads its pass back from 15 minutes before its oldest loaded row, up to
+// this many pages of 100.
+const GROUP_LEAD_MS = 15 * 60_000;
+const GROUP_PAGES = 10;
 
-type ActivityTab = "events" | "erasures" | "exposure";
-// One name per tab, for its trigger and the document title.
-const ACTIVITY_TABS: Record<ActivityTab, string> = { events: "Events", erasures: "Erasures", exposure: "Exposure" };
-const activityTab = (v: string | null): ActivityTab | null =>
-  v !== null && Object.hasOwn(ACTIVITY_TABS, v) ? (v as ActivityTab) : null;
+// One source list per namespace for the tab's life: a group's and a check's `{store}` words
+// read the source's kind from it. A failed read is not kept, so the next mount asks again.
+const sourceLists = new Map<string, Promise<CheckSource[]>>();
+
+/** The namespace's sources by name and kind; while they load, or for a name the list lacks
+ *  (a removed source), `{store}` reads "the source". */
+function useSourceKinds(org: string, namespace: string): { kinds: SourceKinds; sources: CheckSource[] | null } {
+  const key = `${org}\n${namespace}`;
+  const [read, setRead] = useState<{ key: string; sources: CheckSource[] } | null>(null);
+  useEffect(() => {
+    if (!namespace) return;
+    let live = true;
+    let list = sourceLists.get(key);
+    if (!list) {
+      list = listKnowledgeSources({ org, namespace }).then(
+        (r) => (r.sources ?? []).map((src) => ({ name: src.name, kind: src.kind ?? "" })),
+        () => {
+          sourceLists.delete(key);
+          return [];
+        },
+      );
+      sourceLists.set(key, list);
+    }
+    void list.then((sources) => {
+      if (live) setRead({ key, sources });
+    });
+    return () => {
+      live = false;
+    };
+  }, [key, org, namespace]);
+  const sources = read?.key === key ? read.sources : null;
+  const kinds = useMemo(() => Object.fromEntries((sources ?? []).map((src) => [src.name, src.kind])), [sources]);
+  return { kinds, sources };
+}
+
+type ActivityTab = "events" | "exposure" | "reads" | "evidence";
+// One name per tab, for its trigger and the document title. Erasures sit with the legal
+// holds they wait on, on Holds and erasures.
+const ACTIVITY_TABS: Record<ActivityTab, string> = {
+  events: "Events",
+  exposure: "Exposure",
+  reads: "Reads",
+  evidence: "Evidence pack",
+};
+const ACTIVITY_TAB_IDS = Object.keys(ACTIVITY_TABS) as ActivityTab[];
 
 /** The period the address names: 30 or 90 days, and 7 for anything else. */
 function periodOf(raw: string | null): words.AuditPeriodDays {
@@ -327,21 +507,28 @@ function periodOf(raw: string | null): words.AuditPeriodDays {
 
 /** The filters a read sends beside its scope; an older page sends the first page's. */
 interface SentFilters {
-  since: string;
+  since?: string;
   actor?: string[];
   event_type?: string;
+  term_kind?: OntologyKind;
+  term_name?: string;
 }
 
 export function Audit() {
   const identity = useIdentity();
-  // `?tab=erasures` opens a tab, as a legal hold's waiting erasure links to it.
-  const askedTab = useUrlParam("tab");
-  const [tab, setTab] = useState<ActivityTab>(() => activityTab(askedTab) ?? "events");
-  useEffect(() => {
-    const asked = activityTab(askedTab);
-    if (asked) setTab(asked);
-  }, [askedTab]);
+  // `?tab=reads`, `?tab=exposure` and `?tab=evidence` open those tabs; Events is no key in
+  // the address.
+  const [tab, pickTab] = usePageTab(ACTIVITY_TAB_IDS, "events");
   const whoami = useStore((s) => s.whoami);
+  const mine = useStore((s) => s.myNamespaces);
+  // Reads is an admin's, of any namespace of the org: the server answers each admin the
+  // receipts of what it administers.
+  const seesReads = canSeeReads(whoami, mine);
+  // The evidence pack is an org admin's: a namespace admin's claim is no org authority, nor
+  // is the operations role (`compliance.export` needs ORG_ADMIN).
+  const seesEvidence = hasOrgAdminClaim(whoami);
+  const shownTab: ActivityTab =
+    (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;
   const [rows, setRows] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   // Bumped by Retry after a failed first read.
@@ -350,6 +537,9 @@ export function Audit() {
   const [older, setOlder] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [showSystem, setShowSystem] = useState(false);
+  // A preview deleted nothing: its row stays stored and read, and is drawn only on request.
+  const [showPreviews, setShowPreviews] = useState(false);
+  const [checking, setChecking] = useState(false);
   const phone = useMedia(PHONE_QUERY);
   const [onlyMe, setOnlyMe] = useState(false);
   // Free-text filter over the rows already loaded: it matches the actor (email / agent
@@ -365,13 +555,18 @@ export function Audit() {
   const period = periodOf(useUrlParam("period"));
   const actorChip = useUrlParam("actor") || "";
   const eventChip = useUrlParam("event") || "";
-  const setAddress = useCallback((key: "period" | "actor" | "event", value: string | null) => {
+  // One team vocabulary term, `<kind>/<name>`: its whole history, with no period.
+  const termKey = useUrlParam("term") || "";
+  const term = parseTerm(termKey);
+  const setAddress = useCallback((key: "period" | "actor" | "event" | "term", value: string | null) => {
     setViewParam(key, value);
     setMoves((n) => n + 1);
   }, []);
   // An answer to a read that sent `actor` named it in `ignored_args`: a server a release
   // behind served every actor.
   const [actorIgnored, setActorIgnored] = useState(false);
+  // The same for `term_kind`: the list holds every event of the namespace, with no time bound.
+  const [termIgnored, setTermIgnored] = useState(false);
 
   // Whether the server counts audit rows it could not write: one read of the health answer
   // the app already holds, never polled. The banner's notice points the way while it draws
@@ -400,6 +595,9 @@ export function Audit() {
   // Exposure is this namespace's, so it shows for every role: a role that cannot read it sees
   // what it needs in the tab, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
+  // Check a document: an admin of the selected namespace.
+  const canCheck = !!identity.namespace && roleReason("admin", roleRead, whoami, identity.namespace) === null;
+  const { kinds, sources } = useSourceKinds(identity.org, identity.namespace);
   const exposureReason = identity.namespace
     ? callReason("memory.exposure_summary", roleRead, whoami, identity.namespace)
     : NO_NAMESPACE_PICKED;
@@ -420,7 +618,16 @@ export function Audit() {
   // One string per first read: its scope, its filters and Retry's count. When it changes,
   // the rows, cursor, error and note of the read before it leave in the same render, so
   // nothing is drawn under filters it was not read with.
-  const readKey = [identity.org, identity.namespace, isPlatformAdmin, reload, period, eventChip, actorKey].join("\n");
+  const readKey = [
+    identity.org,
+    identity.namespace,
+    isPlatformAdmin,
+    reload,
+    period,
+    eventChip,
+    actorKey,
+    termKey,
+  ].join("\n");
   const [readFor, setReadFor] = useState(readKey);
   if (readFor !== readKey) {
     setReadFor(readKey);
@@ -428,9 +635,10 @@ export function Audit() {
     setError(null);
     setOlder(null);
     setActorIgnored(false);
+    setTermIgnored(false);
   }
   // What the first page asked for; older pages ask for the same.
-  const asked = useRef<SentFilters>({ since: "" });
+  const asked = useRef<SentFilters>({});
   // Bumped by every first read: an older page asked for under another scope or filter is
   // dropped.
   const scopeGen = useRef(0);
@@ -446,7 +654,11 @@ export function Audit() {
       focusAfterLoad.current = null;
       setLoadingOlder(false);
       const sent: SentFilters = {
-        since: new Date(Date.now() - period * DAY_MS).toISOString(),
+        // A term's history is read whole: a term last changed months ago would land on an
+        // empty page under a period.
+        ...(term
+          ? { term_kind: term.kind, term_name: term.name }
+          : { since: new Date(Date.now() - period * DAY_MS).toISOString() }),
         ...(actors.length > 0 ? { actor: actors } : {}),
         ...(eventChip ? { event_type: eventChip } : {}),
       };
@@ -457,6 +669,7 @@ export function Audit() {
           setRows(r.rows || []);
           setOlder(r.next_cursor ?? null);
           if (sent.actor && r.ignored_args?.includes("actor")) setActorIgnored(true);
+          if (sent.term_kind && r.ignored_args?.includes("term_kind")) setTermIgnored(true);
         })
         .catch((e) => {
           if (live()) setError(e);
@@ -472,7 +685,7 @@ export function Audit() {
     const gen = scopeGen.current;
     const ctl = new AbortController();
     olderCtl.current = ctl;
-    focusAfterLoad.current = visibleRows.length;
+    focusAfterLoad.current = items.length;
     setLoadingOlder(true);
     const sent = asked.current;
     try {
@@ -488,6 +701,7 @@ export function Audit() {
       setOlder(r.next_cursor ?? null);
       // Replicas of two builds can answer the pages of one list.
       if (sent.actor && r.ignored_args?.includes("actor")) setActorIgnored(true);
+      if (sent.term_kind && r.ignored_args?.includes("term_kind")) setTermIgnored(true);
     } catch (e) {
       if (gen === scopeGen.current) toastError("Loading older events failed", e, { read: true });
     } finally {
@@ -532,26 +746,34 @@ export function Audit() {
   }, [firstScreenOnly, rows]);
   // The loaded rows the system-events checkbox lets through, then those the text matches.
   // The actor filter is not applied here: the server applies it.
-  const loadedRows = useMemo(
+  const systemShown = useMemo(
     () => (rows || []).filter((r) => showSystem || !SYSTEM_EVENT_TYPES.has(r.event_type)),
     [rows, showSystem],
+  );
+  // Previews leave before grouping, so a hidden preview is no group's member.
+  const loadedRows = useMemo(
+    () => (showPreviews ? systemShown : systemShown.filter((r) => !isPreview(r))),
+    [systemShown, showPreviews],
   );
   const visibleRows = useMemo(
     () =>
       q
         ? loadedRows.filter((r) =>
-            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject), r.actor)} ${r.event_type}`
+            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject), r.actor, identity.org)} ${r.event_type}`
               .toLowerCase()
               .includes(q),
           )
         : loadedRows,
     [loadedRows, q],
   );
-  const tableRows = useMemo(
-    () => (firstScreenOnly ? visibleRows.slice(0, FIRST_SCREEN_ROWS) : visibleRows),
-    [firstScreenOnly, visibleRows],
+  // The rows of one automatic pass are one item, merged across the pages loaded.
+  const items = useMemo(() => groupRows(visibleRows, !!older), [visibleRows, older]);
+  const tableItems = useMemo(
+    () => (firstScreenOnly ? items.slice(0, FIRST_SCREEN_ROWS) : items),
+    [firstScreenOnly, items],
   );
-  const hiddenSystemCount = (rows || []).length - loadedRows.length;
+  const hiddenSystemCount = (rows || []).length - systemShown.length;
+  const hiddenPreviewCount = systemShown.length - loadedRows.length;
 
   // "Only this actor" and "Only this event type" leave with their row when the list reads
   // again: focus goes to the Remove button of the chip the press made, once it is drawn.
@@ -583,7 +805,7 @@ export function Audit() {
       .find((b) => b.getAttribute("aria-label") === name)
       ?.focus();
   }, [actorChip, eventChip]);
-  const dropChip = (key: "actor" | "event") => {
+  const dropChip = (key: "actor" | "event" | "term") => {
     setAddress(key, null);
     // The button pressed leaves with its chip: focus goes to the toolbar's search field.
     focusInMain(document.querySelector<HTMLElement>("main search input"));
@@ -594,10 +816,12 @@ export function Audit() {
     setOnlyMe(false);
     setAddress("actor", null);
     setAddress("event", null);
+    setAddress("term", null);
     setShowSystem(true);
   };
 
   const periodName = words.periodLabel(period);
+  const periodReason = useId();
   const eventChipName = eventChip ? eventLabel(eventChip) : "";
   // An event chip, or an actor filter the server applied: no rows under one is no match,
   // not an empty log.
@@ -626,14 +850,41 @@ export function Audit() {
           />
         </span>
       )}
-      <span className="flex shrink-0">
+      {term && (
+        <span className="flex max-w-60 shrink-0">
+          <Chip
+            label={words.termChip(termWords(term.kind, term.name))}
+            onRemove={() => dropChip("term")}
+            removeLabel={words.removeTermChip(term.name)}
+          />
+        </span>
+      )}
+      <span className="flex shrink-0 items-center gap-1.5">
         <ButtonGroup
           aria-label={words.PERIOD_GROUP}
-          options={words.AUDIT_PERIODS}
-          selected={String(period)}
+          // Under a term no period applies: none is selected, and the reason is beside it.
+          // `aria-disabled`, not `disabled`, keeps each option focusable with that reason.
+          options={
+            term
+              ? words.AUDIT_PERIODS.map((o) => ({
+                  ...o,
+                  "aria-disabled": true,
+                  "aria-describedby": periodReason,
+                  "data-unavailable": "button-group",
+                }))
+              : words.AUDIT_PERIODS
+          }
+          selected={term ? "" : String(period)}
           // The default period is no key in the address.
-          onClick={(value) => setAddress("period", value === words.AUDIT_PERIODS[0].value ? null : value)}
+          onClick={(value) => {
+            if (!term) setAddress("period", value === words.AUDIT_PERIODS[0].value ? null : value);
+          }}
         />
+        {term && (
+          <span id={periodReason} className="text-xs text-text-muted">
+            {words.TERM_HISTORY_IN_FULL}
+          </span>
+        )}
       </span>
       {me && (
         <span className="flex shrink-0">
@@ -658,14 +909,40 @@ export function Audit() {
           <span className="text-xs text-text-muted tabular">{hiddenSystemCount} hidden</span>
         )}
       </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <Switch label="Show previews" checked={showPreviews} onCheckedChange={(c) => setShowPreviews(c === true)} />
+        {hiddenPreviewCount > 0 && !showPreviews && (
+          <span className="text-xs text-text-muted tabular">
+            {hiddenPreviewCount} {hiddenPreviewCount === 1 ? "preview" : "previews"} hidden
+          </span>
+        )}
+      </span>
     </>
   );
 
   return (
     <PageContainer>
       <div className="mb-6">
-        <PageHeader title="Audit log" tab={ACTIVITY_TABS[tab]}>
-          <ScopeBadge kind="namespace" value={identity.namespace} />
+        <PageHeader
+          title="Audit log"
+          tab={ACTIVITY_TABS[shownTab]}
+          // An action, not a filter.
+          actions={
+            shownTab === "events" &&
+            canCheck && (
+              <Button type="secondary" htmlType="button" iconLeft="search" onClick={() => setChecking(true)}>
+                {CHECK_DOCUMENT}
+              </Button>
+            )
+          }
+        >
+          {/* What the tab lists: an org-wide reader's events are the org's, Exposure is the
+              namespace's for every reader, and Reads the org's namespaces the reader administers. */}
+          {(shownTab === "events" && isPlatformAdmin) || shownTab === "reads" || shownTab === "evidence" ? (
+            <ScopeBadge kind="org" value={identity.org} />
+          ) : (
+            <ScopeBadge kind="namespace" value={identity.namespace} />
+          )}
         </PageHeader>
         <div className="text-sm text-text-muted max-w-[72ch]">
           Who did what and when: every delete, promotion, conflict resolution, erasure and redaction.{" "}
@@ -680,17 +957,30 @@ export function Audit() {
         </div>
       </div>
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as ActivityTab)}>
+      <Tabs
+        value={shownTab}
+        onValueChange={(v) => {
+          const picked = oneOf(ACTIVITY_TAB_IDS, v);
+          if (picked) pickTab(picked);
+        }}
+      >
         <Tabs.TriggersList className="mb-5" aria-label="Audit log">
           <TabTrigger value="events" icon="history">
             {ACTIVITY_TABS.events}
           </TabTrigger>
-          <TabTrigger value="erasures" icon="trash">
-            {ACTIVITY_TABS.erasures}
-          </TabTrigger>
           <TabTrigger value="exposure" icon="eye">
             {ACTIVITY_TABS.exposure}
           </TabTrigger>
+          {seesReads && (
+            <TabTrigger value="reads" icon="book">
+              {ACTIVITY_TABS.reads}
+            </TabTrigger>
+          )}
+          {seesEvidence && (
+            <TabTrigger value="evidence" icon="download">
+              {ACTIVITY_TABS.evidence}
+            </TabTrigger>
+          )}
         </Tabs.TriggersList>
         <Tabs.Content value="events">
           {writesDropped && (
@@ -745,13 +1035,29 @@ export function Audit() {
           {actorIgnored && (
             <Alert state="warning" size="small" role="status" className="mb-3" text={words.ACTOR_FILTER_IGNORED} />
           )}
+          {termIgnored && (
+            <Alert state="warning" size="small" role="status" className="mb-3" text={words.TERM_FILTER_IGNORED} />
+          )}
 
           {!!error && (
             <ListState kind="error" things="audit events" error={error} onRetry={() => setReload((n) => n + 1)} />
           )}
+          {canCheck && (
+            // Keyed by namespace: a check's value and answer belong to the namespace it ran in.
+            <CheckDocument
+              key={identity.namespace}
+              open={checking}
+              onOpenChange={setChecking}
+              org={identity.org}
+              namespace={identity.namespace}
+              sources={sources}
+              kinds={kinds}
+            />
+          )}
           {!error && rows === null && (
             <EventsTable
-              rows={[]}
+              items={[]}
+              kinds={kinds}
               loading
               orgWide={isPlatformAdmin}
               actor={actorChip}
@@ -764,6 +1070,24 @@ export function Audit() {
             rows.length === 0 &&
             (narrowed ? (
               <ListState kind="filtered" things="events" onClear={clearFilters} />
+            ) : older ? (
+              // The server can answer a page with no row for this caller while older pages remain.
+              <ListState
+                kind="empty"
+                icon="history"
+                title={
+                  termIgnored
+                    ? words.NO_EVENTS_LOADED
+                    : term
+                      ? words.noEventsLoadedFor(term.name)
+                      : words.noEventsLoadedIn(periodName)
+                }
+              />
+            ) : term ? (
+              <ListState kind="empty" icon="history" title={words.noEventsFor(term.name)}>
+                {/* The registry is the namespace's: an org-wide read names no one namespace. */}
+                {!isPlatformAdmin && <TermUpdated org={identity.org} namespace={identity.namespace} {...term} />}
+              </ListState>
             ) : (
               <ListState
                 kind="empty"
@@ -784,7 +1108,8 @@ export function Audit() {
           {rows !== null && visibleRows.length > 0 && (
             <EventsTable
               tableRef={eventsTable}
-              rows={tableRows}
+              items={tableItems}
+              kinds={kinds}
               orgWide={isPlatformAdmin}
               actor={actorChip}
               event={eventChip}
@@ -797,7 +1122,12 @@ export function Audit() {
               {/* Not drawn over no rows: the state above says that no loaded event matches. */}
               {loadedRows.length > 0 && (
                 <p className="m-0 text-center text-xs text-text-muted">
-                  {words.newestOf(loadedRows.length, periodName)}
+                  {/* A server that ignored the term answered every event: the line names no term. */}
+                  {termIgnored
+                    ? words.newestOfAll(loadedRows.length)
+                    : term
+                      ? words.newestOfTerm(loadedRows.length, term.name)
+                      : words.newestOf(loadedRows.length, periodName)}
                 </p>
               )}
               <BusyButton type="secondary" htmlType="button" busy={loadingOlder} onClick={loadOlder}>
@@ -806,14 +1136,58 @@ export function Audit() {
             </div>
           )}
         </Tabs.Content>
-        <Tabs.Content value="erasures">
-          <ErasuresPanel />
-        </Tabs.Content>
         <Tabs.Content value="exposure">
-          {exposureReason ? <p className="m-0 text-sm text-text-muted">{exposureReason}</p> : <ExposurePanel />}
+          {exposureReason ? (
+            <p className="m-0 text-sm text-text-muted">{exposureReason}</p>
+          ) : (
+            <ExposurePanel showReads={seesReads} />
+          )}
         </Tabs.Content>
+        {seesReads && (
+          <Tabs.Content value="reads">
+            {shownTab === "reads" && (
+              <AuditReads
+                org={identity.org}
+                period={period}
+                onPeriod={(value) => setAddress("period", value === words.AUDIT_PERIODS[0].value ? null : value)}
+              />
+            )}
+          </Tabs.Content>
+        )}
+        {seesEvidence && (
+          <Tabs.Content value="evidence">
+            {shownTab === "evidence" && <AuditEvidencePack org={identity.org} />}
+          </Tabs.Content>
+        )}
       </Tabs>
     </PageContainer>
+  );
+}
+
+/** When a term with no audit row was last saved, and by whom, from its registry entry; nothing
+ *  for a term no one wrote (a seed relation) or a read that fails. Read once, only in this
+ *  state. */
+function TermUpdated({ org, namespace, kind, name }: { org: string; namespace: string; kind: string; name: string }) {
+  const [entry, setEntry] = useState<{ updated_at: string; created_by: string } | null>(null);
+  useAbortableEffect(
+    (signal, live) => {
+      listOntologyNames({ org, namespace }, [name], { signal })
+        .then((entries) => {
+          const own = entries.find((e) => e.kind === kind && e.name === name && e.created_by);
+          if (live() && own) setEntry(own);
+        })
+        .catch(() => {
+          /* no line: the state above says what matters */
+        });
+    },
+    [org, namespace, kind, name],
+  );
+  if (!entry) return null;
+  return (
+    <p className="m-0 text-sm text-text-muted">
+      {words.TERM_UPDATED} <ListTime time={entry.updated_at} />
+      {words.termUpdatedBy(entry.created_by)}
+    </p>
   );
 }
 
@@ -836,10 +1210,12 @@ interface RowFilters {
   onEvent: (eventType: string) => void;
 }
 
-/** The events, one row each: what happened, who did it and when, and for an org-wide
- *  reader in which namespace. The first read is the table's header over a skeleton. */
+/** The events, one row each (an automatic pass's rows as one): what happened, who did it
+ *  and when, and for an org-wide reader in which namespace. The first read is the table's
+ *  header over a skeleton. */
 const EventsTable = memo(function EventsTable({
-  rows,
+  items,
+  kinds,
   loading = false,
   tableRef,
   orgWide,
@@ -848,7 +1224,8 @@ const EventsTable = memo(function EventsTable({
   onActor,
   onEvent,
 }: {
-  rows: AuditEntry[];
+  items: AuditItem[];
+  kinds: SourceKinds;
   loading?: boolean;
   tableRef?: Ref<HTMLTableElement>;
   orgWide: boolean;
@@ -862,14 +1239,22 @@ const EventsTable = memo(function EventsTable({
       noDataMessage={loading ? <TableSkeleton label="Loading audit events" /> : undefined}
       size="sm"
       headers={orgWide ? ORG_EVENT_HEADERS : EVENT_HEADERS}
-      rows={rows.map((row, i) => eventRow(row, i, orgWide, filters))}
+      rows={items.map((item, i) => eventRow(item, i, orgWide, filters, kinds))}
     />
   );
 });
 
-function eventRow(row: AuditEntry, i: number, orgWide: boolean, filters: RowFilters): TableRowType {
+function eventRow(item: AuditItem, i: number, orgWide: boolean, filters: RowFilters, kinds: SourceKinds): TableRowType {
+  // A group is drawn at its newest row: that row's actor, namespace and time.
+  const row = item.kind === "row" ? item.row : item.rows[0];
+  const event =
+    item.kind === "row" ? (
+      <AuditEvent row={row} filters={filters} orgWide={orgWide} />
+    ) : (
+      <AuditGroup item={item} kinds={kinds} />
+    );
   const items: TableRowType["items"] = [
-    { label: <AuditEvent row={row} filters={filters} />, overflowMode: "wrap" },
+    { label: event, overflowMode: "wrap" },
     {
       // The column says this is the ACTOR. Subjects and namespaces share a naming space
       // (a user `san` and a namespace `san`), so a bare name on a namespace-scoped row
@@ -889,19 +1274,122 @@ function eventRow(row: AuditEntry, i: number, orgWide: boolean, filters: RowFilt
   if (orgWide)
     items.splice(1, 0, {
       // A long name breaks inside the column's fixed width, so it is read whole.
-      label: <span className="break-all font-mono text-xs text-text-muted">{row.namespace || "—"}</span>,
+      label: isOrgLayerRow(row) ? (
+        <OrgBadge />
+      ) : (
+        <span className="break-all font-mono text-xs text-text-muted">{row.namespace || "—"}</span>
+      ),
       overflowMode: "wrap",
     });
   return { id: `${row.ts}-${i}`, items };
 }
 
-/** One event's summary; behind "Details" its type, its request id, its parsed subject and
- *  the two filters a row can set. */
-function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) {
+const NO_KINDS: SourceKinds = {};
+
+/** An automatic pass's rows as one line: "214 meeting transcripts deleted for good from
+ *  weekly-planning by the source's retention". Expanding reads the whole pass back (every
+ *  row of its type from 15 minutes before the oldest loaded one that carries its pass id)
+ *  and lists one line per document: item type, item time and cause, never a title. */
+function AuditGroup({ item, kinds }: { item: Extract<AuditItem, { kind: "group" }>; kinds: SourceKinds }) {
+  const identity = useIdentity();
   const [expanded, setExpanded] = useState(false);
+  const [read, setRead] = useState<{ rows: AuditEntry[]; partial: boolean } | null>(null);
+  const [first] = item.rows;
+  // `kinds` are the selected namespace's sources. An org-wide reader also sees other
+  // namespaces' passes, where a source of the same name may be of another kind: those
+  // read "the source".
+  const storeKinds = first.namespace === identity.namespace ? kinds : NO_KINDS;
+  const label = groupLabel(item, storeKinds);
+  const oldest = item.rows.at(-1) ?? first;
+  useAbortableEffect(
+    (signal, live) => {
+      if (!expanded || read) return;
+      const since = new Date((parseChTime(oldest.ts)?.getTime() ?? Date.now()) - GROUP_LEAD_MS).toISOString();
+      const scope = { org: identity.org, namespace: first.namespace || identity.namespace };
+      void (async () => {
+        const found: AuditEntry[] = [];
+        let cursor: string | undefined;
+        try {
+          for (let page = 0; page < GROUP_PAGES; page += 1) {
+            const r = await listAuditLog(scope, {
+              event_type: first.event_type,
+              since,
+              limit: 100,
+              fields: ACTIVITY_FIELDS,
+              signal,
+              ...(cursor ? { cursor } : {}),
+            });
+            found.push(
+              ...(r.rows ?? []).filter((row) => groupKey({ ...row, namespace: first.namespace }) === item.key),
+            );
+            cursor = r.next_cursor ?? undefined;
+            if (!cursor) break;
+          }
+          // A read that stopped early holds only the pass's newest rows; the loaded ones stay.
+          if (live()) setRead({ rows: mergeRows(found, item.rows), partial: !!cursor });
+        } catch {
+          if (live()) setRead({ rows: item.rows, partial: true });
+        }
+      })();
+    },
+    [expanded],
+  );
+  const lines = read?.rows ?? item.rows;
+  return (
+    <div className="min-w-0">
+      <div className="text-sm text-text">
+        {label.lead}
+        {label.source && <span className="font-mono">{label.source}</span>}
+        {label.tail}
+      </div>
+      <Button
+        type="empty"
+        htmlType="button"
+        iconLeft={expanded ? "chevron-down" : "chevron-right"}
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+      >
+        Documents
+      </Button>
+      {expanded && (
+        <div className="mt-2 max-h-80 max-w-full overflow-y-auto rounded bg-surface-2 p-2 text-xs text-text-muted">
+          {first.event_type && (
+            <div>
+              Event type <span className="font-mono">{first.event_type}</span> · pass{" "}
+              <span className="break-all font-mono">{String(subjectRecord(first.subject)["pass_id"] ?? "")}</span>
+            </div>
+          )}
+          <ul className="m-0 mt-1 list-none p-0" aria-busy={read === null || undefined}>
+            {lines.map((row, i) => (
+              <li key={`${row.ts}-${i}`} className="py-0.5">
+                {groupLine(row, lines, storeKinds)}
+              </li>
+            ))}
+          </ul>
+          {read?.partial && <p className="m-0 mt-1">Only the documents read so far are listed.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A row of the org layer's vocabulary, which every namespace of the org inherits: filed
+ *  under no namespace (`-`), and merged into each namespace's read. */
+const isOrgLayerRow = (row: AuditEntry): boolean => row.namespace === "-" && row.event_type in ORG_ONTOLOGY_EVENTS;
+
+function OrgBadge() {
+  return <Badge text="Org" state="neutral" size="sm" />;
+}
+
+/** One event's summary; behind "Details" its type, its request id, its parsed subject and
+ *  the two filters a row can set. An org layer's row carries the Org badge before its
+ *  summary, or in the namespace column of an org-wide read. */
+function AuditEvent({ row, filters, orgWide }: { row: AuditEntry; filters: RowFilters; orgWide: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const { org, namespace } = useIdentity();
   // Parsed once, so the summary and the "Details" expansion read the same structured data.
   const parsed = subjectRecord(row.subject);
-  const summary = summarize(row.event_type, parsed, row.actor);
+  const summary = summarize(row.event_type, parsed, row.actor, org);
   const label = slackAudit(row.event_type, parsed, row.actor)?.label;
   const hasSubject = Object.keys(parsed).length > 0;
   // The op refuses an empty actor, and a filter already in force is not offered again.
@@ -909,11 +1397,17 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
   const offerEvent = !!row.event_type && row.event_type !== filters.event;
   // A link moves inside the page's namespace: a row of another one, or of none, names a
   // request the Runs page would read here, where it served nothing.
-  const { namespace } = useIdentity();
 
   return (
     <div className="min-w-0">
-      <div className="text-sm text-text">{summary}</div>
+      <div className="text-sm text-text">
+        {!orgWide && isOrgLayerRow(row) && (
+          <span className="mr-1 inline-block align-middle">
+            <OrgBadge />
+          </span>
+        )}
+        {summary}
+      </div>
       <Button
         type="empty"
         htmlType="button"

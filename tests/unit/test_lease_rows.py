@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases, pg
+from server.core import election_fence, leases, pg
 from tests.unit.claims_fake import FakeLeaseRows, FakeLockTable, lease_rows
 
 
@@ -358,8 +358,27 @@ async def test_the_sweep_deletes_rows_an_hour_past_their_expiry(rows: FakeLeaseR
         assert await leases.take(name, ttl_s=60) is not None
     rows.age("recent", 61)
     rows.age("dead", 60 + 3601)
-    assert await leases.sweep_dead_keys(keys) == len(leases.DEAD_KEYS) + 1
+    with election_fence.bound(election_fence.UNFENCED):  # `on` mode's term
+        assert await leases.sweep_dead_keys(keys) == len(leases.DEAD_KEYS) + 1
     assert rows.rows.keys() == {"live", "recent"}
+
+
+async def test_the_sweep_deletes_only_in_the_elections_current_term(
+    rows: FakeLeaseRows,
+) -> None:
+    """The sweep is leader-only: it carries the term its pass started in, and a term with
+    no token or an older one than the election's row deletes nothing."""
+    election = await leases.take(election_fence.ELECTION, ttl_s=60)
+    assert election is not None and election.token is not None
+    assert await leases.take("dead", ttl_s=60) is not None
+    rows.age("dead", 60 + 3601)
+    for term in (election_fence.NO_TERM, election_fence.Term(election.token - 1)):
+        with election_fence.bound(term):
+            await leases.sweep_dead_keys(FakeLockTable())
+        assert "dead" in rows.rows
+    with election_fence.bound(election_fence.Term(election.token)):
+        await leases.sweep_dead_keys(FakeLockTable())
+    assert "dead" not in rows.rows
 
 
 async def test_clickhouse_only_sends_the_keeper_statements(
@@ -430,14 +449,23 @@ async def test_a_row_wave_rolls_back_unless_every_name_landed(rows: FakeLeaseRow
 # The modules that address a lease table themselves instead of through
 # `server.core.leases`, each a KeeperMap key in both modes or no lease at all.
 _DIRECT_USERS = {
-    "server/boot.py": "the boot's check that the KeeperMap table exists",
+    "server/boot.py": "the boot's check that the KeeperMap table exists, and the `keeper` "
+    "readiness check's read of a key no lease takes",
     "server/cli/cell_prepare.py": "the cell probe's nonce, written by the prepare",
     "server/cli/cell_restore_stores.py": "the restore's read of the cell probe's nonce",
     "server/cli/doctor.py": "the doctor's check that the KeeperMap table exists",
+    "server/cli/move_ch.py": "a deployment move leaves the migration lock's table out of its copy",
+    "server/cli/restore_drill.py": "the drill's check that its Postgres has the lease table, "
+    "whose live rows `leases.live_rows` then counts",
+    "server/core/backup_groups.py": "the backup's table groups name the migration lock as a "
+    "table no backup takes",
     "server/core/cell_probe.py": "the cell probe's nonce",
+    "server/core/election_fence.py": "the leader-only writes read the election's row",
     "server/core/schema/migrate.py": "the migrator's report names its lock table",
     "server/core/schema/migrate_lease.py": "the boot migrator's key, and under ClickHouse-only "
     "the supervisor's",
+    "server/erasure/store/org_scope.py": "an org deletion counts the content writer leases "
+    "left under its content id, and takes none",
     "server/erasure/store/steps_pg.py": "the erasure census classifies loom.leases",
     "server/knowledge/store/mirror_latch.py": "the document mirror's latch",
     "server/observability/problems.py": "a problem's text names the KeeperMap table",

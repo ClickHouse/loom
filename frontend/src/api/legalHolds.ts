@@ -1,33 +1,38 @@
-// The legal holds client: a namespace's holds over sources and documents, a hold with
-// what it covers, and the place, change and release writes. Imported by path, so it loads
-// with the pages that read holds and not at boot. Types mirror
+// The legal holds client: a namespace's holds over sources, repositories and documents, a
+// hold with what it covers, and the place, change and release writes. Imported by path, so
+// it loads with the pages that read holds and not at boot. Types mirror
 // `server/knowledge/api/models_legal_holds.py`.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
-export type HoldTargetKind = "source" | "document";
+export type HoldTargetKind = "source" | "document" | "repository";
 
-/** What a hold preserves: a source's documents by its name, or one document by address. */
+/** What a hold preserves: a source's documents by its name, a repository's document set by
+ *  its `repo:<id>` tag, its id or its git remote (answered as the id), or one document by
+ *  address. */
 export interface HoldTargetInput {
   kind: HoldTargetKind;
   value: string;
 }
 
 export interface HoldTarget extends HoldTargetInput {
-  /** `live` while a served source of that name exists, `retired` after; null for a
-   *  document target. */
+  /** `live` while a source a hold may name exists under that name, `retired` after; null
+   *  for a document or repository target. */
   source_state?: "live" | "retired" | null;
   /** A document target's title ('' when untitled, null when no row has the address);
-   *  '' for a source target. */
+   *  '' for a source or repository target. */
   title?: string | null;
 }
 
 export interface TargetCoverage {
-  /** `source:<name>` or `document:<address>`. */
+  /** `source:<name>`, `repository:<id>` or `document:<address>`. */
   target: string;
   documents: number;
+  /** A source synced into the namespace's mirror: the hold keeps its copies there, which
+   *  `documents` does not count. Absent from an older server. */
+  mirrored?: boolean;
 }
 
 export interface LegalHold {
@@ -53,6 +58,9 @@ export interface LegalHold {
   /** The erasures waiting on documents the hold keeps; null when unread, or on a
    *  placement's dry run. */
   waiting_erasures?: WaitingErasure[] | null;
+  /** What the hold keeps that would otherwise be deleted: documents past their source's
+   *  retention. Null when the count could not be read; absent from an older server. */
+  conflicts?: HoldConflicts | null;
 }
 
 /** An erasure waiting on documents a hold keeps: it finishes for them when the hold is
@@ -64,6 +72,14 @@ export interface WaitingErasure {
   documents: number;
   /** Turns of a speaker erasure the hold keeps. */
   turns: number;
+}
+
+export interface HoldConflicts {
+  past_retention: number;
+  /** Documents the hold keeps whose deletion an exclusion rule still active asked for. */
+  rule_matched?: number;
+  /** Copies the hold keeps that a rolling source's revocation purge waits to delete. */
+  revocation_purge?: number;
 }
 
 export interface StillHeld {
@@ -131,7 +147,7 @@ export function placeLegalHold(
   scope: Scope,
   body: { reason: string; targets: HoldTargetInput[]; dry_run?: boolean },
   opts: RequestOpts = {},
-): Promise<{ hold: LegalHold; placed: boolean }> {
+): Promise<{ hold: LegalHold; placed: boolean; warnings?: string[] }> {
   return post("/v1/knowledge.legal_hold.place", { ...scope, ...body }, opts.signal);
 }
 
@@ -149,7 +165,7 @@ export function updateLegalHold(
   scope: Scope,
   body: HoldChange,
   opts: RequestOpts = {},
-): Promise<{ hold: LegalHold; would_run: WouldRun; changed: boolean }> {
+): Promise<{ hold: LegalHold; would_run: WouldRun; changed: boolean; warnings?: string[] }> {
   return post("/v1/knowledge.legal_hold.update", { ...scope, ...body }, opts.signal);
 }
 

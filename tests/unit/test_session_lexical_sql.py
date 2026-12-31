@@ -11,6 +11,7 @@ import pytest
 
 from server.core import bm25
 from server.knowledge.app import bm25 as bm25_app
+from server.knowledge.domain.session_refs import phrase_pattern
 from server.knowledge.store import session_lexical as S
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.session_reach_fakes import everyone
@@ -110,6 +111,23 @@ async def test_a_phrase_matches_its_words_in_order_at_word_bounds() -> None:
     assert [r["msg_id"] for r in rows] == ["in"]
 
 
+async def test_a_phrase_with_an_invisible_character_matches_as_typed() -> None:
+    ch = _SqlClient(
+        "VALUES ('o','n','a','c','hidden','user','click\u200bhouse','u',true),"
+        "('o','n','a','c','plain','user','clickhouse','u',true)"
+    )
+    phrase = "click\u200bhouse"
+    f = S.TurnFilter(
+        org="o",
+        namespaces=["n"],
+        reach=everyone("n"),
+        phrase_tokens=bm25.run_tokens(phrase, min_len=1, literal=True),
+        phrase_re=phrase_pattern(phrase),
+    )
+    rows = await S.rank_conversations(f, None, window=10, order="recent", ch=ch)
+    assert [r["msg_id"] for r in rows] == ["hidden"]
+
+
 async def test_turn_numbers_count_deleted_turns_and_serve_live_ones() -> None:
     ch = _SqlClient(
         "VALUES ('o','n','a','c','m1','user','first','u',false),"
@@ -167,7 +185,7 @@ def _long_session(turns: int) -> _SqlClient:
 
 async def test_the_window_reads_the_turns_around_a_ref_as_search_numbers_them() -> None:
     ch = _long_session(50)
-    rows = await S.conversation_window("o", "n", "c", 38, 44, ch=ch)
+    rows = await S.conversation_window("o", "n", "c", range(38, 45), ch=ch)
     assert [(r["n"], r["said"], r["turn_text"]) for r in rows] == [
         (n, "user" if n % 2 else "assistant", f"turn {n}") for n in range(38, 45)
     ]
@@ -176,6 +194,18 @@ async def test_the_window_reads_the_turns_around_a_ref_as_search_numbers_them() 
     # the numbers a search hit's ref carries
     [hit] = await S.conversation_turn_numbers("o", [("n", "c", "m41")], ch=ch)
     assert (hit["n"], hit["turn_text"]) == (41, "turn 41")
+
+
+async def test_the_window_sends_only_the_turns_it_names() -> None:
+    """Refs far apart in a long session read their own turns: those between are numbered
+    and not sent."""
+    ch = _long_session(50)
+    rows = await S.conversation_window("o", "n", "c", [3, 4, 47], ch=ch)
+    assert [(r["n"], r["turn_text"], r["total"]) for r in rows] == [
+        (3, "turn 3", 50),
+        (4, "turn 4", 50),
+        (47, "turn 47", 50),
+    ]
 
 
 async def test_the_window_serves_live_turns_and_keeps_deleted_ones_numbered() -> None:
@@ -190,7 +220,7 @@ async def test_the_window_serves_live_turns_and_keeps_deleted_ones_numbered() ->
         "ALTER TABLE loom.conversations UPDATE tombstoned_at = now() WHERE msg_id = 'm3' "
         "SETTINGS mutations_sync = 2"
     )
-    rows = await S.conversation_window("o", "n", "c", 1, 3, ch=ch)
+    rows = await S.conversation_window("o", "n", "c", [1, 2, 3], ch=ch)
     # one row per turn however many agents logged it; m3 keeps its number but is not served
     assert [(r["n"], r["turn_text"], r["total"]) for r in rows] == [
         (1, "first", 3),
@@ -210,7 +240,7 @@ async def test_the_window_with_a_writer_list_keeps_the_turns_one_of_them_logged(
     )
 
     async def served(writers: list[str] | None) -> list[tuple[int, str]]:
-        rows = await S.conversation_window("o", "n", "c", 1, 9, writers=writers, ch=ch)
+        rows = await S.conversation_window("o", "n", "c", range(1, 10), writers=writers, ch=ch)
         return [(r["n"], r["turn_text"]) for r in rows]
 
     assert await served(None) == [(1, "nobody"), (2, "by ana"), (3, "by both"), (4, "by ben")]
@@ -382,7 +412,7 @@ async def test_kept_turns_are_numbered_by_their_first_copy() -> None:
 
 async def test_the_kept_window_numbers_turns_as_search_does() -> None:
     ch = _EvidenceClient(KEPT)
-    rows = await S.evidence_window("o", "n", "c", 1, 9, ch=ch)
+    rows = await S.evidence_window("o", "n", "c", range(1, 10), ch=ch)
     # the repeated turn at its first copy; the document is not a turn
     assert [(r["n"], r["said"], r["turn_text"], r["total"]) for r in rows] == [
         (1, "user", "where is the retry budget", 3),
@@ -390,7 +420,7 @@ async def test_the_kept_window_numbers_turns_as_search_does() -> None:
         (3, "user", "raise it to five", 3),
     ]
     assert str(rows[0]["ts"]).startswith("2026-11-01 10:00:00") and rows[0]["writers"] == [""]
-    narrow = await S.evidence_window("o", "n", "c", 2, 3, writers=["w"], ch=ch)
+    narrow = await S.evidence_window("o", "n", "c", [2, 3], writers=["w"], ch=ch)
     assert narrow == []
 
 
@@ -406,7 +436,9 @@ async def test_a_long_kept_session_reads_three_turns_each_side_of_the_ref() -> N
         )
         for k in range(1, 51)
     ]
-    rows = await S.evidence_window("o", "n", "c", 38, 44, ch=_EvidenceClient(_evidence(*turns)))
+    rows = await S.evidence_window(
+        "o", "n", "c", range(38, 45), ch=_EvidenceClient(_evidence(*turns))
+    )
     assert [(r["n"], r["turn_text"]) for r in rows] == [(n, f"turn {n}") for n in range(38, 45)]
     assert {r["total"] for r in rows} == {50}
 

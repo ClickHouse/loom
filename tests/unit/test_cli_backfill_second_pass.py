@@ -15,7 +15,7 @@ import pytest
 from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import free_leases, repo_config
 
 
 def _owed(**kw: Any) -> str:
@@ -83,6 +83,15 @@ class _Store:
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
+
+    async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def published_chunks_behind(self, *_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def chunk_embed_coverage(self, *_a: Any, **_k: Any) -> tuple[int, int]:
+        return (0, 0)
 
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])
@@ -173,6 +182,7 @@ def _harness(
     monkeypatch.setattr(denylist, "load_denylist", _noop)
     monkeypatch.setattr(bootstrap, "record_backfill_stamps", _noop)
     monkeypatch.setattr("sys.argv", ["loom", "code", "backfill", "--namespace", "code-x"])
+    free_leases(monkeypatch)
     return store, plan
 
 

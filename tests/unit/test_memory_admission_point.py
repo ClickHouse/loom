@@ -4,17 +4,23 @@ run in one order and a check added later cannot be added to one authority only."
 from __future__ import annotations
 
 import ast
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.core import content_keys
+from server.core.errors import LoomServerError
 from server.memory import store
 from server.memory.domain.admission import admit
 from server.memory.domain.proposal_review import enforce_review, reviewed_changes
+from server.memory.domain.protection import MemoryProtectedError
+from server.memory.domain.review_policy import INDEPENDENT
 from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store.rows import identity_key
-from tests.unit.test_memory_verify import _row
+from tests.unit.memory_rows import CONTENT_KEY, sealed
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 ROOT = Path(__file__).resolve().parents[2]
 WRITE_FENCE = ROOT / "server/memory/store/write_fence.py"
@@ -45,12 +51,13 @@ def calls(node: ast.AST, name: str) -> list[ast.Call]:
 
 
 def test_both_commit_functions_call_admit() -> None:
-    """Fails when a commit function drops its admission, or when the ClickHouse one
-    admits after it marked its holders as owing an insert."""
+    """Fails when a commit function drops its admission or hands it no memory protection,
+    or when the ClickHouse one admits after it marked its holders as owing an insert."""
     checked_write = function(WRITE_FENCE, "checked_write")
     commit_versions = function(PG_MEMORY, "commit_versions")
-    assert len(calls(checked_write, "admit")) == 1
-    assert len(calls(commit_versions, "admit")) == 1
+    for commit in (checked_write, commit_versions):
+        (admission,) = calls(commit, "admit")
+        assert "protection" in {k.arg for k in admission.keywords}
     marks = calls(checked_write, "mark")
     assert marks, "checked_write no longer marks its holders"
     assert calls(checked_write, "admit")[0].lineno < marks[0].lineno
@@ -114,6 +121,11 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
+        if sql == content_keys._READ_KEYS:
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
+                for o, n, k in zip(*args, strict=True)
+            ]
         if "AS found" in sql:
             return [{"found": True}] if self.refused else []
         if "loom.memory_refusals" in sql:
@@ -125,7 +137,8 @@ class _Conn:
                 rows.append({"units": -1, "erasure_type": "namespace", "erasure_value": "ns"})
             return rows
         if "loom.memory_current c" in sql:
-            return [{**self.head, "row": self.head, "seq": 5, "generations": [5]}]
+            stored = {"row": sealed(self.head), "content_key": CONTENT_KEY}
+            return [{**self.head, **stored, "seq": 5, "generations": [5] * len(args[-1])}]
         return [{"written": True, "idempotency_held": False, "org": None}]
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
@@ -144,8 +157,7 @@ async def _commit(
     from contextlib import asynccontextmanager
 
     from server.core import pg
-    from server.core.errors import LoomServerError
-    from server.memory.domain import review_policy
+    from server.memory.domain import protection
     from server.memory.store import pg_memory
 
     head = _row()
@@ -161,11 +173,157 @@ async def _commit(
     new = store.build_memory_version_row(head, value="new content", version=head.version + 1)
     try:
         await pg_memory.commit_versions(
-            [new], [{}], writer=writer, rules={("o", "ns"): review_policy.INDEPENDENT}
+            [new],
+            [{}],
+            writer=writer,
+            rules={("o", "ns"): INDEPENDENT},
+            protection=protection.NONE,
         )
     except LoomServerError as e:
         return conn.sent, e
     return conn.sent, None
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_commit_holds_a_key_under_both_of_its_names(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """A memory a person verified since the write read it is found inside the commit section,
+    where a verification waits: a labelled row under the memory's target key, an unlabelled
+    one under its shadow's. Both are read in the one statement, and only the row stored in
+    the shadow takes a second fence."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.memory.store import pg_memory, refusals, review_gate, suite_gate, write_fence
+
+    rule = frozenset({("o", "ns")})
+    read: list[Any] = []
+    fenced: list[set[str]] = []
+
+    @asynccontextmanager
+    async def section(names: list[str], **_: Any) -> Any:
+        fenced.append(set(names))
+        yield lambda _owes: None
+
+    async def rules_for(*_: Any, **__: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules({("o", "ns"): ""}, rule)
+
+    async def no_suite(*_: Any) -> SuiteAnswer:
+        return SuiteAnswer()
+
+    monkeypatch.setattr(suite_gate, "read", no_suite)
+    for held, stored in (("ns", "ns~derived"), ("ns~derived", "ns")):
+        head = _row(namespace=held, pinned=True)
+        new = store.build_memory_version_row(head, namespace=stored, value="new", version=9)
+
+        async def heads(keys: Any, head: Any = head, **_: Any) -> dict[Any, Any]:
+            read.append(sorted(keys))
+            return {identity_key(head): head}
+
+        async def commit(head: Any = head, new: Any = new) -> None:
+            if authority == "clickhouse":
+                async with write_fence.checked_write([new], expected_heads=None, ch=None):  # type: ignore[arg-type]
+                    raise AssertionError("the row was sent")
+
+            class Conn(_Conn):
+                async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+                    if sql == pg_memory._JUDGE:
+                        read.append(sorted(zip(*args[:6], strict=True)))
+                    return await super().fetch(sql, *args)
+
+            row = pg_memory.encode_row(store.build_memory_version_row(head))
+            conn = Conn(row, refused=False, erasure=False)
+
+            @asynccontextmanager
+            async def transaction() -> Any:
+                yield conn
+
+            monkeypatch.setattr(pg, "transaction", transaction)
+            await pg_memory.commit_versions(
+                [new], [{}], writer="process:bot", rules={("o", "ns"): ""}, protection=rule
+            )
+
+        monkeypatch.setattr(write_fence, "memory_rows_by_identity_keys", heads)
+        monkeypatch.setattr(write_fence.lease_writes, "fenced_many", section)
+        monkeypatch.setattr(write_fence.review_gate, "rules_for", rules_for)
+        monkeypatch.setattr(refusals, "fence_slots", lambda _rows: ())
+        with pytest.raises(MemoryProtectedError):
+            await commit()
+        both = sorted([identity_key(head), identity_key(new)])
+        assert read.pop() == both and not read
+        if authority == "clickhouse":
+            own = write_fence.lease_name(identity_key(new))
+            target = write_fence.lease_name((*both[0],))
+            assert fenced.pop() == {own, target}, "an unlabelled row's own key is its target's"
+
+
+async def test_a_memory_created_under_the_other_name_since_the_judgement_is_met(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key has no head to lock under its shadow's name, so an agent's commit judges the
+    shadow's generation too, whose row it adds once. The write that took the memory's place
+    unseen misses, and the next judgement meets the memory. A person's commit, which no
+    protection judges, names its own namespace alone."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.memory.domain import protection
+    from server.memory.store import pg_memory
+
+    created = pg_memory.encode_row(
+        store.build_memory_version_row(_row(namespace="ns~derived", pinned=True))
+    )
+    head = {**created, "row": sealed(created), "content_key": CONTENT_KEY, "seq": 1}
+
+    class Conn(_Conn):
+        def __init__(self) -> None:
+            super().__init__(created, refused=False, erasure=False)
+            self.judged = iter(
+                [[{"generations": [5, None], "row": None}], [{**head, "generations": [5, 1]}]]
+            )
+            self.scopes: list[tuple[str, ...]] = []
+            self.added: list[Any] = []
+            self.writes: list[pg_memory._WriteArgs] = []
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if sql == pg_memory._JUDGE:
+                self.scopes.append(tuple(args[-1]))
+                rows = next(self.judged)
+                return [{**r, "generations": r["generations"][: len(args[-1])]} for r in rows]
+            if sql == pg_memory._WRITE:
+                fields = len(pg_memory._WriteArgs._fields)
+                self.writes.append(pg_memory._WriteArgs(*args[:fields]))
+                return [{"written": len(self.scopes[0]) == 1, "org": None}]
+            return await super().fetch(sql, *args)
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            if sql == pg_memory._NEW_SCOPES:
+                self.added.append(args)
+
+    async def commit(judged: protection.Protection) -> Conn:
+        conn = Conn()
+
+        @asynccontextmanager
+        async def transaction() -> Any:
+            yield conn
+
+        monkeypatch.setattr(pg, "transaction", transaction)
+        row = store.build_memory_version_row(_row(), value="new")
+        with pytest.raises(MemoryProtectedError) if judged else nullcontext():
+            await pg_memory.commit_versions(
+                [row], [{}], writer="process:bot", rules={("o", "ns"): ""}, protection=judged
+            )
+        return conn
+
+    agents = await commit(frozenset({("o", "ns")}))
+    assert agents.scopes == [("ns", "ns~derived")] * 2
+    assert agents.added == [(["o"], ["ns~derived"])]
+    (missed,) = agents.writes
+    assert (missed.scopes, missed.judged, missed.advances) == (["ns", "ns~derived"], [5, 0], [1, 0])
+    persons = await commit(protection.NONE)
+    assert (persons.scopes, persons.added) == ([("ns",)], [])
+    assert [w.scopes for w in persons.writes] == [["ns"]]
 
 
 def _wrote(sent: list[str]) -> list[str]:
@@ -280,10 +438,19 @@ def test_admit_refuses_what_enforce_review_refuses(
         with pytest.raises(PermissionError):
             enforce_review([row], heads)
         with pytest.raises(PermissionError, match="independent human administrator"):
-            admit([row], heads, writer="human:test", rules={}, suite=answer)
+            admit(
+                [row],
+                heads,
+                writer="human:test",
+                rules=RULE_OFF,
+                protection=frozenset(),
+                suite=answer,
+            )
     else:
         enforce_review([row], heads)
-        admit([row], heads, writer="human:test", rules={}, suite=answer)
+        admit(
+            [row], heads, writer="human:test", rules=RULE_OFF, protection=frozenset(), suite=answer
+        )
 
 
 def test_admit_passes_a_permitted_reviewed_change() -> None:
@@ -294,24 +461,64 @@ def test_admit_passes_a_permitted_reviewed_change() -> None:
     )
     heads = {identity_key(head): head}
     with pytest.raises(PermissionError):
-        admit([accepted], heads, writer="human:test", rules={}, suite=_uncovered(accepted))
+        admit(
+            [accepted],
+            heads,
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=_uncovered(accepted),
+        )
     with reviewed_changes([head], [accepted]):
         enforce_review([accepted], heads)
-        admit([accepted], heads, writer="human:test", rules={}, suite=_uncovered(accepted))
+        admit(
+            [accepted],
+            heads,
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=_uncovered(accepted),
+        )
 
 
 def test_an_empty_batch_is_admitted() -> None:
-    admit([], {}, writer="human:test", rules={}, suite=SuiteAnswer())
+    admit([], {}, writer="human:test", rules={}, protection=frozenset(), suite=SuiteAnswer())
 
 
 def test_the_docstring_states_the_order() -> None:
-    """Fails when the admission's docstring stops naming its three checks in order:
-    the permit, the review rule, the required suite."""
+    """Fails when the admission's docstring stops naming its four checks in order: the
+    permit, the memory protection, the review rule, the required suite."""
     doc = admit.__doc__ or ""
-    permit = doc.index("pending-content permit")
-    rule = doc.index("review rule")
-    suite = doc.index("required regression suite")
-    assert permit < rule < suite
+    checks = (
+        "pending-content permit",
+        "memory protection",
+        "namespace's review rule",
+        "required regression suite",
+    )
+    assert [doc.index(c) for c in checks] == sorted(doc.index(c) for c in checks)
+
+
+def test_protection_is_judged_before_the_review_rule() -> None:
+    """New shared text over a memory a person pinned earns both refusals. The agent is told
+    the memory is protected, not that a person must review its text."""
+    head = _row(pinned=True, status="active")
+    new = store.build_memory_version_row(head, value="new content", version=head.version + 1)
+    scope = (head.org, head.namespace)
+
+    def refusal(protection: frozenset[tuple[str, str]]) -> LoomServerError:
+        with pytest.raises(LoomServerError) as refused:
+            admit(
+                [new],
+                {identity_key(head): head},
+                writer="process:bot",
+                rules={scope: INDEPENDENT},
+                protection=protection,
+                suite=_uncovered(new),
+            )
+        return refused.value
+
+    assert isinstance(refusal(frozenset({scope})), MemoryProtectedError)
+    assert refusal(frozenset()).extra == {"reason": "review_required"}
 
 
 def test_a_check_is_a_required_keyword() -> None:

@@ -67,9 +67,37 @@ that needs no thought. Catch these:
   function pointers is invisible to any static tier.
 - An empty `code.impact` / `code.outline` names why in `verdict` (`code.verify`
   in `index_verdict`): `no_static_callers`, `no_indexed_paths` and
-  `no_seeds_in_hunks` are **answers** (nothing calls it; the change touches no
-  indexed function) — do not grep to double-check them. Only `not_covered` and
-  `no_match` mean the index could not tell (`abstain: true`); grep then.
+  `no_seeds_in_hunks` are **answers** (no static call reaches it; the change
+  touches no indexed function) — do not grep to double-check them. Before you
+  delete or rename a function without callers, read `registrations` and grep the
+  name: a table, an event or a list can still call it. `code.impact` and
+  `code.verify` (`unused`), for the first five functions, and `code.edit_context`
+  list them when no direct call is recorded; `code.callers` (first five) and
+  `code.symbol` (its first definition) list them with callers too. Only
+  `not_covered` and `no_match` mean the index could not tell (`abstain: true`);
+  grep then.
+
+## Drafting a module's document
+
+`code.draft_doc` (through `loom_op`) drafts a document for a directory or file from the
+index: its entry points, public symbols, callers, callees and tests, each line cited, and
+the decided team decisions on its files; in a shell, run
+`loom docs from-code <path> --repo <owner/name>`. Every write is a draft: a person
+publishes or rejects it on the Documents page; you cannot publish it, so tell the user where to
+review it (`review_url`) and relay the row's `note`.
+
+- `unchanged`: nothing changed since the last draft or the published text.
+- `skipped` (`rejected`): a person rejected it at these inputs; send `again: true` for
+  that one `path`, never with `tree`, and only when the user asks.
+- `edited_since_draft`: people edited the published document; send `replace_edits: true`
+  for that one `path`, never with `tree`, and only when the user asks: their edits are
+  replaced.
+- `tree: true` considers up to 10 modules a call (`max_documents`); pass `next_cursor` back
+  as `cursor` until it is null. A `stopped` answer means the drafts cap: ask the user to
+  review the waiting drafts.
+- Refused on the trunk ("needs maintainer"): pass `namespace` with one the user writes.
+- A note on a drafted document that names `loom docs from-code …` is its fix: run it,
+  then a person publishes the new draft.
 
 ## The gate: a claim about the code needs a verdict, not a hunch
 

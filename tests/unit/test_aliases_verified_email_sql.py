@@ -16,7 +16,7 @@ import pytest
 from server.auth import aliases, sso_links
 from server.core import grant_cache
 from server.identity.store import grants
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -46,8 +46,9 @@ def _grant(namespace: str, subject: str) -> str:
 SETUP = (
     ddl("namespaces"),
     ddl("sso_links"),
+    ddl("person_aliases"),
     ddl("namespace_grants"),
-    # Self-signed up under another person's address: unverified.
+    # A password account with no link: its email is stored unverified.
     _account("mallory", "bob@corp.example", "argon2-hash"),
     # An SSO account: the identity provider verified its email.
     _account("u-carol", "carol@corp.example", ""),
@@ -96,6 +97,14 @@ _GINA = (
     f" ('{ORG}', 'gina', 'gina@corp.example', 'gina@corp.example', '', 1, now(), now())"
 )
 
+# gina's verified alias: her login handle is itself an email.
+_GINA_ALIAS = (
+    "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+    " proved_at, version) VALUES"
+    f" ('{ORG}', 'gina@corp.example', 'g@acme.example', 'admin', 'verified', 'admin',"
+    " now(), 1)"
+)
+
 
 class _CH(LocalCH):
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
@@ -133,6 +142,91 @@ async def test_only_a_verified_email_is_a_spelling(
     ch: _CH, subject: str, spellings: list[str]
 ) -> None:
     assert await aliases.read_aliases(ORG, subject, ch) == spellings
+
+
+# An SSO account with a second verified email, on another of its namespaces.
+_HANA = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
+    f" active, created_at, updated_at) VALUES ('{ORG}', 'u-hana', 'u-hana',"
+    f" 'hana@corp.example', '', 1, now(), now()), ('{ORG}', 'hana-k', 'u-hana',"
+    " 'hana.k@corp.example', '', 1, now(), now())"
+)
+
+
+@pytest.mark.asyncio
+async def test_two_statements_tie_a_whole_list_to_every_verified_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`verified_ties` answers what `verified_tie` answers subject by subject, in any case,
+    for a list longer than one form field carries, and through each account found its
+    other verified emails: one statement for the list, one for the handles not asked."""
+    from server.core import ch_params
+
+    ch = _CH(*SETUP, _HANA)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    named = ["mallory", "bob@corp.example", "u-carol", "Carol@Corp.example", "carol@corp.example"]
+    named += ["DAVE", "dave@corp.example", "erin", "u-frank", "frank@corp.example", "sa:bot"]
+    strangers = [f"stranger-{i:04}@corp.example" for i in range(3000)]
+    assert not ch_params.fits(strangers)
+    one_by_one = {}
+    for subject in named:
+        spellings, known = await aliases.verified_tie(ORG, subject, with_aliases=False)
+        if known:
+            one_by_one[subject] = spellings
+    assert set(one_by_one) == {"u-carol", "Carol@Corp.example", "carol@corp.example"} | {
+        "DAVE",
+        "dave@corp.example",
+    }
+    # Her address alone ties her handle; the list's read reaches her other address too.
+    assert await aliases.verified_tie(ORG, "hana@corp.example", with_aliases=False) == (
+        ["hana@corp.example", "u-hana"],
+        True,
+    )
+    sent: list[str] = []
+    query_all = ch.query_all
+
+    async def counted(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        sent.append(sql)
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", counted)
+    tied = await aliases.verified_ties(ORG, [*named, *strangers, "hana@corp.example"])
+    assert tied == one_by_one | {
+        "hana@corp.example": ["hana@corp.example", "u-hana", "hana.k@corp.example"]
+    }
+    assert len(sent) == 2
+    sent.clear()
+    assert await aliases.verified_ties(ORG, named) == one_by_one
+    assert len(sent) == 1  # every handle found was asked
+
+
+# An address that more SSO accounts hold as their verified email than a list of three
+# may read in all: their handles sort between dave's and u-carol's.
+_SHARED = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
+    " active, created_at, updated_at) VALUES "
+    + ", ".join(
+        f"('{ORG}', 's-{i:02}', 's-{i:02}', 'team@corp.example', '', 1, now(), now())"
+        for i in range(3 * aliases.TIE_ROWS + 6)
+    )
+)
+
+
+@pytest.mark.asyncio
+async def test_an_address_many_accounts_share_leaves_the_others_their_ties(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each subject of a list reads at most `TIE_ROWS` accounts of its own, as
+    `verified_tie` reads one: an address shared by more accounts than the whole list may
+    read crowds out no other person's tie, and names none of its accounts."""
+    ch = _CH(*SETUP, _SHARED)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    others = ["dave@corp.example", "carol@corp.example"]
+    tied = await aliases.verified_ties(ORG, ["team@corp.example", *others])
+    assert tied == {
+        subject: (await aliases.verified_tie(ORG, subject, with_aliases=False))[0]
+        for subject in others
+    }
 
 
 @pytest.mark.asyncio
@@ -193,6 +287,118 @@ async def test_the_grant_read_holds_the_subject_first_and_verified_pairs_only(
     assert got.held[0] == subject
     assert set(got.held) == held
     assert unheld <= got.spellings and not unheld & set(got.held)
+
+
+# A service account's grants, two rows under its one spelling.
+_SA_ROWS = (
+    _grant("team-x", "sa:ci@corp.example-0a1b2c"),
+    _grant("team-y", "sa:ci@corp.example-0a1b2c"),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "SET empty_result_for_aggregation_by_empty_set = 1",
+        "SET join_default_strictness = 'ANY'",
+        "SET join_use_nulls = 1",
+    ],
+)
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "dave",  # several rows under one spelling
+        "erin",  # a held spelling with no row, and a capping one with a row
+        "sa:ci@corp.example-0a1b2c",  # two rows under its one spelling
+        "nobody@corp.example",
+    ],
+)
+async def test_a_profile_setting_leaves_the_grant_map_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, profile: str, subject: str
+) -> None:
+    """The grant read answers the same map whatever the profile sets: an aggregation over no
+    rows still answers its row, the join keeps every row of a spelling, and a spelling with
+    no row reads as none whether it joins with '' or NULL."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS))
+    expected = await grant_cache._read(ORG, subject)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS, profile))
+    assert await grant_cache._read(ORG, subject) == expected
+
+
+# The revocation key of the end user `user:u-1@acme.example` of another org, and the
+# subject of a personal token named `ci@corp.example`.
+_USER_KEY = "globex/user:u-1@acme.example"
+_TOKEN = "sa:ci@corp.example-0a1b2c"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [_USER_KEY, _TOKEN])
+async def test_a_stored_address_that_spells_a_subject_key_is_no_spelling(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """An SSO account's stored address that spells an end user's revocation key or a
+    service account's subject is left out by the alias reads and by the spellings the
+    grant read holds."""
+    client = _CH(*SETUP, _account("u-rae", key, ""), _grant("team-x", key))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.verified_spellings(ORG, "u-rae") == ["u-rae"]
+    assert await aliases.spellings(ORG, "u-rae") == ["u-rae"]
+    assert await aliases.spellings(ORG, key) == [key]
+    assert await aliases.verified_owner(ORG, key) is None
+    got = await grant_cache._read(ORG, "u-rae")
+    assert got.held[0] == "u-rae" and set(got.held) == {"u-rae"}
+    # The ranks and the spellings an invalidation reads are as the statement answers.
+    assert got.ranks == {"team-x": 2} and key in got.spellings
+    # An address that spells no key ties its owner in both reads.
+    assert await aliases.verified_spellings(ORG, "u-carol") == ["u-carol", "carol@corp.example"]
+    assert set((await grant_cache._read(ORG, "u-carol")).held) == {"u-carol", "carol@corp.example"}
+
+
+def test_the_sso_pages_statement_finds_the_addresses_the_rule_refuses() -> None:
+    """The statement the SSO page gives an operator finds exactly the stored addresses
+    the rule the readers apply refuses."""
+    import re
+
+    from server.core.principals import account_address_refusal
+    from tests.unit.clickhouse_local import run
+
+    page = (Path(__file__).resolve().parents[2] / "docs/operations/sso.md").read_text()
+    blocks = [b for b in re.findall(r"```sql\n(.*?)```", page, re.S) if "splitByChar('/'" in b]
+    assert len(blocks) == 1, "the page holds one statement that finds these addresses"
+    stored = [
+        "lee@corp.example",
+        "first/last@corp.example",
+        "everyone@corp.example",
+        "users:lee@corp.example",
+        _USER_KEY,
+        "Globex/User:u-1@acme.example",
+        "user:u-1@acme.example",
+        "USER:u-1@acme.example",
+        "a/group:eng@x.example",
+        "Group:eng@x.example",
+        "agent:x@y.example",
+        "a/b/agent:x@y.example",
+        "lee\x00@corp.example",
+        "lee@corp.example/everyone",
+        "lee@corp.example/Everyone",
+        _TOKEN,
+        "SA:ci@corp.example-0a1b2c",
+        "acme/sa:ci@corp.example",
+        "sam:ci@corp.example",
+    ]
+    # Every second account has a password: the link takes it, and a release the others.
+    accounts = [
+        _account(f"u-{i}", address.replace("\x00", "\\0"), "argon2-hash" if i % 2 else "")
+        for i, address in enumerate(stored)
+    ]
+    rows = run([ddl("namespaces"), *accounts], blocks[0].strip().rstrip(";"))
+    found = {str(r["contact_email"]) for r in rows}
+    assert found == {address for address in stored if account_address_refusal(address)}
+    assert len(found) == 13
+    assert {(r["org"], r["owner_email"], int(r["has_password"])) for r in rows} == {
+        (ORG, f"u-{i}", i % 2) for i, address in enumerate(stored) if address in found
+    }
 
 
 @pytest.mark.asyncio
@@ -286,9 +492,87 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     for typed in ("Hana.Home@X.Example", "hana@corp.example"):
         assert await aliases.verified_owner(ORG, typed) == "Hana@Corp.Example"
+        assert await aliases.verified_handles(ORG, typed) == ["Hana@Corp.Example"]
     # A handle that is no email first, as canonical_subject picks.
     assert await aliases.verified_owner(ORG, "carol@corp.example") == "u-carol"
     assert await aliases.verified_owner(ORG, "bob@corp.example") is None  # unverified
+    # Both accounts that verified carol's address, which person.remove refuses.
+    assert await aliases.verified_handles(ORG, "carol@corp.example") == [
+        "a.carol@corp.example",
+        "u-carol",
+    ]
+    assert await aliases.verified_handles(ORG, "bob@corp.example") == []
+
+
+@pytest.mark.asyncio
+async def test_an_accounts_handle_is_read_as_stored_whatever_its_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A password account whose handle has capitals, with no address of its own.
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'lee', 'Lee', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.verified_owner(ORG, "lee") is None  # no verified email
+    assert await aliases.account_handle(ORG, "lee") == "Lee"
+    assert await aliases.account_handle(ORG, "MALLORY") == "mallory"  # an unverified email
+    assert await aliases.account_handle(ORG, "u-frank") is None  # deactivated
+    assert await aliases.account_handle(ORG, "carol@corp.example") is None  # an email alone
+    assert await aliases.account_handle(ORG, "nobody") is None
+
+
+@pytest.mark.asyncio
+async def test_the_handles_of_a_name_come_in_order_to_one_past_their_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement of `aliases.account_handles` answers a handle twice, a
+    deactivated account's or another org's, the handles in another order than their
+    sort order, or, past `WHOLE_TIE_ROWS`, other handles than the first in that order."""
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'lee-1', 'lee', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-2', 'Lee', '', 'argon2-hash', 1, now(), now()),"
+        # A second namespace of one handle, this one with an address.
+        f" ('{ORG}', 'lee-3', 'Lee', 'lee@x.example', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-4', 'LEE', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'lee-5', 'lEE', '', 'argon2-hash', 0, now(), now()),"
+        " ('other', 'lee-6', 'lEe', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.account_handles(ORG, "lee") == (["LEE", "Lee", "lee"], False)
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 2)
+    assert await aliases.account_handles(ORG, "LEE") == (["LEE", "Lee"], True)
+
+
+@pytest.mark.asyncio
+async def test_the_statement_lowers_a_capital_that_the_fold_in_python_may_keep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement of `aliases.account_handles` does not answer, for the name
+    U+019B `ee`, the stored handle U+A7DC `ee` after the name itself: `lowerUTF8` lowers
+    U+A7DC to U+019B, and `str.lower` of Python 3.12 keeps it. That row took a place of
+    the statement's bound, so the answer says the directory holds more beside the handle
+    the fold in Python keeps; a Python that lowers the code point cuts the handle as the
+    last in order, and answers the same."""
+    name, capital = "\u019bee", "\ua7dcee"
+    client = RecordedCH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'wide-1', '{name}', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'wide-2', '{capital}', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 1)
+    assert await aliases.account_handles(ORG, name) == ([name], True)
+    ((_, params, rows),) = client.answers
+    assert params == {"org": ORG, "low": name}
+    assert rows == [{"owner_email": name}, {"owner_email": capital}]
 
 
 @pytest.mark.asyncio
@@ -524,7 +808,7 @@ async def test_revoking_an_address_takes_its_squatters_row_and_tokens(
 
 @pytest.mark.asyncio
 async def test_grants_list_folds_a_verified_email_only(ch: _CH) -> None:
-    people = await grants.people_page(ORG, "team-x", after=None, limit=10, ch=ch)
+    people = await grants.people_page(ORG, "team-x", after=None, limit=10, held={}, ch=ch)
     # One row per person, its spellings in any order.
     assert {frozenset([p.subject, *p.also]) for p in people} == {
         frozenset(["bob@corp.example"]),
@@ -540,13 +824,15 @@ async def test_the_user_list_marks_a_platform_admin_by_a_verified_email_only(
 ) -> None:
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
+    from server.core import org_admins
     from server.identity.api.models_admin_users import AdminUsersInput
     from server.identity.app import admin_users
     from server.operations.base import Role
     from server.settings import settings
 
-    client = _CH(*SETUP, ddl("audit_log"))
+    client = _CH(*SETUP, ddl("audit_log"), ddl("org_admins"))
     monkeypatch.setattr(admin_users, "get_client", lambda: client)
+    monkeypatch.setattr(org_admins, "get_client", lambda: client)
     listed = {f"{who}@corp.example" for who in ("bob", "carol", "dave", "erin")}
     monkeypatch.setattr(type(settings), "platform_admins_set", property(lambda _s: listed))
     set_current_auth(
@@ -614,7 +900,8 @@ async def test_a_revoke_takes_the_rows_its_spellings_reach(
     ("subject", "roles"),
     [
         # Its personal namespace's row names no email; the account's verified one counts.
-        ("u-carol", ["platform_admin"]),
+        # The member role a sign-in carries stays beside it.
+        ("u-carol", ["writer", "platform_admin"]),
         # An unverified email keeps no role, whoever's address it is.
         ("mallory", ["writer"]),
         ("nobody", None),  # no account left: the refresh chain ends
@@ -729,3 +1016,294 @@ async def test_a_link_away_from_a_verified_email_leaves_its_grants_and_caps_the_
         " WHERE event_type = 'auth.sso_linked'"
     )
     assert [int(r["elsewhere"]) for r in audited] == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_link_away_from_an_address_that_spells_a_group_leaves_the_groups_grants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    # pat's password account stores a group's grant subject as its address, linked to it
+    # or not. The group holds a grant on team-x and on team-y and asked to join team-z;
+    # pat holds a grant of her own on team-y. Linking pat to an address of her own leaves
+    # the group's rows as they are and carries the ones on team-x and team-z to pat,
+    # revoked.
+    from contextlib import asynccontextmanager
+
+    from server.core import leases
+    from server.identity.app import account_admin
+
+    @asynccontextmanager
+    async def _held(*_a: Any, **_k: Any) -> Any:
+        yield True
+
+    group = "group:eng@corp.example"
+    rows = [
+        _account("pat", group, "argon2-hash"),
+        _grant("team-x", group),
+        _grant("team-y", group),
+        _grant("team-y", "pat"),
+        _grant("team-z", group).replace("'active'", "'pending'"),
+    ]
+    if linked:
+        rows.append(
+            "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at,"
+            f" version) VALUES ('{group}', '{ORG}', 'pat', 1, 'op', now(), 1)"
+        )
+    kept = KeptCH(tmp_path, *SETUP, ddl("audit_log"), ddl("acl_versions"), *rows)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
+    monkeypatch.setattr("server.observability.audit.get_client", lambda: kept)
+    monkeypatch.setattr(sso_links, "get_client", lambda: kept)
+    monkeypatch.setattr(grants, "_default_client", lambda: kept)
+    monkeypatch.setattr(leases, "holding", _held)
+    monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "oidc")
+    answer = await account_admin.link_account("pat@corp.example", ORG, "pat", by="op")
+    assert answer == (group, ["team-x", "team-z"], True)
+    stored = await kept.query_all(
+        "SELECT namespace, subject, status, revoked_at IS NULL AS live"
+        " FROM loom.namespace_grants FINAL WHERE org = {org:String}"
+        " AND subject IN ('pat', {group:String}) ORDER BY namespace, subject",
+        {"org": ORG, "group": group},
+    )
+    assert [(r["namespace"], r["subject"], r["status"], int(r["live"])) for r in stored] == [
+        ("team-x", group, "active", 1),
+        ("team-x", "pat", "active", 0),
+        ("team-y", group, "active", 1),
+        ("team-y", "pat", "active", 1),
+        ("team-z", group, "pending", 1),
+        ("team-z", "pat", "pending", 0),
+    ]
+    assert await aliases.verified_spellings(ORG, "pat") == ["pat", "pat@corp.example"]
+
+
+# dave's aliases: one proved, one waiting for its proof, one proved and then removed.
+_DAVE_ALIASES = (
+    "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+    " proved_at, version) VALUES"
+    f" ('{ORG}', 'dave', 'dave@acme.example', 'admin', 'verified', 'admin', now(), 2),"
+    f" ('{ORG}', 'dave', 'd@acme.example', 'admin', 'pending', 'admin', NULL, 1),"
+    f" ('{ORG}', 'dave', 'old@acme.example', 'directory', 'verified', 'scim', now(), 1),"
+    f" ('{ORG}', 'dave', 'old@acme.example', 'directory', 'removed', 'scim', now(), 2)"
+)
+
+
+@pytest.mark.asyncio
+async def test_only_a_verified_alias_is_a_spelling_of_its_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import reader_identity
+
+    client = _CH(*SETUP, _DAVE_ALIASES)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    spelled = ["dave", "dave@corp.example", "dave@acme.example"]
+    assert sorted(await _named(client, "dave")) == sorted(spelled)
+    # As a verified email does, the alias in any case ties to its person; the email ties
+    # the person's aliases too.
+    assert await _named(client, "Dave@Acme.example") == ["Dave@Acme.example", "dave"]
+    assert sorted(await _named(client, "dave@corp.example")) == sorted(spelled)
+    assert await aliases.canonical_subject(ORG, "dave@acme.example", ch=client) == "dave"
+    reader = await reader_identity.resolve_reader(ORG, "dave", ch=client)
+    assert reader is not None
+    assert reader.emails == {"dave@corp.example", "dave@acme.example"}
+    # The proved alias's address names its person, as person.remove resolves it.
+    assert await aliases.verified_handles(ORG, "Dave@Acme.example", ch=client) == ["dave"]
+    for address in ("d@acme.example", "old@acme.example"):
+        assert await _named(client, address) == [address]
+        assert await aliases.canonical_subject(ORG, address, ch=client) == address
+        assert await aliases.verified_handles(ORG, address, ch=client) == []
+    # A grant is matched under the accounts' spellings alone, as the grant map reads them.
+    assert await aliases.read_aliases(ORG, "dave", client) == ["dave", "dave@corp.example"]
+    assert await aliases.read_aliases(ORG, "dave@acme.example", client) == ["dave@acme.example"]
+
+
+@pytest.mark.asyncio
+async def test_a_deactivated_account_ties_its_spellings_and_alias_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """u-frank's account is deactivated: no read that admits ties anything to it, while a
+    caller that keys a departed person reads its handle, its verified email and its
+    verified alias. An active account ties as before either way."""
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'u-frank', 'f@acme.example', 'admin', 'verified', 'admin', now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    for spelling in ("frank@corp.example", "f@acme.example"):
+        assert await aliases.verified_tie(ORG, spelling, ch=client) == ([spelling], False)
+    tied, known = await aliases.verified_tie(
+        ORG, "frank@corp.example", ch=client, include_inactive=True
+    )
+    assert known
+    assert sorted(tied) == ["f@acme.example", "frank@corp.example", "u-frank"]
+    for include_inactive in (False, True):
+        assert await aliases.verified_tie(
+            ORG, "u-carol", ch=client, include_inactive=include_inactive
+        ) == (["u-carol", "carol@corp.example"], True)
+
+
+async def _named(client: Any, subject: str) -> list[str]:
+    """`subject` and every spelling naming the same person, verified aliases too."""
+    return (await aliases.verified_tie(ORG, subject, ch=client))[0]
+
+
+@pytest.mark.asyncio
+async def test_a_verified_alias_in_a_list_names_its_persons_account_spellings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`verified_ties` reads a verified alias as `verified_tie` does, in any case: its
+    person, under the spellings the grant map reads (the handle and the verified emails),
+    never the alias's own address. A pending or removed alias names nobody. The aliases
+    come with the list's statement, their admission takes one more, and the person's
+    handle, not asked, the third."""
+    client = _CH(*SETUP, _DAVE_ALIASES, _GINA, _GINA_ALIAS)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await _named(client, "Dave@Acme.example") == ["Dave@Acme.example", "dave"]
+    sent: list[str] = []
+    query_all = client.query_all
+
+    async def counted(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        sent.append(sql)
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(client, "query_all", counted)
+    named = ["Dave@Acme.example", "d@acme.example", "old@acme.example", "g@acme.example"]
+    assert await aliases.verified_ties(ORG, [*named, "carol@corp.example"]) == {
+        "Dave@Acme.example": ["dave", "dave@corp.example"],
+        "g@acme.example": ["gina@corp.example"],
+        "carol@corp.example": ["carol@corp.example", "u-carol"],
+    }
+    assert len(sent) == 3
+    sent.clear()
+    # Asked with the alias, the handle needs no third statement.
+    assert await aliases.verified_ties(ORG, ["dave", "dave@acme.example"]) == {
+        "dave": ["dave", "dave@corp.example"],
+        "dave@acme.example": ["dave", "dave@corp.example"],
+    }
+    assert len(sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_grant_to_an_alias_of_an_email_shaped_handle_is_written_under_the_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gina's login handle is itself an email: a grant made to her verified alias is still
+    written under that handle, which the gate's grant map folds, and never under the
+    address, which it reads as no one's."""
+    client = _CH(*SETUP, _GINA, _GINA_ALIAS)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    for spelling in ("g@acme.example", "G@Acme.example"):
+        assert await aliases.canonical_subject(ORG, spelling, ch=client) == "gina@corp.example"
+    # Her own address stays as it was: the handle it is.
+    assert await aliases.canonical_subject(ORG, "gina@corp.example", ch=client) == (
+        "gina@corp.example"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_alias_of_a_handle_in_capitals_names_the_handle_as_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The alias row keeps its person lower-cased, read on the table's key; the tie and a
+    grant made to the address name the handle as the account stores it."""
+    from server.auth import reader_identity
+
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'ivy', 'Ivy', 'ivy@corp.example', '', 1, now(), now())",
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'ivy', 'i@acme.example', 'admin', 'verified', 'admin', now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.canonical_subject(ORG, "I@Acme.example", ch=client) == "Ivy"
+    assert await _named(client, "i@acme.example") == ["i@acme.example", "Ivy"]
+    assert "i@acme.example" in await _named(client, "Ivy")
+    reader = await reader_identity.resolve_reader(ORG, "Ivy", ch=client)
+    assert reader is not None and reader.emails == {"ivy@corp.example", "i@acme.example"}
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_users_account_stores_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """mallory's account stores bob@corp.example unverified, and dave holds it as a verified
+    alias. mallory's erasure selects by her id alone, so it deletes her own alias and leaves
+    dave's: neither arm takes an address her account stores unverified. erin's account
+    stores erin@corp.example unverified too, with no alias at it, and the alias steps bind
+    her id alone, as the spellings and as the addresses."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations, steps_principals
+
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'dave', 'bob@corp.example', 'admin', 'verified', 'admin', now(), 1),"
+        f" ('{ORG}', 'mallory', 'm@acme.example', 'admin', 'pending', 'admin', NULL, 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    deletes: list[tuple[str, dict[str, Any]]] = []
+
+    async def run_mutation(table: str, *, mutation: str, where: str, params: Any, **_: Any) -> None:
+        if mutation == "DELETE":
+            deletes.append((where, params))
+
+    monkeypatch.setattr(mutations, "run_mutation", run_mutation)
+    spellings, addresses = await saga_steps._alias_names(ORG, "mallory")
+    assert (spellings, addresses) == (["mallory"], ["mallory"])
+    assert await saga_steps._alias_names(ORG, "erin") == (["erin"], ["erin"])
+    await steps_principals.delete_person_aliases_by_user(ORG, spellings, addresses, ch=client)
+    ((where, params),) = deletes
+    matched = await client.query_all(
+        f"SELECT person, address FROM loom.person_aliases WHERE {where}", params
+    )
+    assert [(r["person"], r["address"]) for r in matched] == [("mallory", "m@acme.example")]
+    # carol's verified email is hers: an erasure of u-carol takes an alias held at it.
+    assert await saga_steps._alias_names(ORG, "u-carol") == (
+        ["carol@corp.example", "u-carol"],
+        ["carol@corp.example", "u-carol"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_entry_list_of_a_user_erasure_holds_what_the_users_account_alone_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An account that stores its email unverified has the id alone: erin, and mallory,
+    whose alias is not proved. dave has his handle, his verified email and the address of
+    his verified alias, not his alias that is not proved nor the one that was removed. A
+    deactivated account keeps its verified email."""
+    from server.erasure.app import saga_steps
+
+    # No row stores a proof time: the local client answers one as text, which a read of
+    # alias rows does not take.
+    insert = (
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+    )
+    client = _CH(
+        *SETUP,
+        f"{insert}"
+        f" ('{ORG}', 'dave', 'bob@corp.example', 'admin', 'verified', 'admin', NULL, 1),"
+        f" ('{ORG}', 'mallory', 'm@acme.example', 'admin', 'pending', 'admin', NULL, 1),"
+        f" ('{ORG}', 'dave', 'd@wait.example', 'admin', 'pending', 'admin', NULL, 1),"
+        f" ('{ORG}', 'dave', 'd@gone.example', 'admin', 'verified', 'admin', NULL, 1)",
+        # The removal is its own statement, so the engine holds it in a second part.
+        f"{insert} ('{ORG}', 'dave', 'd@gone.example', 'admin', 'removed', 'admin', NULL, 2)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    lists = {
+        "erin": ["erin"],
+        "mallory": ["mallory"],
+        "dave": ["bob@corp.example", "dave", "dave@corp.example"],
+        "u-carol": ["carol@corp.example", "u-carol"],
+        "u-frank": ["frank@corp.example", "u-frank"],
+    }
+    for user, named in lists.items():
+        # As the ledger step hands the entry list the user's spellings.
+        spellings = await saga_steps.folded_spellings(ORG, user)
+        assert await saga_steps.naming_spellings(ORG, user, spellings) == named, user

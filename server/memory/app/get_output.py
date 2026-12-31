@@ -6,17 +6,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import naming, pg
 from server.core.hashing import served_content_sha256
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetInput
+from server.memory.api.models_kinds import kind_state
 from server.memory.app.serve_line import person_label
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
+from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow
 
 if TYPE_CHECKING:
@@ -58,7 +60,7 @@ def row_output(
     superseded_by: str,
     **extra: Any,
 ) -> MemoryGetOutput:
-    """`extra` carries what only memory.get computes (code links, `resolved_from`, recall
+    """`extra` carries what only memory.get computes (events, `resolved_from`, recall
     breakdown, conflict verdict)."""
     verification = _trust.verification_state(row.verified_by, row.verified_sha256, sha)
     attested = verification == "human"
@@ -98,11 +100,13 @@ def row_output(
         content_sha256=sha,
         tags=tags,
         entities=public_entities(row.entities),
+        files=list(row.files),
         recall_count=row.recall_count,
         last_recalled_at=row.last_recalled_at,
         verified_by=row.verified_by,
         actor=row.actor,
-        source_class=row.source_class,
+        source_class=fenced_class(row.source_class),
+        evidence_class=row.evidence_class,
         source_trace=trace_body(row.source_trace),
         source_resource_id=row.source_resource_id,
         **_lock.lock_state(row),
@@ -113,6 +117,7 @@ def row_output(
             row.memory_type, tags, person_attested=attested, pinned=row.pinned
         ),
         kept_tags=memory_stage.adopted_tags(tags, ("user",)) if undecided_by_tags else [],
+        kind_state=kind_state(row.memory_type, tags),
         fact_scope=scope,
         fact_branch=branch,
         fact_scope_label=person_label(row.org, tags, row.actor),
@@ -188,7 +193,7 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
         session_id=row.session_id,
         status=row.status,
         actor=row.actor,
-        source_class=row.source_class,
+        source_class=fenced_class(row.source_class),
         valid_to=row.valid_to,
         sensitivity=answer.sensitivity,
         coverage=coverage,
@@ -196,12 +201,17 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
     )
 
 
-def set_input_from_row(row: MemoryRow, **changes: Any) -> MemorySetInput:
-    """A `memory.set` of `row` as it stands (its identity, key, value, type and tags), with
-    `changes` over it: what a write that changes one thing of a stored row sends."""
+def set_input_from_row(
+    row: MemoryRow, *, namespace: str | None = None, **changes: Any
+) -> MemorySetInput:
+    """A `memory.set` of `row` as it stands (its identity, key, value, type and tags), into
+    `namespace` (the row's target for None: memory.set names a target, and stores a
+    labelled row in the target's derived shadow), with `changes` beside it: what a write
+    that changes one thing of a stored row, or copies it into another namespace, sends. A
+    change that names a field taken from the row raises `TypeError`."""
     return MemorySetInput(
         org=row.org,
-        namespace=row.namespace,
+        namespace=naming.target_of(row.namespace) if namespace is None else namespace,
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,

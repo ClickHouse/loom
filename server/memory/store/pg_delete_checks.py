@@ -3,23 +3,37 @@
 inserts, in place of ClickHouse-only's `loom.delete_version_checks` rows: one job a check,
 in the row's org and namespace, its payload the check under its user (`users`), so a user's
 erasure finds it through job_users and a namespace's through the job's namespace. The
-payload holds the key and a hash of the removed state, no value.
+payload holds the key, a hash of the removed state and the delete's choice
+(`refuse_value`), no value.
 
-A check is named by its dedup key, the delete of one key's version under one identity: a
-retry finds its check's job by it, and a finished check closes its jobs by it. The kind and
-the states are literals in these statements, so a generic plan can use the
+A check is named by its dedup key: the delete of one key's version under one identity, and
+its choice when it is a withdrawal. A retry finds its check's job by it, and a finished
+check closes its jobs by it, so neither names a job of the other choice. A refusing
+delete's key is the one a build that does not read the choice computes. The kind and the
+states are literals in these statements, so a generic plan can use the
 `jobs_delete_checks_open` index.
+
+The first boot under the Postgres authority carries the checks ClickHouse still owes
+(`carry`, run by `server.memory.app.delete_checks_boot`): each page's jobs commit in a
+transaction holding their keys' heads `FOR KEY SHARE`. An erasure locks the heads it deletes
+`FOR UPDATE`, so it commits before the page, which then finds the heads gone and carries
+nothing for them, or after it, and its `pg_cell_jobs.delete` step, which follows the heads'
+deletion, deletes the page's jobs. That orders the carry against every erasure, one not
+completed included, so the step leaves no erasure's scope out; a session's erasure removes
+no memory, so its checks are still owed.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import jobs, pg
+from server.core import governance_journal, jobs, org_registry, pg
 from server.core.hashing import sha256_text
+from server.memory.store.delete_checks import refuses
 from server.settings import settings
 
 KIND = "delete_version_check"
@@ -27,7 +41,9 @@ KIND = "delete_version_check"
 # ClickHouse-only's TTL drops its row; a run that fails past it fails for good.
 KEPT = timedelta(days=30)  # not a setting: loom.delete_version_checks' TTL
 
-# What the payload holds of a check, under its user.
+# A check's identity and key, its head's primary key in `loom.memory_current`.
+IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+# What the payload holds of a check, under its user, beside its choice `refuse_value`.
 _FIELDS = ("agent", "session_id", "memory_key", "checked", "tombstone", "checked_state_sha256")
 
 # The oldest open job of the check: a running job and a newer ready one can share a key, and
@@ -47,33 +63,42 @@ WITH gone AS (
     RETURNING 1)
 SELECT count(*) FROM gone
 """
-# Seconds since the first job `sweep_finished` deletes from its cursor became deletable: at
-# its finish, or once the insert bound ($1) has passed since its last run's lease ended,
-# whichever is later (`jobs.QUIET`).
-_FINISHED_AGE = (
-    "SELECT greatest(extract(epoch FROM now() - greatest(finished_at, "
-    "lease_until + make_interval(secs => $1))), 0) FROM loom.jobs "
-    "WHERE kind = 'delete_version_check' AND finished_at >= coalesce($2::timestamptz, "
-    "'-infinity') ORDER BY finished_at LIMIT 1"
-)
+# The heads of the carried checks' keys still held, locked in a commit's key order.
+_HEADS = """
+SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory_current
+WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))
+ORDER BY org, namespace, agent, user_id, session_id, memory_key
+FOR KEY SHARE
+"""
 _EXPIRED_AGE = (
     "SELECT greatest(extract(epoch FROM now() - created_at) - $1::float8, 0) FROM loom.jobs "
     "WHERE kind = 'delete_version_check' AND created_at >= coalesce($2::timestamptz, "
-    "'-infinity') ORDER BY created_at LIMIT 1"
+    f"'-infinity') AND {org_registry.pg_unfenced_sql('jobs.org')} ORDER BY created_at LIMIT 1"
 )
 
 
 def dedup_key(check: Mapping[str, Any]) -> str:
     """The check's name: the delete of `memory_key` at version `checked` under its
-    identity. One delete of a version commits, so every job of a key is the same check."""
+    identity, with its choice (`refuses`). One removal of a version commits under a
+    choice, so every job of a key is the same check. A refusing delete's name holds no
+    choice: it is the name a build one release behind computes, which finds and closes the
+    job under it. A withdrawal's differs, so the removal that loses to the other choice
+    closes no job of the one that won."""
     named = [check[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key")]
-    return sha256_text(json.dumps([*named, int(check["checked"])]))
+    name: list[Any] = [*named, int(check["checked"])]
+    if not refuses(check):
+        name.append("withdrawn")  # part of a stored job's name: never changed
+    return sha256_text(json.dumps(name))
 
 
 def job(check: Mapping[str, Any]) -> jobs.Spec:
-    """The check's job, due once the delete has had its grace to run the check itself."""
-    owed = {k: check.get(k, "") for k in _FIELDS}
+    """The check's job, due once the delete has had its grace to run the check itself. Its
+    payload holds the check's choice as a boolean (`delete_checks.refuses`); a job
+    without one is a refusing delete's."""
+    owed: dict[str, Any] = {k: check.get(k, "") for k in _FIELDS}
     owed["checked"], owed["tombstone"] = int(check["checked"]), int(check["tombstone"])
+    owed["refuse_value"] = refuses(check)
     return jobs.Spec(
         org=check["org"],
         kind=KIND,
@@ -101,9 +126,11 @@ async def find_open(
     memory_key: str,
     *,
     checked: int,
+    refuse_value: bool,
 ) -> dict[str, Any] | None:
-    """The check of a delete of this key at version `checked` under this identity whose
-    job is ready or running, or None."""
+    """The check of a delete of this key at version `checked` under this identity, with
+    this choice (`refuse_value`: False for a withdrawal), whose job is ready or running,
+    or None. A job of the other choice is another removal's check and is not found."""
     ident = (org, namespace, agent, user_id, session_id, memory_key)
     if pg.unstorable(ident):
         return None  # Postgres holds no head of such a key, so no job names it
@@ -115,6 +142,7 @@ async def find_open(
             "session_id": session_id,
             "memory_key": memory_key,
             "checked": checked,
+            "refuse_value": refuse_value,
         }
     )
     row = await pg.fetchrow(_OPEN, org, key, namespace)
@@ -123,8 +151,25 @@ async def find_open(
 
 async def close(check: Mapping[str, Any]) -> int:
     """Delete the check's ready jobs no run may still send under, once the check has run
-    to its end after its tombstone committed, whichever caller enqueued them; how many."""
-    return int(await pg.fetchval(_CLOSE, check["org"], pg.insert_bound_s(), dedup_key(check)))
+    to its end after its tombstone committed, whichever caller enqueued them; how many.
+    The jobs are those of the check's own choice (`dedup_key`)."""
+    with governance_journal.not_journalled("store.settled"):
+        return int(await pg.fetchval(_CLOSE, check["org"], pg.insert_bound_s(), dedup_key(check)))
+
+
+async def carry(checks: Sequence[Mapping[str, Any]]) -> int:
+    """Enqueue, due now, the job of each of `checks` whose key Postgres still holds a head
+    of, in one transaction holding those heads (the module docstring says why); how many.
+    Each identity and key must be storable (`pg.unstorable`)."""
+    if not checks:
+        return 0
+    columns = [[c[k] for c in checks] for k in IDENTITY]
+    async with pg.transaction() as conn:
+        held = {tuple(r) for r in await conn.fetch(_HEADS, *columns)}
+        owed = [c for c in checks if tuple(c[k] for k in IDENTITY) in held]
+        due_now = [dataclasses.replace(job(c), delay_s=0) for c in owed]
+        await jobs.enqueue_all(due_now, conn=conn)
+    return len(owed)
 
 
 async def sweep_finished(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
@@ -144,7 +189,7 @@ async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int,
 async def finished_age(after: datetime | None = None) -> float:
     """Seconds since the first check `sweep_finished` deletes from `after` became deletable;
     0 for none."""
-    return float(await pg.fetchval(_FINISHED_AGE, pg.insert_bound_s(), after) or 0)
+    return await jobs.finished_age(KIND, 0, after=after)
 
 
 async def expired_age(after: datetime | None = None) -> float:

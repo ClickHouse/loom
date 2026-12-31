@@ -4,7 +4,8 @@ one hit's section, or a section named by its key, reads as (`section_view`,
 
 A defect these fail on: a code detail (place, name, line, commit, author, check commit,
 lag, error) of a repository the caller cannot read served to them, a stored repository
-id printed as a name, a check view of a repository only the document's scope names, a
+id printed as a name, a default repository labelled by a stored text that is no name the
+code registry holds for it, a check view of a repository only the document's scope names, a
 hit on a duplicate heading or below an empty-bodied heading that misses its section's
 mark, a section named by its key that reads a sibling's or the preamble's mark, a
 section that reads fresh while its repository is not checked, or a `replaced` close
@@ -13,14 +14,22 @@ whose history names no replacer, or names one its reader cannot read."""
 from __future__ import annotations
 
 import asyncio
+import functools
+import hashlib
 import inspect
 import json
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
+
+import pytest
 
 from server.code.app.repo_scope import Repository
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import document_reads, hit_marks, list_living, marks_read
+from server.knowledge.app.decision_mark_reads import DecisionPage, RestsOnRead, page_decisions
 from server.knowledge.app.links_read import NO_LINKS, PageLinks, ServedLinks
 from server.knowledge.app.marks_read import (
     AnchorView,
@@ -31,12 +40,17 @@ from server.knowledge.app.marks_read import (
 )
 from server.knowledge.domain import hidden_text, mark_notes, marks, sections
 from server.knowledge.domain.anchor_check import CheckState
+from server.knowledge.domain.decision_links import split_address
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store.document_marks import OpenRead
+from server.memory.app import decision_targets
+from server.memory.app.decision_targets import ReaderView
 from server.observability import degradations
+from tests.unit import code_registry_fake
+from tests.unit._served_marks import D, stored_decision_mark
 
 AT = datetime(2026, 12, 1, 9, 0)
 NS, URI = "docs", "doc://auth.md"
@@ -53,6 +67,11 @@ LATEST = "a1b2c3d4e5f6" + "f" * 28
 CHECKED = "0123456789ab" + "c" * 28
 AUTHOR = "Ada Lovelace"
 SECRETS = ("verifyToken", "src/auth", LATEST[:12], ANCHORED[:12], AUTHOR)
+# The code registry's one repository: a namespace's default.
+PAYMENTS = code_registry_fake.entry(
+    "payments-svc", "acme/payments", "https://git.example/acme/payments.git"
+)
+PAYMENTS_ID = code_registry_fake.repo_id(PAYMENTS)
 
 
 def _index(
@@ -211,19 +230,210 @@ def test_a_missing_code_read_fails_closed() -> None:
     assert not m.change_readable and m.parts[0].place is None
 
 
-def test_declared_label_names_the_default_as_written() -> None:
-    label = marks_read.declared_label
-    assert label(_index(via="default", ref="payments-svc"), "r1") == "payments-svc"
-    assert label(_index(via="default", ref="github.com/acme/payments"), "r1") == (
-        "github.com/acme/payments"
+def test_a_decision_part_is_served_unreadable() -> None:
+    """Fails when a decision part the page read no view of reads as readable through a
+    code read of its empty code namespace: a confirm line would then send no
+    `--seen-decision`, which the CLI refuses."""
+    change = _change(
+        "team-arch/decision:" + "a" * 16,
+        kind="decision",
+        channel="frontmatter",
+        declared="",
+        state="revised",
+        change_kind="revised",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+        anchored_commit="",
+        repo="",
+        cns="",
     )
-    assert label(_index(via="default", ref=""), "r1") == mark_notes.DEFAULT_REPOSITORY
-    assert label(_index(via="tag", ref=""), "r1") == "repo:r1"
-    assert label(_index(via="frontmatter", ref="acme/widgets"), "r1") == "acme/widgets"
+    m = marks.raise_parts(
+        None,
+        [change],
+        namespace=NS,
+        source_uri=URI,
+        cause="decision",
+        section_key=sections.DOCUMENT_KEY,
+        section_path=(),
+        section_sha256="",
+        at=AT,
+        mark_id="m-decision",
+    )
+    assert m is not None
+    (served,) = _page(m, index=_index(), reads_code={"": True}).marks
+    (p,) = served.parts
+    assert not served.change_readable and not p.change_readable
+    assert (p.change_kind, p.code_namespace, p.place) == ("", "", None)
+
+
+def _decided_page(m: Mark, decisions: DecisionPage) -> ServedDocumentMarks:
+    key = (m.namespace, m.source_uri)
+    page = PageMarks(
+        org="acme",
+        docs={key: DocumentMarks(key, None, (_read(m),), ())},
+        code_reads={},
+        checks={},
+        names={},
+        decisions=decisions,
+    )
+    return marks_read.served(page)[key]
+
+
+def test_hidden_part_key_is_stable_and_opaque() -> None:
+    """A decision part its reader cannot read is served under a key that names nothing,
+    the same at every read and another in another mark, and that a reader holding the
+    mark id and the document's `decisions:` keys cannot recompute."""
+    views = {split_address(D): ReaderView(False)}
+    first, again = (_decided_page(stored_decision_mark(), DecisionPage(views)) for _ in "ab")
+    (p,), (q,) = first.marks[0].parts, again.marks[0].parts
+    assert p.key == q.key and p.key.startswith("hidden:") and len(p.key) == 23
+    assert "3f9a0c2e7b1d4a55" not in p.key and p.decision == mark_notes.UNREADABLE_DECISION
+    guessed = hashlib.sha256(f"m-decision\0{D}".encode()).hexdigest()[:16]
+    assert p.key != f"hidden:{guessed}"
+    other = _decided_page(stored_decision_mark(mark_id="m-other"), DecisionPage(views))
+    assert other.marks[0].parts[0].key != p.key
+    readable = {split_address(D): ReaderView(True, scenario="Retry delay")}
+    (shown,) = _decided_page(stored_decision_mark(), DecisionPage(readable)).marks[0].parts
+    assert shown.key == D and shown.decision is not None and shown.decision.readable
+
+
+async def test_failed_decision_read_degrades(monkeypatch: Any) -> None:
+    """A failed decision read is noted and serves every part unread: no kind, the hit line
+    and the check note saying to try again, never to ask a steward."""
+
+    async def fails(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("clickhouse is away")
+
+    _install_reads(monkeypatch)
+    decided = stored_decision_mark(namespace=NS, source_uri=URI)
+    monkeypatch.setattr(marks_read.document_marks, "open_reads", _answer({KEY: [_read(decided)]}))
+    monkeypatch.setattr(marks_read.decision_mark_reads, "page_decisions", page_decisions)
+    monkeypatch.setattr(decision_targets, "reader_view", fails)
+    degradations.begin()
+    page = await marks_read.marks_for("acme", [KEY])
+    assert degradations.current() == ["knowledge: decisions_unread (ConnectionError)"]
+    (m,) = marks_read.served(page)[KEY].marks
+    (p,) = m.parts
+    assert p.decision == mark_notes.UNREAD_DECISION and p.key.startswith("hidden:")
+    out = marks_read.part_out(p)
+    assert out.decision is not None
+    assert (out.decision.unread, out.decision.readable, out.decision.change_kind) == (
+        True,
+        False,
+        "",
+    )
+    owner = TextOwner(kind="loom")
+    hit = mark_notes.hit_note([m], [], owner=owner, mode="publish", draft_clears=False)
+    assert hit == mark_notes.TEMPLATES["hit.decision_unread"]
+    assert mark_notes.cannot_check_note(m) == mark_notes.TEMPLATES["cannot_check.decision_unread"]
+
+
+def _answer(value: Any) -> Any:
+    async def run(*_a: Any, **_k: Any) -> Any:
+        return value
+
+    return run
+
+
+def _default(ref: str) -> SectionIndex:
+    """The record of a document under its namespace's default repository, `PAYMENTS`."""
+    return _index((PAYMENTS_ID,), via="default", ref=ref)
+
+
+def _label(org: str, index: SectionIndex | None, repo_id: str) -> str:
+    """`declared_label` over the module's `shown_reference`, as `served` asks it."""
+    return marks_read.declared_label(org, index, repo_id, marks_read.shown_reference)
+
+
+def test_declared_label_names_the_default_by_a_name_of_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    code_registry_fake.configure(monkeypatch, PAYMENTS)
+    label = _label
+    assert label("acme", _default("payments-svc"), PAYMENTS_ID) == "payments-svc"
+    assert label("acme", _default("git.example/acme/payments"), PAYMENTS_ID) == (
+        "git.example/acme/payments"
+    )
+    assert label("acme", _default(""), PAYMENTS_ID) == mark_notes.DEFAULT_REPOSITORY
+    assert label("acme", _index(via="tag", ref=""), "r1") == "repo:r1"
+    assert label("acme", _index(via="frontmatter", ref="acme/widgets"), "r1") == "acme/widgets"
+
+
+def test_a_default_label_is_a_name_the_registry_holds_for_the_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a default record's `scope_ref` is printed as stored: a record can hold
+    a text that is no name of the registry, and a caller who cannot read the repository
+    is shown the label."""
+    code_registry_fake.configure(monkeypatch, PAYMENTS)
+    label = _label
+    default = mark_notes.DEFAULT_REPOSITORY
+    for stored in ("ci/made-up@git.example/acme", "ci/tok/en", "git.example/acme/other"):
+        assert label("acme", _default(stored), PAYMENTS_ID) == default
+    assert label("acme", _default("made-up@git.example/acme/payments"), PAYMENTS_ID) == (
+        "acme/payments"
+    )
+    # in another org the registry holds no such repository
+    assert label("other", _default("payments-svc"), PAYMENTS_ID) == default
+    change = _change(repo=PAYMENTS_ID, cns="payments-svc")
+    hidden = _page(
+        _mark(AUTH, ("Guide", "Auth"), change),
+        index=_default("ci/made-up@git.example/acme"),
+        reads_code={"payments-svc": False},
+        checks={PAYMENTS_ID: _check(PAYMENTS_ID, "payments-svc")},
+        names={PAYMENTS_ID: "payments-svc"},
+    )
+    assert hidden.marks[0].repo_labels == (default,)
+    assert hidden.checks[PAYMENTS_ID].repo_label == default
+    assert "made" not in _wire(hidden)
+    # an unread registry names nothing
+    code_registry_fake.unread(monkeypatch)
+    assert label("acme", _default("payments-svc"), PAYMENTS_ID) == default
+
+
+def test_a_page_asks_the_registry_once_for_each_distinct_default_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `served` scans the registry once a mark or a document, or derives it
+    more than once a page. Counted: the calls of `shown_reference`, and the derivations
+    of the registry, which are the reads of its entries outside a `derived_once` block
+    and the blocks that hold one."""
+    registry = code_registry_fake.configure(monkeypatch, PAYMENTS)
+    asked: list[tuple[str, str]] = []
+    shown = marks_read.shown_reference
+
+    def counted(org: str, repo_id: str, ref: str) -> str:
+        asked.append((repo_id, ref))
+        return shown(org, repo_id, ref)
+
+    monkeypatch.setattr(marks_read, "shown_reference", counted)
+    change = _change(repo=PAYMENTS_ID, cns="payments-svc")
+    docs = {}
+    for i in range(6):
+        key = (NS, f"doc://{i}.md")
+        reads = (_read(_mark(AUTH, ("Guide", "Auth"), change)), _read(_mark(mark_id="m2")))
+        index = _default("payments-svc" if i % 2 else "acme/payments")
+        docs[key] = DocumentMarks(key, index, reads, ())
+    page = PageMarks(
+        org="acme",
+        docs=docs,
+        code_reads={"payments-svc": False},
+        checks={PAYMENTS_ID: _check(PAYMENTS_ID, "payments-svc")},
+        names={PAYMENTS_ID: "payments-svc"},
+    )
+    served = marks_read.served(page)
+    assert [d.marks[0].repo_labels for d in served.values()] == [
+        ("acme/payments",),
+        ("payments-svc",),
+    ] * 3
+    assert sorted(asked) == [(PAYMENTS_ID, "acme/payments"), (PAYMENTS_ID, "payments-svc")]
+    assert registry.count == 1
 
 
 def test_declared_label_never_prints_a_stored_id() -> None:
-    label = marks_read.declared_label
+    label = functools.partial(_label, "acme")
     unreadable = mark_notes.UNREADABLE_REPOSITORY
     assert label(None, "r1") == unreadable  # no record
     assert label(_index(("r2",)), "r1") == unreadable  # a repository the record does not name
@@ -459,19 +669,38 @@ def test_served_is_pure(monkeypatch: Any) -> None:
     assert _page(_mark(), index=_index()).marks[0].latest_commit == LATEST
 
 
-def _install_reads(monkeypatch: Any, links: Any = None) -> dict[str, frozenset[str]]:
-    """Each read of `marks_for` answers one code mark of KEY, a tracked repository the
-    caller reads and its check state; the edges read is `links`. Each read records the
-    reads finished when it began."""
+def _install_reads(
+    monkeypatch: Any,
+    links: Any = None,
+    rests: RestsOnRead | None = None,
+    asked: dict[str, Any] | None = None,
+    *,
+    marked: Mark | None = None,
+    waits: Mapping[str, str] | None = None,
+) -> dict[str, frozenset[str]]:
+    """Each read of `marks_for` answers one mark of KEY (`marked`, else a code mark), a
+    tracked repository the caller reads and its check state; the edges read is `links`,
+    else KEY's rests_on edges of `rests` and nothing more, the parse record lists the Rests
+    on entries of `rests` when asked for its links, and the decisions read DECIDED. Each
+    read records the reads finished when it began, and the decision read, in `asked`, the
+    keys and departed keys it was asked; a read `waits` names begins only once the read
+    it names has begun."""
     done: set[str] = set()
     began: dict[str, frozenset[str]] = {}
+    begun: defaultdict[str, asyncio.Event] = defaultdict(asyncio.Event)
+    read = rests or RestsOnRead([], [], [])
 
     def step(name: str, answer: Any) -> Any:
-        async def run(*_a: Any, **_k: Any) -> Any:
+        async def run(*_a: Any, **k: Any) -> Any:
+            if name == "decisions" and asked is not None:
+                asked.update(extra=_a[2] if len(_a) > 2 else None, departed=k.get("departed"))
+            if waits and name in waits:
+                await begun[waits[name]].wait()
             began[name] = frozenset(done)
+            begun[name].set()
             await asyncio.sleep(0)  # a read begun in the same round begins now
             done.add(name)
-            return answer
+            return answer(k) if callable(answer) else answer
 
         return run
 
@@ -483,18 +712,33 @@ def _install_reads(monkeypatch: Any, links: Any = None) -> dict[str, frozenset[s
         "scope_ref": "",
         "sections": sections.to_record(_index().sections),
     }
+    listed = {
+        "fm_links": [("decisions", a) for a in read.addresses] + [("replaces", "docs/old.md")],
+        "link_warnings": json.dumps([asdict(w) for w in read.warnings]),
+    }
     widgets = Repository("r1", "acme/widgets", "widgets")
     monkeypatch.setattr(marks_read, "configured_repositories", lambda _org: {"r1": widgets})
     monkeypatch.setattr(
-        marks_read.document_marks, "open_reads", step("marks", {KEY: [_read(_mark())]})
+        marks_read.document_marks, "open_reads", step("marks", {KEY: [_read(marked or _mark())]})
     )
-    monkeypatch.setattr(marks_read.document_parses, "section_index", step("parses", {KEY: row}))
+    monkeypatch.setattr(
+        marks_read.document_parses,
+        "section_index",
+        step("parses", lambda k: {KEY: row | listed if k.get("links") else row}),
+    )
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", step("tracking", {}))
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", step("reads", {"widgets": True}))
     monkeypatch.setattr(marks_read.check_state, "check_states", step("checks", {"r1": _check()}))
-    monkeypatch.setattr(marks_read.links_read, "page_links", links or step("links", PageLinks({})))
+    edges = PageLinks({}, rests_on={KEY: list(read.edges)})
+    monkeypatch.setattr(marks_read.links_read, "page_links", links or step("links", edges))
     monkeypatch.setattr(marks_read.links_read, "serve", step("sources", NO_LINKS))
+    monkeypatch.setattr(
+        marks_read.decision_mark_reads, "page_decisions", step("decisions", DECIDED)
+    )
     return began
+
+
+DECIDED = DecisionPage({split_address(D): ReaderView(True)})  # what `_install_reads` decides
 
 
 async def test_two_dependent_rounds(monkeypatch: Any) -> None:
@@ -510,6 +754,19 @@ async def test_two_dependent_rounds(monkeypatch: Any) -> None:
     assert all(began[name] >= first for name in ("tracking", "reads", "checks"))
     assert "links" in began["sources"]
     assert marks_read.served(page)[KEY].marks[0].latest_commit == LATEST
+
+
+async def test_the_edges_hold_up_no_round_and_the_rounds_no_served_source(
+    monkeypatch: Any,
+) -> None:
+    """Fails when round 2's code reads wait for the edges, or serving the edges waits for
+    round 1: a slow read on either side would add its time to the other's."""
+    began = _install_reads(monkeypatch, waits={"links": "reads"})
+    page = await asyncio.wait_for(marks_read.marks_for("acme", [KEY]), 1)
+    assert "links" not in began["reads"] and page.links is NO_LINKS
+    began = _install_reads(monkeypatch, waits={"marks": "sources"})
+    page = await asyncio.wait_for(marks_read.marks_for("acme", [KEY]), 1)
+    assert "marks" not in began["sources"] and page.links is NO_LINKS
 
 
 async def test_a_list_page_reads_no_replacers_beside_its_marks_and_a_get_and_a_hit_page_do(
@@ -539,6 +796,36 @@ async def test_a_list_page_reads_no_replacers_beside_its_marks_and_a_get_and_a_h
     await document_reads._marks("acme", KEY)
     await hit_marks.read("acme", [hit], op="knowledge.search")
     assert asked == [False, True, True]
+
+
+async def test_a_get_reads_its_rests_on_list_in_round_one(monkeypatch: Any) -> None:
+    """A get's Rests on entries are read with its parse record and its rests_on edges with
+    its other links, and its decisions (with the list's keys, and a kept edge's key as
+    departed) beside round two's code reads once the edges are read: no third round."""
+    kept = ("code-shop", "decision:" + "a" * 16)
+    edge = {"kind": "rests_on", "target_namespace": kept[0], "target_uri": kept[1]}
+    read = RestsOnRead([edge | {"state": "deleted"}], ["/".join(kept)], [])  # type: ignore[list-item]
+    asked: dict[str, Any] = {}
+    began = _install_reads(monkeypatch, rests=read, asked=asked)
+    page = await marks_read.marks_for("acme", [KEY], tracking=False, rests_on=True)
+    assert page.rests_on == read and page.hints == {} and page.decisions is DECIDED
+    assert began["parses"] == began["links"] == began["marks"] == frozenset()
+    assert began["decisions"] == began["reads"] >= {"marks", "parses", "links"}
+    assert asked == {"extra": [kept], "departed": [kept]}
+
+
+async def test_a_page_without_a_decision_mark_reads_no_decision(monkeypatch: Any) -> None:
+    asked: list[bool] = []
+
+    async def section_index(*_a: Any, links: bool = False) -> Any:
+        asked.append(links)
+        return {}
+
+    began = _install_reads(monkeypatch)
+    monkeypatch.setattr(marks_read.document_parses, "section_index", section_index)
+    page = await marks_read.marks_for("acme", [KEY])
+    assert "decisions" not in began and asked == [False]
+    assert page.rests_on is None and page.hints is None
 
 
 async def test_a_read_without_tracking_reads_only_what_the_code_marks_name(
@@ -572,7 +859,7 @@ async def test_a_read_without_tracking_reads_only_what_the_code_marks_name(
     async def open_reads(*_a: Any) -> Any:
         return marked
 
-    async def section_index(*_a: Any) -> Any:
+    async def section_index(*_a: Any, **_k: Any) -> Any:
         return {KEY: row}
 
     known = {
@@ -599,7 +886,8 @@ async def test_a_read_without_tracking_reads_only_what_the_code_marks_name(
 async def test_a_failed_links_read_keeps_the_code_marks(monkeypatch: Any) -> None:
     """The edges cannot be read: the page still serves its code mark, a hit on its section
     still reads changed, and its sources are unknown (null on knowledge.get), with a
-    `links_unread` note."""
+    `links_unread` note. A get's Rests on list is unread too, and its decision marks are
+    still read."""
 
     async def fails(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("clickhouse is away")
@@ -612,6 +900,13 @@ async def test_a_failed_links_read_keeps_the_code_marks(monkeypatch: Any) -> Non
     assert [m.cause for m in doc.marks] == ["code"] and doc.sources is None
     view = marks_read.section_view(doc, ["Guide", "Auth"], live_sha256=LIVE, live_version=3)
     assert view.code_state == "changed" and doc.built_from is None
+
+    asked: dict[str, Any] = {}
+    decided = stored_decision_mark(namespace=NS, source_uri=URI)
+    _install_reads(monkeypatch, fails, RestsOnRead([], [D], []), asked, marked=decided)
+    page = await marks_read.marks_for("acme", [KEY], tracking=False, rests_on=True)
+    assert page.rests_on is None and page.decisions is DECIDED
+    assert asked == {"extra": None, "departed": None}  # the decision marks alone
 
 
 async def test_an_empty_page_reads_nothing(monkeypatch: Any) -> None:

@@ -12,8 +12,8 @@ Knowledge reads get the same split: `knowledge.search`, `knowledge.query` and
 but `knowledge.inspect`, `knowledge.schema_checks.list` (each reads the whole
 namespace) and `knowledge.grep` (it scans the text of the documents of the namespaces
 it names) draw on `knowledge.read`, `knowledge.reports.list` among them, as do the reads
-that change nothing and are not `read_only` because they read above the viewer floor or
-are not idempotent: the suite and corrections reads, a worker account's listing and the
+that change nothing and are not `read_only` because they read above the viewer floor:
+the suite and corrections reads, a worker account's listing and the
 assignment preview, and the listings `knowledge.gaps.list`,
 `knowledge.query_history.list`, `knowledge.source.worker_profiles` and
 `knowledge.source.push_status`. A burst of the listings leaves `knowledge.add` full.
@@ -184,17 +184,19 @@ def test_knowledge_query_draws_from_its_own_read_bucket() -> None:
     assert DEFAULT_LIMITS["knowledge.query"] == DEFAULT_LIMITS["knowledge.search"]
 
 
-# Reads that change nothing and are not `read_only`, for one of two reasons. Above the
-# viewer floor: the suites reads, knowledge.gaps.list, knowledge.query_history.list and
-# knowledge.source.worker_profiles (admin), the corrections reads and a worker account's
-# listing (writer). Not idempotent, so that an answer is never replayed: the assignment
-# preview and knowledge.source.push_status (admin).
+# Reads that change nothing and are not `read_only`, since each needs a role above the
+# viewer floor: the suites reads, knowledge.gaps.list, knowledge.query_history.list,
+# knowledge.source.worker_profiles, knowledge.source.push_status, the assignment preview
+# and the access explainer (admin), the corrections reads and a worker account's listing
+# (writer). What keeps an answer out of the replay store is `replays=False`, not this set.
 _UNMARKED_READS = frozenset(
     {
+        "knowledge.access.explain",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.gaps.list",
         "knowledge.query_history.list",
+        "knowledge.source.locate",
         "knowledge.source.push_status",
         "knowledge.source.worker_assign_preview",
         "knowledge.source.worker_profiles",
@@ -222,11 +224,11 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
     grep, which scans the text of the documents of the namespaces it names) draws on
     knowledge.read, the reports list among them, and so do the reads `_UNMARKED_READS`
     names: the suites reads, the gaps, query-history and worker-profile listings, a
-    source's push status and the assignment preview (admin floor), and the corrections
-    reads and a worker account's listing (writer floor). Every other
-    knowledge op stays in knowledge.add, knowledge.dedup_list among them (it reads the
-    whole namespace): a new read the set does not name fails here, not in production as
-    a read that spends the write bucket."""
+    source's push status, the assignment preview, the access explainer and the link check
+    (admin floor), and the corrections reads and a worker account's listing (writer
+    floor). Every other knowledge op stays in knowledge.add, knowledge.dedup_list among
+    them (it reads the whole namespace): a new read the set does not name fails here, not
+    in production as a read that spends the write bucket."""
     for op in ALL_OPERATIONS:
         if not op.name.startswith("knowledge.") or op.name in (
             "knowledge.search",
@@ -235,6 +237,9 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
+            "knowledge.source.worker.put_identities",
+            "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
         ):
             continue
@@ -317,3 +322,24 @@ def test_whole_namespace_reads_stay_in_the_add_bucket() -> None:
     ):
         assert op in registered, f"{op} is not a registered operation"
         assert op_class_for(op) == "knowledge.add", op
+
+
+def test_ontology_file_ops_share_their_own_bucket() -> None:
+    """A namespace's plan and apply of an ontology file draw from `ontology.file` (burst
+    12, one every 5 s): a review's 2 to 4 calls fit beside two others, the thirteenth call
+    of a burst is refused naming that cap, and the namespace's other ops keep their
+    buckets."""
+    assert op_class_for("namespace.plan_ontology") == "ontology.file"
+    assert op_class_for("namespace.apply_ontology") == "ontology.file"
+    assert op_class_for("namespace.export_ontology") != "ontology.file"
+    assert DEFAULT_LIMITS["ontology.file"] == Limit(capacity=12, rate=1 / 5)
+    clk = FakeClock()
+    lim = Limiter(clock=clk)
+    ops = ("namespace.plan_ontology", "namespace.apply_ontology")
+    assert all(lim.check("ns", ops[i % 2]).allowed for i in range(12))
+    refused = lim.check("ns", "namespace.plan_ontology")
+    assert refused.allowed is False
+    assert refused.limit == 12
+    assert lim.check("ns", "namespace.list_ontology").allowed
+    clk.advance(5)
+    assert lim.check("ns", "namespace.apply_ontology").allowed

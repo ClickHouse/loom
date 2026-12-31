@@ -10,7 +10,7 @@ Three commands answer most questions before you read any log:
 
 ```bash
 curl -s http://localhost:7777/v1/health | jq '{status, ch_ok, ch_error, schema, problems}'
-docker exec loom-server loom doctor              # the same problems, plus pre-boot checks
+docker exec loom-server loom doctor              # the problems it can see from the host, plus pre-boot checks
 curl -s -XPOST http://localhost:7777/v1/ops.health -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H 'Content-Type: application/json' -d '{"org":"<org>"}' | jq   # ClickHouse parts, workers, stubs (ORG_ADMIN)
 ```
@@ -27,6 +27,12 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   migration.
 - **Check:** `curl -s localhost:7777/v1/health | jq .ch_error`, then
   `docker exec loom-server loom doctor` (the `clickhouse_reachable` line).
+- **Busy, not down:** a 503 whose `clickhouse_unreachable` problem names `OVERLOADED` or
+  `BACKEND_TIMEOUT`, or `DatabaseError` with code 202 in the server log, belongs to
+  [Requests fail with BACKEND_TIMEOUT or OVERLOADED](#requests-fail-with-backend_timeout-or-overloaded).
+  On `/v1/health`, `BACKEND_TIMEOUT` is also what a ClickHouse that accepts no connection
+  within `LOOM_READINESS_CHECK_TIMEOUT_S` shows (a paused service, a network that drops
+  packets): when `loom doctor` cannot connect either, it is down, not busy.
 - **Fix:** correct `LOOM_CH_HOST` / `LOOM_CH_PORT` / `LOOM_CH_USER` / `LOOM_CH_PASSWORD`.
   Port 8443 implies TLS; set `LOOM_CH_SECURE=true` for TLS on any other port. On
   ClickHouse Cloud, check that the service is running (idle services pause) and that its
@@ -68,11 +74,74 @@ each field means is in [monitoring](./monitoring.md#health-checks).
     exclude_materialize_skip_indexes_on_merge = '<existing list>,<index name>';
   ```
 
+  For `content_text` or `context_text` on `loom.chunks`, set
+  `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false` on every process and run `loom migrate` instead:
+  each run adds or removes those two names from the setting and would undo an edit of them
+  by hand ([text indexes through merges](upgrades.md#text-indexes-on-document-chunks-through-merges)).
+  Any other `chunks` index is excluded as above, and `loom migrate` keeps it.
+
   Part counts fall within minutes once merges succeed. Do not drop the index first
   (rebuilding it later rewrites the table), and do not only raise
   `parts_to_throw_insert`: with merges stopped the count keeps growing. If no merge is
   failing, look for a writer inserting one row per statement (`system.query_log` grouped
   by `log_comment`, [query attribution](./monitoring.md#logs-traces-and-query-attribution)).
+
+### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
+
+- **Symptom:** on self-hosted ClickHouse replicas, every sequentially consistent read of one
+  table fails on every replica with
+  `Replica doesn't have part '<part>' which was successfully written to quorum`. An org's
+  deletion can end `stuck`, and the workers that read the table fail each pass.
+- **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
+  ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
+  setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
+  inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
+  by org: `loom.namespaces` of a deployment that changed from the ClickHouse authority to
+  Postgres, where an org's deletion drops the org's partition instead, which causes no
+  error. Neither repairs a table already in that state.
+- **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
+  no partition key). Count the rows it still holds on each replica, without
+  `select_sequential_consistency`:
+
+  ```sql
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+- **Fix:** the next quorum insert into the partition repairs it. To repair it now, stop every
+  Loom server and worker first: a row written between the count and the drop would be dropped
+  with the partition, and a row deleted while it is inserted again would come back. Then run a
+  sequential read and the count again on each replica:
+
+  ```sql
+  SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
+  ```
+
+  Go on only when every read still answers 289. Drop the partition when every count is 0:
+
+  ```sql
+  ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
+  ```
+
+  When it holds rows, insert one of them again. A `ReplacingMergeTree` table merges the copy
+  away; `run_reads` and `security_canaries` keep it until its TTL, and `authority_copy` until
+  its marker is deleted:
+
+  ```sql
+  INSERT INTO loom.<table> SELECT * FROM loom.<table> WHERE _partition_id = '<id>' LIMIT 1
+  SETTINGS insert_quorum = 'auto', insert_quorum_parallel = 0, async_insert = 0,
+           insert_deduplicate = 0;
+  ```
+
+  Then run `loom migrate` and start the servers and workers again. Without it the next
+  delete can bring the error back: a boot with no pending migration file does not set
+  `remove_empty_parts`. A boot that applied its files and stopped at a table setting
+  (`setting:<name>` in its error) has none pending when it starts again, so it needs
+  `loom migrate` too. `loom doctor` names each table that `loom migrate` has still to set
+  on its `remove_empty_parts` line. Neither names a `loom.namespaces` partitioned by org:
+  an org's deletion needs no setting there. An instance consolidation that takes an org
+  back out of its target deletes its rows there, and can bring the error back: repeat the
+  repair then.
 
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
@@ -102,11 +171,19 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   512), `held` (`LOOM_MAX_IN_FLIGHT_HELD`, 1024: `task.watch` streams, assistant answers,
   downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
   bodies counted at their parsed size), `upload_bytes` or `uploads`
-  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
-  than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts.
-- **Check:** `loom.admission.in_use` by pool and `loom.admission.refused_total` by reason;
-  the [process admission](../architecture/failure-and-recovery.md#process-admission) page
-  says what each pool counts.
+  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`), `claim_upload_bytes`
+  (a source worker's originals, five times
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`). A body that needs more
+  than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts. A refused
+  request's `detail.criticality` names its op's class: bulk writes, imports and re-embeds
+  (`batch`) are refused once `LOOM_ADMISSION_SHARE_BATCH` (0.5) of the request pool is in
+  flight, the source worker protocol and work handed off after a session (`background`)
+  at `LOOM_ADMISSION_SHARE_BACKGROUND` (0.8), and every other op only when the pool is
+  full.
+- **Check:** `loom.admission.in_use` by pool, `loom.admission.refused_total` by reason and
+  `loom.admission.shed_total` by criticality; the [process
+  admission](../architecture/failure-and-recovery.md#process-admission) page says what
+  each pool counts and how each class is shed.
 - **Fix:** more web processes or replicas for sustained refusals. Raise a limit live
   (`loom settings set max_in_flight_requests <n>`) only where the process has the memory:
   the server warns at startup when the two byte pools exceed half of a process's share.
@@ -124,12 +201,17 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` and the flush
   ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
   mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
-  (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
-  ClickHouse's line, once per 5 s). From `conversation.compact`, `OVERLOADED` can also
-  mean writes to the thread's embeddings kept landing for 8 reconcile rounds; resend once
-  the thread's writes settle. From `conversation.delete`, it means a replica still runs a
-  build without session erasure (30 s) or the caller has three session deletes unfinished
-  (60 s).
+  (code 241, shared by every query, or a mutation's code 341 that names that 241 as the
+  error a part failed with; the server log has `ClickHouse is short of memory` with
+  ClickHouse's line, once per 5 s). A statement or health ping refused with code 202
+  (`TOO_MANY_SIMULTANEOUS_QUERIES`, a `DatabaseError` rather than `OVERLOADED`) met one of
+  ClickHouse's concurrent-query limits, a server's or a user's: ClickHouse's line names
+  which, and the rows of `system.query_log` with `exception_code = 202` show when. A bigger
+  Loom pool against a slow ClickHouse reaches it sooner. From `conversation.compact`,
+  `OVERLOADED` can also mean writes to the thread's embeddings kept landing for 8
+  reconcile rounds; resend once the thread's writes settle. From `conversation.delete`, it
+  means a replica still runs a build without session erasure (30 s) or the caller has
+  three session deletes unfinished (60 s).
 - **Check:** the slowest sources in `system.query_log` by `log_comment`
   ([monitoring](./monitoring.md#logs-traces-and-query-attribution)); `ops.health` for part
   pressure; for memory, the statements of `system.query_log` with `exception_code = 241`
@@ -138,6 +220,20 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `loom.ch.pool.share_in_use` and `share_waiters` gauges and its request's
   `out_ch_share_wait_ms` and `out_ch_share_peak`
   ([the pool's share](../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
+  A typed 5xx refusal (`OVERLOADED`, `BACKEND_UNAVAILABLE` and the like) of an op's handler,
+  of the idempotency store before it or of the read receipts after it writes a server log
+  line on the transport's logger (`server.transport.http` or `server.transport.mcp`) that
+  starts `op.refused <op> ns=<namespace> request_id=<id>` and names `code=`, `status=`,
+  `elapsed_ms=` and `since=`, `reason=` when the refusal has one, and the message. One op
+  and code write their first line at once, then at most one per 5 s, where `since=` counts
+  the op's refusals of that code in every namespace since the last line, while `ns=` names
+  only the namespace of the refusal that wrote it. Refusals a busy lease caused are counted
+  apart, across every lease, so one op and code can write two lines per 5 s. Their lines
+  also name `lease=` and `holder=`, the process that held the lease (host, process id and a
+  random tag), or `-` when the lease read did not name one, as for the fences of
+  `memory.set` and `memory.delete`. A holder that names no running process died holding the
+  lease, which then frees at its TTL. A handler's own 5xx HTTPException writes no
+  `op.refused` line; MCP logs it as `mcp.failed`.
 - **Fix:** the query or worker that dominates; for memory, that statement, or more
   memory for the ClickHouse service. A Loom far from its ClickHouse (a WAN)
   needs `LOOM_LATENCY_BUDGET_MULTIPLIER` near 20 so its latency budgets do not fire on
@@ -154,8 +250,8 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ## Providers and search quality
 
-A provider failure can be silent: a fake fallback, a cache hit, a spend cap or an
-abstention can each return a result without a model call.
+A provider failure can be silent: a main model that runs on the fake client, a cache hit, a
+spend cap or an abstention can each return a result without a model call.
 [Diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures)
 lists the checks that prove a call reached the intended provider.
 
@@ -180,18 +276,123 @@ lists the checks that prove a call reached the intended provider.
   or search ranks by character overlap.
 - **Cause:** the process runs on a fake provider: configured as fake
   (`LOOM_LLM_PROVIDER=fake`, which every stock `.env` sets, or `fake-ngram-*`
-  embeddings in a checkout's `.env` or an upgraded install), or configured as real
-  without its key.
+  embeddings in an `.env` that names them), or an LLM configured as real without its
+  key.
 - **Check:** `curl -s localhost:7777/v1/health | jq '.problems[].code'` shows
-  `llm_key_missing`, `embedder_key_missing`, `fake_llm` or `fake_embedder`
-  (`fake_llm: true`, `fake_embedding: true` in the body).
-- **Fix:** set the key named in the problem's `fix` (`OPENAI_API_KEY`,
-  `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) and the provider block in `.env`, then recreate
-  the containers (`docker compose … up -d --force-recreate`). Setting a key alone does not
-  change a provider the `.env` pins to `fake`. On the local stack the vector width is
-  fixed when the tables are created, so switching from the fake embedder needs
-  `make down-all && make dev`. Rows embedded by the fake embedder need `loom reembed`.
-  Set `LOOM_REQUIRE_REAL_PROVIDERS=true` so this reads `status: degraded` next time.
+  `llm_key_missing`, `fake_llm` or `fake_embedder` (`fake_llm: true`,
+  `fake_embedding: true` in the body).
+- **Fix:** set the key named in the problem's `fix` (`OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY`) and the provider block in `.env`, then recreate the containers
+  (`docker compose … up -d --force-recreate`); a hosted embedder without its key does not
+  start at all ([the embedder needs a key](#the-server-refuses-to-start-the-embedder-needs-a-key)).
+  Setting a key alone does not change a provider the `.env` pins to `fake`. On the local
+  stack the vector width is fixed when the tables are created, so switching from the fake
+  embedder needs `make down-all && make dev`. Rows embedded by the fake embedder need
+  `loom reembed`. Set `LOOM_REQUIRE_REAL_PROVIDERS=true` so this reads `status: degraded`
+  next time.
+- **Or:** `/v1/health` shows `llm_jobs_enabled: false`. The server runs under
+  `LOOM_LLM_PROVIDER=none` and runs no server-side LLM job by choice: a capture stores
+  its turns and extracts no facts, and `memory.ask` returns
+  `abstain_reason: "llm_disabled"`. Set a provider
+  ([models and keys](../getting-started/models-and-keys.md)) to turn extraction and
+  answers on.
+
+### Conflicts are never settled, or session noise is saved
+
+- **Symptom:** a memory that a later one replaces stays in search beside it and flagged
+  conflicts wait for a person, or a coding session's status reports and plans are saved
+  as memories.
+- **Cause:** the job that would act does not run: its own model's provider has no key, or
+  an LLM saved in Settings → Models & keys left the conflict resolver off, as the
+  environment names no real one.
+- **Check:** `curl -s localhost:7777/v1/health | jq '.problems[] | {code, fix}'` shows
+  `job_model_key_missing:conflict_resolver_model`,
+  `job_model_key_missing:memory_extract_verify_models` or `conflict_resolver_off`.
+- **Fix:** for a missing key, set the key, name another model in the setting, or turn the
+  job off: the problem's `fix` gives each. Both jobs remove memories, so
+  [check another model](../getting-started/models-and-keys.md#keep-every-llm-job-on-your-chosen-provider)
+  on your own first. For `conflict_resolver_off`, set
+  `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true` for every server and workers process and
+  restart them (under Docker, recreate the container), or `false` to keep it off.
+
+### The server refuses to start: the embedder needs a key
+
+- **Symptom:** the server or workers stop at boot with
+  `Embedder: LOOM_EMBEDDING_MODEL=text-embedding-3-large needs OPENAI_API_KEY, which is not set`
+  (or `GEMINI_API_KEY or GOOGLE_API_KEY` for `gemini-embedding-001`); an embedding command
+  such as `loom reembed` stops with the same message. Where the configuration saved in
+  Settings → Models & keys serves, the boot line and the command name it instead:
+  `Embedder: The configuration saved in Settings → Models & keys serves text-embedding-3-large, which needs OPENAI_API_KEY`,
+  then either `and neither that configuration nor the environment holds one` or
+  `and that configuration saves an empty OPENAI_API_KEY`, with the fix below.
+- **Cause:** the embedder the process serves, from the environment or from the
+  configuration saved in Settings → Models & keys, needs a key the process has in
+  neither. No other embedder stands in for it.
+- **Check:** `loom doctor` with the deployment's settings, its sealing root included,
+  shows `problem:embedder_key_missing`. It is a FAIL for the environment's embedder when
+  no configuration saved in Settings → Models & keys is active (none saved, a reset to
+  the environment's settings, or a deployment no server has booted yet), and a FAIL
+  naming the saved configuration when one is active and neither it nor the environment
+  holds the key its embedder needs, or it saves that key empty. It is a WARN when the
+  saved embedder has its key and only the environment's lacks one, when its sealing
+  roots do not open the saved configuration, when the doctor cannot read the saved
+  configurations, naming what stopped the read, or while the gateway check refuses the
+  saved configuration, which `problem:model_configuration_refused` then names; the
+  `session_search` line names that hold too, with its fix. With a saved configuration,
+  the server's own log line says which embedder it loaded.
+- **Fix:** set the key in the environment of every server and workers process, or save
+  it in Settings → Models & keys on a server that still runs, then restart. The
+  environment's key does not replace a key the saved configuration saves empty, which a
+  save accepts only behind a keyless inference gateway: save the key in Settings →
+  Models & keys on a server that still runs, or, where none runs, start one with the
+  gateway that configuration was saved under (`LOOM_INFERENCE_TOKEN_URL`, or
+  `LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer`;
+  [through an inference gateway](../getting-started/models-and-keys.md#through-an-inference-gateway)),
+  which needs no key, and save it there. That save's check calls the gateway with the
+  gateway's token, not the key, so where the gateway no longer answers it fails with
+  `MODEL_VALIDATION_FAILED`: choose **Use environment configuration** on that server
+  instead, with the key and the saved configuration's embedding model and width in the
+  environment. Where the environment held another embedding model or width, publish that
+  environment before the reset (`loom deployment publish --yes` under Compose, or a new
+  `mustMatchChange.publish` token in the Helm upgrade that sets them): until then the
+  server answers the reset and the Models page's reads with 503 `CONFIG_DRIFT`
+  ([embedding key at boot](./upgrades.md#embedding-key-at-boot)). Then start every process
+  without the gateway settings. The reset drops the saved configuration's LLM and keys
+  too. Or choose an embedder that needs no key (`LOOM_EMBEDDING_MODEL=local`, or
+  `compatible` at your own endpoint); that is a new vector space, so rebuild stored
+  vectors ([models and keys](../getting-started/models-and-keys.md)). Vectors written under
+  `fake-ngram-*` stay out of a search by meaning until they are rebuilt under the served
+  model: [embedding key at boot](./upgrades.md#embedding-key-at-boot) names the step for
+  each store, the stores no command rebuilds, and the provider rebuild that covers them
+  all.
+
+### The server refuses to start: the local embedder lacks fastembed
+
+- **Symptom:** boot stops with
+  `Embedder: LOOM_EMBEDDING_MODEL=local runs on the local embedder's fastembed package, which this environment lacks`,
+  or, where the configuration saved in Settings → Models & keys serves a `local` model,
+  with
+  `Embedder: The configuration saved in Settings → Models & keys serves local, which runs on the local embedder's fastembed package`.
+  A server whose `LOOM_CODE_SEARCH_RERANK_DEFAULT` or
+  `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT` names `builtin:local` stops earlier, whatever
+  embedder serves, with
+  `refusing to start: LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT=builtin:local: builtin:local needs the fastembed package, which this install lacks`.
+- **Cause:** a server run from source without the `local-embedder` extra. The image
+  carries it.
+- **Check:** `loom doctor` with the same settings shows
+  `problem:local_embedder_extra_missing`: FAIL when the embedder that serves is a `local`
+  model, the environment's where no configuration saved in Settings → Models & keys is
+  active and the saved configuration's where one is. Where only the environment names a
+  `local` model, it is a WARN while a saved configuration serves, when none of the
+  doctor's roots opens that configuration, when it cannot read which serves, naming what
+  stopped the read, or while the gateway check refuses the saved configuration
+  (`problem:model_configuration_refused`). It stays a FAIL in each of these cases when the
+  environment's search rerank default names `builtin:local`, as the server refuses that
+  default before it reads any saved configuration or applies a runtime override.
+- **Fix:** `make install` (or `pip install -e ".[dev,local-embedder]"`, or
+  `uv sync --extra local-embedder` with your other extras), then start the server again.
+  Without the package, a search rerank default of `builtin:local` needs another reranker
+  as well.
 
 ### Search quality dropped after an embedder change
 
@@ -241,13 +442,14 @@ lists the checks that prove a call reached the intended provider.
   answers as for a missing row rather than a 403 that would confirm the id exists. The
   usual cause is a token without the op's role on the row's namespace. The ops that
   resolve the id before the read also answer so when the caller reaches more than one
-  namespace holding the id, as after a `namespace.restore`.
+  namespace holding the id, as after a `namespace.restore`, and when only a soft-deleted
+  namespace holds it.
   [Row-scoped operations](../architecture/security.md#row-scoped-operations) has the rule
   and its exceptions.
 - **Fix:** use a token with the op's role on the row's namespace
   ([tokens and grants](../guides/tokens-and-grants.md)); for an id in several
-  namespaces, address the row by key in its namespace (`memory.get`, or
-  `memory.update` for a write).
+  namespaces or in a soft-deleted one, address the row by key in its namespace
+  (`memory.get`, or `memory.update` for a write).
 
 ## Schema and upgrades
 
@@ -277,7 +479,8 @@ lists the checks that prove a call reached the intended provider.
   - If the effect differs, write a new migration that reconciles the schema; never edit
     an applied file ([migrations](../development/migrations.md)).
   - A boot that fails on a table "with rows in the old layout" needs
-    `scripts/ops/table_rebuild.py` for that table first
+    `python -P -m scripts.ops.table_rebuild --table <t> --dry-run` for that table first,
+    then again with `--yes` in place of `--dry-run`
     ([upgrades](./upgrades.md#how-migrations-run)).
 
 ### Requests fail with 503 SCHEMA_PENDING
@@ -548,6 +751,90 @@ lists the checks that prove a call reached the intended provider.
   `auto`. Set `on` only on a ClickHouse no deployment uses: it runs its own copy and takes
   no lease. During an upgrade an older build leaves the lease to a live newer one.
 
+## Erasure
+
+### A user erasure fails with "person_keys that name the user"
+
+- **Symptom:** under the Postgres authority a user erasure stays `failed`, and
+  `loom erasure status <erasure id>` prints its reason, for a report or for a correction:
+
+  ```text
+  Failure: pg_reports.delete: BACKEND_UNAVAILABLE: 1 report of a page holds person_keys that name the user while none of its names does; the server log names it
+  Failure: pg_corrections.delete: BACKEND_UNAVAILABLE: 1 correction of a page holds person_keys that name the user while none of its names does; the server log names it
+  ```
+
+  With several such rows on a page the text counts them. The `erasure.failed` audit row
+  holds the same text as `error`. After 5 attempts the reason starts with
+  `max_attempts (5) exceeded; last:` and the `erasure.abandoned` audit row holds the text
+  as `last_error`. `loom erasure-re-verify --id <erasure id>` prints the first 160
+  characters of the reason on its `last:` line.
+
+- **Cause:** a report or a correction holds a key in `person_keys` that names the user
+  while none of its names does. A newer build wrote it, under a name this build does not
+  read, or the row is corrupt. A user's pages find their rows by those keys, so the row
+  would match every page: the step deletes and clears the other rows of the page that
+  read it and then fails
+  ([person keys](../architecture/knowledge-reports.md#person-keys),
+  [corrections](../architecture/corrections.md#erasure)).
+- **Check:** the log of the process that ran the attempt names each such row by its
+  namespace and id, as many as one line holds: for a run of the recovery worker
+  `docker logs loom-workers 2>&1 | grep 'person_keys that name the user'`, and
+  `loom-server` for the request's own run. Read the row's names beside its keys in a psql
+  session on `LOOM_PG_DSN`:
+
+  ```sql
+  SELECT reporter, user_id, assignee, reason_by, written_by, person_keys
+  FROM loom.knowledge_reports
+  WHERE org = '<org>' AND namespace = '<namespace>' AND report_id = '<report id>';
+  SELECT people, user_id, decided_by, person_keys
+  FROM loom.corrections
+  WHERE org = '<org>' AND namespace = '<namespace>' AND correction_id = '<correction id>';
+  ```
+
+  The statements list the names this build reads, so both causes print the same: a key
+  that names the user and no name that does. The reason and the log line read the same
+  too. Take the row as a newer build's when the deploy history does not rule out a build
+  newer than this one and the row holds that key's name, in any letter case, in a column
+  the statements do not list (`SELECT *` with the same `WHERE` prints every column).
+  Otherwise the row is corrupt. A row taken as a newer build's can be corrupt too: this
+  build stores `actor` and a correction's `opened_by`, each as `<kind>:<subject>`, and
+  keys neither, so the name there does not show that a newer build keyed it. Whichever
+  column holds the name, take the row as corrupt once the erasure fails on it the same
+  way on the newest build that has served the database.
+
+  That a newer build has served the database shows in the deploy history and in what that
+  build left. A server process of this build logs `schema is newer than this build` or
+  `Postgres schema has migrations this build does not carry` at boot, each with the
+  migration files this build lacks, when the newer build carried one and the process
+  booted after it was applied; a new column of either table comes with a Postgres file.
+  `loom.instances`, in the same psql session, holds a row for each running process with
+  its `build_commit` and its `schema_version`, the number of its build's last ClickHouse
+  migration, and keeps the newest row of each schema version after its process is gone: a
+  row with a `schema_version` above this build's is a newer build's. `loom.audit_log`
+  rows in ClickHouse hold the `build_commit` of the build that wrote them. A build run
+  from source writes an empty `build_commit`.
+
+  Neither a boot log without those lines nor a table without such a row shows that no
+  newer build has served the database. A newer build with no migration this build lacks
+  leaves no line, and one with such a migration can leave none in the log of a process
+  that booted before the file was applied. One with no ClickHouse migration this build
+  lacks writes this build's `schema_version`, whatever Postgres files it carries: the
+  table has no column for those, and the boot log line is what names them. Such a build's
+  row names it by `build_commit` alone, and the workers leader deletes the row an hour
+  after its last heartbeat.
+
+- **Fix:** for a newer build's row, change nothing on this build and run the erasure on a
+  build that reads the name. Keys set from the names this build reads would leave that
+  name out, so the erasure would complete here while the row names the user. For a
+  corrupt row, set `person_keys` to the keys of its names as the newest build that has
+  served the database reads them, which the statements in that build's copy of this entry
+  list; a later write of the row through its own op on that build sets the keys too.
+  `lower()` over the name columns as declared lowers ASCII letters alone, so take the key
+  of a name beyond ASCII from the server's function
+  ([person keys](../architecture/knowledge-reports.md#person-keys)). The erasure then
+  completes at the recovery worker's next run, or, once recovery has stopped retrying it,
+  with `loom erasure-re-verify --id <erasure id> --resume`.
+
 ## Host
 
 ### The host or ClickHouse runs out of disk
@@ -589,7 +876,7 @@ lists the checks that prove a call reached the intended provider.
   or `IDENTITY_INCOMPLETE` from a scoped token with no namespace in the body, is
   authorization, not a bug ([tokens and grants](../guides/tokens-and-grants.md#namespace-access)).
   Stranded `loom-flush-*.json` and `loom-record-*.json` files in the temp directory are
-  plugin captures that never reached the server ([headless bots](../guides/headless-bots.md#5-when-the-bot-is-quiet)).
+  plugin captures that never reached the server ([headless bots](../guides/headless-bots.md#6-when-the-bot-is-quiet)).
 - **An MCP tool is missing from the listing.** Listings vary by the MCP URL's
   `?toolset=`, never by caller, with one exception: a `coding` connection that the
   `X-Loom-Code-Scope` header binds to a repository lists the code tools alone when its

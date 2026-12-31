@@ -22,6 +22,8 @@ import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.code.api.models_history import CodeBackportGapInput, CodeBisectCandidatesInput
 from server.core.errors import ValidationError
+from server.core.field_classes import Declaration
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
@@ -34,6 +36,8 @@ from server.tracker.domain import similar as sim
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store import links as qr
 from server.tracker.workers import links as wk
+from tests.unit import _tracker_loom as tl
+from tests.unit._field_class_world import classed_world
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 ORG, NS, REPO = "clickhouse", "tracker-clickhouse", "ClickHouse/ClickHouse"
@@ -52,11 +56,10 @@ TRACE = """Crash in CHECK TABLE.
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{NS}"}}', restricted=""),
+        tracker_sources_json(f'{{"{REPO}": "{NS}"}}', restricted="", org=ORG),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -323,7 +326,8 @@ async def test_candidate_statement_carries_the_trunk_predicate_window_number_tok
     sql, params, budget = up.calls[-1]
     assert "FROM qa_intelligence.github_prs FINAL" in sql and "PREWHERE" not in sql
     assert (
-        "is_private = 0 AND is_merged = 1 AND is_backport_pr = 0" in sql
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND is_merged = 1 AND is_backport_pr = 0"
+        in sql
         and "is_cherrypick_pr = 0" in sql
     )
     assert "merged_at >= {since:DateTime64(3)} AND merged_at < {until:DateTime64(3)}" in sql
@@ -408,7 +412,7 @@ async def test_issue_page_and_pr_vocabulary_statements(monkeypatch) -> None:
     assert "FROM qa_intelligence.github_issues FINAL" in sql and "is_private = 0 AND" in sql
     assert "created_at >= {since:DateTime64(3)}" in sql and "number < {before:UInt32}" in sql
     assert " state," not in sql  # the issue table has no `state` column
-    assert params == {"repos": [REPO], "since": T0, "limit": 400, "before": 100}
+    assert params == {"scope_repos": [REPO], "since": T0, "limit": 400, "before": 100}
     assert "ORDER BY number DESC" in sql and budget == pytest.approx(6.0)
     assert issues == [
         {
@@ -429,7 +433,10 @@ async def test_issue_page_and_pr_vocabulary_statements(monkeypatch) -> None:
     await s.pr_token_stats(ORG, NS)
     vocab = [c for c in up.calls if "HAVING df >= 3" in c[0]][-1]
     assert "FROM qa_intelligence.github_prs FINAL" in vocab[0]
-    assert "is_private = 0 AND is_merged = 1 AND is_backport_pr = 0" in vocab[0]
+    assert (
+        "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} AND is_merged = 1 AND is_backport_pr = 0"
+        in vocab[0]
+    )
     assert "tokens(lower(" in vocab[0] and vocab[2] == pytest.approx(6.0)
 
 
@@ -537,9 +544,13 @@ class _Source:
     ) -> None:
         self.issues, self.cands, self.down, self.facts = issues, cands, set(down), facts or {}
         self.calls: list[tuple[str, Any]] = []
+        self.on_loom = False
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
 
     async def pr_token_stats(self, org, ns):
         self.calls.append(("vocab", None))
@@ -592,6 +603,7 @@ class _Repo:
         self.by_issue: dict[int, list[dict[str, Any]]] = {}
         self.by_pr: dict[int, list[dict[str, Any]]] = {}
         self.stats: dict[str, Any] = {"issues": 0, "pairs": 0, "last_computed": None}
+        self.issue_reads: list[int] = []
 
     async def latest_computed(self, org, ns, nums):
         return {n: t for n, t in self.stamps.items() if n in nums}
@@ -600,6 +612,7 @@ class _Repo:
         self.rows.extend(rows)
 
     async def candidates_for_issue(self, org, ns, n, *, limit=20):
+        self.issue_reads.append(n)
         return list(self.by_issue.get(n, []))[:limit]
 
     async def candidates_for_pr(self, org, ns, n, *, limit=20):
@@ -675,6 +688,7 @@ async def test_pass_notes_a_namespace_outage_skips_restricted_and_runs_the_next(
         tracker_sources_json(
             f'{{"{REPO}": "{NS}", "ClickHouse/other": "tracker-other", "ClickHouse/p": "tracker-p"}}',
             restricted="tracker-p",
+            org=ORG,
         ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
@@ -797,6 +811,158 @@ async def test_links_handler_serves_candidates_with_the_record_beside_them(links
         await h.handle_tracker_links(TrackerLinksInput(org=ORG, namespace=NS))
 
 
+@pytest.mark.asyncio
+async def test_a_binding_on_loom_s_store_has_no_computed_candidates(
+    links_wired, monkeypatch
+) -> None:
+    """The links worker computes no candidates over Loom's store: the stored list and its
+    stats are not read, the verdict is `not_computed`. The record's fixes are the subject's
+    own `fixes` links, and `edges` its document's links as knowledge.get serves them."""
+    from server.knowledge.api.models_links import GraphEdge
+    from server.tracker.app import loom_reads
+
+    repo, holder = links_wired
+    repo.by_issue[7] = [_row(7, 9, rank=1, score=1.6, at=T0)]
+    repo.stats = {"issues": 1, "pairs": 1, "last_computed": T0}
+    loom = holder["src"]
+    loom.on_loom = True
+
+    def edge(src_kind: str, dst_kind: str, dst: int, direction: str) -> dict[str, Any]:
+        return {
+            "src_kind": src_kind,
+            "src_ref": f"{REPO}#7",
+            "rel_type": "fixes",
+            "dst_kind": dst_kind,
+            "dst_ref": f"{REPO}#{dst}",
+            "direction": direction,
+        }
+
+    # change 7's own link, which another item of the same number holds, is not the issue's
+    loom.edges = [
+        edge("github_issue", "github_pr", 9, "in"),
+        edge("github_pr", "github_issue", 3, "out"),
+    ]
+    address = f"github://{REPO}/issues/7"
+    graph = [
+        GraphEdge.model_validate(
+            {
+                "from": f"github://{REPO}/pull/9",
+                "to": address,
+                "relation": "fixes",
+                "direction": "in",
+                "authority": "strong",
+                "basis": "declared",
+                "asserters": ["field:closes"],
+                "hop": 1,
+            }
+        )
+    ]
+    asked: list[Any] = []
+
+    async def item_documents(source: Any, wanted: Any) -> dict[int, tuple[str, str]]:
+        asked.append(wanted)
+        return {7: ("team", address)}
+
+    async def graph_edges(source: Any, located: tuple[str, str]) -> list[GraphEdge]:
+        assert located == ("team", address)
+        return graph
+
+    monkeypatch.setattr(loom_reads, "item_documents", item_documents)
+    monkeypatch.setattr(loom_reads, "graph_edges", graph_edges)
+    out = await h.handle_tracker_links(
+        TrackerLinksInput(org=ORG, namespace=NS, issue_number=7, include_record=True)
+    )
+    assert out.verdict == "not_computed" and out.items == [] and out.computed_at == ""
+    assert out.record == {"status": "served", "numbers": [9]}
+    assert out.edges == graph and asked == [{7: [("issue", f"{REPO}#7")]}]
+    # the change's direction reads the issues it fixes
+    loom.edges = [edge("github_pr", "github_issue", 3, "out")]
+    out = await h.handle_tracker_links(TrackerLinksInput(org=ORG, namespace=NS, pr_number=7))
+    assert out.record == {"status": "served", "numbers": [3]}
+    assert asked[-1] == {7: [("change", f"{REPO}#7")]}
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_namespace_with_no_audience_answers_links_unavailable(
+    links_wired, monkeypatch
+) -> None:
+    """Over Loom's store, a restricted tracker namespace that declares no audience serves
+    no edges: the op answers unavailable, as its record read does, and notes no
+    degradation."""
+    from server.observability import degradations
+    from server.tracker.app import loom_reads
+    from server.tracker.domain.errors import AudienceRequired
+
+    _, holder = links_wired
+    holder["src"].on_loom = True
+
+    async def item_documents(source: Any, wanted: Any) -> dict[int, tuple[str, str]]:
+        raise AudienceRequired(["audience"], "declare one")
+
+    monkeypatch.setattr(loom_reads, "item_documents", item_documents)
+    degradations.begin()
+    out = await h.handle_tracker_links(
+        TrackerLinksInput(org=ORG, namespace=NS, issue_number=7, include_record=False)
+    )
+    assert out.tracker_unavailable and out.edges is None
+    assert out.record == {"status": "tracker_unavailable", "numbers": []}
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_edges_read_leaves_the_record_and_notes_the_links_unread(
+    links_wired, monkeypatch
+) -> None:
+    """Over Loom's store, a subject's links that cannot be read are null: the verdict and
+    the record still stand, and the answer's degradations name `loom_links_unread`."""
+    from server.observability import degradations
+    from server.tracker.app import loom_reads
+
+    _, holder = links_wired
+    loom = holder["src"]
+    loom.on_loom = True
+    loom.edges = [
+        {
+            "src_kind": "github_issue",
+            "src_ref": f"{REPO}#7",
+            "rel_type": "fixes",
+            "dst_kind": "github_pr",
+            "dst_ref": f"{REPO}#9",
+            "direction": "in",
+        }
+    ]
+
+    async def item_documents(source: Any, wanted: Any) -> dict[int, tuple[str, str]]:
+        return {7: ("team", f"github://{REPO}/issues/7")}
+
+    async def graph_edges(source: Any, located: tuple[str, str]) -> None:
+        raise RuntimeError("the links read failed")
+
+    monkeypatch.setattr(loom_reads, "item_documents", item_documents)
+    monkeypatch.setattr(loom_reads, "graph_edges", graph_edges)
+    degradations.begin()
+    out = await h.handle_tracker_links(
+        TrackerLinksInput(org=ORG, namespace=NS, issue_number=7, include_record=True)
+    )
+    assert out.edges is None and not out.tracker_unavailable and out.verdict == "not_computed"
+    assert out.record == {"status": "served", "numbers": [9]}
+    assert degradations.current() == ["tracker: loom_links_unread (RuntimeError)"]
+
+
+def test_no_worker_pass_covers_a_binding_on_loom_s_store(monkeypatch) -> None:
+    from server.tracker.workers import embed
+    from tests.unit import _tracker_loom as tl
+
+    tl.bind(monkeypatch, tl.loom_row())
+    try:
+        assert (tl.ORG, tl.NAMESPACE) not in wk.due_scope()
+        assert (tl.ORG, tl.NAMESPACE) not in embed.due_scope()
+    finally:
+        from server.tracker.app import registry_sources
+
+        registry_sources.reset_for_tests()
+
+
 def test_passes_floor_is_the_score_then_a_closing_keyword() -> None:
     closes = {"score": 2.5, "closes_mention": 2, "bm25_title": 1.0, "bm25_body": 1.0}
     text = {"score": 1.05, "closes_mention": 0, "bm25_title": 6.0, "bm25_body": 4.0}
@@ -809,27 +975,42 @@ def test_passes_floor_is_the_score_then_a_closing_keyword() -> None:
 @pytest.mark.asyncio
 async def test_fix_candidate_respects_the_floor_and_fails_open_to_none(monkeypatch) -> None:
     repo = _Repo()
+    external = _Source([], {})  # a binding on its external database
     new = T0 + timedelta(days=30)
     top = _row(1, 10, rank=1, score=1.05, at=new)
     top.update(bm25_title=6.0, bm25_body=4.0, bm25_norm=1.0)
     runner = _row(1, 11, rank=2, score=0.6, at=new)
     runner.update(bm25_title=3.0, bm25_body=3.0, bm25_norm=0.6)
     repo.by_issue[1] = [top, runner]
-    assert await lk.fix_candidate(ORG, NS, 1, repo=repo) is None  # text-only: never taken
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=repo) is None  # text-only: never taken
     top.update(closes_mention=2, score=2.55)
-    got = await lk.fix_candidate(ORG, NS, 1, repo=repo)
+    got = await lk.fix_candidate(external, ORG, NS, 1, repo=repo)
     assert got is not None and got["pr_number"] == 10 and got["source"] == "candidate"
     assert got["why"][0] == "closes" and got["margin"] == pytest.approx(1.667, abs=1e-3)
     monkeypatch.setattr(settings, "tracker_links_min_score", 3.0)
-    assert await lk.fix_candidate(ORG, NS, 1, repo=repo) is None
-    assert await lk.fix_candidate(ORG, NS, 2, repo=repo) is None
-    assert await lk.fix_candidate(ORG, "", 1, repo=repo) is None
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=repo) is None
+    assert await lk.fix_candidate(external, ORG, NS, 2, repo=repo) is None
+    assert await lk.fix_candidate(external, ORG, "", 1, repo=repo) is None
 
     class _Broken:
         async def candidates_for_issue(self, *a, **k):
             raise RuntimeError("table missing")
 
-    assert await lk.fix_candidate(ORG, NS, 1, repo=_Broken()) is None
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=_Broken()) is None
+
+    class _Unread(_Source):
+        async def reads_loom(self) -> bool:
+            raise RuntimeError("the binding was not read")
+
+    # a store check that fails reads no candidate: the list above the floor stays unread
+    monkeypatch.setattr(settings, "tracker_links_min_score", 0.9)
+    kept = _Repo()
+    kept.by_issue[1] = [_closing_row(1, 10, at=new)]
+    with degradations.unit():
+        assert await lk.fix_candidate(_Unread([], {}), ORG, NS, 1, repo=kept) is None
+        assert degradations.current() == ["tracker: fix_candidate_unread (RuntimeError)"]
+    assert kept.issue_reads == []
+    assert await lk.fix_candidate(external, ORG, NS, 1, repo=kept) is not None
 
 
 # ---------------------------------------------------------------- consumers
@@ -853,7 +1034,7 @@ def code_wired(monkeypatch):
     async def _as_of(repo, org, ns):
         return {"commit": "head", "status": "fresh"}
 
-    monkeypatch.setattr(hb, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     import server.code.app.search_fanout as fanout
 
     async def _authorize(org, namespaces, *, op="code.search"):
@@ -878,8 +1059,8 @@ class _CodeRepo:
             "labels": [],
         }
 
-    async def backport_prs_titled(self, org, ns, upstream, *, limit=8):
-        return []
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        return {}
 
     async def symbol_names_present(self, org, ns, names):
         return {}
@@ -895,12 +1076,17 @@ class _CodeRepo:
 
 
 class _TrackerSrc:
+    on_loom = False  # an external binding, unless a case says otherwise
+
     def __init__(self, *, fixes: list | None = None, edges: list | None = None) -> None:
         self.fixes, self.edges = fixes or [], edges or []
         self.change_calls: list[int] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
 
     async def items_by_number(self, org, ns, nums):
         return {
@@ -918,6 +1104,10 @@ class _TrackerSrc:
             }
             for n in nums
         }
+
+    async def items_by_ref(self, org, ns, refs):
+        rows = await self.items_by_number(org, ns, [int(r.rpartition("#")[2]) for r in refs])
+        return {f"{REPO}#{n}": row for n, row in rows.items()}
 
     async def fix_prs_of_issue(self, org, ns, number):
         return list(self.fixes)
@@ -1036,10 +1226,12 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     assert out.paths == ["src/Storages/MergeTree/MergeTreeData.cpp"]
     assert out.fix_candidate["paths_used"] == out.paths and holder["src"].change_calls == [119348]
     assert holder["src"].scan["paths"] == out.paths and "fix_candidate" in out.model_dump()
-    # a caused_by edge: the graph names the culprit, no candidate is read
+    # a caused_by edge carries no provenance: it names no culprit, and the fix candidate
+    # is still read (the edge's number is an issue here, so it marks nothing either)
     holder["src"] = _TrackerSrc(
         edges=[
             {
+                "src_ref": f"{REPO}#115506",
                 "rel_type": "caused_by",
                 "direction": "out",
                 "dst_kind": "github_pr",
@@ -1050,8 +1242,119 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     out = await hbi.handle_code_bisect_candidates(
         CodeBisectCandidatesInput(org=ORG, namespace=CODE_NS, issue_number=115506, marks=False)
     )
-    assert out.named_by_graph == [100] and out.fix_candidate is None
-    assert "fix_candidate" not in out.model_dump()  # byte for byte the candidate-free payload
+    assert out.named_by_graph == [] and out.verdict != "graph_named"
+    assert out.fix_candidate is not None and out.fix_candidate["pr_number"] == 119348
+    assert all(c.get("named_by") != "caused_by_lead" for c in out.candidates)
+
+
+def _reads_no_read_namespace(mp: pytest.MonkeyPatch) -> None:
+    tl.reach(mp, {})
+
+
+def _a_field_class_is_hidden(mp: pytest.MonkeyPatch) -> None:
+    classed_world(mp, [Declaration("team", "contact", "contact", "facet:plans/r1")])
+
+
+def _a_spec_that_does_not_parse(mp: pytest.MonkeyPatch) -> None:
+    tl.bind(mp, tl.loom_row(raw_spec='{"read_namespaces": []}'))
+
+
+# The statements a bisect of issue 7 sends over the binding for a request it admits.
+_READ = ["issue_text", "items_issues", "items_prs"]
+
+
+def _kept_candidates() -> _Repo:
+    """The list the links pass stored for issue 7 over the binding's external database."""
+    row = _closing_row(7, 9, at=T0 + timedelta(days=30))
+    row.update(
+        issue_title="an issue title",
+        pr_title="a change title",
+        pr_url="https://git.example/acme/api/pull/9",
+    )
+    repo = _Repo()
+    repo.by_issue[7] = [row]
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("request_of", "refused", "statements"),
+    [
+        pytest.param(None, False, _READ, id="reads_the_namespace"),
+        pytest.param(_reads_no_read_namespace, False, _READ, id="reads_no_read_namespace"),
+        pytest.param(_a_field_class_is_hidden, True, [], id="a_field_class_is_hidden"),
+        pytest.param(_a_spec_that_does_not_parse, True, [], id="a_spec_that_does_not_parse"),
+    ],
+)
+async def test_a_bisect_reads_no_link_candidate_over_a_binding_on_loom_s_store(
+    monkeypatch: pytest.MonkeyPatch, request_of: Any, refused: bool, statements: list[str]
+) -> None:
+    """The links pass computes no candidates over Loom's store, so a bisect reads none
+    there: it names no link candidate as its `fix_candidate` and reads no change for one,
+    whatever the request reads of the binding. `tracker_unavailable` is what the issue
+    read made it."""
+    tl.bind(monkeypatch)
+    tl.reach(monkeypatch, {"team": True})
+    if request_of is not None:
+        request_of(monkeypatch)
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    monkeypatch.setattr(hbi, "require_code_intel", lambda: None)
+    monkeypatch.setattr(hbi, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(hbi, "CodeRepo", lambda: _CodeRepo())
+
+    async def _authorized(org, code_ns, *, hides_answer=True):
+        return tl.NAMESPACE
+
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", _authorized)
+    repo = _kept_candidates()
+    monkeypatch.setattr(qr, "TrackerLinksRepo", lambda: repo)
+    out = await hbi.handle_code_bisect_candidates(
+        CodeBisectCandidatesInput(org=tl.ORG, namespace="code-team", issue_number=7, marks=False)
+    )
+    assert out.fix_candidate is None and "fix_candidate" not in out.model_dump()
+    assert out.tracker_unavailable is refused
+    assert sorted(s.tag for s in gate.statements) == statements
+    source = tsrc.tracker_source(tl.ORG, tl.NAMESPACE)
+    assert await lk.fix_candidate(source, tl.ORG, tl.NAMESPACE, 7, repo=repo) is None
+    assert repo.issue_reads == []
+
+
+async def test_fix_candidate_reads_no_candidate_over_loom_s_store_with_tracker_reads_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With tracker reads switched off, `fix_candidate` over a binding on Loom's store
+    answers `None` with no note, and the candidate list, which holds a closing row above
+    the floor, is not read."""
+    tl.bind(monkeypatch)
+    tl.reach(monkeypatch, {"team": True})
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    repo = _kept_candidates()
+    source = tsrc.tracker_source(tl.ORG, tl.NAMESPACE)
+    with degradations.unit():
+        got = await lk.fix_candidate(source, tl.ORG, tl.NAMESPACE, 7, repo=repo)
+        notes = degradations.current()
+    assert repo.issue_reads == [] and got is None and notes == []
+    assert gate.statements == []
+
+
+@pytest.mark.asyncio
+async def test_a_backport_gap_reads_no_link_candidate_over_a_binding_on_loom_s_store(
+    code_wired, monkeypatch
+) -> None:
+    """Where the record names no fix, a backport gap over a binding on Loom's store says
+    `no_fix`: it reads no candidate list."""
+    source = _TrackerSrc()
+    source.on_loom = True
+    code_wired["src"] = source
+    monkeypatch.setattr(hb, "CodeRepo", lambda: _CodeRepo())
+    repo = _kept_candidates()
+    monkeypatch.setattr(qr, "TrackerLinksRepo", lambda: repo)
+    out = await hb.handle_code_backport_gap(
+        CodeBackportGapInput(org=ORG, namespace=CODE_NS, issue_number=7)
+    )
+    assert out.fix_candidate is None and "fix_candidate" not in out.model_dump()
+    assert out.verdict == "unknown" and "no_fix" in out.causes
+    assert repo.issue_reads == [] and source.change_calls == []
 
 
 @pytest.mark.asyncio

@@ -4,17 +4,24 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.api.models_common import (
     _CodeIdentity,
     _drop_empty_lessons,
+    _drop_unset_overlay,
     _LessonsOut,
     _ResultLessons,
+    _WorkingTree,
+    _WorkingTreeOut,
 )
 from server.code.domain.units import CodeUnit
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.outline (one file's declarations with line spans)
@@ -45,7 +52,9 @@ OUTLINE_DEFAULT_KINDS: tuple[str, ...] = (
 )
 
 
-class CodeOutlineInput(_CodeIdentity, _ResultLessons):
+class CodeOutlineInput(
+    _CodeIdentity, _WorkingTree, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+):
     """ "What is in this file?" — the question a whole-file read answers at
     the price of the whole file. The outline answers it from the symbol
     table: every declaration in source order with its line span, so the
@@ -61,20 +70,23 @@ class CodeOutlineInput(_CodeIdentity, _ResultLessons):
     token_budget: int = Field(default=0, ge=0)
 
 
-class CodeOutlineOutput(_LessonsOut):
+class CodeOutlineOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho, PerItemEcho):
     @model_serializer(mode="wrap")
-    def _drop_empty_head(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # only a reference fixture carries a head; other outlines omit it
+    def _drop_empty_keys(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # only a reference fixture carries a head, and only a deleted file a note
         data: dict[str, Any] = handler(self)
         if not data.get("head"):
             data.pop("head", None)
             data.pop("head_truncated", None)
-        return _drop_empty_lessons(data)
+        if not data.get("overlay_note"):
+            data.pop("overlay_note", None)
+        return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # The repo-relative path read, normalised from the request.
-    path: str
-    # source order: {kind, qualified_name, signature, start_line, end_line, tier}
-    entries: list[dict[str, Any]]
+    path: Annotated[str, CONTENT]
+    # source order: {kind, qualified_name, signature, start_line, end_line, tier}; every
+    # entry of a file sent in `working_files` comes from its text, with tier `overlay`
+    entries: Annotated[list[dict[str, Any]], CONTENT]
     total: int  # declarations found for the requested kinds
     # Entries in `entries`.
     returned: int
@@ -84,12 +96,13 @@ class CodeOutlineOutput(_LessonsOut):
     # nothing was elided); a larger token_budget re-fetches the whole list.
     next: str = ""
     # False when the path has no live symbol rows: unindexed, renamed, or
-    # the index has not caught up — read the file.
+    # the index has not caught up — read the file. True for a file whose sent text was read.
     indexed: bool = True
     # Why `entries` is empty, '' when it is not.
     # `no_indexed_paths`: the file type declares nothing the symbol table
     # indexes (.sql / .reference / .xml / .md) or the held file has none of
-    # the requested kinds — an answer; read the file if you need its text.
+    # the requested kinds — an answer; read the file if you need its text. Also the verdict
+    # of a file in `working_deleted`, whose deletion `overlay_note` says.
     # `not_covered`: a source-language path the index does not hold (abstain).
     # `no_match`: the file is held but its parse failed (abstain).
     verdict: str = ""
@@ -100,7 +113,7 @@ class CodeOutlineOutput(_LessonsOut):
     # A reference fixture (lang `reference`) declares nothing; its indexed head (first
     # 4,000 chars) is returned here instead, with `head_truncated` when the file is
     # longer. Absent for every other file.
-    head: str = ""
+    head: Annotated[str, CONTENT] = ""
     # True when the fixture is longer than the `head` returned; omitted with `head`.
     head_truncated: bool = False
     # Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1
@@ -108,6 +121,13 @@ class CodeOutlineOutput(_LessonsOut):
     as_of: dict[str, Any] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # On the wire only when a working tree was sent: true = the file is answered as the
+    # checkout has it, from its text when that was sent and is not in `overlay_unused`.
+    overlay: bool = False
+    # `working:` and a digest of what was sent.
+    overlay_head_sha: str = ""
+    # Says that the edits delete the file; omitted for any other file.
+    overlay_note: str = ""
 
 
 # ============================================================
@@ -115,7 +135,7 @@ class CodeOutlineOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeEnclosingInput(_CodeIdentity, _ResultLessons):
+class CodeEnclosingInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     """Batched `path:line` -> enclosing function. Built for the grep shim:
     real grep stays exact, then ONE round-trip names the function every hit
     sits in — the "which function is this line in?" question that otherwise
@@ -164,7 +184,7 @@ class CodeEnclosingInput(_CodeIdentity, _ResultLessons):
     )
 
 
-class CodeEnclosingOutput(_LessonsOut):
+class CodeEnclosingOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # one entry per input location, input order preserved:
     # {path, line, symbol, symbol_id, qualified_name, signature, tier, kind,
     #  start_line, end_line}
@@ -176,7 +196,7 @@ class CodeEnclosingOutput(_LessonsOut):
     # With include_body, resolved entries add {body, body_elided, next}:
     # body is the whole unit ("" when elided for budget), next is the
     # lookup that fetches it.
-    results: list[dict[str, Any]]
+    results: Annotated[list[dict[str, Any]], CONTENT]
     # Locations that landed inside a function, type, or document section.
     resolved: int
     paths_indexed: int  # distinct input paths that have any symbol rows
@@ -198,7 +218,7 @@ class CodeEnclosingOutput(_LessonsOut):
     # callers: [qualified names], callees: [...], tests: [paths], epistemic,
     # causes}. Rows keep symbol_id, so a consumer joins a hit to its entry.
     # Type fallbacks (class/struct bodies) carry no call edges and get none.
-    neighbours: list[dict[str, Any]] = Field(default_factory=list)
+    neighbours: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     anchors: int = 0  # distinct enclosing functions the block covers
     anchors_capped: bool = False  # more resolved functions than the 20 cap
     # Tokens of the neighbours block alone; 0 when `neighbours` is off.
@@ -210,7 +230,7 @@ class CodeEnclosingOutput(_LessonsOut):
 # ============================================================
 
 
-class CodeTraceInput(_CodeIdentity):
+class CodeTraceInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Paste a stack trace / backtrace; get each frame resolved to its
     definition in one call — the incident-workflow entry point. Frames the
     index can't resolve are returned unresolved, never dropped: the frame
@@ -227,11 +247,11 @@ class CodeTraceInput(_CodeIdentity):
     token_budget: int = Field(default=0, ge=0)
 
 
-class CodeTraceOutput(BaseModel):
+class CodeTraceOutput(AudienceEcho):
     # One entry per recognized frame, trace order: {frame, qualified_name, path, line,
     # symbol_id, resolved}; `frame` is the frame as read (a Python frame as
     # `dir/file.py:N in name`), the other fields its definition's.
-    frames: list[dict[str, Any]]
+    frames: Annotated[list[dict[str, Any]], CONTENT]
     # The resolved definitions, whole units within `token_budget`.
     definitions: list[CodeUnit]
     # Estimated tokens of `definitions`.
@@ -245,7 +265,7 @@ class CodeTraceOutput(BaseModel):
 # ============================================================
 
 
-class CodeExamplesInput(_CodeIdentity):
+class CodeExamplesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # The symbol: a qualified name or a `path:line` inside it; ignored when `symbol_id` is set.
     name: str = ""
     # The symbol's id from an earlier code.* answer; wins over `name`.
@@ -254,9 +274,9 @@ class CodeExamplesInput(_CodeIdentity):
     top_k: int = Field(default=3, ge=1, le=10)
 
 
-class CodeExamplesOutput(BaseModel):
+class CodeExamplesOutput(AudienceEcho):
     # Call sites, test-covered callers first: {caller, path, line, tier, test_covered, body},
     # body = the smallest chunk around the line (up to 4,000 chars, '' when none).
-    examples: list[dict[str, Any]]
+    examples: Annotated[list[dict[str, Any]], CONTENT]
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

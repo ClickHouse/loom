@@ -8,19 +8,19 @@
 // holds. LOOM_PROMPT_CONTEXT=off (the install option `prompt_context`) stops
 // them, and so does LOOM_TEST_REPORT=off (the option `test_report`).
 //
-// A bug report is a prompt the pointer hook (hooks/loom-prompt-pack.mjs) would
-// search and ask the listwise pick for (`codeLookup` and `pickAsked` in
-// lib/prompt-pack.mjs): twelve words or more, or a word such as `error` or
-// `crash`, in a prompt that is no named question, no slash command and none of
-// the prompts that hook skips. The prompt's text is read here and sent nowhere.
-// A row is read by its key, which names the repository by the id of the
-// checkout's remote (`resolveScope`): a folder outside a checkout has no row,
-// and a checkout with no remote has one only where `LOOM_REPO_REMOTE` names a
-// remote. The remote is the one `LOOM_REPO_REMOTE` names, where it is set, then
-// the one a cached match of the code index names, where one is cached for the
-// checkout, then `upstream`, `origin` and the first remote: without the
-// setting, a session with a cached match and one without can read different
-// rows in one checkout.
+// A bug report is a prompt the pointer hook (hooks/loom-prompt-pack.mjs) would,
+// with LOOM_PROMPT_PLAN not `compact`, search and ask the listwise pick for
+// (`codeLookup` and `pickAsked` in lib/prompt-pack.mjs): twelve words or more,
+// or a word such as `error` or `crash`, in a prompt that is no named question,
+// no slash command and none of the prompts that hook skips. The prompt's text
+// is read here and sent nowhere. A row is read by its key, which names the
+// repository by the id of the checkout's remote (`resolveScope`): a folder
+// outside a checkout has no row, and a checkout with no remote has one only
+// where `LOOM_REPO_REMOTE` names a remote. The remote is the one
+// `LOOM_REPO_REMOTE` names, where it is set, then the one a cached match of the
+// code index names, where one is cached for the checkout, then `upstream`,
+// `origin` and the first remote: without the setting, a session with a cached
+// match and one without can read different rows in one checkout.
 //
 // The test cost line, in a session that has the test report, where an earlier
 // session stored what a whole run of a slow test file costs in this
@@ -40,7 +40,8 @@
 // or more, with the seconds each takes and the timeout it may need
 // (lib/command-cost.mjs).
 //
-// Each row is one `memory.get`, and the three are sent together. The session
+// Each row is one `memory.get`, and the three are sent together, under the
+// session's run (runLabelHeaders), as the hooks' other reads are. The session
 // keeps the row it read last, a miss too, with the checkout it was read in: a
 // later bug report in that checkout sends no read. A read is waited for no
 // longer than the default bound of a prompt that asks the code index for no
@@ -67,8 +68,10 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { runLabelHeaders } from "../lib/run-citation.mjs";
 import { codeLookup, packPayload, pickAsked, PROMPT_TIMEOUT_MS } from "../lib/prompt-pack.mjs";
-import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
+import { mayRecall } from "../lib/recall-gate.mjs";
+import { stripSwitch } from "../lib/session-switches.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 
 const ENABLED = planeEnabled("memory") && promptContextOn() && testReportOn();
@@ -102,9 +105,7 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
-  // Off the record or under `loom: no-recall`: no read.
-  const view = offView(payload);
-  if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) {
+  if (!mayRecall({ payload, kind: "prompt" }).ok) {
     scheduleExit(0);
     return;
   }
@@ -124,7 +125,7 @@ async function main() {
   const scopeOf = () => (scope ??= resolveScope(cwd));
   // The user's prompt waits on the reads: a line that arrives later helps no one.
   const timeoutMs = Math.min(PROMPT_TIMEOUT_MS, requestTimeoutMs());
-  const options = { token, serverUrl: resolveServerUrl(), timeoutMs };
+  const options = { token, serverUrl: resolveServerUrl(), timeoutMs, headers: runLabelHeaders(payload.session_id) };
   const notes = await Promise.all(ROW_LINES.map((row) => rowNote(row, payload, root, scopeOf, options)));
   scheduleExit(0);
   const context = notes.filter(Boolean).join("\n");

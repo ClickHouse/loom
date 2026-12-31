@@ -9,9 +9,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN, UNEMBEDDED_EMBED_EXCLUDE
+from server.embedding.fake import FakeNGramEmbedder
 from server.insights.app import provider_rebuild_batch
 from server.insights.app.provider_rebuild_batch import (
     PASSAGE_TABLES,
+    QUERY_VECTOR_TABLES,
+    SEARCH_QUERY_TABLES,
     SPECIAL_TEXT_TABLES,
     TEXT_COLUMNS,
     RebuildBatchError,
@@ -22,14 +25,24 @@ from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
 from server.settings import settings
 from tests.unit._fake_credentials import AWS_KEY_ID, OPENAI_KEY
 
+# The vector the target answers for a document, a query and a search's query.
+DOCUMENT, QUERY, SEARCH = [0.6, 0.8], [0.8, 0.6], [1.0, 0.0]
+
 
 @pytest.fixture
 def target():
-    async def embed(texts):
-        return [[0.6, 0.8] for _ in texts]
+    def answering(vector):
+        async def embed(texts):
+            return [vector for _ in texts]
+
+        return AsyncMock(side_effect=embed)
 
     return SimpleNamespace(
-        model_name="target-model", dim=2, embed_many=AsyncMock(side_effect=embed)
+        model_name="target-model",
+        dim=2,
+        embed_many=answering(DOCUMENT),
+        embed_queries=answering(QUERY),
+        embed_searches=answering(SEARCH),
     )
 
 
@@ -115,6 +128,85 @@ async def test_a_key_with_no_axis_text_and_a_vector_still_fails(target):
     row = {**row_for("memory_embeddings"), "memory_key": "___"}
     with pytest.raises(RebuildBatchError, match="source_text_missing"):
         await rebuild_batch("memory_embeddings", [row], target)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", sorted(set(TEXT_COLUMNS) | SPECIAL_TEXT_TABLES))
+async def test_each_table_is_rebuilt_with_its_vectors_purpose(table, target):
+    """A cached `code.ask` answer's question and a search's query node are compared with
+    a query's vector: rebuilt as queries, the node's as a search's, cut as a search cuts
+    it. Every other table stores documents."""
+    out = await rebuild_batch(table, [row_for(table)], target, source_texts={0: "tracker source"})
+    vector = {"query_nodes": SEARCH, "code_answers": QUERY}.get(table, DOCUMENT)
+    columns = [surface.column for surface in EMBEDDING_SURFACES if surface.table == table]
+    assert [out.rows[0][column] for column in columns] == [vector] * len(columns)
+
+
+def test_the_query_tables_are_the_cached_answer_and_the_search_node():
+    assert QUERY_VECTOR_TABLES == {"code_answers", "query_nodes"}
+    assert SEARCH_QUERY_TABLES == {"query_nodes"}
+
+
+class _Words:
+    """A target that counts words and holds five a text."""
+
+    model_name, dim, max_input_tokens = "target-model", 2, 5
+
+    def __init__(self):
+        self.sent: list[list[str]] = []
+
+    def count_tokens(self, text):
+        return len(text.split())
+
+    async def embed_many(self, texts):
+        self.sent.append(list(texts))
+        return [[0.6, 0.8] for _ in texts]
+
+    async def embed_queries(self, texts):
+        raise AssertionError("no query table here")
+
+    embed_searches = embed_queries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("table", "path"),
+    [
+        ("memory_embeddings", "memory"),
+        ("entity_vectors", "memory"),
+        ("conversation_embeddings", "conversation"),
+        ("qa_item_embeddings", "tracker"),
+        ("chunks", "span"),
+        ("code_summaries", "code"),
+        ("code_chunks", "code"),
+    ],
+)
+async def test_a_text_past_the_targets_limit_is_cut_as_its_write_path_cuts_it(
+    table, path, monkeypatch
+):
+    """The previous embedder took it whole; the target cuts it, counted, rather than fail
+    the batch."""
+    from server.core.token_counter import TRUNCATION_MARK
+    from tests.unit.embedder_tokens import count_embed_inputs
+
+    counted = count_embed_inputs(monkeypatch)
+    long = " ".join(f"w{i}" for i in range(40))
+    row = row_for(table)
+    if table in TEXT_COLUMNS:
+        row[TEXT_COLUMNS[table]] = long
+    if table == "code_chunks":
+        row["context_text"] = long
+    if table == "chunks":
+        row.update(context="", content=long)
+    if table == "memory_embeddings":
+        row["memory_key"] = "dog"  # its key vector's text: short, never cut
+    words = _Words()
+    out = await rebuild_batch(table, [row], words, source_texts={0: long})
+    (sent,) = words.sent
+    assert sent[0].startswith("w0 w1") and sent[0].endswith(TRUNCATION_MARK.strip())
+    assert all(words.count_tokens(t) <= 5 for t in sent)
+    assert {c["path"] for c in counted["cut"]} == {path}
+    assert out.rows[0]["embedding_dim"] == 2
 
 
 @pytest.mark.asyncio
@@ -231,7 +323,11 @@ async def test_a_raw_targets_failure_logs_the_providers_own_type(caplog):
         )
 
     with pytest.raises(RebuildBatchError):
-        await rebuild_batch("chunks", [row_for("chunks")], RebuildEmbedder("model", 2, fetch))
+        await rebuild_batch(
+            "chunks",
+            [row_for("chunks")],
+            RebuildEmbedder("model", 2, fetch, fetch, FakeNGramEmbedder(dim=2)),
+        )
     assert "rebuild batch (httpx.HTTPStatusError)" in caplog.text
     assert "secret" not in caplog.text
 
@@ -474,3 +570,59 @@ async def test_a_long_session_of_plain_chunks_without_vectors_is_read_once_per_p
     result = (await rebuild_batch("memory_chunks", rows[100:164], target)).rows
     assert len(asked) == 1 and len(passes) == 1
     assert [r["embedding_dim"] for r in result] == [2] * 64
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_size", [1, 3])
+async def test_another_users_chunk_at_the_same_position_keeps_the_import_hold(
+    page_size, target, monkeypatch
+):
+    parts = ["the staging account uses " + AWS_KEY_ID[:10], AWS_KEY_ID[10:] + " for uploads"]
+    rows = [
+        {**_without_vector("memory_chunks", parts[0]), "user_id": "one"},
+        {**row_for("memory_chunks"), "user_id": "two", "content": "plain words"},
+        {**_without_vector("memory_chunks", parts[1]), "user_id": "one", "chunk_index": 1},
+    ]
+    _stored_chunks(monkeypatch, rows)
+    staged = []
+    for i in range(0, len(rows), page_size):
+        result = await rebuild_batch("memory_chunks", rows[i : i + page_size], target)
+        staged.extend(result.rows)
+    assert [r["embedding_dim"] for r in staged] == [0, 2, 0]
+    target.embed_many.assert_awaited_once_with(["plain words"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_size", [1, 3])
+async def test_a_pin_that_combined_file_users_keeps_the_import_hold(page_size, target, monkeypatch):
+    from server.memory.api.models_evidence_transfer import EvidenceChunk, MemoryImportEvidenceInput
+    from server.memory.app import evidence_transfer as transfer
+    from server.memory.domain.labels import LabelSet
+
+    parts = [
+        ("one", 0, "the staging account uses " + AWS_KEY_ID[:10]),
+        ("two", 0, "plain words"),
+        ("one", 1, AWS_KEY_ID[10:] + " for uploads"),
+    ]
+    items = [
+        EvidenceChunk(session_id="s", user_id=u, chunk_index=i, content=text)
+        for u, i, text in parts
+    ]
+    request = MemoryImportEvidenceInput(
+        org="private-org", namespace="private-ns", agent="bot", chunks=items
+    )
+    held = await transfer._read_hold(items)
+    assert held == [True, False, True]
+    unlabelled = LabelSet((), (), "bot", "agent")
+    rows = [
+        transfer._chunk_row(request, item, "target", unlabelled, "model", datetime.now(UTC))
+        for item in items
+    ]
+    rows[1].update(embedding=DOCUMENT, embedding_dim=2)
+    _stored_chunks(monkeypatch, rows)
+    staged = []
+    for i in range(0, len(rows), page_size):
+        result = await rebuild_batch("memory_chunks", rows[i : i + page_size], target)
+        staged.extend(result.rows)
+    assert [r["embedding_dim"] for r in staged] == [0, 2, 0]
+    target.embed_many.assert_awaited_once_with(["plain words"])

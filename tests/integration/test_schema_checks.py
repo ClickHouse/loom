@@ -126,22 +126,31 @@ class _Team:
         """A shared memory whose text no other row shares, and the hash memory.get
         serves with it."""
         value = f"{key} reads sales.orders; note {_note()}."
-        self.call("memory.set", agent=AGENT, memory_key=key, value=value)
+        self.call("memory.set", agent=AGENT, memory_key=key, value=value, labels=[])
         return str(self.call("memory.get", agent=AGENT, memory_key=key)["content_sha256"])
+
+    def remember_many(self, values: dict[str, str]) -> None:
+        """Each check needs a stored target, even when the batch answered 200."""
+        entries = [
+            {"memory_key": key, "value": value, "labels": []} for key, value in values.items()
+        ]
+        written = self.call("memory.bulk_set", agent=AGENT, entries=entries)["written"]
+        assert len(written) == len(values) and all(row["memory_id"] for row in written), written
 
     def target(self, key: str) -> dict[str, str]:
         return {"target_kind": "memory", "target_key": key, "agent": AGENT}
 
-    def set(self, key: str, sha: str | None, token: str | None = None, **fields: Any) -> Any:
+    def set(
+        self, key: str, sha: str | None, token: str | None = None, **fields: Any
+    ) -> httpx.Response:
         body = {"source": "warehouse", "objects": ORDERS, **self.target(key), **fields}
         if sha is not None:
             body["if_match_sha256"] = sha
-        return self.refused("knowledge.schema_checks.set", token, **body)
+        return _settled(lambda: self.refused("knowledge.schema_checks.set", token, **body))
 
     def detach(self, key: str, **fields: Any) -> httpx.Response:
-        return self.refused(
-            "knowledge.schema_checks.set", **{**self.target(key), **fields}, objects=[]
-        )
+        body = {**self.target(key), **fields, "objects": []}
+        return _settled(lambda: self.refused("knowledge.schema_checks.set", **body))
 
     def person(self, subject: str, role: str = "admin") -> str:
         from server.auth.jwt import mint_token
@@ -336,7 +345,7 @@ def test_a_document_takes_a_check_and_one_users_document_does_not(
     team.call("knowledge.delete", source_uri=uri)
     gone = team.set("", read["content_sha256"], **target, objects=ORDERS[:1])
     assert gone.status_code == 404, gone.text
-    detached = team.refused("knowledge.schema_checks.set", **target, objects=[])
+    detached = team.detach("", **target)
     assert detached.status_code == 200, detached.text
     assert detached.json() == {"changed": True, "item": None}
     assert [r["event"] for r in _rows(ch_client, team.org)] == ["define", "remove"]
@@ -427,7 +436,7 @@ def test_twenty_concurrent_sets_of_one_target_leave_one_definition_in_force(
     declarations = [ORDERS, RUNS] * 10
 
     def one(objects: list[dict[str, str]]) -> httpx.Response:
-        return _settled(lambda: team.set("recipes/orders", sha, objects=objects))
+        return team.set("recipes/orders", sha, objects=objects)
 
     with ThreadPoolExecutor(max_workers=20) as pool:
         answers = list(pool.map(one, declarations))
@@ -493,7 +502,7 @@ def test_twenty_sets_of_new_targets_at_490_checks_attach_exactly_ten(
     hashes = {f"recipes/new-{i}": team.remember(f"recipes/new-{i}") for i in range(20)}
 
     def one(key: str) -> httpx.Response:
-        return _settled(lambda: team.set(key, hashes[key]))
+        return team.set(key, hashes[key])
 
     with ThreadPoolExecutor(max_workers=20) as pool:
         answers = list(pool.map(one, hashes))
@@ -510,12 +519,12 @@ def test_twenty_sets_of_new_targets_at_490_checks_attach_exactly_ten(
     assert attached == MAX_CHECKS
     # Changing an attached check at the ceiling is not counted, and a detach frees a place.
     held = next(a for a in answers if a.status_code == 200).json()["item"]["target_key"]
-    changed = _settled(lambda: team.set(held, hashes[held], objects=ORDERS[:1]))
+    changed = team.set(held, hashes[held], objects=ORDERS[:1])
     assert changed.status_code == 200 and changed.json()["changed"], changed.text
     waiting = next(k for k, a in zip(hashes, answers, strict=True) if a.status_code == 422)
-    assert _settled(lambda: team.set(waiting, hashes[waiting])).status_code == 422
-    assert _settled(lambda: team.detach(held)).status_code == 200
-    assert _settled(lambda: team.set(waiting, hashes[waiting])).status_code == 200
+    assert team.set(waiting, hashes[waiting]).status_code == 422
+    assert team.detach(held).status_code == 200
+    assert team.set(waiting, hashes[waiting]).status_code == 200
 
 
 def test_a_second_tenant_lists_and_gets_nothing(
@@ -670,32 +679,45 @@ def _seed_the_designed_size(team: _Team, keys: list[str]) -> None:
         rows.append(row(f"detached/{n:03d}", "define", start))
         rows.append(row(f"detached/{n:03d}", "remove", start + timedelta(days=1)))
     team.ch.insert("loom.knowledge_schema_checks", rows, column_names=_SEED_COLUMNS)
-    team.ch.command(
-        """
-        INSERT INTO loom.knowledge_schema_checks
-            (org, namespace, agent, target_kind, target_key, at, event, event_id,
-             definition_id, target_sha256, outcome, evidence, actor, source_class)
-        WITH concat('[', arrayStringConcat(arrayMap(n -> concat(
-                 '{"database":"sales","table":"orders","column":"c', leftPad(toString(n), 3, '0'),
-                 '","finding":"missing"}'), range(200)), ','), ']') AS findings
-        SELECT {org:String}, {ns:String}, {agent:String}, 'memory',
-               concat('checks/term-', leftPad(toString(number % {checks:UInt32}), 3, '0')),
-               {start:DateTime} + toIntervalDay(30)
-                   + toIntervalHour(intDiv(number, {checks:UInt32})),
-               'result', generateUUIDv4(), generateUUIDv4(), repeat('a', 64),
-               if(number % 10 = 0, 'drift', 'passed'), if(number % 10 = 0, findings, '[]'),
-               'process:lead', 'derived'
-        FROM numbers({results:UInt64})
-        """,
-        parameters={
-            "org": team.org,
-            "ns": team.ns,
-            "agent": AGENT,
-            "checks": len(keys),
-            "start": start,
-            "results": _DESIGNED_RESULTS,
-        },
-    )
+    # Bound the data in flight per insert as well as per block. The offset
+    # keeps each target's hourly history continuous across batches.
+    batch = len(keys) * 24 * 30
+    for offset in range(0, _DESIGNED_RESULTS, batch):
+        team.ch.command(
+            """
+            INSERT INTO loom.knowledge_schema_checks
+                (org, namespace, agent, target_kind, target_key, at, event, event_id,
+                 definition_id, target_sha256, outcome, evidence, actor, source_class)
+            WITH concat('[', arrayStringConcat(arrayMap(n -> concat(
+                     '{"database":"sales","table":"orders","column":"c', leftPad(toString(n), 3, '0'),
+                     '","finding":"missing"}'), range(200)), ','), ']') AS findings
+            SELECT {org:String}, {ns:String}, {agent:String}, 'memory',
+                   concat('checks/term-', leftPad(toString(number % {checks:UInt32}), 3, '0')),
+                   {start:DateTime} + toIntervalDay(30)
+                       + toIntervalHour(intDiv(number, {checks:UInt32})),
+                   'result', generateUUIDv4(), generateUUIDv4(), repeat('a', 64),
+                   if(number % 10 = 0, 'drift', 'passed'), if(number % 10 = 0, findings, '[]'),
+                   'process:lead', 'derived'
+            FROM numbers({offset:UInt64}, {results:UInt64})
+            """,
+            parameters={
+                "org": team.org,
+                "ns": team.ns,
+                "agent": AGENT,
+                "checks": len(keys),
+                "start": start,
+                "offset": offset,
+                "results": min(batch, _DESIGNED_RESULTS - offset),
+            },
+            # The conditional can allocate all 200 findings for each row before it
+            # selects every tenth one. Bound that allocation separately from sorting.
+            settings={
+                "max_block_size": 1024,
+                "min_insert_block_size_rows": 16384,
+                "min_insert_block_size_bytes": 32 * 1024 * 1024,
+                "max_threads": 1,
+            },
+        )
 
 
 @pytest.mark.slow
@@ -709,11 +731,9 @@ def test_a_list_at_the_designed_size_answers_inside_its_budget(
     team = _Team(control_plane_url, mint_test_token, ch_client, "checks-designed-size")
     keys = [f"checks/term-{n:03d}" for n in range(MAX_CHECKS)]
     for at in range(0, len(keys), 100):
-        entries = [
-            {"memory_key": key, "value": f"{key} reads sales.orders; note {_note()}."}
-            for key in keys[at : at + 100]
-        ]
-        team.call("memory.bulk_set", agent=AGENT, entries=entries)
+        team.remember_many(
+            {key: f"{key} reads sales.orders; note {_note()}." for key in keys[at : at + 100]}
+        )
     _seed_the_designed_size(team, keys)
     stored = ch_client.query(
         "SELECT count() FROM loom.knowledge_schema_checks "
@@ -803,8 +823,9 @@ async def test_a_namespace_with_500_checks_stays_inside_the_pass_budget(
     keys = [f"checks/term-{n:03d}" for n in range(MAX_CHECKS)]
     values = {key: f"{key} reads sales.orders; note {_note()}." for key in keys}
     for at in range(0, len(keys), 100):
-        entries = [{"memory_key": key, "value": values[key]} for key in keys[at : at + 100]]
-        await asyncio.to_thread(team.call, "memory.bulk_set", agent=AGENT, entries=entries)
+        await asyncio.to_thread(
+            team.remember_many, {key: values[key] for key in keys[at : at + 100]}
+        )
     drifted = keys[::10]
     start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=2)
     objects = json.dumps([STORED_ORDERS[0]], separators=(",", ":"))

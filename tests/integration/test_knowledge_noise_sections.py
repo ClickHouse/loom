@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.core.hashing import sha256_document_text  # noqa: E402
 from server.knowledge.app.writes import chunk_text  # noqa: E402
-from server.knowledge.domain.chunking import chunk_context, embedding_text  # noqa: E402
+from server.knowledge.domain.chunking import TextShape, embedding_text  # noqa: E402
 from server.knowledge.domain.live_chunks import live_chunk_sql  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -65,12 +65,13 @@ async def test_a_notes_section_is_stored_and_served_as_noise(control_plane_url, 
     # metadata and provenance, and the chunker's section metadata with the first revision,
     # the format and the label on the attendee list alone.
     labels = [{"noise": True}, {}]
-    chunks = chunk_text(NOTES)
+    # Cut as the server cut them: the title in each window's context, the source_uri its name.
+    chunks = chunk_text(NOTES, shape=TextShape(title=TITLE, name=src))
     expected = [
         (
             c.idx,
             c.text,
-            chunk_context(TITLE, "", c.breadcrumb),
+            c.context,
             [],
             "{}",
             {**c.meta, "revision": 1, "format": "", **label},
@@ -84,9 +85,17 @@ async def test_a_notes_section_is_stored_and_served_as_noise(control_plane_url, 
     ]
     assert [(*r[:5], json.loads(r[5]), *r[6:]) for r in rows] == expected
     # And the columns the write derives: one document version, embedding model and write
-    # time on every chunk, a vector of the recorded width, and the two content hashes.
+    # time on every chunk, a vector of the recorded width in its copy row, and the two
+    # content hashes.
+    widths = dict(
+        ch_client.query(
+            "SELECT (doc_version, chunk_idx), length(embedding) FROM loom.chunk_ivf "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {su:String}",
+            parameters={"org": ORG, "ns": ns, "su": src},
+        ).result_rows
+    )
     derived = ch_client.query(
-        "SELECT doc_version, embedding_model, embedding_dim, length(embedding), "
+        "SELECT doc_version, embedding_model, embedding_dim, chunk_idx, "
         "content_sha256, embed_input_sha256, ingested_at, created_at, doc_superseded_at "
         "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri = {su:String} AND "
@@ -95,13 +104,12 @@ async def test_a_notes_section_is_stored_and_served_as_noise(control_plane_url, 
         parameters={"org": ORG, "ns": ns, "su": src},
     ).result_rows
     assert len({(r[0], r[1], r[6]) for r in derived}) == 1
-    for c, (version, model, dim, width, content_sha, input_sha, at, created, gone) in zip(
+    for c, (version, model, dim, idx, content_sha, input_sha, at, created, gone) in zip(
         chunks, derived, strict=True
     ):
-        context = chunk_context(TITLE, "", c.breadcrumb)
-        assert version > 0 and model and dim == width > 0
+        assert version > 0 and model and dim == widths[(version, idx)] > 0
         assert content_sha == sha256_document_text(c.text)
-        assert input_sha == hashlib.sha256(embedding_text(context, c.text).encode()).hexdigest()
+        assert input_sha == hashlib.sha256(embedding_text(c.context, c.text).encode()).hexdigest()
         assert (created, gone) == (at, None)
 
     hits = {h.section_path: h for h in out}

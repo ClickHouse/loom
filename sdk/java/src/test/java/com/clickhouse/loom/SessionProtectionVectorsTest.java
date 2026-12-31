@@ -21,6 +21,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -181,12 +182,13 @@ class SessionProtectionVectorsTest {
     Path file =
         Path.of(System.getProperty("basedir", "."))
             .resolve("../testdata/session_protection_vectors.json");
-    return rows(JSON.readTree(file.toFile())).stream().map(row -> Arguments.of(row.name(), row));
+    return rows(JSON.readTree(file.toFile())).stream()
+        .map(row -> Arguments.of(Named.of(row.name(), row)));
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("vectors")
-  void theWalkGivesEachSharedVectorItsOutcome(String name, Row row) {
+  void theWalkGivesEachSharedVectorItsOutcome(Row row) {
     run(row);
   }
 

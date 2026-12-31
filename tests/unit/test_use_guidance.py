@@ -1,5 +1,6 @@
 """The permitted next step for one revision with the evidence the reader can inspect."""
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -135,3 +136,92 @@ def test_a_changed_upstream_asks_for_a_recheck_and_survives_a_rebuild() -> None:
         assert guidance.next_step == guidance_for_row(ROW, code_state="fresh").next_step
     plain = guidance_for_row(ROW, code_state="fresh").model_dump()
     assert "upstream" not in plain["freshness"]
+
+
+def test_a_refuted_row_is_inspect_only_with_evidence_refuted() -> None:
+    """Fails when a refuted hypothesis is offered as a lead or rule: the evidence went
+    against it, so it is read, never followed, whatever its review says."""
+    opts: dict[str, Any] = dict(source_state="unchanged", code_state="fresh", dispute="none")
+    refuted = guidance_for_row(ROW | REVIEW, pursuit="refuted", **opts)
+    assert (refuted.next_step, refuted.reasons[0]) == ("inspect_only", "evidence_refuted")
+    assert "not_pursued" not in refuted.reasons
+    # the reasons the other facts give still follow
+    assert "human_review_current" in refuted.reasons
+
+
+def test_a_set_aside_row_is_inspect_only_with_not_pursued() -> None:
+    opts: dict[str, Any] = dict(source_state="unchanged", code_state="fresh", dispute="none")
+    aside = guidance_for_row(ROW, pursuit="set_aside", **opts)
+    assert (aside.next_step, aside.reasons[0]) == ("inspect_only", "not_pursued")
+    assert "evidence_refuted" not in aside.reasons
+    current = guidance_for_row(ROW, **opts)
+    assert not {"evidence_refuted", "not_pursued"} & set(current.reasons)
+    # a retired row says so first
+    retired = guidance_for_row(ROW | {"status": "superseded"}, pursuit="set_aside", **opts)
+    assert retired.reasons[:2] == ["diagnostic_only", "not_pursued"]
+
+
+@pytest.mark.parametrize(
+    ("pursuit", "reason"), [("refuted", "evidence_refuted"), ("set_aside", "not_pursued")]
+)
+def test_re_deciding_keeps_the_pursuit_reason(pursuit: str, reason: str) -> None:
+    """Fails when a guidance decided again for another code state or dispute drops the
+    row's refuted or set-aside reason: the row would read as a lead again."""
+    from server.memory.domain.use_guidance import at_code_state, with_dispute
+
+    guidance = guidance_for_row(ROW, code_state="fresh", pursuit=pursuit)
+    for again in (at_code_state(guidance, "changed"), with_dispute(guidance, "none", None)):
+        assert (again.next_step, again.reasons[0]) == ("inspect_only", reason)
+
+
+def test_a_guidance_decided_for_another_code_state_keeps_its_dispute_object() -> None:
+    """Fails when a disputed definition served for a branch its links were not checked
+    on reads `unresolved` and names no other claim."""
+    from server.memory.domain.use_guidance import (
+        CodeState,
+        DefinitionDisputeDetail,
+        OtherClaim,
+        at_code_state,
+        with_dispute,
+    )
+
+    other = OtherClaim(
+        memory_key="definition/b",
+        memory_id="b" * 32,
+        version=3,
+        content_sha256=SHA,
+        actor="agent:writer",
+        term="Active user",
+        applies_to={},
+        body="Signed in within 90 days.",
+    )
+    detail = DefinitionDisputeDetail(
+        state="suspected", names=["active user"], applies_to={}, others=[other], incomplete=False
+    )
+    disputed = with_dispute(guidance_for_row(ROW, code_state="fresh"), "unresolved", detail)
+    states: tuple[CodeState, ...] = ("unknown", "changed", "fresh")
+    for state in states:
+        again = at_code_state(disputed, state)
+        assert again.freshness.code == state
+        assert (again.dispute, again.next_step) == ("unresolved", "clarify_dispute")
+        assert again.definition_dispute == detail
+        assert again.model_dump()["definition_dispute"]["others"][0]["memory_key"] == "definition/b"
+    # a guidance with no object gains none
+    plain = at_code_state(guidance_for_row(ROW, code_state="fresh"), "unknown")
+    assert plain.definition_dispute is None and "definition_dispute" not in plain.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("origin", "state"), [("recorded", "unconfirmed"), ("document", "confirmed")]
+)
+def test_an_unconfirmed_owner_is_its_own_reason(origin: str, state: str) -> None:
+    """Fails when a decision that holds only a people lead (a recorded one, or a mined one
+    a person confirmed) reads as an unconfirmed mined decision, or says nothing of it."""
+    from server.memory.api.models_trust import Confirmation
+    from server.memory.app.decision_trust import TrustFields, facts_of
+
+    t = TrustFields(origin=origin, confirmation=Confirmation(state=state), lead=True)
+    reasons = guidance_for_row(ROW | REVIEW, discussion=facts_of(t)).reasons
+    assert "people_unconfirmed" in reasons and "discussion_unconfirmed" not in reasons
+    led = guidance_for_row(ROW | REVIEW, discussion=facts_of(replace(t, lead=False))).reasons
+    assert "people_unconfirmed" not in led

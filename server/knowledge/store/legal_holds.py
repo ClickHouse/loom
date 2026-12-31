@@ -1,17 +1,30 @@
 """Statements of `loom.legal_holds`, and the reads of `loom.documents` that say what a hold
 covers. Every statement binds its values, filters on the `(org, namespace)` prefix and
-carries a LIMIT where it can return many rows. The app builds every column of a write.
-A statement that reads stored holds' targets inside reads past every cache, as the app
-reads the hold rows, so what it answers is about the version the app read."""
+carries a LIMIT where it can return many rows, except `addresses_naming`, whose caller
+binds one slice of hashes and needs every address. The app builds every column of a write.
+A statement that reads stored holds' targets inside reads at sequential consistency, as
+the app reads the hold rows, so what it answers is about the version the app read. Six
+reads a deleting path asks (`active_rows`, `active_count`, `active_namespaces`,
+`source_tags_of`, `waiting_erasure_of` and `held_params_of`) are decision statements for
+every caller (`ch.decision_reads`). A statement that carries the held-documents term in
+its own text is a decision statement at sequential consistency where a purge or a hold
+release picks its rows by it (`held_originals` here, and in the modules that send them
+`document_purge.purge_page`, `document_removals.free_deferred` and
+`hold_waits.free_waiting_rows`) or a hold update or release counts what it lets run by it
+(`would_run_counts` and `would_run_erasures` here), and keeps the scope of the path that
+sends it where it fills an answer."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params
-from server.core.ch import sequential_reads
+from server.code.domain.index.repo_documents import ADDRESS_ROOT
+from server.core import boot_copies, ch_params, governance_journal, pg, pg_registry
+from server.core.ch import decision_reads, sequential_reads
+from server.core.hashing import sha256_text
+from server.core.naming import is_mirror_name, shadow_of, shadow_targets, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import (
     AFTER,
@@ -21,12 +34,20 @@ from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     ONE_HOLD,
     OTHER_HOLDS,
+    REPO_ID_SQL,
+    HeldSet,
+    HoldsUnreadable,
     covered_sql,
     held_documents_sql,
+    held_params,
+    held_set_in,
     held_targets_sql,
+    hold_from_row,
+    originals_sql,
     released_sql,
     source_names_of,
 )
+from server.knowledge.store import mirrors, pg_documents, pg_legal_holds
 
 TABLE = "loom.legal_holds"
 COLS = (
@@ -47,15 +68,63 @@ def _ch(ch: _CHClient | None) -> _CHClient:
     return ch or _default_client()
 
 
+async def mirror_owners(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The namespace of each mirror of `namespaces` (mirror -> namespace), deleted mirrors
+    included: a mirror holds no holds of its own, and its namespace's holds keep its
+    copies. No read when none has a mirror's name."""
+    found = [ns for ns in dict.fromkeys(namespaces) if is_mirror_name(ns)]
+    if not found:
+        return {}
+    owners = await mirrors.owners_of([(org, m) for m in found], ch=ch)
+    return {m: ns for (_, m), ns in owners.items()}
+
+
+async def hold_owners(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """`mirror_owners` of `namespaces`, and the target of each derived shadow among them,
+    by its name: a shadow holds no holds of its own either, and its target's holds keep
+    its documents."""
+    return shadow_targets(namespaces) | await mirror_owners(org, namespaces, ch=ch)
+
+
+async def held_params_of(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, Any]:
+    """`held_params` of `namespaces`, each mirror among them paired with its namespace and
+    each shadow with its target."""
+    with decision_reads():
+        return held_params(org, namespaces, owners=await mirror_owners(org, namespaces, ch=ch))
+
+
 async def active_rows(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The namespace's active holds, one more than it may hold so the app sees too many."""
-    return await _ch(ch).query_all(
-        f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND state = 'active' LIMIT {lim:UInt32}",
-        params={"org": org, "ns": namespace, "lim": MAX_ACTIVE_HOLDS + 1},
-    )
+    """The namespace's active holds, or for a mirror or a derived shadow those of the
+    namespace it belongs to, one more than it may hold so the app sees too many."""
+    with decision_reads():
+        owner = (await hold_owners(org, [namespace], ch=ch)).get(namespace, namespace)
+        return await _ch(ch).query_all(
+            f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND state = 'active' LIMIT {lim:UInt32}",
+            params={"org": org, "ns": owner, "lim": MAX_ACTIVE_HOLDS + 1},
+        )
+
+
+async def active_held_set(
+    org: str, namespace: str, *, owner: str | None = None, ch: _CHClient | None = None
+) -> HeldSet:
+    """What the active holds cover in `namespace` (`held_set_in`): in a mirror, the
+    source targets of the namespace it belongs to; in a derived shadow, every target of
+    its target's holds. A caller that read the registry row of the namespace a mirror or
+    a shadow belongs to hands it as `owner`, and the row is not read again.
+    HoldsUnreadable on more active holds than this build takes."""
+    active = await active_rows(org, owner or namespace, ch=ch)
+    if len(active) > MAX_ACTIVE_HOLDS:
+        raise HoldsUnreadable("more active holds than this build takes")
+    return held_set_in(namespace, (hold_from_row(r) for r in active))
 
 
 async def active_rows_in(
@@ -77,25 +146,118 @@ async def active_rows_in(
 
 
 async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    row = await _ch(ch).query_one(
-        f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "
-        "AND namespace = {ns:String} AND state = 'active'",
-        params={"org": org, "ns": namespace},
+    with decision_reads():
+        row = await _ch(ch).query_one(
+            f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND state = 'active'",
+            params={"org": org, "ns": namespace},
+        )
+        return int(row["n"]) if row else 0
+
+
+async def active_in_org(
+    org: str, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The namespace and number of each active hold of `org`, by namespace and number, at
+    most `limit`."""
+    return await _ch(ch).query_all(
+        f"SELECT namespace, hold_no FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND state = 'active' ORDER BY namespace, hold_no LIMIT {lim:UInt32}",
+        params={"org": org, "lim": limit},
     )
-    return int(row["n"]) if row else 0
 
 
 async def active_namespaces(
     org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
 ) -> set[str]:
-    """The namespaces of `org` (of `namespaces`, when given) with an active hold."""
-    named = "" if namespaces is None else " AND namespace IN {ns:Array(String)}"
+    """The namespaces of `org` (of `namespaces`, when given) with an active hold, and the
+    mirrors, deleted ones included, and derived shadows of those: their namespace's holds
+    keep their copies."""
+    with decision_reads():
+        owners = {} if namespaces is None else await hold_owners(org, namespaces, ch=ch)
+        named = "" if namespaces is None else " AND namespace IN {ns:Array(String)}"
+        rows = await _ch(ch).query_all(
+            f"SELECT DISTINCT namespace FROM {TABLE} FINAL WHERE org = {{org:String}}{named} "
+            "AND state = 'active' LIMIT 100000",
+            params={"org": org, "ns": sorted({*(namespaces or ()), *owners.values()})},
+        )
+        held = {str(r["namespace"]) for r in rows}
+        if namespaces is None:
+            copies = await mirrors.mirrors_of(org, sorted(held), ch=ch)
+            return held | set(copies) | {shadow_of(ns) for ns in held}
+        return {ns for ns in namespaces if owners.get(ns, ns) in held}
+
+
+async def held_originals(
+    org: str, namespace: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `shas`, the originals and extraction artifacts a stored version of a document
+    under an active hold of `namespace` names: its head, an older version, the head of
+    a deleted document. A mirror or a derived shadow reads the holds of the namespace it
+    belongs to. One keyed read of
+    the holds, and no read of documents, where none is active. Under the Postgres
+    authority also those a stored version names at an address the holds cover by the
+    head committed in Postgres there (`_held_by_committed_heads`), read only for the
+    hashes the statement leaves. Decision statements: the answer decides which originals
+    a purge deletes."""
+    with sequential_reads(), decision_reads():
+        owners = await hold_owners(org, [namespace], ch=ch)
+        owner = owners.get(namespace, namespace)
+        if not await active_count(org, owner, ch=ch):
+            return set()
+        rows = await _ch(ch).query_all(
+            originals_sql(held=True, stored=True, among=True),
+            params={**held_params(org, [namespace], owners=owners), "shas": sorted(set(shas))},
+        )
+        kept = {str(r["sha"]) for r in rows}
+        if pg.enabled() and (left := sorted(set(shas) - kept)):
+            kept |= await _held_by_committed_heads(org, namespace, owner, left, ch=ch)
+    return kept
+
+
+async def _held_by_committed_heads(
+    org: str, namespace: str, owner: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `shas`, those a stored version names at an address the active holds of `owner`
+    (the namespace, or the one a mirror or a shadow belongs to) cover by the source names
+    of the head committed in Postgres there, published or not: ClickHouse may not store
+    that head yet, so its statements do not list the address. One keyed read of the holds, and
+    nothing more where they name no source: a document or a repository target covers by
+    the address, which the caller's statement answered. Then one statement over the
+    namespace's stored versions and, where a stored version names a hash, the keyed read
+    of those addresses' heads. HoldsUnreadable on more active holds than this build
+    takes."""
+    held = await active_held_set(org, namespace, owner=owner, ch=ch)
+    if not held.has_sources():
+        return set()
+    named = await addresses_naming(org, namespace, shas, ch=ch)
+    if not named:
+        return set()
+    names = await committed_names_of(org, namespace, list(named))
+    return {
+        sha
+        for uri, at in named.items()
+        if held.covers(names.get(uri, frozenset()), uri)
+        for sha in at
+    }
+
+
+async def addresses_naming(
+    org: str, namespace: str, shas: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """Each address of `namespace` with a stored version, its head or an older one, that
+    names one of `shas` as its original or extraction artifact: address -> those of
+    `shas` its versions name. No LIMIT: a cut list would leave out an address that keeps
+    an original, and the caller binds one slice of hashes."""
     rows = await _ch(ch).query_all(
-        f"SELECT DISTINCT namespace FROM {TABLE} FINAL WHERE org = {{org:String}}{named} "
-        "AND state = 'active' LIMIT 100000",
-        params={"org": org, "ns": list(namespaces or ())},
+        "SELECT source_uri, groupUniqArray(sha) AS shas FROM ("
+        "SELECT source_uri, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (blob_path IN {shas:Array(String)} OR artifact_sha256 IN {shas:Array(String)})"
+        ") WHERE sha IN {shas:Array(String)} GROUP BY source_uri",
+        params={"org": org, "ns": namespace, "shas": sorted(set(shas))},
     )
-    return {str(r["namespace"]) for r in rows}
+    return {str(r["source_uri"]): [str(sha) for sha in r["shas"]] for r in rows}
 
 
 async def rows_page(
@@ -156,8 +318,72 @@ async def last_number(org: str, namespace: str, *, ch: _CHClient | None = None) 
 
 
 async def write(hold_row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """One whole version row."""
-    await _ch(ch).insert(TABLE, [hold_row])
+    """One whole version row, journalled (`governance_journal.governed_write`), and under
+    the Postgres authority its record after it: the record never holds a change ClickHouse
+    did not take."""
+    await governance_journal.governed_write(
+        TABLE, [hold_row], lambda: _ch(ch).insert(TABLE, [hold_row])
+    )
+    await record([hold_row])
+
+
+async def record(hold_rows: Sequence[Mapping[str, Any]]) -> None:
+    """Under the Postgres authority, record each row where the record lacks its hold or
+    holds an older version (`pg_legal_holds`); nothing under the ClickHouse authority."""
+    if pg.enabled():
+        await pg_legal_holds.record(hold_rows)
+
+
+async def copy_page(
+    after: str | None, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The newest row of each hold of the page past the cursor `after` (None at the start),
+    in key order, and the next page's cursor, None once the page was the table's tail
+    (`boot_copies.walk`). The walk binds a hold number as a String, which ClickHouse
+    compares with the column as a number."""
+    return await boot_copies.walk(_ch(ch), TABLE, pg_legal_holds.KEY, pg_legal_holds.COLUMNS, after)
+
+
+async def behind_record(
+    recorded: Sequence[tuple[str, str, int, int]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, int], tuple[int, str]]:
+    """Of the recorded holds, each (org, namespace, hold number, version), the keys
+    ClickHouse lacks or holds at an older version, each with the newest version ClickHouse
+    stores and that version's state: (0, '') for a hold it lacks. Every version counts, so
+    no FINAL; a key with no row joins as 0 only with `join_use_nulls = 0`."""
+    found: dict[tuple[str, str, int], tuple[int, str]] = {}
+    with sequential_reads():
+        for part in ch_params.chunks(list(recorded)):
+            rows = await _ch(ch).query_all(
+                "SELECT r.org AS org, r.namespace AS namespace, r.hold_no AS hold_no, "
+                "h.have AS have, h.state AS state FROM (SELECT k.1 AS org, k.2 AS namespace, "
+                "k.3 AS hold_no, k.4 AS recorded FROM (SELECT arrayJoin("
+                "{keys:Array(Tuple(String, String, UInt32, UInt64))}) AS k)) AS r "
+                "LEFT JOIN (SELECT org, namespace, hold_no, max(version) AS have, "
+                f"argMax(state, version) AS state FROM {TABLE} "
+                "WHERE (org, namespace, hold_no) IN (SELECT k.1, k.2, k.3 "
+                "FROM (SELECT arrayJoin({keys:Array(Tuple(String, String, UInt32, UInt64))}) "
+                "AS k)) GROUP BY org, namespace, hold_no) AS h "
+                "ON h.org = r.org AND h.namespace = r.namespace AND h.hold_no = r.hold_no "
+                "WHERE h.have < r.recorded SETTINGS join_use_nulls = 0",
+                params={"keys": list(part)},
+            )
+            for r in rows:
+                key = (str(r["org"]), str(r["namespace"]), int(r["hold_no"]))
+                found[key] = (int(r["have"]), str(r["state"]))
+    return found
+
+
+async def write_back(
+    hold_rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+) -> None:
+    """Recorded rows inserted as recorded, version included: the readers' FINAL serves
+    each over the older versions ClickHouse holds, which stay as a change leaves them.
+    The insert copies rows from one store to the other, so it journals nothing: a hold
+    write journals its change when it is made."""
+    if hold_rows:
+        with governance_journal.ungoverned("recorded holds are written as recorded"):
+            await _ch(ch).insert(TABLE, [dict(r) for r in hold_rows])
 
 
 async def marked_candidates(
@@ -181,20 +407,64 @@ def _presence(rows: Sequence[Mapping[str, Any]]) -> Presence:
 
 
 async def source_tags_of(
-    org: str, namespace: str, uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    uris: list[str],
+    *,
+    ch: _CHClient | None = None,
+    admits: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> Presence:
     """Each address of `uris` that has a row: the source names and the title of its head
-    (the newest row, live or a tombstone). Sliced past one parameter's bound."""
-    rows = await query_all_sliced(
-        _ch(ch),
-        f"SELECT source_uri, {_HEAD_STAGS} AS stags, "
-        "argMax(title, version) AS title FROM loom.documents "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
-        {"org": org, "ns": namespace, "uris": list(dict.fromkeys(uris))},
-        "uris",
+    (the newest row, live or a tombstone). With `admits`, a request's label condition of
+    one stored row (`label_scope.admits`), an address whose head it rejects is left out,
+    as one with no row. Sliced past one parameter's bound."""
+    labels = (
+        ""
+        if admits is None
+        else ", argMax(label_set_id, version) AS label_set_id, "
+        "argMax(reach_removed, version) AS reach_removed"
     )
+    with decision_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            f"SELECT source_uri, {_HEAD_STAGS} AS stags, "
+            f"argMax(title, version) AS title{labels} FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
+            {"org": org, "ns": namespace, "uris": list(dict.fromkeys(uris))},
+            "uris",
+        )
+    if admits is not None:
+        rows = [r for r in rows if admits({**r, "namespace": namespace})]
     return _presence(rows)
+
+
+async def committed_names_of(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    admits: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> dict[str, frozenset[str]]:
+    """Under the Postgres authority, the source names of the head committed in Postgres
+    at each address of `uris` that has one, published to ClickHouse or not, live or
+    deleted: the keyed read of the heads (`pg_documents.heads`), one statement per slice
+    of the addresses, cut where `source_tags_of` cuts them, so a statement reads the
+    heads of one slice whatever the length of the caller's list. With `admits`, as
+    `source_tags_of` takes it, a head it rejects is left out. {} with no read under the
+    ClickHouse authority, or for no address."""
+    if not pg.enabled():
+        return {}
+    columns: tuple[str, ...] = ("source_uri", "version", "tags")
+    if admits is not None:
+        columns += ("label_set_id", "reach_removed")
+    names: dict[str, frozenset[str]] = {}
+    for part in ch_params.chunks(list(dict.fromkeys(uris))):
+        heads = await pg_documents.heads(org, namespace, part, columns=columns)
+        for uri, head in heads.items():
+            if admits is None or admits({**head.row, "namespace": namespace}):
+                names[uri] = source_names_of(head.row.get("tags") or ())
+    return names
 
 
 def _combo(held: Sequence[str]) -> frozenset[str]:
@@ -220,6 +490,28 @@ async def source_combos(
     return {_combo(r["held"]): int(r["n"]) for r in rows}
 
 
+# The rows at a repository document address of the namespaces bound as `{held_ns}`.
+_REPO_ROWS = (
+    "FROM loom.documents WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+    f"AND startsWith(source_uri, '{ADDRESS_ROOT}')"
+)
+
+
+async def repository_counts(
+    org: str, namespace: str, rids: list[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Per repository of `rids`, the addresses of its document set in the namespace with
+    a row, live or deleted: what a repository target covers."""
+    if not rids:
+        return {}
+    rows = await _ch(ch).query_all(
+        f"SELECT {REPO_ID_SQL} AS rid, uniqExact(source_uri) AS n {_REPO_ROWS} "
+        f"AND {REPO_ID_SQL} IN {{rids:Array(String)}} GROUP BY rid",
+        params={"org": org, "held_ns": [namespace], "rids": sorted(set(rids))},
+    )
+    return {str(r["rid"]): int(r["n"]) for r in rows}
+
+
 async def document_rows(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
@@ -236,8 +528,7 @@ async def document_rows(
 
 def _page_params(org: str, holds: Sequence[tuple[str, int]]) -> dict[str, Any]:
     return {
-        "org": org,
-        "held_ns": sorted({ns for ns, _ in holds}),
+        **held_params(org, sorted({ns for ns, _ in holds}), owners={}),
         "holds": [(ns, no) for ns, no in holds],
     }
 
@@ -294,13 +585,31 @@ async def page_document_presence(
     }
 
 
+async def page_repository_counts(
+    org: str, holds: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], int]:
+    """`repository_counts` of the repository targets of stored holds over any
+    namespaces, their targets read inside: (namespace, repository id) -> addresses."""
+    if not holds:
+        return {}
+    targets = held_targets_sql(_PAGE_HOLDS)
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT namespace, {REPO_ID_SQL} AS rid, uniqExact(source_uri) AS n {_REPO_ROWS} "
+            f"AND (namespace, {REPO_ID_SQL}) IN (SELECT namespace, value FROM ({targets}) "
+            "WHERE kind = 'repository') GROUP BY namespace, rid",
+            params=_page_params(org, holds),
+        )
+    return {(str(r["namespace"]), str(r["rid"])): int(r["n"]) for r in rows}
+
+
 async def let_go(
     org: str, namespace: str, hold_no: int, gone: list[str], *, ch: _CHClient | None = None
 ) -> tuple[int, dict[int, int]]:
     """The documents the removal of the targets `gone` (their `target_key`s) stops the
     hold preserving, and per other active hold how many of those it still preserves."""
     client = _ch(ch)
-    params = {"org": org, "held_ns": [namespace], "h": hold_no, "gone": gone}
+    params = {**held_params(org, [namespace], owners={}), "h": hold_no, "gone": gone}
     released = released_sql()
     others = held_targets_sql(OTHER_HOLDS)
     with sequential_reads():
@@ -326,8 +635,8 @@ SELECT hold_no, uniqExact(source_uri) AS n FROM (
 
 
 # The addresses of the namespace with a deferred removal record or an erasure waiting on
-# them: what waits on a hold.
-_WAITING = (
+# them: what waits on a hold. An instance export refuses a namespace that holds one.
+WAITING_ON_HOLD = (
     " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_removals"
     " FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = 'deferred'"
     " UNION DISTINCT SELECT namespace, source_uri FROM loom.erasure_hold_waits FINAL"
@@ -358,11 +667,10 @@ async def documents_page(
             "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri > {after:String} "
             f"AND (namespace, source_uri) IN ({covered})"
-            f"{_WAITING if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
+            f"{WAITING_ON_HOLD if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
             params={
-                "org": org,
+                **held_params(org, [namespace], owners={}),
                 "ns": namespace,
-                "held_ns": [namespace],
                 "h": hold_no,
                 "gone": list(gone or ()),
                 "after": after,
@@ -384,20 +692,24 @@ async def on_hold_by_source(
             f"ARRAY JOIN {_STAGS} AS stag WHERE org = {{org:String}} "
             "AND namespace IN {held_ns:Array(String)} "
             f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}) GROUP BY namespace, tag",
-            params={"org": org, "held_ns": namespaces},
+            params=held_params(org, namespaces, owners={}),
         )
     return {(str(r["namespace"]), str(r["tag"])): int(r["n"]) for r in rows}
 
 
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The namespace's own `retention_days`, 0 with no directory row. Read here: a
-    knowledge module may not import the identity store."""
-    with sequential_reads():
-        got = await _ch(ch).query_one(
-            "SELECT retention_days FROM loom.namespaces FINAL WHERE org = {org:String} "
-            "AND namespace = {ns:String} LIMIT 1",
-            params={"org": org, "ns": namespace},
-        )
+    """The namespace's own `retention_days`, 0 with no directory row (under the Postgres
+    authority, the registry head's). Read here: a knowledge module may not import the
+    identity store."""
+    if pg.enabled():
+        got = await pg_registry.row(org, namespace, ("retention_days",))
+    else:
+        with sequential_reads():
+            got = await _ch(ch).query_one(
+                "SELECT retention_days FROM loom.namespaces FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} LIMIT 1",
+                params={"org": org, "ns": namespace},
+            )
     return int(got["retention_days"] or 0) if got else 0
 
 
@@ -415,8 +727,18 @@ _DEFERRED = (
 )
 
 
-def _let_go_params(org: str, namespace: str, hold_no: int, gone: Sequence[str]) -> dict[str, Any]:
-    return {"org": org, "ns": namespace, "held_ns": [namespace], "h": hold_no, "gone": list(gone)}
+def _let_go_params(
+    org: str, namespace: str, hold_no: int, gone: Sequence[str], *, shadow: bool = False
+) -> dict[str, Any]:
+    """The parameters of a let-go statement, over the namespace's derived shadow too with
+    `shadow`."""
+    names = [namespace, shadow_of(namespace)] if shadow else [namespace]
+    return {
+        **held_params(org, names, owners={}),
+        "ns": namespace,
+        "h": hold_no,
+        "gone": list(gone),
+    }
 
 
 async def would_run_counts(
@@ -424,8 +746,10 @@ async def would_run_counts(
 ) -> list[tuple[str, str, str, int, int]]:
     """Per (source, cause, kind) the deferred records the removal of the targets `gone`
     lets run, with the XOR of their record hashes: exact, whatever their number. A record
-    deferred, cancelled or swapped since moves its group's count or XOR."""
-    with sequential_reads():
+    deferred, cancelled or swapped since moves its group's count or XOR. A decision
+    statement, read at sequential consistency as the holds are: its groups say whether
+    the change needs its confirm."""
+    with sequential_reads(), decision_reads():
         rows = await _ch(ch).query_all(
             "SELECT source_name, cause, kind, count() AS n, "
             "groupBitXor(cityHash64(source_uri, cause, removal_id)) AS x "
@@ -492,20 +816,29 @@ _WAITS = (
     "FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} AND namespace = {ns:String} "
     "AND state = 'waiting'"
 )
+# The waiting rows of a namespace and of its derived shadow, whose documents its holds keep.
+_NAMESPACE_WAITS = (
+    "FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} "
+    "AND namespace IN {held_ns:Array(String)} AND state = 'waiting'"
+)
 
 
 async def would_run_erasures(
     org: str, namespace: str, hold_no: int, gone: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[tuple[str, str, int, int]]:
     """Per erasure, (erasure_id, reference, documents, XOR of their address hashes) of the
-    waiting documents the removal of the targets `gone` lets finish: exact, whatever their
-    number."""
-    with sequential_reads():
+    waiting documents, the namespace's and its derived shadow's, the removal of the targets
+    `gone` lets finish: exact, whatever their number. A shadow document's hash takes its
+    namespace too, so it never cancels the namespace's document at the same address. A
+    decision statement, read at sequential consistency as the holds are: its erasures say
+    whether the change needs its confirm."""
+    with sequential_reads(), decision_reads():
         rows = await _ch(ch).query_all(
             "SELECT toString(erasure_id) AS eid, any(reference) AS reference, "
-            "uniqExact(source_uri) AS documents, groupBitXor(cityHash64(source_uri)) AS x "
-            f"{_WAITS} AND {_LET_GO_RECORDS} GROUP BY erasure_id ORDER BY erasure_id",
-            params=_let_go_params(org, namespace, hold_no, gone),
+            "uniqExact(namespace, source_uri) AS documents, groupBitXor(if(namespace = "
+            "{ns:String}, cityHash64(source_uri), cityHash64(namespace, source_uri))) AS x "
+            f"{_NAMESPACE_WAITS} AND {_LET_GO_RECORDS} GROUP BY erasure_id ORDER BY erasure_id",
+            params=_let_go_params(org, namespace, hold_no, gone, shadow=True),
         )
     return [(str(r["eid"]), str(r["reference"]), int(r["documents"]), int(r["x"])) for r in rows]
 
@@ -532,33 +865,42 @@ async def still_held_wait_addresses(
 
 async def waiting_erasure_counts(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
-) -> list[tuple[str, str, str, str, str, int, int]]:
-    """(namespace, erasure_id, reference, source_name, document_uri, documents, turns) of
-    the waiting rows of `namespaces`: grouped by the source a row names, and by address
-    only for a row on a `document` target, so the answer is bounded by the holds."""
+) -> list[tuple[str, str, str, str, str, str, int, int]]:
+    """(namespace, erasure_id, reference, source_name, document_uri, repo_id, documents,
+    turns) of the waiting rows of `namespaces` and of their derived shadows, a shadow's
+    under its namespace, whose holds keep its documents: grouped by the source a row
+    names, by address only for a row on a `document` target, and by repository only for
+    a row in the document set of a `repository` target, so the answer is bounded by the
+    holds."""
     if not namespaces:
         return []
+    names = sorted({*namespaces, *map(shadow_of, namespaces)})
     with sequential_reads():
         rows = await _ch(ch).query_all(
-            # The address is picked in a subquery: grouping by an expression that holds
-            # an IN subquery fails on the column it reads.
+            # The address and the repository are picked in a subquery: grouping by an
+            # expression that holds an IN subquery fails on the column it reads.
             "SELECT namespace, toString(erasure_id) AS eid, any(reference) AS reference, "
-            "source_name, document_uri, count() AS documents, sum(turns) AS turns FROM "
-            "(SELECT namespace, erasure_id, reference, source_name, turns, "
+            "source_name, document_uri, repo_id, count() AS documents, sum(turns) AS turns "
+            "FROM (SELECT namespace, erasure_id, reference, source_name, turns, "
             "if((namespace, source_uri) IN (SELECT namespace, value FROM "
-            f"({HELD_TARGETS_SQL}) WHERE kind = 'document'), source_uri, '') AS document_uri "
+            f"({HELD_TARGETS_SQL}) WHERE kind = 'document'), source_uri, '') AS document_uri, "
+            f"if(startsWith(source_uri, '{ADDRESS_ROOT}') AND (namespace, {REPO_ID_SQL}) IN "
+            f"(SELECT namespace, value FROM ({HELD_TARGETS_SQL}) WHERE kind = 'repository'), "
+            f"{REPO_ID_SQL}, '') AS repo_id "
             "FROM loom.erasure_hold_waits FINAL "
             "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
-            "AND state = 'waiting') GROUP BY namespace, erasure_id, source_name, document_uri",
-            params={"org": org, "held_ns": sorted(set(namespaces))},
+            "AND state = 'waiting') "
+            "GROUP BY namespace, erasure_id, source_name, document_uri, repo_id",
+            params=held_params(org, names, owners={}),
         )
     return [
         (
-            str(r["namespace"]),
+            target_of(str(r["namespace"])),
             str(r["eid"]),
             str(r["reference"]),
             str(r["source_name"]),
             str(r["document_uri"]),
+            str(r["repo_id"]),
             int(r["documents"]),
             int(r["turns"]),
         )
@@ -567,20 +909,20 @@ async def waiting_erasure_counts(
 
 
 async def waiting_erasure_of(
-    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str, namespaces: Sequence[str], uris: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """The erasure (its reference, else its id) the earliest waiting row of each address
-    of `uris` belongs to."""
-    if not uris:
+    """The erasure (its reference, else its id) the earliest waiting row of each of
+    `uris` belongs to, over its addresses in `namespaces`: one statement for them all."""
+    if not namespaces or not uris:
         return {}
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(
             _ch(ch),
             "SELECT source_uri, argMin(if(reference != '', reference, toString(erasure_id)), "
             "created_at) AS erasure FROM loom.erasure_hold_waits FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
-            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
-            {"org": org, "ns": namespace, "uris": list(uris)},
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+            "AND state = 'waiting' AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
+            {"org": org, "nss": sorted(set(namespaces)), "uris": list(uris)},
             "uris",
         )
     return {str(r["source_uri"]): str(r["erasure"]) for r in rows}
@@ -617,12 +959,35 @@ async def deferred_on_document_targets(
             "FINAL WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
             "AND state = 'deferred' AND (namespace, source_uri) IN (SELECT namespace, value "
             f"FROM ({HELD_TARGETS_SQL}) WHERE kind = 'document')",
-            params={"org": org, "held_ns": sorted(set(namespaces))},
+            params=held_params(org, sorted(set(namespaces)), owners={}),
         )
     return [
         (str(r["namespace"]), str(r["source_uri"]), str(r["source_name"]), str(r["cause"]))
         for r in rows
     ]
+
+
+async def deferred_at(
+    org: str, addresses: Collection[tuple[str, str]], *, cause: str, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """(namespace, address, source) of each record of `cause` deferred at one of
+    `addresses` (namespace, address), whether or not an active hold names the address yet,
+    as a draft's target does not: on the records' key by the address hash, a slice of
+    addresses at a time."""
+    keyed = sorted({(ns, sha256_text(uri)) for ns, uri in addresses})
+    if not keyed:
+        return []
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT namespace, source_uri, source_name FROM loom.document_removals FINAL "
+            "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+            "AND (namespace, address_sha256) IN {at:Array(Tuple(String, FixedString(64)))} "
+            "AND state = 'deferred' AND cause = {cause:String}",
+            {"org": org, "nss": sorted({ns for ns, _ in keyed}), "at": keyed, "cause": cause},
+            "at",
+        )
+    return [(str(r["namespace"]), str(r["source_uri"]), str(r["source_name"])) for r in rows]
 
 
 async def deferred_causes(
@@ -653,7 +1018,11 @@ async def held_count_of_source(
             "SELECT count() AS n FROM loom.documents FINAL WHERE org = {org:String} "
             "AND namespace = {ns:String} AND has(tags, {tag:String}) AND superseded_at IS NULL "
             f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL})",
-            params={"org": org, "ns": namespace, "held_ns": [namespace], "tag": f"source:{name}"},
+            params={
+                **held_params(org, [namespace], owners={}),
+                "ns": namespace,
+                "tag": f"source:{name}",
+            },
         )
     return int((row or {}).get("n") or 0)
 
@@ -664,18 +1033,23 @@ async def held_count_of_source(
 async def holds_versions(
     pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], int]:
-    """The newest version of any hold of each (org, namespace): what tells a release leg
-    a namespace's holds changed. No FINAL: every version counts."""
-    out: dict[tuple[str, str], int] = {}
-    for part in ch_params.chunks(sorted(set(pairs))):
+    """The newest version of any hold of each (org, namespace), a mirror or a derived
+    shadow answered with its namespace's: what tells a release leg a namespace's holds
+    changed. No FINAL: every version counts."""
+    mirrored = [(org, ns) for org, ns in dict.fromkeys(pairs) if is_mirror_name(ns)]
+    owner = {key: (key[0], ns) for key, ns in (await mirrors.owners_of(mirrored, ch=ch)).items()}
+    shadows = shadow_targets(ns for _, ns in pairs)
+    owner |= {(org, ns): (org, shadows[ns]) for org, ns in pairs if ns in shadows}
+    found: dict[tuple[str, str], int] = {}
+    for part in ch_params.chunks(sorted({owner.get(p, p) for p in pairs})):
         rows = await _ch(ch).query_all(
             f"SELECT org, namespace, max(version) AS v FROM {TABLE} "
             "WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))} "
             "GROUP BY org, namespace",
             params={"pairs": list(part)},
         )
-        out.update({(str(r["org"]), str(r["namespace"])): int(r["v"]) for r in rows})
-    return out
+        found.update({(str(r["org"]), str(r["namespace"])): int(r["v"]) for r in rows})
+    return {p: found[owner.get(p, p)] for p in pairs if owner.get(p, p) in found}
 
 
 async def scrubbed_with_older(
@@ -715,11 +1089,12 @@ async def delete_older_versions(
         for r in rows
         if int(r["version"]) < newest[int(r["hold_no"])]
     )
-    for part in ch_params.chunks(older):
-        await client.execute(
-            f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-            "AND (hold_no, version) IN {pairs:Array(Tuple(UInt32, UInt64))}",
-            params={"org": org, "ns": namespace, "pairs": list(part)},
-            settings={"lightweight_deletes_sync": 2},
-        )
+    with governance_journal.not_journalled("store.superseded"):
+        for part in ch_params.chunks(older):
+            await client.execute(
+                f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+                "AND (hold_no, version) IN {pairs:Array(Tuple(UInt32, UInt64))}",
+                params={"org": org, "ns": namespace, "pairs": list(part)},
+                settings={"lightweight_deletes_sync": 2},
+            )
     return len(older)

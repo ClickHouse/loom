@@ -10,8 +10,23 @@ deleting one write's object never deletes another's. The org and namespace
 segments are percent-encoded, so a `/` in a name cannot place an object under
 another namespace's prefix.
 
+Under the Postgres authority a context offload's bytes are an object too,
+`<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`, beside the originals'
+root (`offload_root`), named by its head's `location`
+(server/memory/store/pg_context_offloads.py).
+
 The bucket is written with the store's own SHA-256 check, so bytes that do not
-hash to the sha in their key are refused by the store, not kept.
+hash to the given sha are refused by the store, not kept.
+
+The governance journal (server/core/governance_journal_store.py) sits under a root of its
+own beside the originals' too (`journal_root`), so no originals' walk lists its objects
+and no org's prefix holds them.
+
+Under the Postgres authority the bucket also holds the parts of compiler-tier uploads
+placed there, under a root of their own beside the originals' (`scip_root`), so the
+originals' sweep, erasure and census never list them. Each upload job keeps its parts
+under a prefix of its own, `<scip root><org>/<namespace>/<placement>/`, drawn when the
+job is created and recorded with it, and each put is an object `<seq>-<put id>` there.
 
 boto3 is synchronous: every call runs in a worker thread. Credentials come from
 boto3's chain (environment, profile, instance role); none is a Loom setting.
@@ -21,14 +36,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import functools
+import hashlib
 import importlib.util
 import logging
 import re
 import threading
+import time
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -37,24 +55,27 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, unquote
 
-from server.core.ch import acquire_slot
+from server.core import hosts, pg
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.slots import loop_semaphore
+from server.core.slots import enter_slot, loop_value
+from server.core.tenant_pool import TenantPool, current_key
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 SCHEME = "s3://"
 # The error codes a store answers for an object that is not there.
-_MISSING = ("404", "NoSuchKey", "NotFound")
+MISSING = ("404", "NoSuchKey", "NotFound")
 _SHA = re.compile(r"[0-9a-f]{64}")
 # Bytes per read of a streamed download.
 _STREAM_CHUNK = 1024 * 1024
-# The longest key written: the bucket sweep keeps the last key it read as its
-# cursor, and a worker's cursor holds at most this many characters.
-MAX_KEY = 512  # not a setting: the worker cursor's limit
+# The longest key written, in ASCII (the names are percent-quoted), under S3's 1,024 bytes.
+# The bucket sweep keeps the last key it read as its cursor, so a key also fits
+# `pass_context.MAX_CURSOR`.
+# not a setting: a lower one refuses uploads to namespaces it accepted, whose keys are longer
+MAX_KEY = 512
 # Keys per DeleteObjects request.
-_DELETE_BATCH = 1000  # not a setting: the S3 API's limit
+DELETE_BATCH = 1000  # not a setting: the S3 API's limit
 
 
 class ObjectStoreError(BackendUnavailableError):
@@ -66,7 +87,7 @@ class ObjectStoreError(BackendUnavailableError):
 def _failed(what: str, where: str, e: Exception) -> ObjectStoreError:
     log.warning("object store: %s %s failed: %s", what, where, e)
     return ObjectStoreError(
-        f"object store {what} failed ({_code(e) or type(e).__name__})", operation=what
+        f"object store {what} failed ({error_code(e) or type(e).__name__})", operation=what
     )
 
 
@@ -84,6 +105,12 @@ class Location:
             raise ValueError(f"not an object location: {uri!r}")
         bucket, key = uri[len(SCHEME) :].split("/", 1)
         return cls(bucket, key)
+
+
+def roots() -> list[str]:
+    """Every root this cell writes under, each ending in '/': the originals', the
+    compiler-tier upload parts', the context offloads' and the governance journal's."""
+    return [root_prefix(), scip_root(), offload_root(), journal_root()]
 
 
 def root_prefix() -> str:
@@ -117,6 +144,42 @@ def in_namespaces(key: str, org: str, namespaces: Collection[str]) -> bool:
     return scope is not None and scope[0] == org and scope[1] in namespaces
 
 
+def offload_root() -> str:
+    """The key prefix every context offload's object sits under: beside the originals'
+    root, not under it, so the originals' sweep and erasure never list one."""
+    return f"{settings.document_s3_prefix}-offloads/"
+
+
+def offload_prefix(org: str, *scope: str) -> str:
+    """The prefix of an org's offload objects, or of a namespace's and a user's in it
+    (`scope`: the namespace, then the user), ending in '/'."""
+    return offload_root() + "".join(f"{quote(part, safe='')}/" for part in (org, *scope))
+
+
+def offload_scope_of(key: str) -> tuple[str, str, str, str] | None:
+    """The (org, namespace, user_id, write id) of a key under `offload_root()`, or None
+    for a key that is not an offload's."""
+    root = offload_root()
+    if not key.startswith(root):
+        return None
+    parts = key[len(root) :].split("/")
+    if len(parts) != 4 or not all(parts) or len(parts[3]) != _WRITE_ID_LEN:
+        return None
+    return unquote(parts[0]), unquote(parts[1]), unquote(parts[2]), parts[3]
+
+
+def offload_location(org: str, namespace: str, user_id: str, write_id: str) -> Location:
+    """Where an offload's bytes go: `<offload root><org>/<namespace>/<user_id>/<write id>`.
+    Refuses names whose key would pass MAX_KEY, the bucket walk's cursor."""
+    key = f"{offload_prefix(org, namespace, user_id)}{write_id}"
+    if len(key) > MAX_KEY:
+        raise ValidationError(
+            f"the org, namespace and user names are too long for an object key "
+            f"({len(key)} > {MAX_KEY})"
+        )
+    return Location(settings.document_s3_bucket, key)
+
+
 def original_prefix(org: str, namespace: str, sha: str) -> str:
     """The prefix holding every write of one original: `<namespace prefix><sha>/`."""
     return f"{namespace_prefix(org, namespace)}{sha}/"
@@ -142,6 +205,70 @@ def new_location(org: str, namespace: str, sha: str) -> Location:
     )
 
 
+# A compiler-tier upload's part below its namespace's prefix: `<placement>/<seq>-<put id>`.
+_SCIP_PART = re.compile(r"[0-9a-f]{32}/\d+-[0-9a-f]{32}")
+_S3_MAX_KEY = 1024  # not a setting: the S3 API's limit
+
+
+def scip_root() -> str:
+    """The root of the compiler-tier upload parts: beside `root_prefix()`, not under it."""
+    return f"{settings.document_s3_prefix}-scip/"
+
+
+def scip_bucket() -> str:
+    """The bucket compiler-tier upload parts may be in, '' for none: only the Postgres
+    authority keeps them there, and ClickHouse-only lists nothing under their root."""
+    return settings.document_s3_bucket if pg.enabled() else ""
+
+
+def scip_org_prefix(org: str) -> str:
+    return f"{scip_root()}{quote(org, safe='')}/"
+
+
+def scip_namespace_prefix(org: str, namespace: str) -> str:
+    return f"{scip_org_prefix(org)}{quote(namespace, safe='')}/"
+
+
+def new_scip_placement(org: str, namespace: str, max_seq: int) -> Location:
+    """A new upload job's own prefix in the bucket, `<namespace prefix><placement>/`: the
+    placement is drawn at random, so a job made again under the same id never shares the
+    old job's objects. Refuses an org and namespace whose part keys, up to seq `max_seq`,
+    would pass the S3 key limit: the rest of a key has a fixed length."""
+    key = f"{scip_namespace_prefix(org, namespace)}{uuid.uuid4().hex}/"
+    length = len(key) + len(f"{max_seq}-") + _WRITE_ID_LEN
+    if length > _S3_MAX_KEY:
+        raise ValidationError(
+            f"the org and namespace names are too long for an object key ({length} > {_S3_MAX_KEY})"
+        )
+    return Location(settings.document_s3_bucket, key)
+
+
+def scip_part_location(placement: Location, seq: int, put_id: uuid.UUID) -> Location:
+    """Where one put of a part goes under its job's `placement`: a name of its own, so a
+    re-upload never overwrites the object a job recorded, and a late put deletes only its
+    own."""
+    return Location(placement.bucket, f"{placement.key}{seq}-{put_id.hex}")
+
+
+def is_scip_part(key: str) -> bool:
+    """Whether `key` ends as a part's does, `<placement>/<seq>-<put id>`, under any root:
+    a job's recorded placement may sit under a former prefix."""
+    tail = key.rsplit("/", 2)[-2:]
+    return len(tail) == 2 and _SCIP_PART.fullmatch("/".join(tail)) is not None
+
+
+def in_scip_scope(key: str, org: str, namespaces: Collection[str] | None = None) -> bool:
+    """Whether `key` is a compiler-tier upload part of `org` under `scip_root()`, in one of
+    `namespaces` when they are given."""
+    root = scip_root()
+    if not key.startswith(root):
+        return False
+    parts = key[len(root) :].split("/", 2)
+    if len(parts) != 3 or not all(parts) or not _SCIP_PART.fullmatch(parts[2]):
+        return False
+    return unquote(parts[0]) == org and (namespaces is None or unquote(parts[1]) in namespaces)
+
+
 _CLIENT_LOCK = threading.Lock()
 # Bucket calls run on threads of their own, so a stalled bucket holds these and
 # not the threads every other `asyncio.to_thread` caller shares.
@@ -149,47 +276,51 @@ _THREADS = 16  # not a setting: a bound on blocked threads, not a throughput kno
 _EXECUTOR = ThreadPoolExecutor(max_workers=_THREADS, thread_name_prefix="loom-object-store")
 # The bucket threads are split into slots per event loop, so no class of call takes
 # a thread another was promised; every slot is held until the threads it started are
-# done (`Lease`).
+# done (`Lease`). Each pool keeps the tenant reserve (`server.core.tenant_pool`), and a
+# slot counts under the tenant key of the call that takes it.
+_Slots = weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, TenantPool]
 # - Streams: a fixed share, so a burst of large downloads holds a bounded number of
 #   connections and threads.
 STREAM_SLOTS = 4  # not a setting: a share of the thread bound
-_STREAMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+_STREAMS: _Slots = weakref.WeakKeyDictionary()
 # - Listings and deletes (erasure and its census, the sweep): a fixed share. Background
 #   work waits for one rather than failing.
 LISTING_SLOTS = 4  # not a setting: a share of the thread bound
-_LISTINGS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+_LISTINGS: _Slots = weakref.WeakKeyDictionary()
 # - Whole-object transfers (an upload, a download up to its 4 MB buffer): the rest, so
 #   a stalled bucket answers a burst of them 503 while erasure and the sweep still run.
 _TRANSFER_SLOTS = _THREADS - STREAM_SLOTS - LISTING_SLOTS  # not a setting: the rest
-_TRANSFERS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+_TRANSFERS: _Slots = weakref.WeakKeyDictionary()
 
 
 @functools.lru_cache(maxsize=4)
-def _client_for(endpoint: str, region: str, connect_s: float, read_s: float) -> Any:
-    """A client for the endpoint, region and timeouts, cached. Each build makes its own
+def _client_for(
+    endpoint: str, region: str, connect_s: float, read_s: float, *, regional: bool = False
+) -> Any:
+    """A client for the endpoint, region and timeouts, cached, which sends to us-east-1's
+    regional host where `regional` is set (`_client_config`). Each build makes its own
     session; the lock serialises building the session and the client, as botocore
     loads its data files and credential chain then and is not reliably safe to do
     so in two threads at once. The cache does not hold the lock, so two first
     calls may each build a client and one is kept."""
     import boto3
 
-    config = _client_config(connect_s, read_s)
+    config = _client_config(connect_s, read_s, regional=regional)
     with _CLIENT_LOCK:
         session = boto3.session.Session()
-        return session.client(
-            "s3", endpoint_url=endpoint or None, region_name=region or None, config=config
+        return hosts.guard_boto_client(
+            session.client(
+                "s3", endpoint_url=endpoint or None, region_name=region or None, config=config
+            )
         )
 
 
-def _client_config(connect_s: float, read_s: float) -> Any:
+def _client_config(connect_s: float, read_s: float, *, regional: bool = False) -> Any:
     from botocore.config import Config
 
+    # botocore sends to us-east-1 at the global host, `s3.amazonaws.com`, unless told to use
+    # the region's own, `s3.us-east-1.amazonaws.com`, as it does for every other region.
+    s3 = {"us_east_1_regional_endpoint": "regional"} if regional else None
     return Config(
         connect_timeout=connect_s,
         read_timeout=read_s,
@@ -200,6 +331,7 @@ def _client_config(connect_s: float, read_s: float) -> Any:
         # botocore takes these from 1.36.
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
+        s3=s3,
     )
 
 
@@ -212,13 +344,28 @@ def _client() -> Any:
     )
 
 
+def client_at(endpoint: str, region: str) -> Any:
+    """A client of another bucket's endpoint and region, `''` for boto3's own, with the
+    document bucket's timeouts; built on first use and cached. It sends to the region's own
+    host, us-east-1's included. Its calls are blocking: run them in a thread."""
+    return _client_for(
+        endpoint,
+        region,
+        settings.document_s3_connect_timeout_s,
+        settings.document_s3_read_timeout_s,
+        regional=True,
+    )
+
+
 class Lease:
     """A slot held for a block and for every bucket thread the block started: a
     cancelled caller cannot stop a thread, so its slot comes back only when the
-    block has ended and each of its threads is done."""
+    block has ended and each of its threads is done, under the tenant key `key`
+    that took it."""
 
-    def __init__(self, slots: asyncio.Semaphore) -> None:
+    def __init__(self, slots: TenantPool, key: str) -> None:
         self._slots = slots
+        self._key = key
         self._jobs = 0  # threads started under it and not yet done
         self._open = True  # its block has not ended
         self._released = False
@@ -246,11 +393,12 @@ class Lease:
     def _release_when_idle(self) -> None:
         if not self._open and self._jobs == 0 and not self._released:
             self._released = True
-            self._slots.release()
+            self._slots.give(self._key)
 
 
 def _submit[T](fn: Callable[[], T], lease: Lease) -> Future[T]:
-    job = _EXECUTOR.submit(fn)
+    # The caller's context, as asyncio.to_thread passes it: botocore runs the egress check here.
+    job = _EXECUTOR.submit(contextvars.copy_context().run, fn)
     lease.hold(job)
     return job
 
@@ -273,7 +421,7 @@ def _store_errors() -> tuple[type[Exception], ...]:
     return (BotoCoreError, ClientError)
 
 
-def _code(e: Exception) -> str:
+def error_code(e: Exception) -> str:
     response = getattr(e, "response", None) or {}
     return str(response.get("Error", {}).get("Code", ""))
 
@@ -295,52 +443,282 @@ async def put(loc: Location, data: bytes, sha: str, lease: Lease) -> None:
         raise _failed("write", loc.uri(), e) from e
 
 
+def journal_root() -> str:
+    """The root of the governance journal's objects: beside `root_prefix()`, not under it,
+    so the originals' sweep, census and erasure never list one."""
+    return f"{settings.document_s3_prefix}-governance-journal/"
+
+
+def journal_location(key: str) -> Location:
+    """An object of the governance journal (`server/core/governance_journal_store.py`)."""
+    return Location(settings.document_s3_bucket, journal_root() + key)
+
+
+# The error codes of a create-if-absent write refused because the object is there, or is
+# being written by another request.
+_PRESENT = ("412", "PreconditionFailed", "409", "ConditionalRequestConflict")
+
+
+async def put_if_absent(
+    loc: Location, data: bytes, *, retain_until: datetime | None, lease: Lease
+) -> bool:
+    """Create `loc` only where no object is: False when the store refuses because one is
+    (412, or 409 for a write racing another). With `retain_until` the object is kept under
+    compliance-mode object lock until then. Any other refusal is ObjectStoreError. The
+    store checks the bytes against their SHA-256, and a locked write is refused unless it
+    names the checksum's algorithm (`x-amz-sdk-checksum-algorithm`)."""
+    args: dict[str, Any] = {
+        "Bucket": loc.bucket,
+        "Key": loc.key,
+        "Body": data,
+        "IfNoneMatch": "*",
+        "ChecksumAlgorithm": "SHA256",
+        "ChecksumSHA256": base64.b64encode(hashlib.sha256(data).digest()).decode(),
+    }
+    if retain_until is not None:
+        args |= {"ObjectLockMode": "COMPLIANCE", "ObjectLockRetainUntilDate": retain_until}
+    try:
+        await _s3("put_object", lease=lease, **args)
+    except _store_errors() as e:
+        if error_code(e) in _PRESENT:
+            return False
+        raise _failed("conditional write", loc.uri(), e) from e
+    return True
+
+
+async def exists(loc: Location) -> bool:
+    """Whether an object is at `loc`."""
+    async with transfer() as lease:
+        try:
+            await _s3("head_object", lease=lease, Bucket=loc.bucket, Key=loc.key)
+        except _store_errors() as e:
+            if error_code(e) in MISSING:
+                return False
+            raise _failed("head", loc.uri(), e) from e
+    return True
+
+
+async def delete_versions(loc: Location) -> None:
+    """Delete every version of the object at `loc`; for an object written with no lock."""
+    await _remove_versions(loc, await _versions(loc))
+
+
+async def read_tagged(loc: Location) -> tuple[bytes, str] | None:
+    """The object's bytes and its version tag (ETag), or None when it is gone."""
+
+    def fetch() -> tuple[bytes, str]:
+        answer = _client().get_object(Bucket=loc.bucket, Key=loc.key)
+        try:
+            return bytes(answer["Body"].read()), str(answer["ETag"])
+        finally:
+            answer["Body"].close()
+
+    async with transfer() as lease:
+        try:
+            return await _thread(fetch, lease)
+        except _store_errors() as e:
+            if error_code(e) in MISSING:
+                return None
+            raise _failed("read", loc.uri(), e) from e
+
+
+async def put_if_match(loc: Location, data: bytes, tag: str, *, lease: Lease) -> bool:
+    """Write `loc` only while its current version is the one tagged `tag` (its ETag): False
+    when the store refuses because it changed or went (412, 409, 404). Any other refusal is
+    ObjectStoreError."""
+    try:
+        await _s3(
+            "put_object",
+            lease=lease,
+            Bucket=loc.bucket,
+            Key=loc.key,
+            Body=data,
+            IfMatch=tag,
+            ChecksumSHA256=base64.b64encode(hashlib.sha256(data).digest()).decode(),
+        )
+    except _store_errors() as e:
+        if error_code(e) in (*_PRESENT, *MISSING):
+            return False
+        raise _failed("conditional write", loc.uri(), e) from e
+    return True
+
+
+async def _versions(loc: Location) -> list[dict[str, Any]]:
+    """Every version and delete marker of the object at `loc`."""
+    try:
+        listed = await _listing_or_delete("list_object_versions", Bucket=loc.bucket, Prefix=loc.key)
+    except _store_errors() as e:
+        raise _failed("list versions", loc.uri(), e) from e
+    return [
+        v
+        for v in (*listed.get("Versions", []), *listed.get("DeleteMarkers", []))
+        if v.get("Key") == loc.key
+    ]
+
+
+async def versions_under(
+    bucket: str, prefix: str, *, after: str = ""
+) -> AsyncGenerator[list[tuple[str, bool]], None]:
+    """Every version and delete marker under `prefix` whose key sorts after `after`, a
+    listing page (up to 1,000) at a time, in key order: (key, whether it is a delete
+    marker). A key's entries may span two pages."""
+    args: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
+    if after:
+        args["KeyMarker"] = after
+    while True:
+        try:
+            page = await _listing_or_delete("list_object_versions", **args)
+        except _store_errors() as e:
+            raise _failed("list versions", f"s3://{bucket}/{prefix}", e) from e
+        found = [(str(v["Key"]), False) for v in page.get("Versions", [])]
+        found += [(str(m["Key"]), True) for m in page.get("DeleteMarkers", [])]
+        if found:
+            yield sorted(found, key=lambda entry: entry[0])
+        if not page.get("IsTruncated"):
+            return
+        args |= {"KeyMarker": page["NextKeyMarker"], "VersionIdMarker": page["NextVersionIdMarker"]}
+
+
+async def _remove_versions(loc: Location, versions: list[dict[str, Any]]) -> None:
+    if not versions:
+        return
+    named = [{"Key": v["Key"], "VersionId": v["VersionId"]} for v in versions]
+    try:
+        await _listing_or_delete(
+            "delete_objects", Bucket=loc.bucket, Delete={"Objects": named, "Quiet": True}
+        )
+    except _store_errors() as e:
+        raise _failed("delete versions", loc.uri(), e) from e
+
+
+async def delete_noncurrent(loc: Location) -> None:
+    """Delete every version of the object at `loc` but its current one; for an object
+    written with no lock."""
+    await _remove_versions(loc, [v for v in await _versions(loc) if not v.get("IsLatest")])
+
+
+def object_lock(bucket: str) -> dict[str, Any]:
+    """The bucket's object lock configuration (`ObjectLockEnabled`, `Rule`); {} when none is
+    set. Raises the store's error."""
+    try:
+        answer = _client().get_object_lock_configuration(Bucket=bucket)
+    except _store_errors() as e:
+        if error_code(e) == "ObjectLockConfigurationNotFoundError":
+            return {}
+        raise
+    return dict(answer.get("ObjectLockConfiguration") or {})
+
+
+async def put_by(loc: Location, data: bytes, sha: str, lease: Lease, landed_by: float) -> bool:
+    """`put` for a write that must land by `landed_by` (`time.monotonic()`). One that ends
+    later deletes its object again: a written one answers False, and a failed one, which
+    may have left its object, raises its error. A bucket thread cannot be stopped, so the
+    write runs in a shielded task: a caller cancelled while it runs still has its object
+    deleted when it ends late."""
+    task = asyncio.ensure_future(_put_by(loc, data, sha, lease, landed_by))
+    task.add_done_callback(_settled)
+    return await asyncio.shield(task)
+
+
+async def _put_by(loc: Location, data: bytes, sha: str, lease: Lease, landed_by: float) -> bool:
+    try:
+        await put(loc, data, sha, lease)
+    except Exception:
+        if time.monotonic() > landed_by:
+            await _withdraw(loc)
+        raise
+    if time.monotonic() <= landed_by:
+        return True
+    await _withdraw(loc)
+    return False
+
+
+async def _withdraw(loc: Location) -> None:
+    try:
+        await delete(loc.bucket, [loc.key])
+    except Exception:
+        log.error("object store: a write that ended past its bound left %s", loc.uri())
+        raise
+
+
+def _settled(task: asyncio.Future[Any]) -> None:
+    """Read a shielded write's outcome, so one its cancelled caller never awaits is not
+    reported as lost: `put` and `_withdraw` logged any failure."""
+    if not task.cancelled():
+        task.exception()
+
+
 def require_client() -> None:
     """Refuse to serve with a bucket configured and no boto3 installed, or one too
     old for the client's options: a write would fail only when it reached the
     bucket. Checked at server startup, not on every settings load, so the CLI alone
     runs without the `aws` extra."""
-    if not settings.document_s3_bucket:
-        return
+    if settings.document_s3_bucket:
+        require_boto3("LOOM_DOCUMENT_S3_BUCKET")
+
+
+def require_boto3(setting: str) -> None:
+    """Raise RuntimeError, naming `setting`, when boto3 is not installed or is too old for
+    the client's options."""
     if importlib.util.find_spec("boto3") is None:
-        raise RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 (the `aws` extra)")
+        raise RuntimeError(f"{setting} needs boto3 (the `aws` extra)")
     try:
         _client_config(settings.document_s3_connect_timeout_s, settings.document_s3_read_timeout_s)
     except TypeError as e:  # an option this botocore does not know
-        raise RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 1.36 or later") from e
+        raise RuntimeError(f"{setting} needs boto3 1.36 or later") from e
+
+
+def client_missing(e: BaseException) -> bool:
+    """Whether `e` is a bucket call failing on the import of its client: boto3, or
+    botocore, which comes with it, is not installed. A process that is no server may
+    run without them (`require_client`)."""
+    if not isinstance(e, ModuleNotFoundError):
+        return False
+    return (e.name or "").partition(".")[0] in ("boto3", "botocore")
 
 
 @asynccontextmanager
 async def transfer() -> AsyncIterator[Lease]:
     """One of the loop's transfer slots, held for the block and for the bucket
-    threads started under it, or 503 OVERLOADED after `ch_pool_wait_ms`."""
-    lease = Lease(
-        await _acquire_or_overload(_TRANSFERS, _TRANSFER_SLOTS, "document bucket transfer")
-    )
+    threads started under it, or 503 OVERLOADED after `ch_pool_wait_ms`. The slot
+    counts under the caller's tenant key."""
+    lease = await _lease(_TRANSFERS, _TRANSFER_SLOTS, "document bucket transfer")
     try:
         yield lease
     finally:
         lease.close()
 
 
-async def _acquire_or_overload(
-    registry: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore],
-    size: int,
-    what: str,
-) -> asyncio.Semaphore:
-    """One of the loop's slots in `registry`, held until the caller releases it."""
-    slots = loop_semaphore(registry, size)
-    await acquire_slot(slots, what)
-    return slots
+def _slots(registry: _Slots, size: int) -> TenantPool:
+    """The running loop's `size` slots in `registry`, which keep the tenant reserve."""
+    return loop_value(registry, lambda: TenantPool(lambda: size))
+
+
+async def _lease(registry: _Slots, size: int, what: str | None = None) -> Lease:
+    """One of the loop's slots in `registry`, counted under the caller's tenant key
+    until the lease's block and threads are done. Named `what`, the wait is
+    `ch_pool_wait_ms` and then 503 OVERLOADED; unnamed, it lasts until a slot is free."""
+    slots, key = _slots(registry, size), current_key()
+    if what is None:
+        await slots.enter(None, key)
+    else:
+        await enter_slot(slots, key, what)
+    return Lease(slots, key)
 
 
 async def _listing_or_delete(method: str, **kwargs: Any) -> Any:
     """One S3 call under one of the loop's listing and delete slots, waited for."""
-    slots = loop_semaphore(_LISTINGS, LISTING_SLOTS)
-    await slots.acquire()
-    lease = Lease(slots)
-    try:
+    async with _listing_slot() as lease:
         return await _s3(method, lease=lease, **kwargs)
+
+
+@asynccontextmanager
+async def _listing_slot() -> AsyncIterator[Lease]:
+    """One of the loop's listing and delete slots, waited for however long it takes.
+    The slot counts under the caller's tenant key."""
+    lease = await _lease(_LISTINGS, LISTING_SLOTS)
+    try:
+        yield lease
     finally:
         lease.close()
 
@@ -349,7 +727,7 @@ async def read(loc: Location) -> bytes | None:
     """The object's bytes, or None when it is gone, under one of the loop's
     transfer slots: a stalled bucket answers a burst of downloads 503 OVERLOADED after
     `ch_pool_wait_ms`, as ClickHouse's own reads do, rather than queueing them
-    on the bucket threads."""
+    on the bucket threads. The slot counts under the caller's tenant key."""
 
     def fetch() -> bytes:
         # One thread from request to close: a cancelled caller leaves no second
@@ -364,24 +742,43 @@ async def read(loc: Location) -> bytes | None:
         try:
             return await _thread(fetch, lease)
         except _store_errors() as e:
-            if _code(e) in _MISSING:
+            if error_code(e) in MISSING:
                 return None
             raise _failed("read", loc.uri(), e) from e
 
 
+def copy_between(src: Location, dst: Location) -> None:
+    """Copy the object at `src` to `dst` inside the store, no bytes passing through this
+    process, with this deployment's client, off any event loop: an absorb's copy of the
+    original another deployment keeps (`server/cli/absorb_objects.py`)."""
+    try:
+        _client().copy({"Bucket": src.bucket, "Key": src.key}, dst.bucket, dst.key)
+    except _store_errors() as e:
+        raise _failed("copy", src.uri(), e) from e
+
+
+def readable(loc: Location) -> bool:
+    """Whether this deployment's client reads the object at `loc`, off any event loop."""
+    try:
+        _client().head_object(Bucket=loc.bucket, Key=loc.key)
+    except _store_errors():
+        return False
+    return True
+
+
 async def stream(loc: Location) -> AsyncGenerator[bytes, None]:
-    """The object's bytes as chunks, under one of the stream slots; none when it
-    is gone. A store that fails partway raises, as a failed read does."""
-    lease = Lease(await _acquire_or_overload(_STREAMS, STREAM_SLOTS, "document bucket stream"))
-    job: Future[Any] = _submit(
-        lambda: _client().get_object(Bucket=loc.bucket, Key=loc.key)["Body"], lease
-    )
+    """The object's bytes as chunks, under one of the stream slots, which counts
+    under the caller's tenant key; none when it is gone. A store that fails partway
+    raises, as a failed read does."""
+    lease = await _lease(_STREAMS, STREAM_SLOTS, "document bucket stream")
+    job: Future[Any] | None = None
     body: Any = None
     try:
+        job = _submit(lambda: _client().get_object(Bucket=loc.bucket, Key=loc.key)["Body"], lease)
         try:
             body = await asyncio.wrap_future(job)
         except _store_errors() as e:
-            if _code(e) in _MISSING:
+            if error_code(e) in MISSING:
                 return
             raise _failed("read", loc.uri(), e) from e
         try:
@@ -394,11 +791,14 @@ async def stream(loc: Location) -> AsyncGenerator[bytes, None]:
         except _store_errors() as e:
             raise _failed("read", loc.uri(), e) from e
     finally:
-        # Shielded: a server cancels a gone client's response more than once, and a
-        # second cancel must stop only this wait, never the close or the release.
-        cleanup = asyncio.ensure_future(_close_after(job, body, lease))
-        cleanup.add_done_callback(_retrieve)
-        await asyncio.shield(cleanup)
+        if job is None:
+            lease.close()  # no call was started: nothing to wait for or to close
+        else:
+            # Shielded: a server cancels a gone client's response more than once, and a
+            # second cancel must stop only this wait, never the close or the release.
+            cleanup = asyncio.ensure_future(_close_after(job, body, lease))
+            cleanup.add_done_callback(_retrieve)
+            await asyncio.shield(cleanup)
 
 
 def _retrieve(task: asyncio.Future[Any]) -> None:
@@ -456,6 +856,18 @@ async def list_page(
     return Page(listed, bool(page.get("IsTruncated")), _store_time(page))
 
 
+async def answers() -> bool:
+    """The document bucket answers a one-key listing under the originals' root now; True
+    with no bucket configured, as there is none to wait for."""
+    if not settings.document_s3_bucket:
+        return True
+    try:
+        await list_page(settings.document_s3_bucket, root_prefix(), max_keys=1)
+    except ObjectStoreError:
+        return False
+    return True
+
+
 # A store that sends no `Date`: this host's clock, less the most two clocks can
 # differ while S3 signatures still pass (SigV4 refuses past 15 minutes), so an
 # object can only look younger than it is.
@@ -470,10 +882,9 @@ def _store_time(response: dict[str, Any]) -> datetime:
         return datetime.now(UTC) - timedelta(seconds=_SIGNATURE_SKEW_S)
 
 
-async def _pages(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
-    """The keys under `prefix`, a listing page at a time. A page's keys may be
-    deleted before the next is read: the listing resumes after the last key."""
-    after = ""
+async def _pages(bucket: str, prefix: str, after: str = "") -> AsyncGenerator[list[str], None]:
+    """The keys under `prefix` past the key `after`, a listing page at a time. A page's
+    keys may be deleted before the next is read: the listing resumes after the last key."""
     while True:
         listing = await list_page(bucket, prefix, start_after=after)
         if listing.objects:
@@ -483,9 +894,246 @@ async def _pages(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
         after = listing.objects[-1].key
 
 
+async def sub_prefixes(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
+    """The prefixes one level below `prefix` (up to the next '/'), a listing page at a
+    time: one entry for each, however many objects it holds."""
+    token = ""
+    while True:
+        args: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix, "Delimiter": "/"}
+        if token:
+            args["ContinuationToken"] = token
+        try:
+            page = await _listing_or_delete("list_objects_v2", **args)
+        except _store_errors() as e:
+            raise _failed("list", f"s3://{bucket}/{prefix}", e) from e
+        found = [str(p["Prefix"]) for p in page.get("CommonPrefixes", [])]
+        if found:
+            yield found
+        token = str(page.get("NextContinuationToken") or "")
+        if not page.get("IsTruncated") or not token:
+            return
+
+
 async def keys_under(bucket: str, prefix: str) -> list[str]:
     """Every key under `prefix`: for a prefix known to hold few."""
     return [k async for keys in _pages(bucket, prefix) for k in keys]
+
+
+async def keys_between(bucket: str, prefix: str, first: str, last: str) -> list[str]:
+    """The keys under `prefix` from those that start with `first` to those that start
+    with `last`, two key prefixes below `prefix` with `first` no later than `last`. It
+    relies on the order of a listing, the keys by their UTF-8 bytes, which is the order
+    of their text: the listing starts past `first` itself, which names no object, and
+    ends at the first key past those that start with `last`. So a range costs one
+    listing for each 1,000 keys it holds, however many keys `prefix` holds outside it."""
+    found: list[str] = []
+    async for keys in _pages(bucket, prefix, first):
+        for key in keys:
+            if key > last and not key.startswith(last):
+                return found
+            found.append(key)
+    return found
+
+
+# The permission each read of `bucket_rules` needs, named when the store refuses it.
+_VERSIONING = "s3:GetBucketVersioning"
+_LIFECYCLE = "s3:GetLifecycleConfiguration"
+_REPLICATION = "s3:GetReplicationConfiguration"
+# The code of an S3-compatible store that does not implement a bucket-rules read: one
+# without versioning keeps no noncurrent version, one without lifecycle rules or
+# replication has none.
+_UNSUPPORTED = "NotImplemented"
+# The codes of a read the store, or a gateway or policy in front of it, refused: the read
+# may hold a rule, so the caller is told which permission it needs.
+_REFUSED = frozenset({"AccessDenied", "MethodNotAllowed"})
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicaRule:
+    """A bucket an Enabled replication rule copies the document prefix into: whether
+    every such rule replicates delete markers (without them the replica keeps a deleted
+    object as its current version), and the fewest days after which its lifecycle
+    expires every noncurrent version under the prefix (`covering_days`; None when no
+    rule does, or when its lifecycle was not read, `readable` False)."""
+
+    destination: str
+    delete_markers: bool
+    days: int | None
+    readable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BucketRules:
+    """What a bucket does with a deleted object: whether it keeps it as a noncurrent
+    version (`versioned`, suspended versioning included), the fewest days after which
+    an Enabled rule expires every noncurrent version under the prefix (`days`, None when
+    no rule does), and the buckets it replicates the prefix into (`replicas`). `error` is
+    the store's code, or the error's type, of the first read that failed, and `refused`
+    the permission it needs when it was refused (`_REFUSED`); both '' when every read
+    answered."""
+
+    versioned: bool
+    days: int | None
+    replicas: tuple[ReplicaRule, ...] = ()
+    error: str = ""
+    refused: str = ""
+
+
+def bound_hours(days: int) -> int:
+    """The longest, in hours, an object deleted at any moment stays as a noncurrent
+    version under a rule of `days`: the store counts the days from the deletion, rounds
+    up to the next midnight UTC and removes expired versions asynchronously, a day
+    allowed for each of the last two."""
+    return (days + 2) * 24
+
+
+def covering_days(lifecycle: Mapping[str, Any], prefix: str) -> int | None:
+    """The fewest NoncurrentDays of an Enabled rule that expires every noncurrent version
+    under `prefix`: NoncurrentDays of 1 or more and no NewerNoncurrentVersions (which keeps
+    versions with no bound), and a filter that is empty, a Prefix, or an And holding only
+    a Prefix (a tag or size filter covers some objects only), whose prefix `prefix` starts
+    with. A rule's top-level Prefix counts as a filter's."""
+    found: int | None = None
+    for rule in lifecycle.get("Rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("Status") != "Enabled":
+            continue
+        expiry = rule.get("NoncurrentVersionExpiration") or {}
+        days = expiry.get("NoncurrentDays")
+        if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+            continue
+        if "NewerNoncurrentVersions" in expiry:
+            continue
+        scope = _rule_scope(rule)
+        if scope is None or not prefix.startswith(scope):
+            continue
+        found = days if found is None else min(found, days)
+    return found
+
+
+def _rule_scope(rule: Mapping[str, Any]) -> str | None:
+    """The prefix under which a lifecycle rule covers every object; None for a filter that
+    covers some objects only."""
+    if "Filter" not in rule:
+        return str(rule.get("Prefix") or "")
+    given = rule.get("Filter") or {}
+    if "And" in given and set(given) == {"And"}:
+        given = given.get("And") or {}
+    if set(given) <= {"Prefix"}:
+        return str(given.get("Prefix") or "")
+    return None
+
+
+def bucket_rules(bucket: str, prefix: str, *, replicas: bool = True) -> BucketRules:
+    """Read the bucket's versioning and, for a versioned bucket, its lifecycle rules
+    (NoSuchLifecycleConfiguration: none) and, once one covers `prefix` and `replicas` is
+    set, its replication rules (ReplicationConfigurationNotFoundError: none) and each
+    destination's lifecycle, with the document store's client. A bucket no rule covers
+    keeps erased originals whatever its replicas do, so its replication is not read. A
+    store that does not implement versioning (`_UNSUPPORTED`) reads as not versioned, and
+    one that does not implement lifecycle rules or replication as having none. Never
+    raises for a failed read: it sets `error`, and `refused` when the read was refused, and
+    the caller grades it; a destination's failed read sets its `readable` False."""
+    client = _client()
+    errors = _store_errors()
+
+    def failed(
+        e: Exception, permission: str, *, versioned: bool = True, days: int | None = None
+    ) -> BucketRules:
+        code = error_code(e)
+        refused = permission if code in _REFUSED else ""
+        return BucketRules(versioned, days, error=code or type(e).__name__, refused=refused)
+
+    def replica(destination: str, delete_markers: bool) -> ReplicaRule:
+        try:
+            lifecycle = client.get_bucket_lifecycle_configuration(Bucket=destination)
+        except errors as e:
+            readable = error_code(e) == "NoSuchLifecycleConfiguration"
+            return ReplicaRule(destination, delete_markers, None, readable)
+        return ReplicaRule(destination, delete_markers, covering_days(lifecycle, prefix), True)
+
+    try:
+        status = str(client.get_bucket_versioning(Bucket=bucket).get("Status") or "")
+    except errors as e:
+        if error_code(e) != _UNSUPPORTED:
+            return failed(e, _VERSIONING, versioned=False)
+        status = ""
+    if status not in ("Enabled", "Suspended"):
+        return BucketRules(False, None)
+    try:
+        days = covering_days(client.get_bucket_lifecycle_configuration(Bucket=bucket), prefix)
+    except errors as e:
+        if error_code(e) not in ("NoSuchLifecycleConfiguration", _UNSUPPORTED):
+            return failed(e, _LIFECYCLE)
+        days = None
+    if days is None or not replicas:
+        return BucketRules(True, days)
+    try:
+        replication = client.get_bucket_replication(Bucket=bucket)
+    except errors as e:
+        if error_code(e) in ("ReplicationConfigurationNotFoundError", _UNSUPPORTED):
+            return BucketRules(True, days)
+        return failed(e, _REPLICATION, days=days)
+    destinations = _destinations(replication.get("ReplicationConfiguration") or {}, prefix)
+    return BucketRules(True, days, tuple(replica(d, m) for d, m in destinations.items()))
+
+
+async def bucket_rules_async(bucket: str, prefix: str) -> BucketRules:
+    """`bucket_rules` of the bucket itself, its replicas left unread, on a bucket thread
+    under one of the loop's listing slots, as the erasure census's other reads are."""
+    async with _listing_slot() as lease:
+        return await _thread(lambda: bucket_rules(bucket, prefix, replicas=False), lease)
+
+
+async def object_lock_async(bucket: str) -> dict[str, Any]:
+    """`object_lock` on a bucket thread under one of the loop's listing slots, as
+    `bucket_rules_async` reads the bucket's other rules."""
+    async with _listing_slot() as lease:
+        return await _thread(lambda: object_lock(bucket), lease)
+
+
+async def noncurrent_left(bucket: str, prefix: str, owned: Callable[[str], bool]) -> int:
+    """The noncurrent versions (IsLatest false) of `owned` keys on the first version
+    listing page (1,000 entries) under `prefix` that holds any: "at least" that many, as
+    the census counts current keys. Held keys, or after a prefix change another scope's,
+    can fill the pages before them. A delete marker holds no bytes and is not counted. A
+    refused listing raises ObjectStoreError."""
+    markers: dict[str, str] = {}
+    while True:
+        try:
+            page = await _listing_or_delete(
+                "list_object_versions", Bucket=bucket, Prefix=prefix, MaxKeys=1000, **markers
+            )
+        except _store_errors() as e:
+            raise _failed("list versions", f"s3://{bucket}/{prefix}", e) from e
+        found = sum(
+            1
+            for v in page.get("Versions", [])
+            if not v.get("IsLatest") and owned(str(v.get("Key") or ""))
+        )
+        if found or not page.get("IsTruncated") or not page.get("NextKeyMarker"):
+            return found
+        markers = {"KeyMarker": page["NextKeyMarker"]}
+        if page.get("NextVersionIdMarker"):
+            markers["VersionIdMarker"] = page["NextVersionIdMarker"]
+
+
+def _destinations(replication: Mapping[str, Any], prefix: str) -> dict[str, bool]:
+    """Each bucket (its ARN's last part) an Enabled replication rule copies objects under
+    `prefix` into, and whether every such rule into it replicates delete markers. A rule
+    whose filter has no prefix (a tag filter) may copy any object, so it counts."""
+    found: dict[str, bool] = {}
+    for rule in replication.get("Rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("Status") != "Enabled":
+            continue
+        given = rule.get("Filter") if "Filter" in rule else {"Prefix": rule.get("Prefix")}
+        given = given or {}
+        scope = str((given.get("And") or given).get("Prefix") or "")
+        if not (prefix.startswith(scope) or scope.startswith(prefix)):
+            continue  # it copies objects outside the prefix only
+        destination = str((rule.get("Destination") or {}).get("Bucket") or "").rpartition(":")[2]
+        markers = (rule.get("DeleteMarkerReplication") or {}).get("Status") == "Enabled"
+        found[destination] = found.get(destination, True) and markers
+    return found
 
 
 async def count_under(bucket: str, prefix: str) -> int:
@@ -495,8 +1143,8 @@ async def count_under(bucket: str, prefix: str) -> int:
 
 async def delete(bucket: str, keys: list[str]) -> None:
     """Delete `keys`; a key already gone is not an error, any other refusal is."""
-    for i in range(0, len(keys), _DELETE_BATCH):
-        batch = keys[i : i + _DELETE_BATCH]
+    for i in range(0, len(keys), DELETE_BATCH):
+        batch = keys[i : i + DELETE_BATCH]
         try:
             response = await _listing_or_delete(
                 "delete_objects",
@@ -516,6 +1164,18 @@ async def delete(bucket: str, keys: list[str]) -> None:
             )
 
 
+async def delete_locations(locations: Collection[str]) -> None:
+    """The objects among `locations` (`s3://<bucket>/<key>`), by bucket; any other location
+    is not an object and is passed over."""
+    keys: dict[str, list[str]] = {}
+    for location in locations:
+        if location.startswith(SCHEME):
+            loc = Location.parse(location)
+            keys.setdefault(loc.bucket, []).append(loc.key)
+    for bucket, batch in keys.items():
+        await delete(bucket, batch)
+
+
 async def delete_under(bucket: str, prefixes: list[str], owned: Callable[[str], bool]) -> None:
     """Delete every object under each prefix that `owned` accepts, a batch of keys
     at a time."""
@@ -523,7 +1183,7 @@ async def delete_under(bucket: str, prefixes: list[str], owned: Callable[[str], 
     for prefix in prefixes:
         async for keys in _pages(bucket, prefix):
             held.extend(k for k in keys if owned(k))
-            while len(held) >= _DELETE_BATCH:
-                await delete(bucket, held[:_DELETE_BATCH])
-                held = held[_DELETE_BATCH:]
+            while len(held) >= DELETE_BATCH:
+                await delete(bucket, held[:DELETE_BATCH])
+                held = held[DELETE_BATCH:]
     await delete(bucket, held)

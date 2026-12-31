@@ -12,6 +12,7 @@ import pytest
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
 from server.knowledge.app.knowledge_search import CheckedSearch, SearchRequest
 from server.knowledge.app.repo_docs import RepoSearch, RepoSearchRequest
+from server.knowledge.app.rewrite_leg import Rewrite
 from server.settings import settings
 
 
@@ -78,6 +79,19 @@ async def test_wider_recipe_keeps_authorized_scope_filters_and_caps_additive_leg
         <= widened.extra_deadline
         <= ended + settings.knowledge_repo_docs_timeout_s
     )
+
+
+async def test_a_wider_page_reuses_the_rewrite_its_first_page_resolved():
+    """A wider page keeps the rewrite its repository search shares with the base search
+    and gives the base search the one it resolved. Fails when either search of the wider
+    page would ask the model again, so that its two pages rank by different rewrites."""
+    resolved = Rewrite([0.5, 0.5], None)
+    joined = request()
+    joined = replace(joined, extra=replace(joined.extra, rewrite=resolved))
+    first = replace(child(), rewrite=resolved)
+    widened = RepoSearch(joined, first, None).wider(10)
+    assert widened.base.rewrite is resolved and widened.base.input.top_k == 10
+    assert widened.extra is not None and widened.extra.rewrite is resolved
 
 
 async def test_failed_initial_additive_resolution_is_never_rediscovered_by_widening():

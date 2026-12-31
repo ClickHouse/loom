@@ -14,6 +14,7 @@ import {
 } from "./errors.js";
 import { AutomaticCaptureSuppressed, SessionCapture, SessionProtection } from "./session-protection.js";
 import { Transport } from "./transport.js";
+import { SDK_IDENT } from "./version.js";
 
 type Scripted = { status: number; body?: unknown; headers?: Record<string, string>; throw?: unknown };
 
@@ -144,8 +145,10 @@ describe("Transport", () => {
     for (const code of [
       "ANALYSIS_UNAVAILABLE",
       "CODED_WIDTH_MISMATCH",
+      "EGRESS_REFUSED",
       "GATEWAY_REQUIRED",
       "MODEL_CALL_UNATTRIBUTED",
+      "MODEL_ENDPOINT_INSECURE",
       "TENANCY_REFUSED",
     ]) {
       sleeps.length = 0;
@@ -157,6 +160,24 @@ describe("Transport", () => {
       expect(calls.length).toBe(1);
       expect(sleeps.length).toBe(0);
     }
+  });
+
+  it("never resends a provider past the server's retry share: a resend adds to the load it sheds", async () => {
+    sleeps.length = 0;
+    const detail = {
+      code: "RETRY_BUDGET_EXHAUSTED",
+      message: "provider failing",
+      category: "dependency",
+      retryable: true,
+      retry_after_s: 57,
+    };
+    const { t, calls } = transport([
+      { status: 503, body: { detail } },
+      { status: 200, body: {} },
+    ]);
+    await expect(t.post("memory.set", {})).rejects.toMatchObject({ code: detail.code, retryable: true });
+    expect(calls.length).toBe(1);
+    expect(sleeps.length).toBe(0);
   });
 
   it("names the unreachable base URL and sets code NETWORK when fetch itself fails", async () => {
@@ -446,6 +467,76 @@ describe("Transport", () => {
     await t.post("memory.search", {});
     expect(s).toEqual([3000]);
   });
+
+  it("refuses an Authorization request() is given, in any letter case, before anything is sent", async () => {
+    const f = fakeFetch([]);
+    const t = new Transport({ baseUrl: "http://x", apiKey: "k", fetch: f.fetch, logLevel: "off" });
+    for (const name of ["Authorization", "authorization", "AUTHORIZATION"]) {
+      const refused = await t
+        .request("POST", "/mcp", { json: {}, headers: { [name]: "Bearer caller" } })
+        .catch((e) => e);
+      expect(refused).toBeInstanceOf(LoomError);
+      expect(refused.message).toBe("/mcp: not sent: headers cannot carry a credential: the transport sends it");
+      expect([refused.category, refused.retryable]).toEqual(["input", false]);
+    }
+    expect(f.calls).toEqual([]);
+  });
+
+  it("sends request()'s own headers over a caller's of the same name in any letter case", async () => {
+    const f = fakeFetch([{ status: 200, body: {}, headers: { "Content-Type": "application/json" } }]);
+    const t = new Transport({ baseUrl: "http://x", apiKey: "k", fetch: f.fetch, logLevel: "off" });
+    const given = {
+      "user-agent": "made-up-agent",
+      "x-loom-sdk": "made-up-sdk",
+      "X-REQUEST-ID": "made-up-id",
+      accept: "made-up/type",
+      "x-loom-audience": "group:ops",
+      "x-loom-session-protection": "v1",
+      "X-Team": "made-up-team",
+    };
+    await t.request("POST", "/mcp", { json: {}, headers: given });
+    const sent = new Headers(f.calls[0].headers);
+    const own = ["Authorization", "User-Agent", "X-Loom-SDK", "Accept"].map((name) => sent.get(name));
+    expect(own).toEqual(["Bearer k", SDK_IDENT, SDK_IDENT, "application/json, text/event-stream"]);
+    expect(sent.get("X-Request-Id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect([sent.get("X-Loom-Audience"), sent.get("X-Loom-Session-Protection")]).toEqual([null, null]);
+    expect(sent.get("X-Team")).toBe("made-up-team");
+  });
+
+  it("sends request()'s caller header in place of the client's headers option of its name", async () => {
+    const f = fakeFetch([{ status: 200, body: {}, headers: { "Content-Type": "application/json" } }]);
+    const t = new Transport({
+      baseUrl: "http://x",
+      apiKey: "k",
+      fetch: f.fetch,
+      logLevel: "off",
+      headers: { "X-Loom-Client": "app", "x-loom-caller-type": "cli", "X-Team": "made-up-team" },
+    });
+    const given = { "x-loom-client": "session", "X-Loom-Caller-Type": "sdk" };
+    await t.request("POST", "/mcp", { json: {}, headers: given });
+    const sent = new Headers(f.calls[0].headers);
+    const got = ["X-Loom-Client", "X-Loom-Caller-Type", "X-Team"].map((name) => sent.get(name));
+    expect(got).toEqual(["session", "sdk", "made-up-team"]);
+  });
+
+  it.each(["POST", "DELETE"] as const)("signs a %s request()'s token for its own method", async (method) => {
+    const f = fakeFetch([{ status: 200, body: {}, headers: { "Content-Type": "application/json" } }]);
+    const signed: string[] = [];
+    const tokenProvider = {
+      token: () => "t",
+      authorization: async (token: string, how: string) => {
+        signed.push(how);
+        return { Authorization: `DPoP ${token}`, DPoP: `proof-for-${how}` };
+      },
+    };
+    const t = new Transport({ baseUrl: "http://x", tokenProvider, fetch: f.fetch, logLevel: "off" });
+    await t.request(method, "/mcp", method === "POST" ? { json: {} } : {});
+    expect(signed).toEqual([method]);
+    expect([f.calls[0].init.method, new Headers(f.calls[0].headers).get("DPoP")]).toEqual([
+      method,
+      `proof-for-${method}`,
+    ]);
+  });
 });
 
 describe("Transport answers for another time", () => {
@@ -472,9 +563,25 @@ describe("Transport answers for another time", () => {
   });
 
   it("returns an answer that carries coverage", async () => {
-    const answer = { found: false, verdict: "no_recorded_assertion", coverage: { complete: true } };
+    const answer = {
+      found: false,
+      verdict: "no_recorded_assertion",
+      coverage: { clock: "record", complete: true },
+    };
     const { t } = transport([{ status: 200, body: answer }]);
     expect(await t.post("memory.get", { memory_key: "k", known_as_of: at })).toEqual(answer);
+  });
+
+  // Fails when a present-time block, which `search.query` answers on every request, is
+  // taken for the answer at the time the request asked.
+  it("raises when a time field is answered by a present-time block", async () => {
+    const present = { memory: { results: [] }, coverage: { complete: true, summary: "x" } };
+    const { t } = transport([{ status: 200, body: present }]);
+    const err = await t.post("search.query", { query: "q", known_as_of: at }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PastTimeNotAnswered);
+    expect((err as PastTimeNotAnswered).fields).toEqual(["known_as_of"]);
+    const { t: today } = transport([{ status: 200, body: present }]);
+    expect(await today.post("search.query", { query: "q" })).toEqual(present);
   });
 
   it.each([

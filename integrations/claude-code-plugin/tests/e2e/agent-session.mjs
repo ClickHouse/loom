@@ -118,8 +118,9 @@ function sse(res, events) {
   res.end();
 }
 
-// Each tool call has its own id: a resumed session holds the earlier ones.
-let calls = 0;
+// Each answer and its tool call have ids of their own: a resumed session holds the
+// earlier calls, and Claude Code joins answers that share an id.
+let answers = 0;
 
 // Claude Code's shell commands, in the scratch checkout that holds e2e.txt,
 // and the PreToolUse hooks each starts: one code hook handler for each listed
@@ -161,15 +162,26 @@ function messagesTurn(body, res, mcp) {
   if (mcp) {
     if (searchOnce(mcp, JSON.stringify(last), loom)) call = { name: loom, input: { query: "e2e" } };
   } else if (command) call = { name: shell, input: { command, description: "e2e" } };
+  answerMessage(body, res, { call });
+}
+
+/** Answers the Messages API request `body` with a tool call, `{name, input}`, or without one
+ *  with `text`. `usage` is what the client bills it by. */
+export function answerMessage(
+  body,
+  res,
+  { call = null, text = "e2e done", usage = { input_tokens: 1, output_tokens: 1 } },
+) {
+  const nth = ++answers;
   const message = {
-    id: "msg_e2e",
+    id: `msg_e2e${nth}`,
     type: "message",
     role: "assistant",
     model: body.model,
     content: [],
-    usage: { input_tokens: 1, output_tokens: 1 },
+    usage,
   };
-  const block = call ? { type: "tool_use", id: `toolu_e2e${++calls}`, ...call } : { type: "text", text: "e2e done" };
+  const block = call ? { type: "tool_use", id: `toolu_e2e${nth}`, ...call } : { type: "text", text };
   const stop = block.type === "tool_use" ? "tool_use" : "end_turn";
   if (!body.stream) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -186,7 +198,10 @@ function messagesTurn(body, res, mcp) {
     ["content_block_start", { index: 0, content_block: start }],
     ["content_block_delta", { index: 0, delta }],
     ["content_block_stop", { index: 0 }],
-    ["message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } }],
+    [
+      "message_delta",
+      { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } },
+    ],
     ["message_stop", {}],
   ]);
 }
@@ -210,7 +225,7 @@ function responsesTurn(body, res, mcp) {
       call = { namespace: loom.name, name: "loom_search", arguments: JSON.stringify({ query: "e2e" }) };
   } else if (!answered && name) call = { name, arguments: JSON.stringify(args[name]) };
   const item = call
-    ? { type: "function_call", id: `fc_e2e${++calls}`, call_id: `call_e2e${calls}`, ...call }
+    ? { type: "function_call", id: `fc_e2e${++answers}`, call_id: `call_e2e${answers}`, ...call }
     : { type: "message", role: "assistant", id: "msg_e2e", content: [{ type: "output_text", text: "e2e done" }] };
   const usage = {
     input_tokens: 1,
@@ -251,15 +266,20 @@ function mcpAnswer(body) {
   return { jsonrpc: "2.0", id: body.id, result };
 }
 
-/** The fake: the model API under /v1/messages and /v1/responses, Loom for
- *  everything else (optional dummy signup, other ops empty success, MCP 401,
- *  or with `mcp` an MCP server). `seen` records each request's path and
+/** The fake: the model API under /v1/messages (answered by `messages(body, res)`
+ *  where a caller gives one) and /v1/responses, Loom for everything else
+ *  (optional dummy signup, other ops empty success, MCP 401, or with `mcp` an
+ *  MCP server). `seen` records each request's path and
  *  Authorization header, the JSON-RPC method, whether its body is marked off
  *  the record, and `state.phase` when it came; with `mcp`, a model request's
  *  body too. */
-export async function startFake(port, { indexedRepos = [], prefix = "", signup = false, mcp = false } = {}) {
+export async function startFake(
+  port,
+  { indexedRepos = [], prefix = "", signup = false, mcp = false, messages = null } = {},
+) {
   const seen = [];
   const state = { phase: "", searched: new Set() };
+  const answerModel = messages ?? ((body, res) => messagesTurn(body, res, mcp && state));
   const handler = (req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
@@ -289,7 +309,7 @@ export async function startFake(port, { indexedRepos = [], prefix = "", signup =
       if (url.startsWith("/v1/messages/count_tokens")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end('{"input_tokens":1}');
-      } else if (url.startsWith("/v1/messages")) messagesTurn(body, res, mcp && state);
+      } else if (url.startsWith("/v1/messages")) answerModel(body, res);
       else if (url.startsWith("/v1/responses")) responsesTurn(body, res, mcp && state);
       else if (signup && url === "/v1/auth/agent-signup") {
         res.writeHead(200, { "content-type": "application/json" });
@@ -552,7 +572,8 @@ async function claudeSession(opts, box, url) {
   // Windows the plugin sets none.
   const echo = calls.find((c) => c.command === RUN_ID_ECHO && c.ran);
   const runId = process.platform === "win32" ? "" : `cc-${sid}`;
-  const printed = echo?.output.replace(/e2e-ok\s*$/, "").trim();
+  // Claude Code may add a line of its own after the command's output.
+  const printed = echo?.output.split("e2e-ok")[0].trim();
   if (echo && printed !== runId)
     problems.push(`the session's shell held LOOM_RUN_ID ${JSON.stringify(printed)}, not ${JSON.stringify(runId)}`);
   // A hook's stdout reaches the agent: the primer is SessionStart's.
@@ -877,10 +898,12 @@ async function codexSwitch(opts, box, url, fake) {
 
 /** A Loom call only one event's hooks make, by that event: the primer's
  *  startup pack, the run the first prompt opens, the tool call's record, the
- *  turns the Stop reports and, under Claude Code, the run's close: its
- *  SessionEnd hook hands the close to a detached process, so the call comes
- *  from a process the client's exit did not end. PreToolUse sends nothing
- *  outside an indexed checkout; Claude Code reports its hook results instead. */
+ *  turns the Stop reports and the call that ends the turn or the run: under
+ *  Codex the Stop's report of the turn's end, under Claude Code the run's
+ *  close, which its SessionEnd hook hands to a detached process, so the call
+ *  comes from a process the client's exit did not end. PreToolUse sends
+ *  nothing outside an indexed checkout; Claude Code reports its hook results
+ *  instead. */
 function expectedCalls(agent) {
   return {
     SessionStart: (s) => s.path === "/v1/context.pack" && s.mode === "startup",
@@ -889,9 +912,13 @@ function expectedCalls(agent) {
     // Claude Code also appends the conversation at SessionEnd; its usage
     // hook runs at Stop alone.
     Stop: (s) => s.path === (agent === "claude" ? "/v1/cost.record_turns" : "/v1/conversation.append"),
-    // The run's report of the turn's end.
-    "Stop's run report": (s) => s.path === "/v1/run.progress" && s.progress?.turn_open === false,
-    ...(agent === "claude" ? { SessionEnd: (s) => s.path === "/v1/run.complete" } : {}),
+    // Codex waits for the Stop hook that reports the turn's end. Claude Code's
+    // Stop hands the report to a detached copy, and a session that ends at once
+    // can close the run first: a closed run takes no report, so the close is
+    // the call it owes.
+    ...(agent === "claude"
+      ? { SessionEnd: (s) => s.path === "/v1/run.complete" }
+      : { "Stop's run report": (s) => s.path === "/v1/run.progress" && s.progress?.turn_open === false }),
   };
 }
 

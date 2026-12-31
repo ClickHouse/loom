@@ -28,6 +28,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
 from tests.integration._spawn import loom_server
@@ -77,9 +78,6 @@ ADMITTED = (1, True, "active", "")
 # The stage that turns a namespace's review policy on. The server turns the policy on
 # only where it requires sign-in, so the stage's runs are sent to a second server.
 REVIEW_POLICY = "review-policy"
-# A test that starts that server: the Lite harness skips it while a second process on
-# its store cannot prove its session.
-SECOND_SERVER = pytest.mark.lite_zero_server_uuid
 # The curator's writes of new keys sent one after another while the policy turns on,
 # and how many of them are answered before the reviewer sends the set.
 WRITES_WHILE_TURNING_ON = 40
@@ -120,10 +118,7 @@ def not_passed(result: dict[str, Any]) -> list[tuple[str, str, str]]:
     ]
 
 
-@pytest.mark.parametrize(
-    "name",
-    [pytest.param(name, marks=SECOND_SERVER) if name == REVIEW_POLICY else name for name in STAGES],
-)
+@pytest.mark.parametrize("name", STAGES)
 async def test_the_stage_passes_against_a_live_server(
     example: ModuleType,
     control_plane_url: str,
@@ -627,7 +622,6 @@ async def test_two_results_for_one_text_sent_at_once_leave_one_state(
     assert row["status"] == ("active" if state == "satisfied" else "proposed")
 
 
-@SECOND_SERVER
 async def test_every_opt_in_stage_together_passes_against_a_live_server(
     example: ModuleType, signed_in: str, results: Path
 ) -> None:
@@ -651,7 +645,6 @@ async def test_every_opt_in_stage_together_passes_against_a_live_server(
     assert code == 0 and cleaned["cleanup"] == "completed", cleaned["erasures"]
 
 
-@SECOND_SERVER
 async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
     example: ModuleType, signed_in: str, results: Path
 ) -> None:
@@ -668,7 +661,7 @@ async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
         note = {"note": f"The {TURNING_ON_WORD} at gate {number} counts each visitor once."}
         after = answered.is_set()
         got = await past_rate_limit(
-            lambda: setup.send("curator", "memory.set", memory_key=key, value=note)
+            lambda: setup.send("curator", "memory.set", memory_key=key, value=note, labels=[])
         )
         assert got.status_code == 200, got.text
         sent.append((key, after, str(got.json()["status"])))
@@ -690,7 +683,9 @@ async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
 
     await asyncio.gather(writes(), turn_on())
     held = [key for key, after, _ in sent if after]
-    served = [key for key, after, status in sent if not after and status == "active"]
+    # The notes differ only in their gate's number, so a later one may be stored
+    # `conflicted` with an earlier one, which a search serves as it does `active`.
+    served = [key for key, after, status in sent if not after and status in SERVED_STATUSES]
     # Both sides of the answer hold writes: the first ten were answered before the set
     # was sent, and the writer was still sending when its answer returned.
     assert len(sent) == WRITES_WHILE_TURNING_ON and held
@@ -701,7 +696,8 @@ async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
         row = await setup.call("reporter", "memory.get", agent="kf-curator", memory_key=key)
         assert (row["found"], row["status"]) == (True, "proposed"), key
     # A write sent before it was stored one way or the other.
-    assert {status for _, after, status in sent if not after} <= {"active", "proposed"}, sent
+    stored = {status for _, after, status in sent if not after}
+    assert stored <= {*SERVED_STATUSES, "proposed"}, sent
 
     async def found() -> list[str] | None:
         query = {"query": TURNING_ON_WORD, **example.SEARCH, "top_k": 2 * len(sent)}

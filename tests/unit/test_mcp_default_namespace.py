@@ -100,6 +100,24 @@ def test_the_owners_writable_memory_namespace_wins_over_index_claims(_inputs) ->
     assert _pick(["core-tracker", "team-x"], everything, "someone") == "team-x"
 
 
+def test_star_is_never_the_default_a_call_lands_in(_inputs) -> None:
+    """A `*` saved before `set-default-namespace` refused it, a `*` claim and a `*` grant
+    name every namespace, never the one a call that names none writes to."""
+    _inputs["saved"] = "*"
+    _inputs["rows"] = ["*", "team"]
+    assert _pick(["*"], {"*", "team"}, "someone") == "team"
+    assert _pick(["*"], set(), "someone", readable={"*"}) == ""
+
+
+def test_a_saved_pick_of_another_alphabet_stays_the_default_where_it_is_writable(
+    _inputs,
+) -> None:
+    """A name already in use keeps working: a saved pick of another alphabet than the
+    rule's that the token may write is the default, ahead of the token's claims."""
+    _inputs["saved"] = "Team_X"
+    assert _pick(["team-x"], {"Team_X", "team-x"}, "someone") == "Team_X"
+
+
 def test_viewer_only_memory_claims_still_pick_a_memory_namespace_and_indexes_never_win(
     _inputs,
 ) -> None:
@@ -342,15 +360,27 @@ def _admits_in(names: set[str]):
 
 
 def _platform_admin() -> AuthInfo:
+    """A platform admin's sign-in: the operations role beside the member role it carries
+    (`login.platform_roles`), which is what reaches its namespaces."""
     from tests.unit.principals import principal
 
-    return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
+    return principal(
+        Role.WRITER, Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False
+    )
 
 
 def _org_wide_writer() -> AuthInfo:
+    """A `*` writer token acting for a subject: the one `*` token that acts in an org, on
+    the subject's grants there (`authz._spans_orgs`)."""
     from tests.unit.principals import principal
 
-    return principal(Role.WRITER, org="*", namespaces=("*",), service_account=False)
+    return principal(
+        Role.WRITER,
+        org="*",
+        namespaces=("*",),
+        service_account=False,
+        impersonated_by="sa:relay",
+    )
 
 
 def _bind(
@@ -389,6 +419,28 @@ def test_a_call_with_no_token_takes_the_installs_namespace_whatever_org_it_names
         args["namespace"] = namespace
     bound = _bind(monkeypatch, "memory.set", args, None)  # type: ignore[arg-type]
     assert bound["namespace"] == "alice"
+
+
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+@pytest.mark.parametrize("op_name", ["memory.set", "memory.get"])
+@pytest.mark.parametrize("key", ["Org", "organization"])
+def test_a_key_that_names_an_org_is_not_filled_with_the_callers(
+    monkeypatch: pytest.MonkeyPatch, who: str, op_name: str, key: str
+) -> None:
+    """A call that names an org under another key meant that org: no default fills `org`,
+    so validation names it rather than a platform admin's write landing in its home org.
+    The screen and the cell pre-check (`acting_org`) read no filled org either: the op
+    gate's, which a `*` token has none of."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, mcp_identity
+
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    bound = _bind(monkeypatch, op_name, {key: "acme", "memory_key": "k", "value": "v"}, auth)
+    assert "org" not in bound
+    op = OPERATIONS_BY_NAME[op_name]
+    assert mcp_identity.acting_org(op, {key: "acme"}, auth) == gates.resolve_org(op, None, auth)
+    assert _bind(monkeypatch, op_name, {"georgia": "x", "memory_key": "k"}, auth)["org"] == "o"
+    assert mcp_identity.acting_org(op, {"georgia": "x"}, auth) == "o"
 
 
 @pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
@@ -489,14 +541,13 @@ def _tracker_call(
     monkeypatch: pytest.MonkeyPatch,
     arguments: dict[str, Any],
     op_name: str = "tracker.item",
-    tracker_org: str = "acme",
     auth: AuthInfo | None = None,
     signup_org: str = "o",
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     """A call of the tracker op `op_name` over MCP from `auth` (default `_platform_admin`),
-    whose default is `<signup_org>/alice`, on a deployment whose tracker org is
-    `tracker_org`, whose sign-up org is `signup_org` and that sets no code org: its result,
-    and the (org, namespace) its handler ran in ("" for an op that takes no namespace)."""
+    whose default is `<signup_org>/alice`, on a deployment whose sign-up org is
+    `signup_org` and that sets no code org: its result, and the (org, namespace) its
+    handler ran in ("" for an op that takes no namespace)."""
     import dataclasses
 
     import server.transport.mcp_call as mcp_call
@@ -518,7 +569,6 @@ def _tracker_call(
         mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
     )
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
-    monkeypatch.setattr(settings, "tracker_org", tracker_org)
     monkeypatch.setattr(settings, "code_org", "")
     monkeypatch.setattr(settings, "self_signup_org", signup_org)
     monkeypatch.setattr(settings, "auth_required", True)
@@ -529,43 +579,45 @@ def _tracker_call(
     return answer["result"], ran
 
 
-def test_a_tracker_call_naming_no_org_runs_in_the_tracker_org(
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
+def test_a_tracker_call_naming_no_org_runs_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch, who: str
+) -> None:
+    """A tracker namespace belongs to one org: a call naming none runs in the caller's, the
+    token's own or an org-wide token's sign-up org, as any other op's does."""
+    auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
+    arguments = {"namespace": "tracker-x", "numbers": [1]}
+    result, ran = _tracker_call(monkeypatch, arguments, auth=auth)
+    # No claim names a tracker index and the subject holds no grant in `o`, so the gate of
+    # that org refuses it, naming that org's index.
+    assert result["isError"] is True and "'o/tracker-x'" in result["content"][0]["text"]
+    assert ran == []
+
+
+def test_a_tracker_call_naming_another_org_is_decided_there(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """As over HTTP (`gates.org_for_op`): no default fills in the caller's org."""
-    result, ran = _tracker_call(monkeypatch, {"namespace": "tracker-acme", "numbers": [1]})
-    assert result["isError"] is False, result
-    assert ran == [("acme", "tracker-acme")]
+    """A platform admin holding no platform grant on another org's index is refused by that
+    org's gate, which names that org's index (`authz._check_other_org`)."""
+    arguments = {"org": "acme", "namespace": "tracker-acme", "numbers": [1]}
+    result, ran = _tracker_call(monkeypatch, arguments)
+    assert result["isError"] is True
+    assert "'acme/tracker-acme'" in result["content"][0]["text"]
+    assert ran == []
 
 
-@pytest.mark.parametrize(
-    ("tracker_org", "who"),
-    [("acme", "platform_admin"), ("o", "platform_admin"), ("", "org_wide_writer")],
-)
+@pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
 def test_a_tracker_call_naming_no_namespace_gets_no_default(
-    monkeypatch: pytest.MonkeyPatch, tracker_org: str, who: str
+    monkeypatch: pytest.MonkeyPatch, who: str
 ) -> None:
     """A tracker call's namespace names a tracker index, and the default is a memory
-    namespace: one naming none fails validation naming it, as over HTTP, whether it acts in
-    another org, in the caller's, or (no tracker or code org set) in its sign-up org."""
+    namespace: one naming none fails validation naming it, as over HTTP."""
     auth = _platform_admin() if who == "platform_admin" else _org_wide_writer()
-    result, ran = _tracker_call(monkeypatch, {"numbers": [1]}, tracker_org=tracker_org, auth=auth)
+    result, ran = _tracker_call(monkeypatch, {"numbers": [1]}, auth=auth)
     assert result["isError"] and not ran
     body = result["structuredContent"]
     assert body["code"] == "VALIDATION_FAILED"
     assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
-
-
-def test_with_no_plane_org_an_org_wide_tokens_tracker_call_runs_in_its_sign_up_org(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A deployment that sets neither a tracker nor a code org leaves the gate only the
-    token's own org, which an org-wide token does not have: the caller's org, its sign-up
-    org, fills in."""
-    arguments = {"namespace": "tracker-x", "numbers": [1]}
-    result, ran = _tracker_call(monkeypatch, arguments, tracker_org="", auth=_org_wide_writer())
-    assert result["isError"] is False, result
-    assert ran == [("o", "tracker-x")]
 
 
 @pytest.mark.parametrize("op_name", ["tracker.source.list", "tracker.contract"])
@@ -573,7 +625,7 @@ def test_a_tracker_op_whose_org_is_required_runs_in_the_callers_org(
     monkeypatch: pytest.MonkeyPatch, op_name: str
 ) -> None:
     """MCP hides `org` from the tool's schema and help, so a call cannot name the org a
-    required field asks for: the caller's fills it in, not the tracker org."""
+    required field asks for: the caller's fills it in."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_schemas import _HIDDEN_IDENTITY_PROPS
 
@@ -589,8 +641,7 @@ def test_with_no_sign_up_org_an_org_wide_tokens_required_org_is_not_filled(
     monkeypatch: pytest.MonkeyPatch, op_name: str
 ) -> None:
     """An org-wide token has no org of its own, and with no sign-up org no default fills a
-    required one: the call fails validation naming `org`, as over HTTP, and never takes the
-    tracker org the op gate would read."""
+    required one: the call fails validation naming `org`, as over HTTP."""
     auth = _org_wide_writer()
     result, ran = _tracker_call(monkeypatch, {}, op_name, auth=auth, signup_org="")
     assert result["isError"] and not ran
@@ -803,6 +854,73 @@ def test_the_callers_own_fanout_error_in_another_org_answers_as_a_tool_error(
     assert rows == [raised.code]
 
 
+@pytest.mark.parametrize("error", ["unread", "driver"])
+def test_a_failed_fanout_in_another_org_answers_the_error_a_gates_503_gets(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """A fan-out that cannot be read in an org the search names is the server's failure,
+    whatever raised it: the tool call answers a JSON-RPC error with the code its row has,
+    never an unframed exception that loses a batch's other answers, and never the text of
+    an error that is not Loom's."""
+    import dataclasses
+
+    import server.auth.fanout as fanout_mod
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+    from tests.unit.ch_fake import RecordingCH
+
+    raised: Exception = (
+        BackendUnavailableError("grants could not be read", operation="grant_map")
+        if error == "unread"
+        else RuntimeError("Code: 241. Memory limit exceeded")
+    )
+    ran: list[Any] = []
+    rows: list[tuple[str, str]] = []
+
+    async def _down(org: str, *a: Any, **k: Any) -> Any:
+        raise raised
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_search"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _down)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **k: rows.append((op, error_code)),
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "query": "q"}
+    answer = asyncio.run(
+        mcp_call._call_tool(7, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    assert "result" not in answer and not ran, answer
+    failure = answer["error"]
+    assert (answer["id"], failure["code"]) == (7, TOOL_EXEC_FAILED)
+    assert failure["message"].startswith("search.query did not run. BACKEND_UNAVAILABLE")
+    data = failure["data"]
+    assert (data["code"], data["status"], data["op"]) == (
+        "BACKEND_UNAVAILABLE",
+        503,
+        "search.query",
+    )
+    assert "Memory limit" not in str(answer)
+    assert rows == [("search.query", "BACKEND_UNAVAILABLE")]
+
+
 def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -959,8 +1077,9 @@ def test_an_optional_namespace_op_naming_another_org_runs_org_wide_there(
 def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_there(
     monkeypatch: pytest.MonkeyPatch, make: Any, crosses: bool
 ) -> None:
-    """A platform admin or an org-wide token gets no default namespace in another org, so
-    each primer's default line says so; an org token is refused there (`ORG_MISMATCH`) and a
+    """A platform admin or an org-wide token gets no default namespace in another org, and
+    a call naming no org acts in the sign-up org, so each primer's default line says both;
+    an org token is refused there (`ORG_MISMATCH`) and a
     call with no token takes the default in any org, so theirs stay as they were."""
     from server.transport import mcp_identity, mcp_primer
 
@@ -977,7 +1096,8 @@ def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_ther
         mcp_primer._coding_workspace_line(defaults),
         asyncio.run(mcp_identity._caller_default_context(None, defaults)),
     ]
-    note = f"A call naming an org other than `{defaults['org']}` gets no default namespace."
+    org = defaults["org"]
+    note = f"Calls naming no org act in `{org}`; one naming another org gets no default namespace."
     assert [note in line for line in lines] == [crosses] * 4
 
 
@@ -1050,10 +1170,9 @@ def test_a_saved_pick_is_the_default_only_where_a_claim_or_grant_lets_the_token_
 def test_a_platform_admin_lands_where_a_member_with_the_same_claims_and_grants_does(
     _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No claim it may write (`secret` is restricted, with a viewer grant), a viewer
-    grant on `team` and an ungranted pick `x`: platform reach would let a platform admin
-    write `team` at the ranked-grants step, ahead of `secret`, which it may only read.
-    Its default is the one a member's token with the same claims and grants gets."""
+    """No claim it may write (`secret` is restricted, with a viewer grant), a viewer grant
+    on `team` and an ungranted pick `x`: platform_admin opens no namespace, so a platform
+    admin's default is the one a member's token with the same claims and grants gets."""
     import dataclasses
 
     import server.identity.app.namespace_classification as nc
@@ -1072,7 +1191,7 @@ def test_a_platform_admin_lands_where_a_member_with_the_same_claims_and_grants_d
     assert defaults == ["secret", "secret"]
 
 
-@pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
+@pytest.mark.parametrize("role", [Role.WRITER, Role.ADMIN])
 @pytest.mark.parametrize(("creator_rank", "default"), [(2, "team"), (0, "ci")])
 def test_a_service_account_keeps_a_pick_its_creator_holds_a_grant_on(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role, creator_rank: int, default: str
@@ -1098,7 +1217,7 @@ def test_a_service_account_keeps_a_pick_its_creator_holds_a_grant_on(
     assert asked == ["sa:ci"]
 
 
-def test_a_platform_admin_with_no_default_is_told_no_claim_only_platform_reach_opens(
+def test_a_platform_admin_whose_claims_grant_was_revoked_has_no_default(
     _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A sign-in's claim whose grant was revoked is no default, and no name its calls
@@ -1161,11 +1280,12 @@ def test_a_platform_admins_default_places_no_org_its_cell_does_not_hold(
 
 
 @pytest.mark.parametrize("assistant", [False, True])
-def test_a_platform_admin_whose_own_reach_opens_nothing_is_told_to_name_a_namespace(
+def test_a_platform_admin_whose_claims_and_grants_open_nothing_is_told_to_name_the_org(
     _inputs, monkeypatch: pytest.MonkeyPatch, assistant: bool
 ) -> None:
-    """No default and no claim to list, in an org this cell holds, where the gate admits
-    a platform admin to a namespace by name: never that the token reads none there."""
+    """No default and no claim to list, in an org this cell holds: the role opens no
+    namespace there, and another org's only through a platform grant, so the token names
+    the org and the namespace on each call."""
     import dataclasses
 
     from server.transport import mcp_identity
@@ -1175,8 +1295,10 @@ def test_a_platform_admin_whose_own_reach_opens_nothing_is_told_to_name_a_namesp
     token = dataclasses.replace(_platform_admin(), namespaces=("team",))
     defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=assistant))
     assert defaults is not None and (defaults["namespace"], defaults["readable"]) == ("", [])
-    line = mcp_identity.no_default_namespace_line(defaults)
-    assert line == "This token has no default namespace: name a namespace on each call."
+    assert mcp_identity.no_default_namespace_line(defaults) == (
+        "This token has no default namespace and can read no namespace of its own org `o` "
+        "here: name the org and the namespace on each call."
+    )
 
 
 def test_an_assistant_read_in_an_org_another_cell_holds_answers_no_default(
@@ -1191,43 +1313,10 @@ def test_an_assistant_read_in_an_org_another_cell_holds_answers_no_default(
     async def _elsewhere(self: Any, namespace: str, role: Role) -> bool:
         raise WrongCellError("o", cell="us-1")
 
-    monkeypatch.setattr(authz.CachedGate, "admits_without_platform_reach", _elsewhere)
+    monkeypatch.setattr(authz.CachedGate, "admits_without_reach", _elsewhere)
     _grants(monkeypatch, {})
     defaults = asyncio.run(mcp_identity._caller_defaults(_platform_admin(), assistant=True))
     assert defaults is not None and (defaults["namespace"], defaults["readable"]) == ("", [])
-
-
-def test_a_platform_admins_unaddressed_search_is_addressed_where_their_own_reach_opens(
-    _inputs, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An `all_mine` search moves to the caller's own namespace among its fan-out, which
-    for a platform admin also holds names only platform reach opens: `alice`, whose grant
-    was revoked, is passed over for the default `team`, where the page park and the
-    ledger row then go."""
-    import dataclasses
-    from types import SimpleNamespace
-
-    from server.auth import fanout
-    from server.transport import mcp_call
-
-    async def _fanout(org: str, *_a: Any, **_k: Any) -> Any:
-        return SimpleNamespace(namespaces=["alice", "team"])
-
-    monkeypatch.setattr(fanout, "resolve_fanout", _fanout)
-    _grants(monkeypatch, {"alice": 0, "team": 2})
-    _inputs["kinds"].update({"team": "memory"})
-    token = dataclasses.replace(
-        _platform_admin(), subject="alice@example.com", namespaces=("alice", "team")
-    )
-    assert asyncio.run(home.default_namespace(token, "o")) == "team"
-    arguments = {"namespace_scope": "all_mine", "org": "o", "namespace": "team"}
-    asyncio.run(mcp_call._address_home(arguments, token))
-    assert arguments["namespace"] == "team"
-    member = dataclasses.replace(token, roles=(Role.WRITER,))
-    arguments = {"namespace_scope": "all_mine", "org": "o", "namespace": "team"}
-    asyncio.run(mcp_call._address_home(arguments, member))
-    # A member's fan-out lists only what the gate lets it read, so it is not asked again.
-    assert arguments["namespace"] == "alice"
 
 
 def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
@@ -1260,6 +1349,7 @@ def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
         cell_router, "directory_answer", AsyncMock(return_value=cell_router.ATTACHING)
     )
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(scim, "refuses_auth", _deactivated)
     _grants(monkeypatch, {"team": 2})
     _inputs["kinds"].update({"team": "memory"})
@@ -1288,7 +1378,7 @@ def test_a_subject_check_that_cannot_be_read_is_a_retry_for_a_platform_admin(
     _inputs["saved"] = "team"
     gate = CachedGate(_platform_admin(), "o")
     with pytest.raises(BackendUnavailableError):
-        asyncio.run(gate.admits_without_platform_reach("team", Role.WRITER))
+        asyncio.run(gate.admits_without_reach("team", Role.WRITER))
     # The first subject check is the real token's, before the role is lowered.
     assert Role.PLATFORM_ADMIN in checked[0].roles
     with pytest.raises(BackendUnavailableError):
@@ -1298,9 +1388,8 @@ def test_a_subject_check_that_cannot_be_read_is_a_retry_for_a_platform_admin(
 def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
     _inputs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A retry the gate raises while a platform admin's search home is asked keeps the
+    """A retry the gate raises while an org admin's search home is asked keeps the
     `all_mine` search on the default filled in, as any failure of the move does."""
-    import dataclasses
     from types import SimpleNamespace
 
     from server.auth import fanout
@@ -1315,9 +1404,13 @@ def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
         raise OverloadedError("the collection tree read was shed")
 
     monkeypatch.setattr(fanout, "resolve_fanout", _fanout)
-    monkeypatch.setattr(CachedGate, "admits_without_platform_reach", _shed)
-    token = dataclasses.replace(
-        _platform_admin(), subject="alice@example.com", namespaces=("alice", "team")
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _shed)
+    token = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("alice", "team"),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
     )
     with pytest.raises(OverloadedError):
         asyncio.run(home.search_home(token, "o", ["alice", "team"], "team"))
@@ -1326,7 +1419,72 @@ def test_a_search_home_the_gate_cannot_answer_stays_on_the_default(
     assert arguments["namespace"] == "team"
 
 
-@pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
+def test_an_org_admins_search_home_stands_only_where_it_reads_without_its_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org admin's own reach opens every standard namespace of its org, so its search
+    home stands only where the gate admits it without that reach (a claim capped at a
+    revoked grant); a writer's pick asks no gate."""
+    import dataclasses
+
+    from server.auth.authz import CachedGate
+
+    asked: list[str] = []
+
+    async def _refused(self: Any, namespace: str, required_role: Role) -> bool:
+        asked.append(namespace)
+        return False
+
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _refused)
+    admin = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("alice", "team"),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    assert asyncio.run(home.search_home(admin, "o", ["alice", "team"], "team")) == "team"
+    assert asked == ["alice"]
+    writer = dataclasses.replace(admin, roles=(Role.WRITER,))
+    assert asyncio.run(home.search_home(writer, "o", ["alice", "team"], "team")) == "alice"
+    assert asked == ["alice"]
+
+
+@pytest.mark.parametrize(("admitted", "expected"), [({"team"}, "team"), (set(), "")])
+def test_an_admins_first_home_is_the_first_name_it_reads_without_its_reach(
+    monkeypatch: pytest.MonkeyPatch, admitted: set[str], expected: str
+) -> None:
+    """With no default to fall back to, an admin's search home is its own namespace, else
+    the first of the fan-out the gate admits it to without its reach, else none; a
+    writer's is its own namespace, else the first, with no gate asked."""
+    import dataclasses
+
+    from server.auth.authz import CachedGate
+
+    asked: list[str] = []
+
+    async def _admits(self: Any, namespace: str, required_role: Role) -> bool:
+        asked.append(namespace)
+        return namespace in admitted
+
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _admits)
+    admin = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("team",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    fanout = ["col-a", "alice", "team"]
+    assert asyncio.run(home.first_home(admin, "o", fanout)) == expected
+    assert asked == ["alice", "col-a", "team"]
+    writer = dataclasses.replace(admin, roles=(Role.WRITER,))
+    assert asyncio.run(home.first_home(writer, "o", fanout)) == "alice"
+    assert asyncio.run(home.first_home(writer, "o", ["col-a", "team"])) == "col-a"
+    assert asked == ["alice", "col-a", "team"]
+
+
+@pytest.mark.parametrize("role", [Role.WRITER, Role.ADMIN])
 def test_a_service_accounts_claim_holds_through_its_creators_grant_once_its_own_is_revoked(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role
 ) -> None:
@@ -1386,8 +1544,8 @@ def test_a_collection_is_the_default_only_where_a_share_of_the_persons_lets_them
     saved: str,
     default: str,
 ) -> None:
-    """The gate lets a platform admin into every collection; their default takes one
-    only where their shares let them write, as anyone's does."""
+    """A platform admin's default takes a collection only where their shares let them write,
+    as anyone's does: platform_admin opens no collection."""
     import dataclasses
 
     _collections(monkeypatch, {"writer@example.com": ["group:eng"]})
@@ -1403,12 +1561,12 @@ def test_a_collection_is_the_default_only_where_a_share_of_the_persons_lets_them
     [{"session_id": "s-1"}, {"ns_roles": (("team", "admin"),)}],
     ids=["third-party session", "scoped"],
 )
-def test_a_platform_admin_token_without_platform_reach_is_not_told_to_name_any_namespace(
+def test_a_platform_admins_session_or_scoped_token_is_told_it_reads_no_namespace(
     _inputs, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
 ) -> None:
     """A third-party client's sign-in session, or a scoped token, holds the role without
-    wielding it (`AuthorizationClaims.wielded_roles`): the gate refuses a name its claims
-    and grants do not open, so with no default it is not told to name any namespace."""
+    wielding it (`AuthorizationClaims.wielded_roles`), so it acts in no other org: with no
+    default and nothing its claims and grants open, it reads no namespace."""
     import dataclasses
 
     from server.transport import mcp_identity
@@ -1418,21 +1576,25 @@ def test_a_platform_admin_token_without_platform_reach_is_not_told_to_name_any_n
     token = dataclasses.replace(_platform_admin(), namespaces=("team",), **extra)
     defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=False))
     assert defaults is not None and defaults["namespace"] == ""
-    assert "names_any" not in defaults
+    assert "crosses_orgs" not in defaults
+    assert mcp_identity.no_default_namespace_line(defaults) == (
+        "This token has no default namespace and can read no namespace."
+    )
 
 
-def test_a_platform_admins_third_party_session_is_lowered_too(
-    _inputs, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("extra", [{}, {"session_id": "s-1"}], ids=["sign-in", "session"])
+def test_a_platform_admins_saved_collection_no_share_opens_is_passed_over(
+    _inputs, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
 ) -> None:
-    """Such a session does not wield the role (`AuthorizationClaims.wielded_roles`), so
-    every check counts it as writer: a saved collection no share of theirs opens is
-    passed over for their own namespace."""
+    """A platform admin's sign-in, or a third-party client's session of it, counts as the
+    member role it carries, wielded or not (`AuthorizationClaims.has_role`): a saved
+    collection no share of theirs opens is passed over for their own namespace."""
     import dataclasses
 
     _collections(monkeypatch, {})
     _grants(monkeypatch, {}, others={"everyone": {}})
     _inputs["saved"] = "col-x"
-    token = dataclasses.replace(_platform_admin(), session_id="s-1")
+    token = dataclasses.replace(_platform_admin(), **extra)
     assert asyncio.run(home.default_namespace(token, "o")) == "alice"
 
 
@@ -1458,7 +1620,7 @@ def test_a_collection_read_the_cluster_sheds_is_a_retry_never_another_namespace(
         asyncio.run(home.default_and_readable(token, "o"))
 
 
-@pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])
+@pytest.mark.parametrize("role", [Role.WRITER, Role.ADMIN])
 def test_a_service_account_reaches_no_collection_through_its_creator(
     _inputs, monkeypatch: pytest.MonkeyPatch, role: Role
 ) -> None:
@@ -1537,3 +1699,217 @@ def test_a_platform_admins_default_never_waits_on_the_repository_registry(
     grant_cache.clear()
     monkeypatch.setattr(repo_registry, "registered", _down)
     assert asyncio.run(home.default_namespace(_platform_admin(), "o")) == default
+
+
+_LISTED = [f"ns-{i:03d}" for i in range(100)]
+
+
+def _delegated(names: list[str], role: Role, saves_to: str = "") -> AuthInfo:
+    """A token `carol` delegated: her live grants are the ceiling of each name it lists."""
+    return AuthInfo(
+        subject="sa:ci-ab12cd",
+        org="o",
+        namespaces=tuple(names),
+        roles=(role,),
+        is_service_account=True,
+        creator="carol",
+        saves_to=saves_to,
+    )
+
+
+def _gate_asks(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int]) -> list[tuple[str, Role]]:
+    """`carol` holds `ranks` and her account is active. Returns every ask the gate of a
+    token she delegated gets (`CachedGate.admits`), in order."""
+    import server.auth.delegation as delegation
+    from server.auth import authz
+
+    async def _active(org: str, creator: str) -> bool:
+        return True
+
+    asks: list[tuple[str, Role]] = []
+    admits = authz.CachedGate.admits
+
+    async def _recorded(gate: Any, namespace: str, role: Role) -> bool:
+        asks.append((namespace, role))
+        return await admits(gate, namespace, role)
+
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    monkeypatch.setattr(authz.CachedGate, "admits", _recorded)
+    _grants(monkeypatch, {}, others={"carol": ranks})
+    return asks
+
+
+def test_a_delegated_token_that_writes_its_saved_namespace_asks_the_gate_about_that_one(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list token that may write the namespace it saves to lands there on two asks, the
+    write and the read of that one, however many names it lists."""
+    asks = _gate_asks(monkeypatch, dict.fromkeys(_LISTED, 2))
+    token = _delegated(_LISTED, Role.WRITER, saves_to=_LISTED[0])
+    assert asyncio.run(home.default_and_readable(token, "o")) == (_LISTED[0], [])
+    assert asks == [(_LISTED[0], Role.WRITER), (_LISTED[0], Role.VIEWER)]
+
+
+def test_a_read_only_list_token_is_asked_once_per_name_and_once_more(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list token that writes nowhere is asked for the write of each name once, though
+    the claims and the creator's ranked grants both name it, then for the read of the
+    first, which is its default."""
+    asks = _gate_asks(monkeypatch, dict.fromkeys(_LISTED, 1))
+    _inputs["rows"] = list(_LISTED)
+    token = _delegated(_LISTED, Role.VIEWER)
+    assert asyncio.run(home.default_and_readable(token, "o")) == (_LISTED[0], [])
+    assert asks == [*((ns, Role.WRITER) for ns in _LISTED), (_LISTED[0], Role.VIEWER)]
+
+
+@pytest.mark.parametrize(
+    ("reads", "answer"),
+    [([], ("", [])), ([_LISTED[-1]], (_LISTED[-1], []))],
+    ids=["refused on every name", "reads its last name alone"],
+)
+def test_a_delegated_token_is_asked_at_most_twice_per_candidate(
+    _inputs, monkeypatch: pytest.MonkeyPatch, reads: list[str], answer: tuple[str, list[str]]
+) -> None:
+    """The most a default asks is the write of each name, then the read of each. A list
+    token the gate refuses on every name has no default and no name to list; one that
+    reads its last name alone lands there. Each name is asked once per role, though the
+    claims and the fallback both name it and the names are listed once more when there
+    is no default."""
+    asks = _gate_asks(monkeypatch, {ns: int(ns in reads) for ns in _LISTED})
+    _inputs["rows"] = list(reads)
+    token = _delegated(_LISTED, Role.WRITER)
+    assert asyncio.run(home.default_and_readable(token, "o")) == answer
+    assert asks == [(ns, role) for role in (Role.WRITER, Role.VIEWER) for ns in _LISTED]
+
+
+def test_a_delegated_token_is_never_asked_about_a_name_outside_its_candidates(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delegated token's candidates are the names its claim lists and, under `*`, the
+    namespaces its creator holds a live grant on. The creator's saved pick and ranked
+    grants outside them are refused without an ask, so no default lands there."""
+    asks = _gate_asks(monkeypatch, {"team": 2, "docs": 2, "gone": 0})
+    _inputs["kinds"].update(dict.fromkeys(["team", "docs", "gone"], "memory"))
+    _inputs["saved"] = "docs"
+    _inputs["rows"] = ["docs", "team"]
+    assert asyncio.run(home.default_and_readable(_delegated(["team"], Role.WRITER), "o")) == (
+        "team",
+        [],
+    )
+    assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
+    # Under `*`, a saved pick whose grant is no longer live is no candidate either.
+    asks.clear()
+    _inputs["saved"] = "gone"
+    assert asyncio.run(home.default_and_readable(_delegated(["*"], Role.WRITER), "o")) == (
+        "docs",
+        [],
+    )
+    assert asks == [("docs", Role.WRITER), ("docs", Role.VIEWER)]
+
+
+def test_a_namespace_the_gate_admits_outside_the_candidates_is_neither_picked_nor_listed(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate counts the personal namespace being given to a person as theirs before
+    its grant exists, so it admits there a `*` token the person delegated to themself.
+    A person is given one only while they hold no live grant (`_provisioned`), so the
+    token has no candidate and the namespace is outside them: their saved pick of it is
+    not picked, and the token has no default and no name to list."""
+    from server.auth import authz
+
+    async def _being_given(*_a: Any, **_k: Any) -> str:
+        return "carol"
+
+    _gate_asks(monkeypatch, {})
+    monkeypatch.setattr(home, "_provisioned", _being_given)
+    _inputs["kinds"].update({"carol": "memory"})
+    _inputs["saved"] = "carol"
+    token = AuthInfo(
+        subject="carol",
+        org="o",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        creator="carol",
+    )
+    gate = authz.CachedGate(token, "o", provisioned="carol")
+    assert asyncio.run(gate.admits("carol", Role.WRITER))
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("", [])
+
+
+def _shed_collections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The collection tree cannot be read: the gate answers a collection with a retry."""
+    from server.auth import sharing
+    from server.core.errors import OverloadedError
+
+    async def _shed(org: str) -> sharing.Tree:
+        raise OverloadedError("too many queries")
+
+    monkeypatch.setattr(sharing, "load_tree", _shed)
+
+
+def test_a_retry_for_a_namespace_the_pick_never_reaches_does_not_fail_the_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token saves to `team` and may write it, so the pick ends there and never asks
+    about the collection it also lists: the unreadable collection tree fails no default."""
+    asks = _gate_asks(monkeypatch, {"team": 2, "col-x": 1})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    token = _delegated(["col-x", "team"], Role.WRITER, saves_to="team")
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("team", [])
+    assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
+
+
+def test_a_retry_for_a_collection_the_claim_lists_is_raised_on_the_assistant_toolset(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call on the assistant toolset that names no namespace reads from the first claim
+    the token names and may read, so every named claim is asked for the read before the
+    pick. The token that saves to `team` and may write it is asked about the collection
+    it lists first: the retry the gate answers is raised."""
+    from server.core.errors import OverloadedError
+
+    asks = _gate_asks(monkeypatch, {"team": 2, "col-x": 1})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    token = _delegated(["col-x", "team"], Role.WRITER, saves_to="team")
+    with pytest.raises(OverloadedError):
+        asyncio.run(home.default_and_readable(token, "o", assistant=True))
+    assert asks == [("col-x", Role.VIEWER)]
+
+
+@pytest.mark.parametrize(
+    "assistant", [False, True], ids=["another toolset", "the assistant toolset"]
+)
+def test_a_retry_for_a_collection_the_creator_holds_a_grant_on_does_not_fail_the_default(
+    _inputs, monkeypatch: pytest.MonkeyPatch, assistant: bool
+) -> None:
+    """Under `*` a collection the token's creator holds a grant on is a candidate. No
+    write step asks about a collection and the pick ends at the first namespace the
+    token may write, so the unreadable collection tree fails no default. The assistant
+    toolset asks first about the claims the token names, and `*` names none."""
+    asks = _gate_asks(monkeypatch, {"col-x": 1, "team": 2})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    _inputs["rows"] = ["col-x", "team"]
+    token = _delegated(["*"], Role.WRITER)
+    assert asyncio.run(home.default_and_readable(token, "o", assistant=assistant)) == ("team", [])
+    assert asks == [("team", Role.WRITER), ("team", Role.VIEWER)]
+
+
+def test_a_retry_for_a_namespace_the_pick_reaches_is_raised(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token writes nowhere, so the pick asks for the read of the collection it lists
+    first: the retry the gate answers reaches the transport, never another namespace."""
+    from server.core.errors import OverloadedError
+
+    asks = _gate_asks(monkeypatch, {"team": 1, "col-x": 1})
+    _shed_collections(monkeypatch)
+    _inputs["kinds"].update({"team": "memory"})
+    token = _delegated(["col-x", "team"], Role.VIEWER)
+    with pytest.raises(OverloadedError):
+        asyncio.run(home.default_and_readable(token, "o"))
+    assert asks == [("team", Role.WRITER), ("col-x", Role.VIEWER)]

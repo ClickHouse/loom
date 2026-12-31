@@ -1,8 +1,8 @@
 """The hourly spend rollup on a real ClickHouse: `loom.agent_spend_hourly` plus the
-ledger rows past its mark answer the cost caps' spend as the raw ledger does, its view
-starts 25 hours back, a part the mark passed is measured as missed spend, and a user
-erasure removes the user's rollup rows once the running refresh has finished. Skips
-without LOOM_CH_HOST."""
+ledger rows past its mark answer the cost caps' spend as the raw ledger does, in both
+modes' statements, its view starts 25 hours back, a part the mark passed is measured as
+missed spend, and a user erasure removes the user's rollup rows once the running refresh
+has finished. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 _MIGRATION = MIGRATIONS_DIR / "170_agent_spend_hourly.sql"
 _COLUMNS = ["ts", "ingested_at", "org", "namespace", "agent", "user_id", "session_id"]
 _COLUMNS += ["operation", "request_id", "latency_ms", "upstream_cost_usd"]
+# Where an absorb takes a copied ledger row (`consolidate_ch.RESET`).
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _private(sql: str, db: str) -> str:
@@ -65,12 +67,18 @@ def _server_now(ch_client: Any) -> datetime:
     return ch_client.query("SELECT now64(3)").result_rows[0][0].replace(tzinfo=UTC)
 
 
-def _spend(ch_client: Any, db: str, ns: str, *, op: str = "", uid: str = "") -> tuple:
-    """(spent, `op`'s spend, `uid`'s spend) of `ns`, read by the cost caps' statement."""
-    from server.observability.budget import spend_sql
+def _spend(
+    ch_client: Any, db: str, ns: str, *, op: str = "", uid: str = "", postgres: bool = False
+) -> tuple:
+    """(spent, `op`'s spend, `uid`'s spend) of `ns`, read by the cost caps' statement: with
+    `postgres`, the Postgres authority's, whose caps are the registry head's."""
+    from server.observability.budget import _SPEND_SQL, spend_sql
 
-    sql = _private(spend_sql(with_users=True), db)
-    params = {"pairs": [("o", ns)], "users": True}
+    if postgres:
+        sql, params = _SPEND_SQL, {"pairs": [("o", ns)], "read": [("o", ns)]}
+    else:
+        sql, params = spend_sql(with_users=True), {"pairs": [("o", ns)], "users": True}
+    sql = _private(sql, db)
     spent = own = user = 0.0
     for r in ch_client.query(sql, parameters=params).named_results():
         if r["scope"] in ("n", "t"):
@@ -134,17 +142,22 @@ def test_the_rollup_plus_the_tail_reads_as_the_raw_ledger(ch_client: Any) -> Non
             ("u", "bob", ""),
         ]
         for op, uid in (("memory.ask", "alice"), ("code.ask", "bob"), ("", "")):
-            assert _spend(ch_client, db, "n", op=op, uid=uid) == _raw(
-                ch_client, db, "n", op=op, uid=uid
-            )
+            raw = _raw(ch_client, db, "n", op=op, uid=uid)
+            assert _spend(ch_client, db, "n", op=op, uid=uid) == raw
+            assert _spend(ch_client, db, "n", op=op, uid=uid, postgres=True) == raw
         assert _spend(ch_client, db, "n", op="memory.ask", uid="alice") == (1.9375, 1.625, 1.5)
         # Rows past the mark are read from the ledger, and only those.
         _insert(ch_client, f"{db}.agent_events", [
             (now, now, "o", "n", "alice", "memory.ask", 4),
             (now, now, "o", "n", "-", "code.ask", 8),
         ])  # fmt: skip
-        assert _spend(ch_client, db, "n", op="memory.ask", uid="alice") == (13.9375, 5.625, 5.5)
-        assert _spend(ch_client, db, "m", uid="alice") == (2.0, 0.0, 2.0)
+        for postgres in (False, True):
+            assert _spend(ch_client, db, "n", op="memory.ask", uid="alice", postgres=postgres) == (
+                13.9375,
+                5.625,
+                5.5,
+            )
+            assert _spend(ch_client, db, "m", uid="alice", postgres=postgres) == (2.0, 0.0, 2.0)
     finally:
         ch_client.command(f"DROP DATABASE IF EXISTS {db} SYNC")
 
@@ -196,6 +209,16 @@ def test_a_part_the_mark_passed_is_measured_as_missed_spend(ch_client: Any) -> N
         _refresh(ch_client, db)
         assert ch_client.query(missed_sql).result_rows[0][0] == 2
         assert _spend(ch_client, db, "n") == (1.0, 0.0, 0.0)
+        # An absorbed org's hour, copied with its ledger row at the epoch: each org is
+        # compared apart, so its spend hides no miss of another org in that hour.
+        _insert(ch_client, f"{db}.agent_events", [(stamped, _EPOCH, "p", "n", "", "x", 8)])
+        ch_client.command(
+            f"INSERT INTO {db}.agent_spend_hourly (org, namespace, scope, user_id, operation, "
+            "hour, cost_usd, ingested_hwm) VALUES ('p', 'n', 'n', '', 'x', {hour:DateTime}, 8, "
+            "{at:DateTime64(3)})",
+            parameters={"hour": stamped.replace(minute=0, second=0, microsecond=0), "at": stamped},
+        )
+        assert ch_client.query(missed_sql).result_rows[0][0] == 2
     finally:
         ch_client.command(f"DROP DATABASE IF EXISTS {db} SYNC")
 
@@ -293,7 +316,7 @@ async def test_a_user_erasure_removes_the_users_rollup_rows_and_keeps_the_namesp
     _insert(ch_client, "loom.agent_events", [(now, at, org, "n", "alice", "memory.ask", 1)])
     ch_client.command("SYSTEM REFRESH VIEW loom.agent_spend_hourly_refresh")
     started = time.monotonic()
-    await steps_memory.scrub_events_by_user(org, "alice", ch=ch)
+    await steps_memory.scrub_events_by_user(org, "alice", ["alice"], ["alice"], ch=ch)
     assert time.monotonic() - started < 30
     # n == 2 shows the refresh folded the event; a fold after the scrub would have left
     # an `<erased>` u row, so u == 0 shows it folded under alice and the step removed it.

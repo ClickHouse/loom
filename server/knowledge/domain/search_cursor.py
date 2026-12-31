@@ -140,6 +140,31 @@ def cut_page[H](
     return page, position(page[-1]) if page else edge.resume
 
 
+def served_through[H](
+    page: Sequence[H],
+    served: Sequence[H],
+    after: Position | None,
+    position: Callable[[H], Position],
+) -> Position | None:
+    """The position the page after `served` continues from, where `served` is what a
+    later step (a permission recheck) left of `page`, in order, and `after` is the
+    position `cut_page` gave `page`; None when no document follows.
+
+    It names no hit left out: it is the last served hit's, so the next page reads a hit
+    left out after it again. With nothing served, it is a boundary between two seconds,
+    which names no hit at all: the one above the second of the page's last hit when the
+    page's first hit is newer, so the next page reads that second again; else, every hit
+    of the page sharing one second, the one below it, so paging moves on past the rows
+    of that second the page did not reach."""
+    if after is None or not page:
+        return after
+    if served:
+        return position(served[-1])
+    second = position(page[-1])[0]
+    above = _before_copies_of(second)
+    return above if above < position(page[0]) else (second, "", "", 0)
+
+
 __all__ = [
     "MAX_CURSOR_CHARS",
     "PageEdge",
@@ -148,4 +173,5 @@ __all__ = [
     "cut_page",
     "decode",
     "encode",
+    "served_through",
 ]

@@ -19,7 +19,8 @@ from server.memory.api.models_bulk import (
     MemorySetFromMessagesInput,
     MemorySetFromMessagesOutput,
 )
-from server.memory.app.bulk_set import handle_memory_append_batch, handle_memory_bulk_set
+from server.memory.app.bulk_labels import handle_memory_bulk_set_op
+from server.memory.app.bulk_set import handle_memory_append_batch
 from server.memory.app.curation import handle_memory_import_curated
 from server.memory.app.extract.handler import (
     handle_memory_extraction_retry_mine,
@@ -28,8 +29,8 @@ from server.memory.app.extract.handler import (
     handle_memory_set_from_messages,
 )
 from server.memory.app.query import handle_memory_bulk_get
-from server.memory.app.read_receipts import records_receipts
-from server.operations.base import Operation, Role
+from server.memory.app.read_receipts import records_receipts, records_write_check
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 # ============================================================
 # Operation declarations
@@ -45,6 +46,7 @@ memory_append_batch = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,  # Each committed revision carries its hash-only audit row.
+    per_item_only=True,
 )
 
 
@@ -53,10 +55,16 @@ memory_bulk_set = Operation(
     session_content=True,
     input_model=MemoryBulkSetInput,
     output_model=MemoryBulkSetOutput,
-    handler=handle_memory_bulk_set,
+    handler=records_write_check(handle_memory_bulk_set_op),
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,
+    stores_content=True,
+    contract=2,
+    criticality="batch",
+    # Up to about 255 s when each of `labels.ALONE_MAX` entries written alone waits out its
+    # publication. A resend under the call's key does not name what the call refused.
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
 )
 
 memory_set_from_messages = Operation(
@@ -64,10 +72,12 @@ memory_set_from_messages = Operation(
     session_content=True,
     input_model=MemorySetFromMessagesInput,
     output_model=MemorySetFromMessagesOutput,
-    handler=handle_memory_set_from_messages,
+    handler=records_write_check(handle_memory_set_from_messages),
     idempotent=False,  # each call re-runs the LLM and emits new versions
     required_role=Role.WRITER,
     audit=False,
+    per_item_only=True,
+    criticality="background",
 )
 
 
@@ -126,4 +136,5 @@ memory_import_curated = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
+    criticality="batch",
 )

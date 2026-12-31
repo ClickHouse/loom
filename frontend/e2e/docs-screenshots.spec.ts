@@ -581,6 +581,9 @@ function provenanceFor(key: string) {
     thread_id: "thr-2f9c",
     thread_exists: true,
     thread_title: "Customer asks why their bulk import hits 429s",
+    // The writer the audit sample names for a write by this agent.
+    actor: m.agent === "support-bot" ? BOT_WRITER : AGENT_WRITER,
+    source_class: "extracted",
     agent: m.agent,
     session_id: "sess-81b2",
     run_id: "",
@@ -636,8 +639,8 @@ const SERVICE_ACCOUNTS = [
     ns_roles: {},
   },
   {
-    name: "support-bot",
-    sa_subject: "sa:support-bot-91c3",
+    name: "support",
+    sa_subject: "sa:support-91c3e7",
     namespaces: [NS, NS_SUPPORT],
     roles: ["writer"],
     ttl_days: 365,
@@ -765,7 +768,7 @@ const PASSAGES = [
 
 const AGENT_SUBJECT = "sa:claude-code-laptop-4f2a";
 const AGENT_WRITER = `process:${AGENT_SUBJECT}`;
-const BOT_WRITER = "process:sa:support-bot-91c3";
+const BOT_WRITER = "process:sa:support-91c3e7";
 /** A sample of the org's audit events (a platform admin's Audit log reads the whole org),
  *  with the subject fields the Audit log's labels read. A memory write names its writer as
  *  `kind:subject`; any other audited op names the token's subject. Each memory write is as
@@ -782,7 +785,7 @@ const AUDIT_ROWS = [
     h: 9.0,
     event_type: "grants.create",
     actor: SUBJECT,
-    subject: { role: "writer", namespace: NS, subject: "sa:support-bot-91c3" },
+    subject: { role: "writer", namespace: NS, subject: "sa:support-91c3e7" },
   },
   { h: 12.0, event_type: "knowledge.delete", actor: SUBJECT, subject: { source_uri: "runbooks/old-pager-rota.md" } },
   {
@@ -927,8 +930,22 @@ function assistantStream(): string {
     support: "supported",
     unknown_names: [],
     steps: [
-      { op: "knowledge.search", text: "Searched documents", ok: true },
-      { op: "memory.search", text: "Searched memories", ok: true },
+      {
+        op: "memory.search",
+        ok: true,
+        origin: "host_context",
+        duration_ms: 40,
+        phase: "searching",
+        label: "Searching memories",
+      },
+      {
+        op: "knowledge.search",
+        ok: true,
+        origin: "model_tool",
+        duration_ms: 90,
+        phase: "searching",
+        label: "Searching Handbook",
+      },
     ],
   });
   return `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;
@@ -967,7 +984,9 @@ async function installDemoApi(page: Page): Promise<void> {
           subject: SUBJECT,
           org: ORG,
           namespaces: [NS, NS_SUPPORT],
-          roles: ["PLATFORM_ADMIN"],
+          // An org admin of the org who also runs the deployment, so every page shows whole.
+          roles: ["ORG_ADMIN", "PLATFORM_ADMIN"],
+          reads_org: true,
           is_service_account: false,
         });
       case "/v1/namespace.list_mine":
@@ -1149,6 +1168,16 @@ async function installDemoApi(page: Page): Promise<void> {
           epistemic: "exact",
           truncated: false,
         });
+      case "/v1/code.repo_group.list":
+        return json({ groups: [] });
+      case "/v1/knowledge.covering":
+        return json({
+          repo: "",
+          code_namespace: CODE_NS,
+          rows: [],
+          total: 0,
+          checked: { state: "checked", reason: "", note: "" },
+        });
       case "/v1/code.callees":
         return json({
           edges: [],
@@ -1156,48 +1185,15 @@ async function installDemoApi(page: Page): Promise<void> {
           epistemic: "exact",
           truncated: false,
         });
+      // A deployment that checks history policies, so the admin drawer lists Policies.
+      case "/v1/health":
+        return json({ status: "ok", policy_mode: "shadow" });
       case "/v1/health/ready":
         return json({ ready: true, checks: { assistant: { ok: true, required: false } } });
       case "/v1/assistant/chat/completions":
         return route.fulfill({ status: 200, contentType: "text/event-stream", body: assistantStream() });
       case "/v1/ui.vitals":
         return json({ recorded: true, route: body.route ?? "" });
-      case "/v1/knowledge.covering": {
-        // Explore asks which documents cover the open symbol. An empty answer still
-        // carries `checked`; without it the panel reads `checked.reason` and crashes.
-        // A symbol query names one section, so the panel does not show the empty line.
-        const symbol = typeof body.symbol === "string" ? body.symbol : "";
-        const rows = symbol
-          ? [
-              {
-                namespace: "acme",
-                source_uri: "docs/fx.md",
-                title: "FX conversion",
-                text_owner: { kind: "loom" },
-                location: "docs/fx.md · Rounding",
-                section: "Rounding",
-                section_path: ["Rounding"],
-                anchor: {
-                  declared: symbol,
-                  channel: "inline",
-                  kind: "symbol",
-                  path: "payments/fx.py",
-                  name: symbol,
-                },
-                mark: null,
-                in_hook: true,
-                not_in_hook: "",
-              },
-            ]
-          : [];
-        return json({
-          repo: CODE_NS,
-          code_namespace: CODE_NS,
-          rows,
-          total: rows.length,
-          checked: { state: "ok", reason: "", note: "" },
-        });
-      }
       default:
         break;
     }
@@ -1259,7 +1255,7 @@ const steps = {
     await expect(page.getByRole("dialog").getByText("Linked code")).toBeVisible();
   },
   async documentSearch(page: Page) {
-    await page.goto("/library");
+    await page.goto("/documents");
     await expect(page.getByText("Refunds policy").first()).toBeVisible();
     await page.getByRole("button", { name: "Find a passage" }).click();
     const field = page.getByRole("textbox", { name: "Passage to find" });
@@ -1304,7 +1300,7 @@ test.describe("docs screenshots", () => {
     await page.goto("/memories");
     await expect(page.getByText("deploys/policy/windows").first()).toBeVisible();
     // The list, not the audit and mentor panels above it, is the subject.
-    await page.getByPlaceholder(/Search memories/).evaluate((el) => {
+    await page.getByLabel("Search memories").evaluate((el) => {
       // A little air between the header and the search box.
       (el as HTMLElement).style.scrollMarginTop = "14px";
       el.scrollIntoView({ block: "start" });
@@ -1317,12 +1313,17 @@ test.describe("docs screenshots", () => {
     await page.goto("/memories");
     await page.getByText("api/rate-limit/public", { exact: true }).first().click();
     const drawer = page.getByRole("dialog");
-    await expect(drawer.getByText("Conflicts with 1 other memory")).toBeVisible();
+    await expect(drawer.getByText("Check this conflict before relying on the memory.")).toBeVisible();
     await drawer.getByRole("button", { name: /History/ }).click();
-    await drawer.getByRole("button", { name: /Provenance/ }).click();
+    const provenance = drawer.getByRole("button", { name: /Provenance/ });
+    await provenance.click();
     const older = drawer.locator("[data-history-row]").last();
     await older.click();
-    await older.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    // Provenance at the top, the version comparison under it: the page's two subjects.
+    await provenance.evaluate((el) => {
+      (el as HTMLElement).style.scrollMarginTop = "14px";
+      el.scrollIntoView({ block: "start" });
+    });
     await capture(page, "dashboard-memory-detail");
   });
 
@@ -1343,6 +1344,27 @@ test.describe("docs screenshots", () => {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await capture(page, "dashboard-repositories");
+  });
+
+  test("add a source", async ({ page }) => {
+    await installDemoApi(page);
+    // Sources are on here, and the namespace holds none yet.
+    await page.route("**/v1/knowledge.source.list", (route) =>
+      route.fulfill({ json: { sources: [], enabled: true, accepts_sources: true, self_service: true } }),
+    );
+    await page.goto("/documents?sources=open");
+    await page.getByRole("button", { name: "Add a source", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /^Add a document source/ });
+    await dialog.getByRole("radio", { name: "GitHub issues", exact: true }).click();
+    await dialog.getByLabel(/^Name /).fill("acme-issues");
+    await dialog.getByLabel("App ID (or client ID)").fill("12345");
+    await dialog.getByLabel("Installation ID", { exact: true }).fill("67890");
+    await dialog.getByLabel(/^Repositories/).fill("acme/payments\nacme/web");
+    const pulls = dialog.getByRole("switch", { name: "Pull requests", exact: true });
+    await expect(pulls).toBeVisible();
+    // The frame holds the repositories, the Pull requests switch drawn for them and the filters.
+    await pulls.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await capture(page, "dashboard-add-source");
   });
 
   test("connect a client", async ({ page }) => {
@@ -1459,134 +1481,5 @@ test.describe("docs clips", () => {
 
   test("clip code callers", async ({ browser }) => {
     await record(browser, "code-callers", (page) => steps.codeCallers(page, true));
-  });
-});
-
-// README GIFs. Skipped unless LOOM_README_GIFS=1, so the suite never writes them.
-// The sidebar is hidden, and the video matches the CSS viewport so the page fills the frame.
-const README_GIFS = process.env.LOOM_README_GIFS === "1";
-const README_OUT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../../docs/assets/readme");
-
-test.describe("readme gifs", () => {
-  test.skip(!README_GIFS, "set LOOM_README_GIFS=1 to record docs/assets/readme");
-  const SIZE = { width: 1100, height: 700 };
-
-  async function record(browser: Browser, name: string, run: (page: Page) => Promise<void>): Promise<void> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-readme-"));
-    try {
-      const context = await browser.newContext({
-        viewport: SIZE,
-        deviceScaleFactor: 2,
-        colorScheme: "dark",
-        baseURL: test.info().project.use.baseURL,
-        // The video size is the CSS viewport. A 2x video size leaves the page in
-        // the left half of the frame.
-        recordVideo: { dir, size: SIZE },
-      });
-      const page = await context.newPage();
-      const video = page.video();
-      if (!video) throw new Error("the context records no video");
-      try {
-        await installDemoApi(page);
-        await page.addInitScript(() => {
-          const hide = () => {
-            const style = document.createElement("style");
-            style.textContent = "aside, header.workspace-header { display: none !important; }";
-            document.documentElement.appendChild(style);
-          };
-          if (document.documentElement) hide();
-          else document.addEventListener("DOMContentLoaded", hide);
-        });
-        await run(page);
-      } finally {
-        await context.close();
-      }
-      fs.mkdirSync(README_OUT, { recursive: true });
-      await video.saveAs(path.join(README_OUT, `${name}.webm`));
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  test("dashboard lesson", async ({ browser }) => {
-    await record(browser, "dashboard", async (page) => {
-      await page.goto("/memories");
-      const row = page.getByText("payments/fx/rounding", { exact: true }).first();
-      await row.scrollIntoViewIfNeeded();
-      await beat(page, 2200);
-      await row.click();
-      const linked = page.getByRole("dialog").locator("section", { hasText: "Linked code" });
-      await expect(linked).toBeVisible();
-      await beat(page, 1600);
-      await page.evaluate(() => {
-        const drawer = document.querySelector('[role="dialog"]') as HTMLElement | null;
-        if (!drawer) return;
-        drawer.style.setProperty("width", "100%", "important");
-        drawer.style.setProperty("max-width", "none", "important");
-      });
-      await linked.scrollIntoViewIfNeeded();
-      const changed = linked.getByText(/Code changed since/);
-      await changed.evaluate((el) => {
-        const badge = el.parentElement ?? el;
-        badge.style.outline = "3px solid #f9e2af";
-        badge.style.outlineOffset = "4px";
-        badge.style.borderRadius = "8px";
-      });
-      await beat(page, 4200);
-    });
-  });
-
-  test("code intelligence", async ({ browser }) => {
-    await record(browser, "code-intelligence", async (page) => {
-      await page.goto(`/repositories?repo=${CODE_NS}`);
-      await page.getByRole("tab", { name: "Explore" }).click();
-      const search = page.getByRole("textbox", { name: "Search code" });
-      await expect(search).toBeVisible();
-      const started = Date.now();
-      const until = async (ms: number) => {
-        const left = ms - (Date.now() - started);
-        if (left > 0) await page.waitForTimeout(left);
-      };
-      await search.click();
-      await search.pressSequentially("where are refunds converted to USD", { delay: 28 });
-      await until(1500);
-      await page.getByRole("button", { name: "Search", exact: true }).click();
-      await expect(page.getByText("payments.fx.convert").first()).toBeVisible();
-      await until(3500);
-      await page.getByRole("button", { name: "payments.fx.convert", exact: true }).first().click();
-      const signature = page.getByText("def convert(amount: Decimal, source: str, target: str) -> Decimal");
-      await expect(signature).toBeVisible();
-      // The page scrolls inside its own pane, not the document. Ease that pane so the
-      // detail panel's top edge sits at the top of the frame.
-      await signature.evaluate((el) => {
-        const panel = el.closest(".rounded-xl");
-        if (!panel) return Promise.resolve();
-        let scroller: HTMLElement | null = panel.parentElement;
-        while (scroller && scroller !== document.body) {
-          const style = getComputedStyle(scroller);
-          if (/(auto|scroll)/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) break;
-          scroller = scroller.parentElement;
-        }
-        if (!scroller || scroller === document.body) return Promise.resolve();
-        const start = scroller.scrollTop;
-        const dist = panel.getBoundingClientRect().top - scroller.getBoundingClientRect().top + start;
-        const t0 = performance.now();
-        return new Promise<void>((resolve) => {
-          const step = (now: number) => {
-            const p = Math.min(1, (now - t0) / 1400);
-            const eased = 1 - (1 - p) ** 3;
-            scroller!.scrollTop = start + (dist - start) * eased;
-            if (p < 1) requestAnimationFrame(step);
-            else resolve();
-          };
-          requestAnimationFrame(step);
-        });
-      });
-      const callers = page.getByText(/^Callers/);
-      await expect(callers).toBeVisible();
-      const box = await callers.boundingBox();
-      if (!box || box.y < 0 || box.y > 640) throw new Error(`callers are outside the frame (${box?.y})`);
-      await until(10000);
-    });
   });
 });

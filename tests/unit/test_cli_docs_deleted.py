@@ -121,7 +121,7 @@ def test_a_source_that_may_delete_a_restored_copy_again_says_so(
     assert lines[2].startswith("  restore: ")
 
 
-@pytest.mark.parametrize("reason", ["", "moved", "source_retired"])
+@pytest.mark.parametrize("reason", ["", "source_retired"])
 def test_no_note_for_a_reason_whose_source_cannot_delete_it_again(
     wired: Wire, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
@@ -263,19 +263,35 @@ def test_a_character_that_is_not_printable_is_printed_as_its_escape(
 ) -> None:
     """Fails when a tab or an escape character of a stored address, source name or cursor
     is printed as sent: a copied command then holds a terminal's control sequence. Fails
-    too when the restore command, run as printed, names another address than the stored
-    one."""
+    too when the restore or let-back-in command, run as printed, names another address or
+    source than the stored one."""
     printed = _commands(
         wired, capsys, address="drive://a\tb\x1b[2J.md", source="dr\x1bive", cursor="n\x1b1"
     )
-    # The address is sent as JSON, which writes both characters in its own form.
+    # The address and the source name are sent as JSON, which writes each character in its
+    # own form.
     assert printed == [
         "loom call knowledge.restore 'source_uri:=\"drive://a\\tb\\u001b[2J.md\"' --namespace team",
-        "loom call knowledge.source.exclude 'name=dr\\x1bive' "
+        "loom call knowledge.source.exclude 'name:=\"dr\\u001bive\"' "
         "'remove:=[\"drive://a\\tb\\u001b[2J.md\"]' --namespace team",
         "loom docs deleted drive:// --cursor 'n\\x1b1' --namespace team",
     ]
     assert parsed(printed[0]).body == {"source_uri": "drive://a\tb\x1b[2J.md"}
+    assert parsed(printed[1]).body == {"name": "dr\x1bive", "remove": ["drive://a\tb\x1b[2J.md"]}
+
+
+def test_an_address_that_starts_with_at_is_restored_as_written(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the restore command prints such an address as `source_uri=@...`, or the
+    let-back-in command such a source name as `name=@...`, which `loom call` reads as the
+    name of a file to send."""
+    [restore, let_in, _] = _commands(wired, capsys, address="@drive/plan.md", source="@drive")
+    sent = "'source_uri:=\"@drive/plan.md\"'"
+    assert restore == f"loom call knowledge.restore {sent} --namespace team"
+    assert parsed(restore).body == {"source_uri": "@drive/plan.md"}
+    assert let_in.startswith("loom call knowledge.source.exclude 'name:=\"@drive\"' ")
+    assert parsed(let_in).body == {"name": "@drive", "remove": ["@drive/plan.md"]}
 
 
 def test_the_next_page_line_names_the_prefix_as_typed(
@@ -331,3 +347,39 @@ def test_a_refused_listing_exits_2(wired: Wire, capsys: pytest.CaptureFixture[st
     code, out, _ = docs(capsys, "deleted", "--namespace", "team")
     assert code == 2 and out == ""
     assert len(server.sent("knowledge.list")) == 1
+
+
+def test_a_moved_document_prints_no_restore_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a moved document is offered a restore: the server refuses it, which would
+    leave the document live in both places."""
+    row = _row("moved", deleted_by="dana", decisions_retired=2)
+    _, code, lines, _ = _deleted(wired, capsys, _page(row))
+    assert code == 0
+    assert lines[0].endswith("  moved to another namespace by dana")
+    assert lines[1:] == ["  not restorable here: restore it, or move it back, from where it went"]
+    # Where it went, when the caller reads it: the one place it is restored from.
+    row = _row("moved", deleted_by="dana", moved_to="col-q3")
+    _, _, lines, _ = _deleted(wired, capsys, _page(row))
+    assert lines[0].endswith("  moved to col-q3 by dana")
+    assert lines[1:] == ["  not restorable here: restore it, or move it back, from col-q3"]
+
+
+def test_a_copy_past_its_sources_retention_prints_no_restore_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a copy the source's next pass would delete again is offered a restore,
+    or the line names another source or retention than the server judged."""
+    # Two sources hold the copy: the server and the line both name the first by name.
+    row = _row(
+        "",
+        tags=["source:board-calls", "source:archive"],
+        past_retention=True,
+        retention_days=30,
+    )
+    _, code, lines, _ = _deleted(wired, capsys, _page(row))
+    assert code == 0
+    assert lines[0].endswith("  past archive's 30-day retention")
+    assert lines[1:] == [CLI_TEXT["cli.deleted.not_restorable"].format(source="archive")]
+    assert not any("knowledge.restore" in line for line in lines)

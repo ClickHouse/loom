@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -15,17 +14,13 @@ import sys
 import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import jwt
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 
 from server.auth import machines
 from server.cli import cell_bot_proof
@@ -34,45 +29,7 @@ from tests.integration._pg_database import create_database, drop_database
 from tests.integration._ports import free_port
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 from tests.integration._spawn import ROOT, loom_server
-
-
-def private_file(path: Path, value: str | bytes) -> Path:
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(value.encode() if isinstance(value, str) else value)
-    return path
-
-
-def tls_pair(home: Path, name: str) -> tuple[Path, Path]:
-    key = ec.generate_private_key(ec.SECP256R1())
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-    now = datetime.now(UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(subject)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-        .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
-            critical=False,
-        )
-        .sign(key, hashes.SHA256())
-    )
-    return (
-        private_file(home / f"{name}.crt", certificate.public_bytes(serialization.Encoding.PEM)),
-        private_file(
-            home / f"{name}.pem",
-            key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            ),
-        ),
-    )
+from tests.integration._tls_pair import private_file, tls_pair
 
 
 def child(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -146,6 +103,7 @@ def _cell_env(name: str, dsn: str, database: str, router: str, ca: Path) -> dict
         "LOOM_AUTH_REQUIRED": "true",
         "LOOM_MCP_AUTH_MODE": "required",
         "LOOM_JWT_SECRET": secrets.token_hex(32),
+        "LOOM_SEALING_SECRET": secrets.token_hex(32),
         "LOOM_JWT_ISSUER": origin,
         "LOOM_JWT_AUDIENCE": "loom-platform",
         "LOOM_JWT_TRUSTED_ISSUERS": "",
@@ -155,7 +113,7 @@ def _cell_env(name: str, dsn: str, database: str, router: str, ca: Path) -> dict
         "LOOM_SCIM_TOKEN": "",
         "LOOM_SELF_SIGNUP": "off",
         "LOOM_CODE_ORG": "",
-        "LOOM_TRACKER_ORG": "",
+        "LOOM_TRACKER_SOURCES_JSON": "",
         "LOOM_DOCUMENT_S3_BUCKET": "",
         "LOOM_DOCUMENT_S3_PREFIX": "originals",
         "LOOM_BACKGROUND_WORKERS": "off",

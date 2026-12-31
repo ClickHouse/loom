@@ -103,7 +103,7 @@ so does `--project` with the URI or its last path component.
 ```console
 $ loom ingest-transcript --namespace local
 importing sessions of /home/me/src/my-app (--project chooses another, --discover lists every project)
-target: namespace local: your own namespace: only you read these sessions
+target: namespace local: your own namespace: you, anyone you gave access to it and the organisation's admins can read these sessions
 off-the-record marks: run ledgers of local and coding (where the coding-agent plugin records)
 /home/me/src/my-app  (2 sessions)
   gemini  0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90  2026-11-30  6 turns  9.1 KiB
@@ -113,11 +113,11 @@ would queue no extraction: --extract has the server extract memories from the 1 
 dry run: nothing was written; re-run with --apply to write
 ```
 
-The `target` line says who reads what you import: only you in your own namespace,
-otherwise how many people and agents hold a grant on it. With logging off the command
-prints `Record conversations is off for <namespace>, so nothing is stored.` and who turns
-it on, and exits 0. `--apply` needs a token and `--namespace`, and prints a line per
-session:
+The `target` line says who reads what you import. In your own namespace that is you, anyone
+you gave access to it and the organisation's admins; in another it is how many people and
+agents hold a grant on it. With logging off the command prints
+`Record conversations is off for <namespace>, so nothing is stored.` and who turns it on,
+and exits 0. `--apply` needs a token and `--namespace`, and prints a line per session:
 
 ```console
 $ loom ingest-transcript --namespace local --apply
@@ -217,7 +217,12 @@ Every memory the server stores from them carries `source_class` `imported` and t
 `source:<client>` and `import-batch:<batch id>`. While the session's folder is still on
 this machine, they also carry the tags the plugins stamp in their default project scope:
 `project:<name>`, the name of the folder's checkout (or of the folder outside one), and,
-when the checkout has a remote, `repo:<id>` from that remote. `LOOM_PROJECT_NAME` and
+when the checkout's remote has a repository identity
+([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
+`repo:<id>` from that remote: the id the plugins stamp from it. The plugins name no
+repository for a remote of more than 1,024 characters once read (its user info is not
+counted), a bound the import does not have.
+`LOOM_PROJECT_NAME` and
 `LOOM_REPO_REMOTE` in the shell that runs the import apply to the checkout it runs in
 alone, not to a repository nested in it, as the plugin applies them to the session it runs
 in. The import does not know the branch a session ran on or its line of work, so it sends
@@ -265,10 +270,11 @@ error or on Ctrl-C keeps its own exit code and prints the same line.
 
 An import that wrote a turn ends with its `undo:` line, and so does one that stops on a
 turn the server may have stored (no answer, an error, or an answer that ignored `ts` or
-`source_class`) or that Ctrl-C stops after it sent a turn. The line names the server the
-import wrote to, the `--profile` it was given and the `--org`, when it is not the
-token's or when the import was given a `--token` that names an org, so the command
-reaches the batch from any shell. It carries no token: run it
+`source_class`) or that Ctrl-C stops after it sent a turn. A run that stops because no
+request could be built from the server's address prints no `undo:` line. The line names
+the server the import wrote to, the `--profile` it was given and the `--org`, when it is
+not the token's or when the import was given a `--token` that names an org, so the
+command reaches the batch from any shell. It carries no token: run it
 signed in as you were for the import. `--undo` with the batch id removes the turns that
 run wrote. Alone it counts them and the sessions it changes, which include up to 10 that
 a stopped `--apply` emptied but left titled; `--apply` removes them and blanks every such
@@ -314,10 +320,12 @@ A session is skipped whole, with its reason on its line, when:
 - its record cannot be read (`its off-the-record record under ~/.loom/state cannot be read (<reason>)`);
 - the plugin could not write a span durably (`Loom could not record its off-the-record span durably`);
 - a run ledger marks it off and this machine holds no span record for it;
-- a run ledger cannot be read (`the run ledger could not be read to check for off-the-record marks`).
+- a run ledger cannot be read (`the run ledger of namespace '<namespace>' could not be read to check for off-the-record marks`), naming the first one that could not be read;
+- the plugin names its ledger after the session's project folder and the session records no folder (`the plugin names its run ledger after the session's project folder, which the session does not record, so its off-the-record marks could not be checked`).
 
 The ledgers read are those of the target namespace and of the namespace the plugin records
-to. Without a token, a dry run checks the local record only and its summary ends
+to; where the plugin names that namespace after the project folder, also the one of the
+folder's name as given, where an older plugin recorded. Without a token, a dry run checks the local record only and its summary ends
 `; run ledger not checked without a token`.
 
 ### How a store is read
@@ -453,8 +461,10 @@ Ranking and the excerpt length are in
   and prints `N turn(s) not searchable by meaning (embed failed)` after its summary (and
   in the line of each session). A session or zip import, or a `.jsonl` file, embeds those
   turns when you run the same command again within the namespace's retention. A markdown
-  or JSON file goes through `conversation.append`, which does not embed a turn it
-  already stored.
+  or JSON file goes through `conversation.append`, which embeds each turn after its answer:
+  the repair worker retries a failed embed within
+  `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS`, and the count names only the turns the
+  append answered `embed_failed`.
 - **Codex archived sessions are not read.** Codex moves an archived session out of
   `sessions/`; import one with `--file`.
 - **cursor-agent records no time per message.** Its turns start at the time the chat was

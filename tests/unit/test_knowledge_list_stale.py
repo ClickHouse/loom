@@ -16,7 +16,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.repo_scope import Repository
+from server.code.domain.index import repo_documents
+from server.core import ch, naming
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.label_scope import every_row
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
     code_readers,
@@ -31,9 +35,11 @@ from server.knowledge.app import (
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks, SectionIndex
 from server.knowledge.app.source_list_proofs import ListProofs
+from server.knowledge.domain import document_links as document_links_rules
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
 from server.knowledge.domain.drafts import OpenRow
+from server.knowledge.domain.text_owner import FIELD_NAMED_PATH
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import StaleKey
@@ -45,7 +51,10 @@ from server.transport.mcp_descriptions import (
     STALE_LIST,
     TOOL_DESCRIPTIONS,
 )
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_marks_read import CHECKED, NS, URI, _change, _check, _mark, _read
+
+SHADOW = naming.shadow_of(NS)
 
 AT = datetime(2026, 3, 1, 9, 0)
 WIDGETS = Repository("r1", "acme/widgets", "widgets")
@@ -57,6 +66,7 @@ def _row(uri: str, namespace: str = NS) -> dict[str, Any]:
         "namespace": namespace,
         "source_uri": uri,
         "title": uri,
+        "source_class": "asserted",
         "description": "",
         "tags": [],
         "ingested_at": AT,
@@ -99,6 +109,9 @@ class World:
         # The agents' drafts waiting on the documents, and the namespaces the caller writes.
         self.drafts: list[OpenRow] = []
         self.writes: set[str] = {NS, "team", "other"}
+        # Each list or stale page read: whether it ran under the caller-shaped ceilings, and
+        # the narrowing a cap's refusal names.
+        self.shaped: list[tuple[str, bool, str]] = []
         patch = monkeypatch.setattr
         patch(document_reads, "readable_namespaces", self._named)
         patch(copy_freshness, "withheld", self._withheld)
@@ -127,7 +140,11 @@ class World:
         self._ask("prepare", namespaces)
         return source_access.ReadPlan(org)
 
+    def _shape(self, read: str) -> None:
+        self.shaped.append((read, ch.caller_shaped_var.get(), ch._narrow_var.get()))
+
     async def _listed(self, org: str, namespaces: list[str], **kw: Any) -> list[dict[str, Any]]:
+        self._shape("list")
         params: dict[str, Any] = {}
         self._ask("list", (kw, kw["exclude"](params), params))
         return self.rows[: kw["limit"]]
@@ -137,6 +154,7 @@ class World:
         return [r for r in reversed(self.rows) if (r["namespace"], r["source_uri"]) in addresses]
 
     async def _stale_page(self, org: str, namespaces: Any, **kw: Any) -> list[StaleKey]:
+        self._shape("stale_page")
         self._ask("stale_page", kw)
         after = kw["after"]
         later = [k for k in self.keys if (k.sorts_last, k.since, k.namespace, k.source_uri) > after]
@@ -216,6 +234,24 @@ async def test_stale_ingested_adds_open_marks_term(world: World) -> None:
     assert "has(repo_ids" not in term and kw["order"] == "ingested"
     plain = await document_reads.handle_knowledge_list(_input())
     assert plain.rows and world.asked["list"][1][1] == ""
+
+
+@pytest.mark.parametrize("order", ["ingested", "stale_since"])
+async def test_a_stale_lists_filter_and_page_run_under_the_caller_shaped_ceilings(
+    world: World, order: str
+) -> None:
+    """The stale filter of a list by time and the stale page of a stale_since list each
+    read the open marks of the namespaces' readable shadows with their episodes, hidden
+    ones included, so each runs under the caller-shaped ceilings, naming how to narrow the
+    list: an open set too large fails it rather than answering otherwise. A list without
+    `stale` reads as before. Fails when either statement runs without the ceilings."""
+    world.keys = [_key("doc://a.md", 1)]
+    world.rows = [_row("doc://a.md")]
+    await document_reads.handle_knowledge_list(_input(stale=True, order=order))
+    await document_reads.handle_knowledge_list(_input())
+    read = "stale_page" if order == "stale_since" else "list"
+    assert [(r, shaped) for r, shaped, _ in world.shaped] == [(read, True), ("list", False)]
+    assert world.shaped[0][2] == list_living.STALE_NARROW
 
 
 @pytest.mark.parametrize(
@@ -390,6 +426,7 @@ async def test_repo_cursor_holds_while_its_namespaces_change(
     [
         ({"repo": "widgets"}, "repo_needs_stale"),
         ({"order": "stale_since"}, "stale_since_needs_stale"),
+        ({"cause": "decision"}, "cause_needs_stale"),
     ],
 )
 async def test_unpaired_stale_fields_are_422(
@@ -404,6 +441,115 @@ async def test_unpaired_stale_fields_are_422(
     assert world.asked == {}
 
 
+DECISION = "decision:" + "a" * 16
+
+
+async def test_cause_narrows_the_open_marks_term_and_the_stale_page(world: World) -> None:
+    """Fails when `cause` lists documents marked by another cause."""
+    world.rows = [_row("doc://a.md")]
+    await document_reads.handle_knowledge_list(_input(stale=True, cause="decision"))
+    ((_, term, params),) = world.asked["list"]
+    assert "toString(cause) = {om_cause:String}" in term and params["om_cause"] == "decision"
+    await document_reads.handle_knowledge_list(
+        _input(stale=True, cause="code", order="stale_since")
+    )
+    assert world.asked["stale_page"][0]["cause"] == "code"
+
+
+@pytest.mark.parametrize(
+    ("rests_on", "namespaces", "address"),
+    [
+        (DECISION, [], (NS, DECISION)),
+        (f"team/{DECISION}", ["other"], ("team", DECISION)),
+        (f"memory:team/{DECISION}", [], ("team", DECISION)),
+        (f"{DECISION}  # retry policy", [], (NS, DECISION)),
+    ],
+)
+async def test_rests_on_forms(
+    world: World, rests_on: str, namespaces: list[str], address: tuple[str, str]
+) -> None:
+    """Fails when a form of a decision address lists the documents resting on another
+    decision, or reads the mirrored leg (a copy links no decision)."""
+    world.rows = [_row("doc://a.md")]
+    await document_reads.handle_knowledge_list(_input(rests_on=rests_on, namespaces=namespaces))
+    ((_, term, params),) = world.asked["list"]
+    assert "loom.document_link_targets FINAL" in term and "kind = 'rests_on'" in term
+    assert (params["ro_ns"], params["ro_key"]) == (
+        address[0],
+        document_links_rules.target_key("acme", *address),
+    )
+    assert "prepare" not in world.asked
+
+
+@pytest.mark.parametrize(
+    ("rests_on", "namespaces", "reason"),
+    [
+        ("decision:ABC", [], "rests_on_invalid"),
+        ("team/kb/a.md", [], "rests_on_invalid"),
+        (DECISION, ["team"], "rests_on_needs_namespace"),
+    ],
+)
+async def test_rests_on_refusals(
+    world: World, rests_on: str, namespaces: list[str], reason: str
+) -> None:
+    with pytest.raises(ValidationError) as refused:
+        await document_reads.handle_knowledge_list(_input(rests_on=rests_on, namespaces=namespaces))
+    assert refused.value.extra == {"reason": reason}
+    assert "list" not in world.asked
+
+
+UNKNOWN_REPO = {"stale": True, "repo": "acme/nothing"}
+
+
+@pytest.mark.parametrize(
+    ("rests_on", "scope", "reason"),
+    [
+        ("decision:ABC", UNKNOWN_REPO, "rests_on_invalid"),
+        ("decision:ABC", {}, "rests_on_invalid"),
+        (DECISION, UNKNOWN_REPO, "rests_on_needs_namespace"),
+    ],
+)
+async def test_a_rests_on_the_request_refuses_is_refused_before_any_read(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    rests_on: str,
+    scope: dict[str, Any],
+    reason: str,
+) -> None:
+    """Fails when a malformed `rests_on`, or a bare key on a repository's list, reads the
+    repository or the namespaces first: beside an unknown `repo` it then answers an empty
+    list in place of 422, and a bare key resolves in the one namespace holding the
+    repository's marks now, naming another decision as marks come and go."""
+    resolve = AsyncMock(side_effect=AssertionError("read before the request was refused"))
+    monkeypatch.setattr(document_reads, "readable_repo", resolve)
+    monkeypatch.setattr(document_reads, "readable_namespaces", resolve)
+    with pytest.raises(ValidationError) as refused:
+        await document_reads.handle_knowledge_list(_input(rests_on=rests_on, **scope))
+    assert refused.value.extra == {"reason": reason}
+    resolve.assert_not_awaited()
+
+
+def test_repo_term_keeps_a_repository_documents_decision_mark() -> None:
+    """Fails when a repository's stale list leaves out its documents' decision marks,
+    whose parts name no repository."""
+    params: dict[str, Any] = {}
+    term = document_marks.open_documents_term("acme", every_row(NS), "r1")(params)
+    assert "has(repo_ids, {om_repo:String})" in term
+    assert "cause = 'decision' AND startsWith(source_uri, {om_repo_doc:String})" in term
+    assert params["om_repo_doc"] == repo_documents.address_prefix("r1")
+
+
+async def test_a_repository_lists_the_namespaces_of_its_documents_decision_marks() -> None:
+    """Fails when a `repo` list's namespace step leaves out a namespace whose only open
+    mark on the repository's documents is a decision mark: the list then reads nothing."""
+    client = RecordingCH(strict=False)
+    await document_marks.repo_namespaces_page("acme", "r1", after="", ch=client)
+    (call,) = client.calls
+    assert "has(repo_ids, {repo:String})" in call.sql
+    assert "cause = 'decision' AND startsWith(source_uri, {repo_doc:String})" in call.sql
+    assert call.params["repo_doc"] == repo_documents.address_prefix("r1")
+
+
 async def test_mine_keeps_responsible_documents(world: World) -> None:
     """Fails when `mine` keeps a document someone else should act on, a memory item, or
     leaves the rows' steward columns empty."""
@@ -415,7 +561,8 @@ async def test_mine_keeps_responsible_documents(world: World) -> None:
     world.rows = [_row("doc://a.md")]
     out = await document_reads.handle_knowledge_list(_input(mine=True))
     ((_kw, term, params),) = world.asked["list"]
-    assert "mine0" in term and params["mine0"] == [(NS, "doc://a.md")]
+    # The document under either name: the list's label condition decides which it serves.
+    assert "mine0" in term and params["mine0"] == [(NS, "doc://a.md"), (SHADOW, "doc://a.md")]
     (row,) = out.rows
     assert (row.steward, row.responsible) == ("ann", "ann") and out.mine_note == ""
 
@@ -468,7 +615,7 @@ async def test_mine_derives_a_few_namespaces_at_a_time(
     monkeypatch.setattr(stewardship, "listed_attention", attention)
     await document_reads.handle_knowledge_list(_input(mine=True, namespaces=named))
     ((_kw, _term, params),) = world.asked["list"]
-    assert len(params["mine0"]) == len(named) + 1
+    assert len(params["mine0"]) == 2 * (len(named) + 1)  # each under its target and shadow
     assert peak == list_living.ATTENTION_CONCURRENCY
 
 
@@ -680,8 +827,9 @@ async def test_new_row_fields_ride_without_fields_naming_them(world: World) -> N
     world.marked = {(NS, URI): [_mark()]}
     out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
     marked, plain = (r.model_dump(mode="json") for r in out.rows)
-    assert set(marked) == {"namespace", "source_uri", "title", "text_owner", "marks"}
-    assert set(plain) == {"namespace", "source_uri", "title", "text_owner"}
+    always = {"namespace", "source_uri", "title", "source_class", "text_owner"}
+    assert set(marked) == always | {"marks"}
+    assert set(plain) == always
     assert marked["marks"][0]["state"] == "changed" and marked["text_owner"]["kind"] == "loom"
     assert [c.repo for c in out.checked] == ["r1"]
 
@@ -709,6 +857,27 @@ async def test_mark_notes_on_a_protected_row_are_worded_for_the_callers_verdict(
     out = await document_reads.handle_knowledge_list(_input())
     assert [r.protected for r in out.rows] == [True, True]
     assert all(r.marks and r.marks[0].note.endswith(fix) for r in out.rows)
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_mark_notes_on_a_repository_document_that_names_no_class_name_the_field_over_mcp(
+    world: World, stored: str
+) -> None:
+    """Fails when the marks of a listed repository document that stores no class, or one
+    Loom does not know, name its path over MCP: the row names `imported`, so its notes
+    name the file by `text_owner.repo_path`, which the reply fences."""
+    path = "docs/guide.md"
+    uri = repo_documents.address("r1", path)
+    world.rows = [_row(uri) | {"source_class": stored, "tags": [repo_documents.KIND_TAG]}]
+    world.marked = {(NS, uri): [_mark()]}
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        out = await document_reads.handle_knowledge_list(_input())
+    (row,) = out.rows
+    assert row.source_class == "imported"
+    assert row.text_owner is not None and row.text_owner.repo_path == path
+    assert row.marks is not None
+    (noted,) = row.marks
+    assert FIELD_NAMED_PATH in noted.note and path not in noted.note
 
 
 async def test_a_copy_reads_its_marks_at_the_address_it_is_stored_at(

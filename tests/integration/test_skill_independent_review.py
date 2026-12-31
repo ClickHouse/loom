@@ -1,11 +1,13 @@
-"""Only an administrator signed in as a person, who saved no part of a skill revision,
-publishes it.
+"""Only an administrator signed in as a person publishes a skill revision: where the
+namespace requires independent review, one who saved no part of it.
 
-Over HTTP with minted tokens: check, save, decide, get. These tests fail when the author
-of a draft, a service account, a writer or a caller with no token publishes it; when a
+Over HTTP with minted tokens: check, save, decide, get. These tests fail when a service
+account, a writer or a caller with no token publishes a draft, or under independent
+review its author; when the author of a draft cannot publish it, or is not recorded as
+publishing their own, where the review rule is off; when a dry run writes; when a
 reader below WRITER is served a draft or anything but the published revision; when an
-administrator publishes a draft that a token they minted or a child of that token
-saved, before or after that token is revoked; when a draft no person saved is not
+administrator publishes, under independent review, a draft that a token they minted or a
+child of that token saved, before or after that token is revoked; when a draft no person saved is not
 published by one administrator; when the folder `loom skill pull` writes for a
 reader is not the published revision, or `loom skill status` calls it current after a
 second publish; or when `skill.usage` counts a look as a fetch, misses a fetch the
@@ -27,7 +29,7 @@ import pytest
 
 from server.settings import settings
 from tests.integration._eventually import acl_change_adopted, wait_until
-from tests.integration._resources import decides_as_single_user
+from tests.integration._resources import decides_as_single_user, require_independent_review
 from tests.integration._skills import Space, folder, manifest_sha
 
 
@@ -48,6 +50,7 @@ def _audit_rows(ch_client: Any, space: Space) -> list[dict[str, Any]]:
 def test_publishing_a_skill_requires_an_independent_human_administrator(
     space: Space, ch_client: Any
 ) -> None:
+    require_independent_review(ch_client, space.org, space.ns)
     name = space.name()
     files = folder(name)
     author = space.person("author@example.test", "writer")
@@ -105,6 +108,8 @@ def test_publishing_a_skill_requires_an_independent_human_administrator(
         "published_revision": 1,
         # The draft's text names no operation.
         "operations": [],
+        "self_published": False,
+        "dry_run": False,
     }
     # The same decision again writes nothing and answers the same.
     assert space.publish(reviewer, name, saved).json() == published.json()
@@ -123,7 +128,6 @@ def test_publishing_a_skill_requires_an_independent_human_administrator(
         "decision": "publish",
         "author": "human:author@example.test",
         "contributors": ["author@example.test"],
-        "note_sha256": recorded["note_sha256"],
         "note_chars": 0,
     }
 
@@ -160,9 +164,10 @@ def _revoke(base: str, org: str, subject: str) -> None:
     assert revoked.status_code == 200, revoked.text
 
 
-def test_an_administrator_never_publishes_what_a_token_they_minted_saved(
+def test_under_independent_review_no_administrator_publishes_what_their_token_saved(
     space: Space, ch_client: Any
 ) -> None:
+    require_independent_review(ch_client, space.org, space.ns)
     alice, bob = space.person("alice@example.test"), space.person("bob@example.test")
     # A token Alice minted, and a token minted from that one: both name her as creator,
     # and act within the grant she holds.
@@ -206,6 +211,42 @@ def test_an_administrator_never_publishes_what_a_token_they_minted_saved(
         assert [(row["act"], row["actor"]) for row in space.acts(ch_client, name)][1:] == [
             ("publish", "human:bob@example.test")
         ]
+
+
+def test_where_the_rule_is_off_the_author_publishes_their_own_draft(
+    space: Space, ch_client: Any
+) -> None:
+    """Fails when the author, an administrator signed in as a person, cannot publish
+    their draft in a namespace whose review rule is off, when a dry run of it writes, or
+    when the publish is not recorded as their own; or when a service account that
+    administers the namespace publishes it there."""
+    name = space.name()
+    author = space.person("author@example.test")
+    saved = space.save(author, folder(name))
+    robot = space.publish(space.token("sa:skill-admin", "admin"), name, saved)
+    assert robot.status_code == 403, robot.text
+
+    fields = {"revision": saved["revision"], "approved_sha256": saved["content_sha256"]}
+    plan = space.ok("skill.decide", author, name=name, decision="publish", dry_run=True, **fields)
+    assert (plan["dry_run"], plan["self_published"], plan["state"]) == (True, True, "published")
+    assert [row["act"] for row in space.acts(ch_client, name)] == ["save"]
+    assert _audit_rows(ch_client, space) == []
+
+    published = space.publish(author, name, saved)
+    assert published.status_code == 200, published.text
+    answer = published.json()
+    assert (answer["state"], answer["self_published"], answer["dry_run"]) == (
+        "published",
+        True,
+        False,
+    )
+    assert [row["act"] for row in space.acts(ch_client, name)] == ["save", "publish"]
+    [recorded] = _audit_rows(ch_client, space)
+    assert (recorded["actor"], recorded["contributors"], recorded["self_published"]) == (
+        "human:author@example.test",
+        ["author@example.test"],
+        True,
+    )
 
 
 def test_one_administrator_publishes_a_draft_no_person_saved(space: Space) -> None:
@@ -363,3 +404,73 @@ def test_a_fetch_is_counted_once_it_is_flushed(
         ("sa:skill-reader", 1, "http", "service-account"),
         ("sa:skill-reader", 1, "http", "loom-cli-inspect"),
     }
+
+
+def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any) -> None:
+    name = space.name()
+    author = space.person("author@example.test", "writer")
+    peer = space.person("peer@example.test", "writer")
+    admin = space.person("admin@example.test")
+    viewer = space.person("viewer@example.test", "viewer")
+    first = space.save(author, folder(name))
+    target = dict(name=name, revision=1, approved_sha256=first["content_sha256"])
+    read = dict(name=name, revision=1, include_reviews=True)
+    assert space.ok("skill.get", peer, **read)["can_approve"]
+    for token in (author, viewer, space.token("sa:reviewbot")):
+        refused = space.post("skill.review", token, action="approve", **target)
+        assert refused.status_code == 403, refused.text
+    for _ in range(2):
+        approved = space.ok("skill.review", peer, action="approve", **target)
+        assert not approved["admin_approved"] and not approved["published"]
+    draft = space.ok("skill.get", author, **read)
+    assert not draft["history"]
+    assert len(draft["approvals"]) == 1
+    assert "not reviewed" not in draft["notice"]
+    assert not draft["can_publish_approved"]
+    assert space.post("skill.review", author, action="publish", **target).status_code == 403
+    assert space.ok("skill.get", viewer, name=name)["found"] is False
+    stale = {**target, "approved_sha256": "0" * 64}
+    assert space.post("skill.review", admin, action="approve", **stale).status_code == 409
+    assert space.ok("skill.review", admin, action="approve", **target)["admin_approved"]
+    assert space.ok("skill.get", viewer, name=name)["found"] is False
+    assert space.post("skill.review", peer, action="publish", **target).status_code == 403
+    draft = space.ok("skill.get", author, **read)
+    assert draft["can_publish_approved"]
+    assert not draft.get("no_publisher")
+    assert {r["admin"] for r in draft["approvals"]} == {False, True}
+    assert not draft["history"]
+    full = space.ok("skill.get", author, history=True, **read)
+    assert full["history"] and full["approvals"] == draft["approvals"]
+    assert full["can_publish_approved"]
+    assert not space.ok("skill.get", author, name=name, revision=1, history=True)["approvals"]
+    assert not space.ok("skill.get", viewer, **read)["found"]
+    for _ in range(2):
+        assert space.ok("skill.review", author, action="publish", **target)["published"]
+    live = space.ok("skill.get", viewer, name=name, include_reviews=True)
+    assert live["revision"] == 1 and not live["approvals"]
+    [log] = _audit_rows(ch_client, space)
+    assert log["approved_by"] == "human:admin@example.test"
+    assert log["actor"] == "human:author@example.test"
+    later = space.save(author, folder(name, "Updated instructions"), expected_revision=1)
+    assert space.post("skill.review", author, action="publish", **target).status_code == 409
+    fresh = space.ok("skill.get", author, name=name, revision=2, include_reviews=True)
+    assert not fresh["approvals"] and not fresh["can_publish_approved"]
+    next_target = dict(name=name, revision=2, approved_sha256=later["content_sha256"])
+    assert space.post("skill.review", author, action="publish", **next_target).status_code == 403
+    assert space.ok("skill.get", viewer, name=name)["revision"] == 1
+
+
+def test_an_admin_can_publish_after_peer_review(space: Space) -> None:
+    name = space.name()
+    author = space.person("owner@example.test")
+    peer = space.person("peer@example.test", "writer")
+    saved = space.save(author, folder(name))
+    space.ok(
+        "skill.review",
+        peer,
+        action="approve",
+        name=name,
+        revision=1,
+        approved_sha256=saved["content_sha256"],
+    )
+    assert space.publish(author, name, saved).json()["self_published"]

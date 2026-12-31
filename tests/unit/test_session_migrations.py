@@ -15,7 +15,7 @@ from server.core.schema import prechecks
 from server.core.schema.migrate import _unnumbered
 from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 from server.erasure.store import ledger as erasure_ledger
-from server.memory.store import refusals
+from server.memory.store import refusals, term_freq
 from server.memory.store.term_freq import _SESSION_CORPORA
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
@@ -84,7 +84,8 @@ def _plain(sql: str) -> str:
 
 @pytest.mark.parametrize("corpus", list(_SESSION_CORPORA))
 def test_the_views_the_backfill_and_the_rebuild_count_the_same_turns(corpus: str) -> None:
-    table, at, key, live = _SESSION_CORPORA[corpus]
+    table, at, key, _ = _SESSION_CORPORA[corpus]
+    live = term_freq._live(corpus)
     view = next(
         s
         for s in _statements(SCHEMA.read_text())
@@ -171,3 +172,27 @@ async def test_straggler_session_checkpoint_does_not_fence(tmp_path: Path) -> No
         batch_size=10,
         ch=fresh,  # type: ignore[arg-type]
     )
+
+
+@needs_clickhouse
+async def test_the_dedup_read_keeps_the_callers_own_saga_of_the_session(tmp_path: Path) -> None:
+    """Fails when the limit can cut the caller's own open saga of the session, behind
+    another person's sagas of it or the caller's of other sessions."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    # The own saga of s1 is last in the table's order, which is by id.
+    sagas = [("other", "s1")] * 4 + [("me", "s2")] * 4 + [("me", "s1")]
+    values = ", ".join(
+        f"('00000000-0000-4000-8000-00000000000{i}', 'o', 'session', "
+        f'\'{{"namespace": "team", "session_id": "{session}"}}\', \'{requester}\', '
+        "'in_progress', now(), now())"
+        for i, (requester, session) in enumerate(sagas)
+    )
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, "
+        f"status, requested_at, last_checkpoint_at) VALUES {values}"
+    )
+    found = await erasure_ledger.open_session_sagas("o", "team", "s1", requester="me", ch=ch)  # type: ignore[arg-type]
+    assert [(r["requester"], r["session_id"]) for r in found] == [
+        ("me", "s1"),
+        *[("other", "s1")] * 3,
+    ]

@@ -28,7 +28,9 @@ NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 def title(uri="gdrive:file#native", when=NOW):
     proof = SimpleNamespace(mirrored=True, check=AsyncMock(), fresh=lambda: True)
-    return source_titles.Title(uri, "Mirror title", "markdown", "gdrive", "r1", 17, 0, when, proof)
+    return source_titles.Title(
+        uri, "Mirror title", "markdown", "gdrive", "r1", 17, 0, when, proof, ("acl-m", uri)
+    )
 
 
 def ordinary(uri="https://example.com/ordinary", when=NOW):
@@ -100,6 +102,8 @@ async def test_checked_titles_are_last_and_do_not_change_ordinary_diagnostics(wo
     assert not output.listed_complete
     checked = next(doc for doc in output.listed if doc.title == "Mirror title")
     assert checked.source_uri == "gdrive:file#native"
+    # A source's copy is read as copied text, so an MCP reply fences its title.
+    assert checked.source_class == "imported"
     assert (checked.version, checked.revision) == (17, 0)
     assert checked.ingestion_id == ""
     for field in ("retired_versions", "chunks", "decisions", "extraction", "jobs"):

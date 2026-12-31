@@ -10,16 +10,24 @@ reassigned as stages progress (later stages see the update); the dict caches
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
 from server.memory.app.identity import EntityIdentity
+from server.memory.domain.search_types import Looked
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
+    from server.llm.embedding_route import Reads
     from server.memory.app.search.budget import SearchBudget
+    from server.memory.app.search.type_check import TypeScope
     from server.memory.domain.query_intent import QueryIntent
     from server.memory.domain.query_planner import MemorySearchPlan
+    from server.memory.domain.search_types import Overlay, RowKey, TypeNames
+
+
+# Only an explicit list asks for every readable name up to the fan-out cap.
+NamespaceOrder = Literal["directory", "token", "named"]
 
 
 # A hit's version by (namespace, agent, user_id, session_id, memory_key).
@@ -41,8 +49,8 @@ class SearchContext:
     input: MemorySearchInput
     search_budget: SearchBudget
     embedder: Embedder
-    # No LLM call on this read (`_is_llm_free`): the fast posture, context.pack, or
-    # LOOM_READS_LLM_FREE.
+    # No LLM call on this read (`_is_llm_free`): the fast posture, context.pack,
+    # LOOM_READS_LLM_FREE, or LOOM_LLM_PROVIDER=none.
     llm_free: bool
 
     # --- enrichment / intent signals (settled before any leg runs) ---
@@ -68,13 +76,12 @@ class SearchContext:
     pool_top_k: int
     endpoint: str
     prompt_template: str
+    # The namespaces the search reads with its query's vectors (`scope.query_reads`).
+    reads: Reads
 
-    # True when `namespaces` order is authoritative (a scoped token carrying
-    # an `ns_roles` claim; the addressed namespace leads, then the token's
-    # order): the search fans out in this order as strict priority tiers.
-    # False for unscoped/wildcard tokens (order is not meaningful; the
-    # visibility-based fallback applies instead).
-    namespace_order_authoritative: bool = False
+    namespace_order: NamespaceOrder = "directory"
+    # Under the Postgres authority, each namespace's search overlay (`overlay.admit`).
+    overlays: dict[str, Overlay] = field(default_factory=dict)
 
     # The set-question instance phrases (plan phase 6); each runs as a supplemental leg.
     set_expansion_phrases: list[str] = field(default_factory=list)
@@ -82,6 +89,12 @@ class SearchContext:
     # (`identity.search_names`); empty without asked names.
     identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
     entity_filter_by_ns: dict[str, list[str]] = field(default_factory=dict)
+    # Under `entity_type`: where the type resolved and the entity names each namespace's
+    # legs bind (`type_check.settle`); None without one.
+    type_scope: TypeScope | None = None
+    # Whether the vector legs are noted for the answer's coverage and the ledger row
+    # (`SearchQuery.reports_vector_leg`): those of a section of its own are not.
+    reports_vector_legs: bool = True
     # --- graph-mode expansion maps (built once, then read) ---
     graph_expanded_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # neighbour -> [seed, ..., neighbour] per namespace; filled by fetch_graph_neighbors
@@ -105,10 +118,15 @@ class SearchContext:
     # These two are the ONLY fields reassigned while stages are executing.
     all_hits: list[_MemorySearchHit] = field(default_factory=list)
     final_hits: list[_MemorySearchHit] = field(default_factory=list)
+    # What of `namespaces` the main vector legs did not read; the output keeps it.
+    looked: Looked = field(default_factory=Looked)
     # The ranked pool past the served block, and the distinct candidate count, filled by the
     # assemble stage.
     page_tail: list[_MemorySearchHit] = field(default_factory=list)
     candidates_total: int = 0
+    # The private notes of another namespace among those candidates, whether a later stage
+    # keeps them on the page or not (`private.notes_among`).
+    candidate_notes: set[RowKey] = field(default_factory=set)
     # The notes the ranking left, parked with `page_tail` for its later pages; the note of
     # a failed head read for the tail joins them when the page is encoded.
     pool_degraded: list[str] = field(default_factory=list)
@@ -119,22 +137,58 @@ class SearchContext:
     term_leg_status: TermLegStatus = "off"
     # Under the Postgres authority: the hits validation dropped (`pg_validation`).
     stale_dropped: int = 0
+    # A full page can lose its last name with no replacement in the tail.
+    name_rejected: bool = False
+    # Rows that lost their name priority on the head read.
+    demoted_names: set[int] = field(default_factory=set)
+    # Rows replacing a stale name or losing their own priority after a tag
+    # change. They can still fill a vacancy as ordinary results.
+    named_replacements: set[int] = field(default_factory=set)
     # The versions it dropped, so a tier does not count them again.
     stale_versions: StaleVersions = field(default_factory=dict)
 
     # The read of the caller's taken-up namespaces (`taken_up.launch`), None when the
     # request gets none; `taken_up.finish` joins it.
     taken_up: Any = None
+    # The read of the caller's own private notes (`private.launch`), None when the request
+    # gets none; `private.finish` joins it.
+    private: Any = None
+    # The reads of the namespaces the request's audience cut and of the rows it withheld for
+    # their label (`audience_count.launch`), None when the search counts none;
+    # `audience_count.count` joins each.
+    audience_count: Any = None
 
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.
     recall_credit: str | None = None
 
 
+def tiered_read(ctx: SearchContext) -> bool:
+    """Whether the vector legs can stop before reading all the namespaces."""
+    return (
+        len(ctx.namespaces) > 1
+        and ctx.input.namespace_scope == "all_mine"
+        and ctx.namespace_order != "named"
+    )
+
+
+def reached_namespaces(ctx: SearchContext) -> list[str]:
+    """Extra candidates come only from the tiers the main search reached."""
+    if not tiered_read(ctx):
+        return ctx.namespaces
+    return [ns for ns in ctx.namespaces if ns not in ctx.looked.unreached]
+
+
 def entities_for(ctx: SearchContext, ns: str) -> list[str]:
     """The entity names a leg reading `ns` binds: its namespace's names, else the asked
     names."""
     return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)
+
+
+def entity_names_for(ctx: SearchContext, ns: str) -> TypeNames | None:
+    """The entity names a leg reading `ns` binds under `entity_type`
+    (`type_check.TypeScope.names_for`); None without one."""
+    return None if ctx.type_scope is None else ctx.type_scope.names_for(ns)
 
 
 def identity_of(ctx: SearchContext, ns: str) -> EntityIdentity:

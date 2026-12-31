@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -9,14 +9,16 @@ import { errorLine } from "../../lib/errorWords";
 import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isCollectionName } from "../../lib/namespace";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
-import { navigationHref, useStore } from "../../lib/state";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { loadHref, useStore } from "../../lib/state";
 import { markTone, trustLabel } from "../../lib/trust";
 import { SkeletonText } from "../Skeleton";
 import { Alert } from "../ui/Alert";
 import { Chip } from "../ui/Chip";
 import { ExternalLink } from "../ui/ExternalLink";
 import { LoadingSkeleton } from "../ui/Loading";
+import { withCode } from "../ui/withCode";
+import { DraftFromCode } from "./DraftFromCode";
 
 export type CoveringQuery = { path: string } | { symbol: string };
 
@@ -25,19 +27,6 @@ type Read =
   | { status: "not_supported" }
   | { status: "failed"; line: string }
   | { status: "done"; answer: KnowledgeCovering };
-
-/** A template's `code` spans as code, the rest as text. */
-function withCode(text: string): ReactNode[] {
-  return text.split("`").map((part, i) =>
-    i % 2 === 1 ? (
-      <code key={i} className="font-mono">
-        {part}
-      </code>
-    ) : (
-      part
-    ),
-  );
-}
 
 function anchorPhrase(row: CoveringRow): string {
   const a = row.anchor;
@@ -50,7 +39,7 @@ function anchorPhrase(row: CoveringRow): string {
   return docsText("ui.covering.anchor.glob", { declared: a.declared });
 }
 
-/** Where a row's document opens in the Library: its collection, the page's namespace, or
+/** Where a row's document opens in Documents: its collection, the page's namespace, or
  *  another namespace, which the link switches to. */
 function libraryQuery(row: CoveringRow, here: string): { query: Record<string, string>; namespace?: string } {
   if (isCollectionName(row.namespace)) return { query: { collection: row.namespace, doc: row.source_uri } };
@@ -59,9 +48,9 @@ function libraryQuery(row: CoveringRow, here: string): { query: Record<string, s
 }
 
 /** The row's location, linked to where its text is read: a repository's file at its code
- *  host (the Library does not show a repository's own files), else the document in the
- *  Library. A plain click opens a document of this page's namespace or a collection here; a
- *  document of another namespace loads the page there. */
+ *  host (Documents does not show a repository's own files), else the document in
+ *  Documents. A plain click opens a document of this page's namespace or a collection here;
+ *  a document of another namespace loads the page there. */
 function RowLocation({ row, here }: { row: CoveringRow; here: string }) {
   if (row.text_owner.kind === "repository") {
     return row.text_owner.link ? (
@@ -79,7 +68,8 @@ function RowLocation({ row, here }: { row: CoveringRow; here: string }) {
     useStore.getState().openDocument(row.source_uri, { collection: at.query.collection });
   };
   return (
-    <Link href={navigationHref("knowledge", at.query, at.namespace)} size="sm" onClick={onClick}>
+    // The browser loads another namespace's document, and any modified click: as /library.
+    <Link href={loadHref("knowledge", at.query, at.namespace)} size="sm" onClick={onClick}>
       <span className="wrap-anywhere">{row.location}</span>
     </Link>
   );
@@ -107,7 +97,8 @@ function Row({ row, here }: { row: CoveringRow; here: string }) {
  * repository, nearest first, read when it mounts. A marked row shows its class and the mark's
  * note as served, and a row coding sessions' hooks do not offer says why. `identity` is the
  * person's own namespace, so that answer reads as their sessions' hook would; `repo` is any
- * of the repository's code namespaces. A server without the read says so.
+ * of the repository's code namespaces. A server without the read says so. A file nothing
+ * covers offers to draft a document of its directory or module (`DraftFromCode`).
  */
 export function DocsCovering({
   identity,
@@ -145,9 +136,7 @@ export function DocsCovering({
       } catch (err) {
         if (!live()) return;
         setRead(
-          isOpAbsentNotMissing(err)
-            ? { status: "not_supported" }
-            : { status: "failed", line: errorLine(err, { read: true }) },
+          isOpAbsent(err) ? { status: "not_supported" } : { status: "failed", line: errorLine(err, { read: true }) },
         );
       }
       if (live()) setAnswered({ place, asked, limit });
@@ -193,6 +182,10 @@ export function DocsCovering({
               : docsText("ui.covering.empty_symbol", { name: query.symbol }),
           )}
         </p>
+      )}
+      {/* The one dashboard entry point that drafts a document from code: a file nothing covers. */}
+      {rows.length === 0 && !unknown && "path" in query && (
+        <DraftFromCode key={place} org={org} repo={repo} path={query.path} />
       )}
       {rows.length > 0 && (
         <ul ref={list} tabIndex={-1} className="flex flex-col gap-2">

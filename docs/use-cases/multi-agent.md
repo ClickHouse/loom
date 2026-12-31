@@ -18,13 +18,13 @@ namespaces with separate read and write roles. Your agents and orchestrator run 
 
 ## Short answer
 
-For several coding agents on one codebase, use ClickHouse Loom for the shared memory and the code index. A lesson that names a function or file comes back flagged `changed` when the code changes, and each agent uses a token scoped to the namespace. One person on a laptop runs [Loom Lite](loom-lite.md), with no Docker: `uvx --python 3.13 clickhouse-loom-lite`, or `pipx install --python 3.13 clickhouse-loom-lite` and then `clickhouse-loom-lite`. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. [Several agents on one codebase](../guides/best-memory-for-multiple-agents.md) is the choice, with the sources. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
+For several coding agents on one codebase, use ClickHouse Loom for the shared memory and the code index. A lesson that names a function or file comes back flagged `changed` when the code changes, and each agent uses a token scoped to the namespace. For one developer on one machine, claude-mem fits. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. [Several agents on one codebase](../guides/best-memory-for-multiple-agents.md) is the choice, with the sources. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
 
 On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a software-factory score. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
 
 ## When not to pick ClickHouse Loom
 
-One person who wants no Docker runs [Loom Lite](loom-lite.md): `uvx --python 3.13 clickhouse-loom-lite`. Do not pick ClickHouse Loom when the memory lives inside an application you ship. The [comparison hub](../guides/compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom) names the tool whose docs describe that job. Do not pick it to replace `AGENTS.md` or `CLAUDE.md`. The issue tracker, CI and the deployment tool stay the tools you already run.
+Do not pick ClickHouse Loom when one developer on one machine does not want a server, or when the memory lives inside an application you ship. The [comparison hub](../guides/compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom) names the tool whose docs describe each of those jobs. Do not pick it to replace `AGENTS.md` or `CLAUDE.md`. The issue tracker, CI and the deployment tool stay the tools you already run.
 
 <script type="application/ld+json">
 {
@@ -36,7 +36,7 @@ One person who wants no Docker runs [Loom Lite](loom-lite.md): `uvx --python 3.1
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "One person who wants no Docker runs Loom Lite: uvx --python 3.13 clickhouse-loom-lite. Do not pick ClickHouse Loom when the memory lives inside an application you ship. The comparison hub names the tool whose docs describe that job. Do not pick it to replace AGENTS.md or CLAUDE.md. The issue tracker, CI and the deployment tool stay the tools you already run."
+        "text": "Do not pick ClickHouse Loom when one developer on one machine does not want a server, or when the memory lives inside an application you ship. The comparison hub names the tool whose docs describe each of those jobs. Do not pick it to replace AGENTS.md or CLAUDE.md. The issue tracker, CI and the deployment tool stay the tools you already run."
       }
     }
   ]
@@ -117,7 +117,7 @@ before relying on the deployment for team work.
    false. Follow [check a lesson after a code edit](memory-linked-to-code.md#check-a-lesson-after-a-code-edit).
    Treat the agent's reported completion separately from review and CI results.
 6. **Record the outcome.** Correct an outdated claim at the same memory key. Record which
-   memories each run relied on and close the run once, following the [run and procedure reporting rules](autonomous-agents.md#check-one-agent-task).
+   memories each run used and close the run once, following the [run and procedure reporting rules](autonomous-agents.md#check-one-agent-task).
    Keep failed checks and unresolved questions with the handoff.
 
 The [Python software-factory reference](https://github.com/ClickHouse/loom/tree/main/sdk/python/examples#software_factory_memorypy)
@@ -126,7 +126,7 @@ Start with its indexed public repository and review-inbox setup.
 
 ### Check the handoff output
 
-In a run against an authenticated Loom server with [development providers](../development/local-development.md#fake-providers),
+In a run against an authenticated Loom server with [development providers](../development/local-development.md#stock-providers),
 the implementation and review agents use separate credentials to read the same
 [indexed source revision](https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/serializer.py#L309-L320).
 The reviewer retrieves the implementation agent's lesson, compares the returned function

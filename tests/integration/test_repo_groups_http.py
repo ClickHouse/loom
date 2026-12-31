@@ -36,7 +36,6 @@ from server.code.store import repo_groups as store
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.core.repo_base import _default_client
-from server.observability.audit import digest
 from server.settings import settings
 from tests.integration._resources import unique_org
 
@@ -252,7 +251,8 @@ async def test_another_orgs_token_is_refused_alike_whatever_the_org_holds(
         own = await c.post("/v1/code.repo_group.list", json={"org": other})
     assert held.status_code == never.status_code == listed.status_code == 403, held.text[:300]
     assert held.json() == never.json() == listed.json()
-    assert held.json()["detail"]["message"] == "token is for another org"
+    another = f"token is for another org: the token's org is '{other}'"
+    assert held.json()["detail"]["message"] == another
     assert own.status_code == 200 and own.json() == {"groups": []}
     kept = await store.fetch_group(org, "checkout")
     assert kept is not None and not kept.is_deleted
@@ -307,7 +307,8 @@ async def test_another_orgs_token_finds_no_group_to_read(
     assert held.json()["detail"]["message"] == "code.search: no repository group 'checkout'"
     assert never.json()["detail"]["message"] == "code.search: no repository group 'never'"
     assert named.status_code == 403, named.text[:300]
-    assert named.json()["detail"]["message"] == "token is for another org"
+    another = f"token is for another org: the token's org is '{other}'"
+    assert named.json()["detail"]["message"] == another
 
 
 @pytest.mark.slow
@@ -476,7 +477,7 @@ async def test_an_edit_round_trip_over_http_is_audited(
             "created": True,
             "deleted": False,
             "version": version,
-            "description": digest("pay"),
+            "description": {"chars": len("pay")},
         }
     ]
     (deleted,) = await _audit_subjects(org, "code.repo_group.delete")

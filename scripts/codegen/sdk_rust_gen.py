@@ -24,9 +24,12 @@ if str(ROOT) not in sys.path:  # run as a file
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
     OpFacts,
+    applied_fields,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
@@ -54,6 +57,10 @@ MODEL_NAMES = {
     "_MemorySearchHit": "MemorySearchHit",
     "_SearchHit": "KnowledgeSearchHit",
 }
+# Shared request models no struct is named after: each op that takes one has a struct
+# named after the op. A struct's `send` calls one op, so a name that sent another op is
+# never reused: code that still names it fails to compile instead of calling a new op.
+RETIRED_REQUEST_NAMES = frozenset({"TaskReasonInput"})
 
 # These numeric types and string labels are part of the crate's public API.
 FIELD_TYPES = {
@@ -89,6 +96,9 @@ FIELD_TYPES = {
     ("MemorySearchHit", "code_state"): "String",
 }
 
+# Fields many inputs share one type for: the type is named once, not once per input.
+SHARED_FIELD_TYPES = {"include_per_item": "IncludePerItem"}
+
 FIELD_NAMES = {
     ("MemorySearchInput", "agent"): "agent_id",
     ("ProfileReplaceInput", "new"): "new_value",
@@ -96,9 +106,50 @@ FIELD_NAMES = {
 }
 
 # Enums a newer server adds values to that a client still reads: a value this build
-# does not know reads as `Unknown` instead of failing the whole response.
+# does not know reads as `Unknown`, the enum's own where it has one, instead of failing
+# the whole response.
 OPEN_ENUMS = frozenset(
-    {"UseGuidanceReasonsItem", "UpstreamChangeChange", "UpstreamFlagChange", "SettledNoteChange"}
+    {
+        "AssistantAskOutputScreenWithheld",
+        "CatalogCardState",
+        "CatalogCardType",
+        "CatalogSearchHitState",
+        "CatalogSearchHitType",
+        "ChainNodeDirection",
+        "ChainSuggestionWhat",
+        "ChartDroppedReason",
+        "CheckFlagOutCategory",
+        "CheckFlagOutField",
+        "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
+        "DryRunWarningCode",
+        "KindAssessmentOutcome",
+        "KindAssessmentSource",
+        "KindStateKind",
+        "KnowledgeSearchHitAuthority",
+        "KnowledgeSearchHitEvidence",
+        "KnowledgeSearchHitMatchedByItem",
+        "KnowledgeSourceRateState",
+        "KnowledgeSourceRepositoryStateStatus",
+        "KnowledgeSourceRevalidationLastPass",
+        "LiveSourceOutcomeStatus",
+        "OpsIncidentKind",
+        "ProbeOutStatus",
+        "ScopeWarningCode",
+        "SessionBriefCloseOutputState",
+        "SetAsideReason",
+        "SettledNoteChange",
+        "SuggestionDirection",
+        "SuggestionSaidBy",
+        "SuggestionType",
+        "UpstreamCauseKind",
+        "UpstreamCauseReason",
+        "UpstreamChangeChange",
+        "UpstreamFlagChange",
+        "UseGuidanceReasonsItem",
+        "WorklistEntryDependentKind",
+        "WorklistEntryDependentState",
+    }
 )
 
 # A setter takes `self` and one value and returns Self, the shape of these std operator
@@ -145,7 +196,9 @@ def rust_string(value: str) -> str:
 def factory_defaults() -> dict[tuple[str, str], object]:
     """Read constants without invoking model factories or validators."""
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
-    from server.memory.domain.webhook_events import EVENT_TYPES
+    from server.insights.domain.compliance import Section
+    from server.knowledge.domain.reference_rules import TextField
+    from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES
     from server.tasks.api.models_task import Disclosure
 
     return {
@@ -156,9 +209,12 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("TrackerSimilarInput", "kinds"): ["issue", "pr"],
         ("CodeBisectCandidatesInput", "wideners"): ["patterns", "component", "fix_candidate"],
         ("CodeOutlineInput", "kinds"): list(OUTLINE_DEFAULT_KINDS),
-        ("WebhookRegisterInput", "events"): list(EVENT_TYPES),
+        ("WebhookRegisterInput", "events"): list(MEMORY_EVENT_TYPES),
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
+        ("NamespaceTuneInput", "sources"): ["memories"],
+        ("ComplianceExportInput", "sections"): list(get_args(Section)),
+        ("AppliesTo", "fields"): list(get_args(TextField)),
     }
 
 
@@ -309,7 +365,10 @@ class Emitter:
         return True
 
     def wire_type(self, schema: dict[str, Any], hint: str) -> str:
-        if any(k in schema for k in ("oneOf", "allOf", "if", "then", "else", "not")):
+        models = schema.get("oneOf")
+        if any(k in schema for k in ("allOf", "if", "then", "else", "not")) or (
+            models is not None and not all(set(m) == {"$ref"} for m in models)
+        ):
             raise ValueError(f"{hint}: unsupported composition")
         if "$ref" in schema:
             ref = schema["$ref"]
@@ -331,7 +390,9 @@ class Emitter:
         base, nullable = split_nullable(schema)
         if nullable and base != schema:
             return f"Option<{self.wire_type(base, hint)}>"
-        choices = schema.get("anyOf")
+        # A union of models (`oneOf`, each branch a `$ref`) reads as any other union: its
+        # branches tried in order.
+        choices = schema.get("anyOf") or models
         if choices:
             types = {c.get("type") for c in choices}
             if types == {"object", "array", "string", "integer", "number", "boolean"} and all(
@@ -423,9 +484,13 @@ class Emitter:
                 for n, v in zip(names, values, strict=True)
             ]
             if hint in OPEN_ENUMS:
+                # serde takes `other` on the last variant alone: the wire's own `unknown`
+                # moves there, else a variant is added for it.
                 if "Unknown" in names:
-                    raise ValueError(f"{hint}: an open enum needs the Unknown variant free")
-                variants.append("#[serde(other)]\nUnknown,")
+                    variants.append(variants.pop(names.index("Unknown")))
+                    variants[-1] = "#[serde(other)]\n" + variants[-1]
+                else:
+                    variants.append("#[serde(other)]\nUnknown,")
             self.declarations[hint] = (
                 "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]\n"
                 f"#[non_exhaustive]\npub enum {hint} {{\n" + "\n".join(variants) + "\n}"
@@ -444,7 +509,8 @@ class Emitter:
             if not all(choice.get("type") == expected for choice in choices):
                 raise ValueError(f"{model}.{wire}: public type override disagrees with schema")
         # JSON value uses Value::Null directly, without an extra Option.
-        raw = override or self.wire_type(base, model + pascal(wire))
+        hint = SHARED_FIELD_TYPES.get(wire) or model + pascal(wire)
+        raw = override or self.wire_type(base, hint)
         nullable = nullable and raw != "Value"
         optional = request and not required
         ty = f"Option<{raw}>" if nullable else raw
@@ -633,6 +699,8 @@ class Emitter:
         # Serde's untagged buffer loses arbitrary-precision decimal JSON tokens.
         return (
             "#[derive(Debug, Clone, PartialEq, Serialize)]\n"
+            # Boxing a large variant to quiet clippy would change its public type.
+            "#[allow(clippy::large_enum_variant)]\n"
             f"#[serde(untagged)]\npub enum {hint} {{\n{variants}\n}}\n"
             f"impl<'de> Deserialize<'de> for {hint} {{\n"
             "fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) "
@@ -766,6 +834,13 @@ def operation_facts() -> str:
     return "\n".join(facts)
 
 
+def no_replay_ops() -> str:
+    from server.operations.registry import ALL_OPERATIONS
+
+    names = sorted(op.name for op in ALL_OPERATIONS if not op.replays)
+    return "\n".join(f"{rust_string(name)}," for name in names)
+
+
 def namespace_hint_exclusions() -> str:
     from server.operations.registry import ALL_OPERATIONS
 
@@ -794,14 +869,15 @@ def operation_type(op: Any, *, request: bool) -> str:
     from server.operations.registry import ALL_OPERATIONS
 
     model = op.input_model if request else op.output_model
+    name = type_name(model.__name__)
     if request:
         owner = next(item for item in ALL_OPERATIONS if item.input_model is model)
-        if owner.name != op.name:
+        if owner.name != op.name or name in RETIRED_REQUEST_NAMES:
             return pascal(op.name.replace(".", "_")) + "Input"
-    return type_name(model.__name__)
+    return name
 
 
-def build(selected: tuple[str, ...] | None = None) -> str:
+def wire_sources(selected: tuple[str, ...] | None = None) -> tuple[str, str]:
     em = Emitter()
     operations = selected_operations(selected)
     roots = {operation_type(op, request=request) for op in operations for request in (False, True)}
@@ -860,28 +936,63 @@ def build(selected: tuple[str, ...] | None = None) -> str:
             for name, (fields, block) in past_time_ops().items()
         )
         + "\n];\n"
+        + "\n/// Each operation whose request fields a client checks were applied: per field, in\n"
+        "/// the order the server lists them, the answer field only a server that applied it\n"
+        "/// sends (empty when `ignored_args` alone tells). A field of each `entries` item is\n"
+        "/// written `entries[].<name>`.\n"
+        "pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[\n"
+        + "\n".join(
+            f"({rust_string(name)}, &["
+            + ", ".join(f"({rust_string(f)}, {rust_string(p)})" for f, p in fields.items())
+            + "]),"
+            for name, fields in applied_fields().items()
+        )
+        + "\n];\n"
         + "\n/// The operations the registry marks session content: a client marked as sending\n"
         "/// on its own refuses each of them once its session protection store reads protected.\n"
         "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
+        + "\n];\n"
+        + "\n/// The operations that store content under a label the server computes: a client\n"
+        "/// built with `require_write_labels` sends one only once the server reports labels\n"
+        "/// enforced.\n"
+        "pub(crate) const STORES_CONTENT: &[&str] = &[\n"
+        + "\n".join(f"{rust_string(name)}," for name in stores_content_ops())
+        + "\n];\n"
+        + "\n/// Each refusal reason with an error kind of its own, with the kind's name: the\n"
+        "/// kind extends the kind of the reason's code.\n"
+        "pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(reason)}, {rust_string(name)}),"
+            for reason, name in reason_classes().items()
+        )
+        + "\n];\n"
+        + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
+        "/// keyed call, so a resend under the same key runs the operation again.\n"
+        "pub(crate) const NO_REPLAY_OPS: &[&str] = &[\n"
+        + no_replay_ops()
         + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()
         + "\n];\n"
         + "\n\n".join(em.declarations.values())
         + "\n"
-        + "\n".join(em.defaults.values())
-        + "\n"
     )
-    return rustfmt(text)
+    return text, "\n".join(em.defaults.values()) + "\n"
 
 
-def build_client(*, blocking: bool = False, selected: tuple[str, ...] | None = None) -> str:
+def build(selected: tuple[str, ...] | None = None) -> str:
+    """An --out preview stands alone, including its default functions."""
+    models, defaults = wire_sources(selected)
+    return rustfmt(models + defaults)
+
+
+def build_client(*, blocking: bool = False) -> str:
     prefix = "" if blocking else "async "
     wait = "" if blocking else ".await"
     target = "crate::blocking::Client" if blocking else "crate::Client"
     methods = []
-    for op in selected_operations(selected):
+    for op in selected_operations():
         method = rust_ident(op.name.replace(".", "_"))
         request = "crate::" + operation_type(op, request=True)
         response = "crate::" + operation_type(op, request=False)
@@ -930,9 +1041,9 @@ def schema_sample(schema: dict[str, Any], definitions: dict[str, Any]) -> Any:
     )
 
 
-def build_contract_tests(selected: tuple[str, ...] | None = None) -> str:
+def build_contract_tests() -> str:
     tests = []
-    for op in selected_operations(selected):
+    for op in selected_operations():
         lines = []
         for request, model in [(True, op.input_model), (False, op.output_model)]:
             schema = schema_for(model, request=request)
@@ -982,17 +1093,20 @@ def main(argv: list[str] | None = None) -> int:
         return GeneratedFile(target, COMMAND + " --fixtures").sync(
             build_fixture(), check=args.check
         )
-    selected = tuple(args.ops) if args.ops is not None else None
-    artifacts = [(args.out or TARGET, build(selected))]
-    if args.out is None:
-        artifacts += [
-            (ROOT / "sdk/rust/src/operations.rs", build_client(selected=selected)),
-            (
-                ROOT / "sdk/rust/src/blocking_operations.rs",
-                build_client(blocking=True, selected=selected),
-            ),
-            (ROOT / "sdk/rust/tests/registry_contracts.rs", build_contract_tests(selected)),
-        ]
+    if args.out is not None:
+        selected = tuple(args.ops) if args.ops is not None else None
+        return GeneratedFile(args.out, COMMAND).sync(build(selected), check=args.check)
+    models, defaults = wire_sources()
+    artifacts = [
+        (TARGET, rustfmt(models + '\ninclude!("wire_defaults.rs");\n')),
+        (
+            TARGET.with_name("wire_defaults.rs"),
+            rustfmt(f"// Generated by {COMMAND}; do not edit.\n" + defaults),
+        ),
+        (ROOT / "sdk/rust/src/operations.rs", build_client()),
+        (ROOT / "sdk/rust/src/blocking_operations.rs", build_client(blocking=True)),
+        (ROOT / "sdk/rust/tests/registry_contracts.rs", build_contract_tests()),
+    ]
     return max(
         GeneratedFile(path, COMMAND).sync(text, check=args.check) for path, text in artifacts
     )

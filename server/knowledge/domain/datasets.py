@@ -48,6 +48,8 @@ _KINDS: dict[str, tuple[str, ...]] = {
     "date": ("t",),
     "datetime": ("t",),
 }
+# The slot kinds that hold a string or a number column's values.
+TEXT_AND_NUMBER_SLOT_KINDS: tuple[str, ...] = (*_KINDS["string"], *_KINDS["number"])
 # What Decimal128(9) holds: 38 digits, 9 of them after the point.
 _DECIMAL_LIMIT = Decimal(10) ** 29
 _NINE_PLACES = Decimal(1).scaleb(-9)

@@ -60,6 +60,7 @@ class Head(Protocol):
     original_filename: str
     blob_erased_at: datetime | None
     source_class: str
+    evidence_class: str
 
 
 class DocumentCurrent(BaseModel):
@@ -83,7 +84,8 @@ class Live:
     revision: int
     content_sha256: str
     actor: str
-    # When the live revision's text was written: a metadata edit carries it.
+    # When the live revision's text was written: a metadata edit and a write of the
+    # same text with no new original carry it; a draft's publish stores its own time.
     written_at: datetime | None
     doc_id: str
 
@@ -132,12 +134,18 @@ class Proposed:
     tags: tuple[str, ...]
     # As the write stores it: its `source_link` and `source_modified_at` folded in.
     metadata: Mapping[str, Any]
-    # The class a write that decides it stores (one that sends `derived_from`); '' keeps
-    # the live document's.
+    # The class the write would store over the live document (`writes._stored_class`):
+    # for a write that keeps its text, that document's, the stricter of it and the
+    # write's when either is a copied class, or what a sent `derived_from` decides; ''
+    # leaves the class out of the comparison, as a draft does.
     source_class: str = ""
+    # How the writer knows the text, as it declares it ('' unknown); None leaves it out of
+    # the comparison: a write before every live process stores the class keeps the live
+    # document's, and a draft is compared with the live document by its text fields.
+    evidence_class: str | None = None
     # The write carries an original's bytes.
     sends_original: bool = False
-    # Their sha256; '' when absent or unreadable.
+    # Their sha256; '' when absent.
     original_sha256: str = ""
     # As sent; without fresh bytes, '' keeps the carried original's (`_original_after`).
     blob_content_type: str = ""
@@ -148,9 +156,10 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
     """Whether `prior` is live with the text fields of `proposed`, the check every text
     write shares: the same title and text, character for character (the content hash
     folds whitespace and compatibility characters, so a re-indented block would match),
-    description, tags in order, metadata and the class the write decides, if it does (its
-    chunks carry it too). `is_unchanged` adds the original to it; an unguarded replacing
-    load checks it alone, whatever original `prior` holds (`writes._leaves_as_is`)."""
+    description, tags in order, metadata, the class the write would store, if it names
+    one (its chunks carry it too), and the evidence class it states, if it does.
+    `is_unchanged` adds the original to it; an unguarded replacing load checks it alone,
+    whatever original `prior` holds (`writes._leaves_as_is`)."""
     return (
         prior.superseded_at is None
         and prior.title == proposed.title
@@ -159,6 +168,7 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
         and list(prior.tags) == list(proposed.tags)
         and json_object(prior.metadata) == dict(proposed.metadata)
         and proposed.source_class in ("", prior.source_class)
+        and proposed.evidence_class in (None, prior.evidence_class)
     )
 
 
@@ -168,8 +178,6 @@ def is_unchanged(prior: Head | None, proposed: Proposed) -> bool:
     original: a write stores no erasure stamp, so the same bytes sent again would be
     downloadable once more."""
     if prior is None or not holds_fields(prior, proposed) or prior.blob_erased_at is not None:
-        return False
-    if proposed.sends_original and not proposed.original_sha256:  # unreadable: refused
         return False
     return _original_after(prior, proposed) == (
         prior.blob_path,
@@ -202,6 +210,9 @@ class Settled:
     live: Live
     # With `conflict`: the live document it names.
     current: DocumentCurrent | None
+    # A `conflict` over a head the read of the document leaves out: reading the document
+    # again answers the same row, so the write's note says what ends it.
+    unpublished: bool = False
 
 
 def settle(expected_revision: int | None, live: Live, *, unchanged: bool) -> Settled | None:

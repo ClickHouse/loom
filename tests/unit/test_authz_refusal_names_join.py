@@ -183,7 +183,7 @@ async def test_scoped_token_refused_on_a_repository_names_the_grant(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     msg = str(ei.value)
-    assert f"cannot access {ORG}/{CODE_NS}" in msg
+    assert f"cannot access '{ORG}/{CODE_NS}'" in msg
     assert msg.endswith(SCOPED_GRANT)
     granted = True
     await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
@@ -215,7 +215,7 @@ async def test_scoped_token_capped_on_a_repository_it_names_names_the_grant(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, "
+        f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held there, "
         f"which does not allow VIEWER.{SCOPED_GRANT}"
     )
     assert not getattr(ei.value, "unverified", False)
@@ -231,7 +231,7 @@ async def test_scoped_token_refused_a_write_on_a_repository_is_not_told_to_join(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(_scoped(), Role.WRITER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants no access there. "
+        f"scoped token: WRITER required on '{ORG}/{CODE_NS}'; token grants no access there. "
         f"{UNNAMED_HOW.format(role='WRITER')}"
     )
 
@@ -277,7 +277,7 @@ async def test_a_scoped_token_s_member_write_on_a_repository_names_the_grant(
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants {said}{SCOPED_GRANT}"
+        f"scoped token: WRITER required on '{ORG}/{CODE_NS}'; token grants {said}{SCOPED_GRANT}"
     )
 
     joined = True
@@ -323,7 +323,7 @@ async def test_a_scoped_token_that_may_not_write_a_repository_is_not_told_to_joi
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{CODE_NS}; token grants "
+        f"scoped token: WRITER required on '{ORG}/{CODE_NS}'; token grants "
         f"{said.format(role='WRITER')}"
     )
 
@@ -368,7 +368,7 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     async def _inherits(org: str, sub: str, **_k: object) -> str | None:
         return "ann" if sub == "sa:bot" else None
 
-    monkeypatch.setattr(authz, "_creator_grant", _grant)
+    monkeypatch.setattr(authz, "creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _subject_grant)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -383,7 +383,7 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, op, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal {subject!r} cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        f"principal {subject!r} cannot access '{ORG}/{CODE_NS}'. This is a repository namespace: "
         f"{CREATOR_JOIN}"
     )
 
@@ -432,7 +432,7 @@ async def test_a_read_only_the_wording_makes_leaves_a_refusal_verified(
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(authz, "_creator_grant", _grant)
+    monkeypatch.setattr(authz, "creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _subject_grant)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -487,7 +487,7 @@ async def test_a_delegated_token_s_ceiling_refusal_names_no_join_a_join_would_no
     async def _inherits(org: str, subject: str, **_k: object) -> str:
         return "sa:parent" if subject == "sa:child" else "ann"
 
-    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "creator_grant", _none)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -496,7 +496,7 @@ async def test_a_delegated_token_s_ceiling_refusal_names_no_join_a_join_would_no
             await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
         else:
             await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
-    assert str(ei.value) == f"principal {auth.subject!r} cannot access {ORG}/{CODE_NS}"
+    assert str(ei.value) == f"principal {auth.subject!r} cannot access '{ORG}/{CODE_NS}'"
 
 
 @pytest.mark.asyncio
@@ -521,7 +521,7 @@ async def test_a_child_account_s_member_write_names_the_creator_s_join_through_i
     async def _inherits(org: str, subject: str, **_k: object) -> str | None:
         return "sa:parent" if subject == "sa:child" else None
 
-    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", _creator_grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _LOOKUP_GRANT)
     monkeypatch.setattr(authz, "grant_role_for", _grant_for)
@@ -530,7 +530,7 @@ async def test_a_child_account_s_member_write_names_the_creator_s_join_through_i
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal 'sa:child' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        f"principal 'sa:child' cannot access '{ORG}/{CODE_NS}'. This is a repository namespace: "
         f"{CREATOR_JOIN}"
     )
 
@@ -558,7 +558,7 @@ async def test_a_delegated_member_write_a_reader_join_would_not_admit_names_a_ma
     async def _inherits(org: str, subject: str, **_k: object) -> str:
         return "sa:parent"
 
-    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", _creator_grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -573,7 +573,7 @@ async def test_a_delegated_member_write_a_reader_join_would_not_admit_names_a_ma
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(auth, MEMBER_SET, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal 'sa:child' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        f"principal 'sa:child' cannot access '{ORG}/{CODE_NS}'. This is a repository namespace: "
         f"{CREATOR_ASK}"
     )
 
@@ -600,13 +600,13 @@ async def test_a_delegated_read_on_a_repository_names_the_creator_s_reader_join(
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", _creator_grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     auth = _delegated()
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+        f"principal 'sa:bot' cannot access '{ORG}/{CODE_NS}'. This is a repository namespace: "
         f"{CREATOR_JOIN}"
     )
 
@@ -621,7 +621,7 @@ async def test_a_scoped_token_s_member_write_on_a_memory_namespace_names_no_join
     with pytest.raises(PermissionError) as ei:
         await member_writes.authorize_op(_scoped(), MEMBER_SET, org=ORG, namespace=MEMORY_NS)
     assert str(ei.value) == (
-        f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there. "
+        f"scoped token: WRITER required on '{ORG}/{MEMORY_NS}'; token grants no access there. "
         f"{UNNAMED_HOW.format(role='WRITER')}"
     )
 
@@ -641,15 +641,15 @@ async def test_flat_viewer_refused_on_a_repository_names_the_join(
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(_flat_viewer(), Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant).{JOIN}"
+        f"principal 'someone@x' cannot access '{ORG}/{CODE_NS}' (JWT namespaces + no grant).{JOIN}"
     )
     joined = True
     await authz.check_authorized(_flat_viewer(), Role.VIEWER, org=ORG, namespace=CODE_NS)
 
 
-_UNCOVERED = f"principal 'someone@x' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant)."
+_UNCOVERED = f"principal 'someone@x' cannot access '{ORG}/{CODE_NS}' (JWT namespaces + no grant)."
 _CAPPED_WRITE = (
-    f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, which "
+    f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held there, which "
     "does not allow WRITER. An admin of the namespace can raise the grant."
 )
 # A flat token that names the repository, whose write claim leaves it out.
@@ -701,7 +701,7 @@ _NO_WRITE_CLAIM = AuthInfo(
             ),
             True,
             "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
-            f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
+            f"To hold it: a grant from an admin of '{ORG}/{CODE_NS}', or a token minted with "
             "WRITER on it, which holds nothing while its subject has a pending request or a "
             f"revoked grant there.{JOIN}",
             True,
@@ -761,7 +761,7 @@ async def test_scoped_token_refused_on_a_memory_namespace_does_not(plane) -> Non
         await authz.check_authorized(_scoped(), Role.VIEWER, org=ORG, namespace=MEMORY_NS)
     msg = str(ei.value)
     assert msg == (
-        f"scoped token: VIEWER required on {ORG}/{MEMORY_NS}; token grants no access there. "
+        f"scoped token: VIEWER required on '{ORG}/{MEMORY_NS}'; token grants no access there. "
         f"{UNNAMED_HOW.format(role='VIEWER')}"
     )
     assert "Repositories" not in msg
@@ -782,21 +782,21 @@ async def test_flat_viewer_refused_on_a_memory_namespace_does_not(plane) -> None
             _flat_viewer(MEMORY_NS),
             None,
             "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
-            f"To hold it: a grant from an admin of {ORG}/{MEMORY_NS}, or a token minted with "
+            f"To hold it: a grant from an admin of '{ORG}/{MEMORY_NS}', or a token minted with "
             "WRITER on it.",
             id="flat",
         ),
         pytest.param(
             _scoped(MEMORY_NS, "viewer"),
             None,
-            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants VIEWER there. "
+            f"scoped token: WRITER required on '{ORG}/{MEMORY_NS}'; token grants VIEWER there. "
             f"{SCOPED_HOW.format(role='WRITER')}",
             id="scoped",
         ),
         pytest.param(
             _flat_viewer(MEMORY_NS),
             "viewer",
-            f"this token's claim on {ORG}/{MEMORY_NS} goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{MEMORY_NS}' goes no further than the grant held "
             "there, which does not allow WRITER. An admin of the namespace can raise the grant.",
             id="capped",
         ),
@@ -804,21 +804,21 @@ async def test_flat_viewer_refused_on_a_memory_namespace_does_not(plane) -> None
             _scoped(MEMORY_NS, "viewer"),
             "writer",
             # The grant allows the role: the token's own role is what refuses.
-            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants VIEWER there. "
+            f"scoped token: WRITER required on '{ORG}/{MEMORY_NS}'; token grants VIEWER there. "
             f"{SCOPED_HOW.format(role='WRITER')}",
             id="scoped_with_a_grant",
         ),
         pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "admin",
-            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
+            f"scoped token: WRITER required on '{ORG}/{MEMORY_NS}'; token grants no write there. "
             f"{NO_WRITE_HOW.format(role='WRITER')}",
             id="no_write_claim_with_a_grant",
         ),
         pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "",  # a grant row that is not live ranks no role
-            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no access there: "
+            f"scoped token: WRITER required on '{ORG}/{MEMORY_NS}'; token grants no access there: "
             "its subject's grant is not live. To hold it: a token minted with WRITER on that "
             "namespace and in its write claim, and a grant that allows WRITER.",
             id="no_write_claim_with_a_grant_gone",
@@ -826,7 +826,7 @@ async def test_flat_viewer_refused_on_a_memory_namespace_does_not(plane) -> None
         pytest.param(
             _scoped(MEMORY_NS, "writer", write=("other",)),
             "viewer",
-            f"scoped token: WRITER required on {ORG}/{MEMORY_NS}; token grants no write there. "
+            f"scoped token: WRITER required on '{ORG}/{MEMORY_NS}'; token grants no write there. "
             "To hold it: a token minted with WRITER on that namespace and in its write claim, "
             "and a grant that allows WRITER.",
             id="no_write_claim_with_a_lower_grant",
@@ -879,12 +879,12 @@ async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=namespace)
     if claimed:
         said = (
-            f"this token's claim on {ORG}/{namespace} goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{namespace}' goes no further than the grant held "
             "there, which does not allow WRITER. An admin of the namespace can raise the grant."
         )
     else:
         said = (
-            f"principal 'someone@x' has VIEWER on {ORG}/{namespace} through a grant, which "
+            f"principal 'someone@x' has VIEWER on '{ORG}/{namespace}' through a grant, which "
             "does not allow WRITER. An admin of the namespace can raise the grant."
         )
     assert str(ei.value) == said
@@ -904,13 +904,13 @@ async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
             ),
             # A token minted naming the namespace would be capped at the grant: raising it
             # is the remedy.
-            f"principal 'someone@x' has VIEWER on {ORG}/{CODE_NS} through a grant, which does "
+            f"principal 'someone@x' has VIEWER on '{ORG}/{CODE_NS}' through a grant, which does "
             "not allow WRITER. An admin of the namespace can raise the grant.",
             id="covered",
         ),
         pytest.param(
             _scoped(CODE_NS, "viewer"),
-            f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held "
             "there, which does not allow WRITER. To hold it, the grant held there and the "
             "token's own role must both allow WRITER.",
             id="scoped",
@@ -924,7 +924,7 @@ async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
                 is_service_account=True,
                 creator="ann",
             ),
-            f"the account that created this token holds VIEWER on {ORG}/{CODE_NS}, which "
+            f"the account that created this token holds VIEWER on '{ORG}/{CODE_NS}', which "
             "does not allow WRITER. An admin of the namespace can raise the grant.",
             id="delegated",
         ),
@@ -937,7 +937,7 @@ async def test_a_member_below_the_role_is_told_to_raise_the_grant_not_to_join(
                 is_service_account=True,
                 creator="ann",
             ),
-            f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}",
+            f"principal 'sa:bot' cannot access '{ORG}/{CODE_NS}'",
             id="delegated_ceiling",
         ),
     ],
@@ -958,7 +958,7 @@ async def test_a_repository_member_is_never_told_to_join(
 
     monkeypatch.setattr(authz, "claim_cap", _cap)
     monkeypatch.setattr(authz, "_lookup_grant", _viewer)
-    monkeypatch.setattr(authz, "_creator_grant", _viewer)
+    monkeypatch.setattr(authz, "creator_grant", _viewer)
 
     async def _creator_stands(*_a: object, **_k: object) -> None:
         return None
@@ -988,7 +988,7 @@ async def test_a_scoped_token_with_no_live_grant_is_told_of_a_grant_only_if_its_
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.ADMIN, org=ORG, namespace=CODE_NS)
     capped = (
-        f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held there, "
+        f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held there, "
         "which does not allow ADMIN. To hold it, the grant held there and the token's own "
         "role must both allow ADMIN."
     )
@@ -1024,7 +1024,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
     monkeypatch.setattr(authz, "may_be_restricted", _restricted)
     monkeypatch.setattr(authz, "_check_restricted", _passes)
     monkeypatch.setattr(authz, "_check_creator", _passes)
-    monkeypatch.setattr(authz, "_creator_grant", _creator)
+    monkeypatch.setattr(authz, "creator_grant", _creator)
     auth = AuthInfo(
         subject="sa:bot",
         org=ORG,
@@ -1035,7 +1035,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
     )
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=namespace)
-    assert str(ei.value) == f"principal 'sa:bot' cannot access {ORG}/{namespace}"
+    assert str(ei.value) == f"principal 'sa:bot' cannot access '{ORG}/{namespace}'"
 
 
 @pytest.mark.asyncio
@@ -1044,7 +1044,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
     [
         pytest.param(
             _flat_viewer(CODE_NS),
-            f"this token's claim on {ORG}/{CODE_NS} goes no further than the grant held "
+            f"the reach of this token on '{ORG}/{CODE_NS}' goes no further than the grant held "
             "there, which does not allow WRITER. An admin of the namespace can raise the "
             f"grant.{MAINTAINER_HINT}",
             id="capped",
@@ -1058,7 +1058,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
                 is_service_account=False,
             ),
             "role WRITER required; principal has ['VIEWER'] (no per-namespace grant elevates). "
-            f"To hold it: a grant from an admin of {ORG}/{CODE_NS}, or a token minted with "
+            f"To hold it: a grant from an admin of '{ORG}/{CODE_NS}', or a token minted with "
             "WRITER on it, which holds nothing while its subject has a pending request or a "
             f"revoked grant there.{MAINTAINER_HINT}",
             id="covered",
@@ -1072,7 +1072,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
                 is_service_account=True,
                 creator="ann",
             ),
-            f"principal 'sa:bot' cannot access {ORG}/{CODE_NS}. This is a repository namespace: "
+            f"principal 'sa:bot' cannot access '{ORG}/{CODE_NS}'. This is a repository namespace: "
             f"{CREATOR_ASK}",
             id="delegated",
         ),
@@ -1103,7 +1103,7 @@ async def test_a_caller_with_no_grant_on_a_repository_is_told_to_join(
 
     monkeypatch.setattr(authz, "claim_cap", _cap)
     monkeypatch.setattr(authz, "_lookup_grant", _grant)
-    monkeypatch.setattr(authz, "_creator_grant", _grant)
+    monkeypatch.setattr(authz, "creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _creator_stands)
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
@@ -1121,7 +1121,7 @@ async def test_an_end_user_refused_on_a_repository_is_not_told_to_join(plane) ->
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=CODE_NS)
     assert str(ei.value) == (
-        f"principal 'user:42' cannot access {ORG}/{CODE_NS} (JWT namespaces + no grant)"
+        f"principal 'user:42' cannot access '{ORG}/{CODE_NS}' (JWT namespaces + no grant)"
     )
 
 
@@ -1182,7 +1182,7 @@ async def test_a_refusal_below_the_role_reads_no_grant(
         )
     assert reads == []
     assert str(ei.value) == (
-        f"principal {subject!r} has VIEWER on {ORG}/{MEMORY_NS} through a grant, which does "
+        f"principal {subject!r} has VIEWER on '{ORG}/{MEMORY_NS}' through a grant, which does "
         "not allow WRITER. An admin of the namespace can raise the grant."
     )
 
@@ -1214,7 +1214,7 @@ async def test_a_closed_repository_is_refused_as_a_name_that_does_not_exist(
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "creator_grant", _none)
     monkeypatch.setattr(authz, "_check_creator", _none)
     if closed is None:
         monkeypatch.delitem(namespace_classification._closed, ORG)

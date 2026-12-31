@@ -33,6 +33,20 @@ CLIENT_CALL = (
     "not by a person"
 )
 NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
+AGENT_READ = (
+    "an agent's read inside its task; a person asks the same question through Ask AI or "
+    "the Library search"
+)
+WORKER_PROTOCOL = "a worker subject's protocol with the server"
+SERVER_PAGE = "a page the server renders, not a dashboard view"
+PERSON_COMMAND = (
+    "a person's decision made with the command its worklist entry prints; the dashboard "
+    "lists the entry but cannot open the row it acts on, which reads for nobody"
+)
+# Interim only: an op a later change gives a control. Its reason is
+# f"{NOT_YET_IN_DASHBOARD}: <the control that will call it>", and the change that adds the
+# call site deletes the entry.
+NOT_YET_IN_DASHBOARD = "not in the dashboard yet; a later change adds the control that calls it"
 
 
 def _named_once(*groups: dict[str, str]) -> dict[str, str]:
@@ -61,12 +75,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.edit_context",
             "code.enclosing",
             "code.examples",
-            "code.files",
             "code.first_build",
             "code.grep",
             "code.history",
             "code.impact",
-            "code.outline",
             "code.path_guards",
             "code.pr_check",
             "code.read",
@@ -111,7 +123,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "knowledge.corrections.checkpoint",
             "knowledge.corrections.close",
             "knowledge.corrections.open",
-            # the Library searches its documents with knowledge.search
+            # the Documents page searches its documents with knowledge.search
             "knowledge.grep",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -131,6 +143,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
+            # an agent asks a person for a change; a person makes it on the memory itself
+            "memory.suggest_change",
             "memory.timeline",
             # the agent asks the user and answers an offer; `loom memory user-corrections
             # undecline` reopens one, and the Health page lists and dismisses corrections
@@ -164,6 +178,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "task.pull",
             "task.updates",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.get",
             "working_memory.render",
@@ -182,6 +197,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.coverage.watch",
             "code.hook_events",
             "code.outcome",
+            "code.paths_ingest",
+            "code.paths_status",
             "code.scip_ingest",
             "code.scip_status",
             # a person undoes their own `loom ingest-transcript` run from the CLI
@@ -199,14 +216,20 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.recall",
             "observe.crystallize",
             "observe.record",
-            "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
+            # a person types loom: work close in a coding agent, whose plugin sends it
+            "session.brief_close",
             # billing reads each cell's month; a person reads one org's spend on the cost page
             "usage.month",
         ),
         CLIENT_CALL,
+    ),
+    dict.fromkeys(
+        ("audit.mirror_purges",),
+        "an operator reads a namespace's mirror purges from the API or an SDK, to purge the "
+        "deployment's backups of the documents they name",
     ),
     # ---- an org's default retention
     dict.fromkeys(
@@ -214,6 +237,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "an org admin sets the org's default retention from the API or an SDK; the "
         "Namespaces page shows each namespace's own retention, and the value the org "
         "default gives is in namespace.get's effective retention",
+    ),
+    dict.fromkeys(
+        ("org.scim.issue", "org.scim.revoke"),
+        "an org admin issues the org's SCIM token once, from the API or an SDK, and pastes it "
+        "into their identity provider's provisioning settings",
     ),
     dict.fromkeys(
         ("org.sso.delete", "org.sso.get", "org.sso.set"),
@@ -242,12 +270,19 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- development knowledge an agent records
+    dict.fromkeys(
+        ("hypothesis.record", "requirement.record", "experiment.record"),
+        "recorded by agents through loom_op",
+    ),
     # ---- a pull request's description, edited on the forge
     {
         "decision.pr_block": (
             "a PR description is edited on the forge; the CLI and plugins render the block"
         ),
     },
+    # ---- a row that reads for nobody, deleted from the worklist entry's command
+    {"memory.delete_unreadable": PERSON_COMMAND},
     # ---- a repository's instruction files, read from a checkout
     dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
@@ -273,16 +308,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "tombstones each row at the version its preview showed"
         ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
-        "memory.touch": (
-            "an agent's keep-alive on memories it relies on; the memory drawer changes an "
-            "expiry with memory.set, which audits the change"
-        ),
         "memory.update": (
             "the memory drawer saves an edit with memory.set and brings an earlier version "
             "back with memory.update_by_id, by the id it holds"
         ),
-        "namespace.list": (
-            "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
+        "namespace.list_accessible": (
+            f"{CLIENT_CALL}: an agent checks its token's effective namespace roles. "
+            "The dashboard reads memberships and token roles through namespace.list_mine"
         ),
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
@@ -292,7 +324,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
         "search.query": (
-            "each page searches its own plane: Memories memory.search, the Library "
+            "each page searches its own plane: Memories memory.search, Documents "
             "knowledge.search, Conversations conversation.search"
         ),
         "assistant.ask": (
@@ -304,42 +336,75 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "it until the Assistant page's chat"
         ),
         "insights.query": (
-            "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
-            "page's chat"
+            f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
+            "until the Assistant page's chat"
         ),
         "knowledge.source.live": (
-            "Requires a protected live result view; the dashboard reads stored copies"
+            "an agent or a script reads one selected resource by its exact id inside its "
+            "task and keeps the text itself; Loom stores no copy, so no page has a document "
+            "to show. A person sees the source, how it is read and who reads it in Library → "
+            "Sources, and a registration's preview checks every selected resource through "
+            "the owner's account"
         ),
         "knowledge.source.worker.claim": (
-            "a worker subject's protocol with the server: no person opens a turn; the "
-            "Sources page shows each assigned source's sync state"
+            f"{WORKER_PROTOCOL}: no person opens a turn; the Sources page shows each "
+            "assigned source's sync state"
         ),
         "knowledge.source.worker.commit": (
-            "a worker subject's protocol with the server: no person ends a turn; the "
-            "Sources page shows each assigned source's sync state"
+            f"{WORKER_PROTOCOL}: no person ends a turn; the Sources page shows each "
+            "assigned source's sync state"
         ),
         "knowledge.source.worker.put": (
-            "a worker subject's protocol with the server: no person uploads a source's "
-            "document; the Library shows the copies as documents of the namespace"
+            f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
+            "shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.put_batch": (
+            f"{WORKER_PROTOCOL}: no person uploads a source's documents; the Documents page "
+            "shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.put_identities": (
+            f"{WORKER_PROTOCOL}: no person sends a source's users and groups; "
+            "knowledge.source.list and knowledge.source.inspect answer the identity clock in "
+            "the source's sync state"
+        ),
+        "knowledge.source.worker.renew": (
+            f"{WORKER_PROTOCOL}: no person renews a turn's upstream share; the Sources page "
+            "shows each source's upstream rate"
         ),
         "knowledge.source.worker.stored": (
-            "a worker subject's protocol with the server: it answers ids and hashes for "
-            "the worker to compare; the Library shows the copies as documents"
+            f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
+            "Documents page shows the copies as documents"
         ),
-        "knowledge.source.worker_approve": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
+    },
+    {"live.query": AGENT_READ},
+    # ---- a bot reading as a person
+    {
+        "delegation.consent_link": f"{CLIENT_CALL}: a bot asks for a person's consent link",
+        "delegation.grant": f"{SERVER_PAGE}: the delegation authorization page (/oauth/delegate)",
+    },
+    # ---- an access reconciler keeping a namespace's grants in step with a directory
+    {
+        "grants.resolve": (
+            f"{CLIENT_CALL}: a reconciler asks which people a live grant already covers "
+            "before it writes grants; a person reads the namespace's grants on its Sharing "
+            "page with grants.list"
         ),
-        "knowledge.source.worker_enroll": (
-            "Experimental source worker setup; the dashboard has no account enrollment view yet"
+    },
+    # ---- a bot answering a conversation under a group's audience
+    {
+        "identity.members_in": (
+            f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
         ),
-        "knowledge.source.worker_link": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
+        "content.screen": (
+            f"{CLIENT_CALL}: a host checks its text for a conversation before it posts it; "
+            "the Guardrails page manages the terms it screens for"
         ),
-        "knowledge.source.worker_profiles": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_unlink": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
+    },
+    # ---- the coding sessions a person can see
+    {
+        "session.list": (
+            f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
+            "list (code.agent_sessions)"
         ),
     },
 )

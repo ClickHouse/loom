@@ -4,16 +4,28 @@ learnings_queue holds one ReplacingMergeTree row per candidate version,
 collapsed on (org, namespace, candidate_id); a review writes a newer
 version. learnings_supporters holds one append-only row per (candidate,
 user, session) behind an `assistant_turn` rule, with that user's quotes.
+
+Under the Postgres authority the queue lives in Postgres alone (`pg_learnings`). Every
+function here but three answers from Postgres under that authority, whoever calls it;
+`insert_supporter` and the two rollup helpers are ClickHouse-only and say so.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
+from server.core import governance_journal, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.curator import REWRITTEN_PREFIX
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    OPEN_DRAFT_COLUMNS,
+    PRIVATE_CANDIDATE_KINDS,
+    require_draft_kind,
+)
+from server.memory.store import pg_learnings
 
 
 async def list_by_status(
@@ -30,6 +42,15 @@ async def list_by_status(
 
     `source_kind`, when set, restricts to candidates from one seeder.
     """
+    if pg.enabled():
+        return await pg_learnings.list_by_status(
+            org,
+            namespace,
+            status,
+            limit=limit,
+            source_kind=source_kind,
+            exclude_source_kinds=exclude_source_kinds,
+        )
     ch = ch or _default_client()
     extra = ""
     params: dict[str, Any] = {
@@ -62,7 +83,9 @@ async def list_by_status(
 
 
 async def private_candidate_namespaces(where: str, params: dict[str, Any]) -> list[str]:
-    """Namespaces holding private drafts inside an already authorized rollup scope."""
+    """Namespaces holding private drafts inside an already authorized rollup scope.
+    ClickHouse-only: under the Postgres authority `pg_learnings.quality_counts` answers
+    which namespaces hold a private candidate."""
     rows = await _default_client().query_all(
         f"""SELECT DISTINCT namespace FROM loom.learnings_queue FINAL
         WHERE {where} AND source_kind IN {{private_kinds:Array(String)}}""",
@@ -71,23 +94,27 @@ async def private_candidate_namespaces(where: str, params: dict[str, Any]) -> li
     return [str(r["namespace"]) for r in rows]
 
 
-# What an open drafted answer is, for the count and for both lists: a pending candidate
-# of the kind that still holds its text. A rejected or promoted draft is not open, and
-# neither is one an erasure blanked.
+# What an open draft is, a curator's drafted answer or a proposed live operation, for the
+# count and for both lists: a pending candidate of the kind that still holds its text. A
+# rejected or promoted draft is not open, and neither is one an erasure blanked.
 _OPEN_DRAFT_SQL = (
     "org = {org:String} AND namespace = {ns:String} "
     "AND source_kind = {kind:String} AND status = 'pending' AND proposed_value != ''"
 )
 
 
-async def open_curator_drafts(
-    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+async def open_drafts(
+    org: str, namespace: str, kind: str, *, limit: int, ch: _CHClient | None = None
 ) -> int:
-    """The curator's drafted answers of the namespace that wait for review
-    (`_OPEN_DRAFT_SQL`), counted up to `limit`."""
+    """The namespace's drafts of `kind`, a key of `OPEN_DRAFT_COLUMNS`, that wait for
+    review (`_OPEN_DRAFT_SQL`), counted up to `limit`."""
     from server.core.ch import sequential_reads
 
-    # As of every write that landed: a draft this pass just wrote is counted.
+    require_draft_kind(kind)
+    if pg.enabled():
+        return await pg_learnings.open_drafts(org, namespace, kind, limit=limit)
+    # As of every write that landed: a draft just written or just decided is counted as
+    # it is now.
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""
@@ -97,31 +124,96 @@ async def open_curator_drafts(
                 LIMIT {{lim:UInt32}}
             )
             """,
-            params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
+            params={"org": org, "ns": namespace, "kind": kind, "lim": int(limit)},
         )
     return int(row["n"]) if row else 0
 
 
-async def open_curator_draft_rows(
-    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+async def open_draft_rows(
+    org: str, namespace: str, kind: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The rows `open_curator_drafts` counts, the oldest proposed first, at most `limit`:
-    each with its candidate id, key, agent and the time it was proposed. No text of a
-    draft leaves the statement."""
+    """The rows `open_drafts` counts, the oldest proposed first, at most `limit`: each with
+    its candidate id, the columns `OPEN_DRAFT_COLUMNS` names for its kind and the time it
+    was proposed."""
     from server.core.ch import sequential_reads
 
+    require_draft_kind(kind)
+    if pg.enabled():
+        return await pg_learnings.open_draft_rows(org, namespace, kind, limit=limit)
+    columns = OPEN_DRAFT_COLUMNS[kind]
     # As of every write that landed: a draft just written or just decided is seen.
     with sequential_reads():
         return await (ch or _default_client()).query_all(
             f"""
-            SELECT toString(candidate_id) AS candidate_id, memory_key, agent, proposed_at
+            SELECT toString(candidate_id) AS candidate_id, {columns}, proposed_at
             FROM loom.learnings_queue FINAL
             WHERE {_OPEN_DRAFT_SQL}
             ORDER BY proposed_at ASC, candidate_id ASC
             LIMIT {{lim:UInt32}}
             """,
-            params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
+            params={"org": org, "ns": namespace, "kind": kind, "lim": int(limit)},
         )
+
+
+# What a learning that waits is, for the worklist's count and list: a pending candidate of
+# a seeder `excluded` does not name. The worklist names the curator, whose drafted answers
+# wait as a kind of their own, and below admin the seeders of the private candidates, as
+# `learnings.list` leaves them out.
+_OPEN_LEARNING_SQL = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_kind NOT IN {excluded:Array(String)} AND status = 'pending'"
+)
+
+
+async def open_learnings(
+    org: str,
+    namespace: str,
+    *,
+    excluded: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> int:
+    """The namespace's pending candidates of the seeders `excluded` does not name
+    (`_OPEN_LEARNING_SQL`), counted up to `limit`."""
+    if pg.enabled():
+        return await pg_learnings.open_learnings(org, namespace, excluded=excluded, limit=limit)
+    row = await (ch or _default_client()).query_one(
+        f"""
+        SELECT count() AS n FROM (
+            SELECT 1 FROM loom.learnings_queue FINAL
+            WHERE {_OPEN_LEARNING_SQL}
+            LIMIT {{lim:UInt32}}
+        )
+        """,
+        params={"org": org, "ns": namespace, "excluded": list(excluded), "lim": int(limit)},
+    )
+    return int(row["n"]) if row else 0
+
+
+async def open_learning_rows(
+    org: str,
+    namespace: str,
+    *,
+    excluded: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The rows `open_learnings` counts, the newest proposed first as `learnings.list`
+    lists them, at most `limit`: each with its candidate id, key, agent, seeder and the
+    time it was proposed. No proposed value leaves the statement."""
+    if pg.enabled():
+        return await pg_learnings.open_learning_rows(org, namespace, excluded=excluded, limit=limit)
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT toString(candidate_id) AS candidate_id, memory_key, agent, source_kind,
+               proposed_at
+        FROM loom.learnings_queue FINAL
+        WHERE {_OPEN_LEARNING_SQL}
+        ORDER BY proposed_at DESC, candidate_id DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "excluded": list(excluded), "lim": int(limit)},
+    )
 
 
 # A decided draft is rewritten when its row is rejected and its reason is the reserved
@@ -154,16 +246,21 @@ async def curator_draft_decisions(
     `decided_at`: those accepted (`accepted_30d`), those their reviewer rewrote
     (`rewritten_30d`) and every other rejected one (`rejected_30d`). A draft that
     waits and a candidate of another kind are in none."""
-    row = await (ch or _default_client()).query_one(
-        _DRAFT_DECISIONS_SQL,
-        params={
-            "org": org,
-            "ns": namespace,
-            "kind": CURATOR_DRAFT_KIND,
-            "prefix": REWRITTEN_PREFIX,
-            "after": len(REWRITTEN_PREFIX) + 1,
-        },
-    )
+    if pg.enabled():
+        row = await pg_learnings.curator_draft_decisions(
+            org, namespace, REWRITTEN_PREFIX, len(REWRITTEN_PREFIX) + 1
+        )
+    else:
+        row = await (ch or _default_client()).query_one(
+            _DRAFT_DECISIONS_SQL,
+            params={
+                "org": org,
+                "ns": namespace,
+                "kind": CURATOR_DRAFT_KIND,
+                "prefix": REWRITTEN_PREFIX,
+                "after": len(REWRITTEN_PREFIX) + 1,
+            },
+        )
     return {
         k: int((row or {}).get(k) or 0) for k in ("accepted_30d", "rejected_30d", "rewritten_30d")
     }
@@ -178,11 +275,15 @@ async def pending_curator_drafts(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The curator's drafted answers of the namespace that wait for review, newest
-    first, at most `limit`: the rows `open_curator_drafts` counts, so a candidate of
+    first, at most `limit`: the curator drafts `open_drafts` counts, so a candidate of
     another kind, a decided draft and one an erasure blanked are not among them. With
     `candidate_ids`, only those of them; an empty list names none."""
     if candidate_ids is not None and not candidate_ids:
         return []
+    if pg.enabled():
+        return await pg_learnings.pending_curator_drafts(
+            org, namespace, limit=limit, candidate_ids=candidate_ids
+        )
     narrowed = "" if candidate_ids is None else " AND candidate_id IN {ids:Array(UUID)}"
     params: dict[str, Any] = {
         "org": org,
@@ -207,7 +308,9 @@ async def pending_curator_drafts(
 async def quality_by_namespace(
     where: str, params: dict[str, Any], private_namespaces: list[str] | None
 ) -> list[dict[str, Any]]:
-    """Counts within the authorized scope, excluding private drafts before aggregation."""
+    """Counts within the authorized scope, excluding private drafts before aggregation.
+    ClickHouse-only: under the Postgres authority the rollup reads
+    `pg_learnings.quality_counts`."""
     params = dict(params)
     if private_namespaces is not None:
         where += """ AND (source_kind NOT IN {private_kinds:Array(String)}
@@ -248,6 +351,8 @@ async def find_candidate(
     `evidence` so a review's new version carries them forward; `decision_reason` so a
     review reads the fact a rewritten draft names.
     """
+    if pg.enabled():
+        return await pg_learnings.find_candidate(org, namespace, candidate_id)
     ch = ch or _default_client()
     from server.core.ch import sequential_reads
 
@@ -268,6 +373,57 @@ async def find_candidate(
         )
 
 
+async def find_candidate_for_promotion(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    promoted_at: datetime,
+    window_seconds: int,
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, Any] | None:
+    """Best-effort match a learnings_queue candidate to a promotion event,
+    for a shared row whose `promoted_from_candidate_id` is empty (only the
+    learnings.review path sets it; auto-promote bypasses the queue). The
+    candidate is then recoverable by matching:
+      (org, namespace, memory_key, status='promoted',
+       decided_at within +/- window of promoted_at)
+
+    Returns the candidate row or None. The handler tags the result
+    with `match_confidence='inferred'` so callers know this isn't a
+    foreign-key join.
+    """
+    if pg.enabled():
+        return await pg_learnings.find_candidate_for_promotion(
+            org, namespace, memory_key, promoted_at, window_seconds
+        )
+    ch = ch or _default_client()
+    return await ch.query_one(
+        """
+        SELECT candidate_id, source_kind, supporter_count, rationale,
+               decided_at, decided_by, status,
+               seeded_from_thread_id, seeded_from_msg_id
+        FROM loom.learnings_queue FINAL
+        WHERE org = {org:String}
+          AND namespace = {ns:String}
+          AND memory_key = {k:String}
+          AND status = 'promoted'
+          AND decided_at BETWEEN
+              ({pa:DateTime} - INTERVAL {win:UInt32} SECOND)
+              AND ({pa:DateTime} + INTERVAL {win:UInt32} SECOND)
+        ORDER BY abs(toUnixTimestamp(decided_at) - toUnixTimestamp({pa:DateTime})) ASC
+        LIMIT 1
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "k": memory_key,
+            "pa": promoted_at,
+            "win": int(window_seconds),
+        },
+    )
+
+
 async def candidate_kinds(
     org: str,
     namespace: str,
@@ -279,6 +435,8 @@ async def candidate_kinds(
     namespace holds. The caller binds UUIDs, in a list that fits one parameter."""
     if not candidate_ids:
         return {}
+    if pg.enabled():
+        return await pg_learnings.candidate_kinds(org, namespace, candidate_ids)
     ch = ch or _default_client()
     # `AS cid`, not `AS candidate_id`: a same-named alias shadows the column in WHERE.
     rows = await ch.query_all(
@@ -292,6 +450,32 @@ async def candidate_kinds(
         params={"org": org, "ns": namespace, "ids": candidate_ids, "n": len(candidate_ids)},
     )
     return {str(r["cid"]): str(r.get("source_kind") or "") for r in rows}
+
+
+async def resource_ids(
+    org: str,
+    namespace: str,
+    kind: str,
+    prefix: str,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The `source_resource_id` of each of the namespace's candidates of the seeder `kind`
+    that starts with `prefix`, whatever its status: at most `limit`."""
+    if pg.enabled():
+        return await pg_learnings.resource_ids(org, namespace, kind, prefix, limit=limit)
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT source_resource_id
+        FROM loom.learnings_queue FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND source_kind = {kind:String} AND startsWith(source_resource_id, {prefix:String})
+        LIMIT {lim:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "kind": kind, "prefix": prefix, "lim": int(limit)},
+    )
+    return [str(r["source_resource_id"]) for r in rows]
 
 
 async def rule_promoted(
@@ -309,8 +493,27 @@ async def rule_promoted(
     filed again.
 
     The queue is read without FINAL: every version of a candidate carries the
-    agent, key and source_kind its id is derived from, so any version names it."""
+    agent, key and source_kind its id is derived from, so any version names it.
+
+    Under the Postgres authority a rule is served when a live knowledge head names its
+    document: a promotion commits the head before its delivery to ClickHouse. A decided
+    rule the boot copied from ClickHouse whose document has no head, one written before
+    its namespace had heads, is read as above for its documents alone."""
     ch = ch or _default_client()
+    if pg.enabled():
+        live, headless = await pg_learnings.rule_promoted(org, namespace, agent, memory_key)
+        if live or not headless:
+            return live
+        row = await ch.query_one(
+            """
+            SELECT count() AS n FROM loom.documents FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND source_uri IN {uris:Array(String)}
+              AND superseded_at IS NULL
+            """,
+            params={"org": org, "ns": namespace, "uris": headless},
+        )
+        return bool(row and int(row["n"]))
     row = await ch.query_one(
         """
         SELECT count() AS n FROM loom.documents FINAL
@@ -336,7 +539,11 @@ async def insert_row(
 ) -> None:
     """Insert a queue row; review writes a new row with the decided status. Every row
     carries `evidence`: a version written without the column would read as a candidate
-    that cites nothing."""
+    that cites nothing. Under the Postgres authority an upsert that keeps the greater
+    version, as ReplacingMergeTree(version) does."""
+    if pg.enabled():
+        await pg_learnings.insert_row(row)
+        return
     ch = ch or _default_client()
     await ch.insert(
         "loom.learnings_queue",
@@ -370,7 +577,8 @@ async def insert_supporter(
     ch: _CHClient | None = None,
 ) -> None:
     """One session's support for an `assistant_turn` candidate, with that user's own
-    quotes. Append-only; every column is written."""
+    quotes. Append-only; every column is written. ClickHouse-only: under the Postgres
+    authority a filing writes it with its candidate and counters (`pg_learnings.file_rule`)."""
     ch = ch or _default_client()
     await ch.insert(
         "loom.learnings_supporters",
@@ -389,6 +597,10 @@ async def supporter_exists(
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether this (user, session) already backs the candidate."""
+    if pg.enabled():
+        return await pg_learnings.supporter_exists(
+            org, namespace, candidate_id, user_id, session_id
+        )
     ch = ch or _default_client()
     row = await ch.query_one(
         """
@@ -422,7 +634,12 @@ async def supporter_stats(
 
     A (user, session) counts once even when two racing filings both wrote its row:
     the inner query keeps its earliest row. The quotes are one row's pair, the
-    earliest by (time, user_id, session_id), so a tie never mixes two users' words."""
+    earliest by (time, user_id, session_id), so a tie never mixes two users' words.
+
+    Under the Postgres authority the counts and the mean are the candidate's support
+    counters, and the pairs and quotes come from its first supporter rows by time."""
+    if pg.enabled():
+        return await pg_learnings.supporter_stats(org, namespace, candidate_ids, _SUPPORTER_PAIRS)
     ch = ch or _default_client()
     return await ch.query_all(
         f"""
@@ -456,6 +673,8 @@ async def private_candidates_after(org: str, namespace: str, after: str) -> list
     """A bounded page for redaction; callers compare canonical JSON hashes."""
     from server.core.ch import sequential_reads
 
+    if pg.enabled():
+        return await pg_learnings.private_candidates_after(org, namespace, after)
     with sequential_reads():
         return await _default_client().query_all(
             "SELECT toString(candidate_id) AS candidate_id, proposed_value "
@@ -472,7 +691,19 @@ async def private_candidates_after(org: str, namespace: str, after: str) -> list
 
 
 async def scrub_private_candidate(org: str, namespace: str, candidate_id: str) -> None:
-    """Blank all versions, including the row a previous status copied."""
+    """Blank all versions, including the row a previous status copied. Under the Postgres
+    authority the row's text, at the next version. A candidate the boot copied from
+    ClickHouse has its rows there too: those are blanked first, so a failed blank leaves
+    the Postgres text, by which the redaction's retry finds the candidate again."""
+    if pg.enabled():
+        if await pg_learnings.copied(org, namespace, candidate_id):
+            await _scrub_clickhouse(org, namespace, candidate_id)
+        await pg_learnings.scrub_private_candidate(org, namespace, candidate_id)
+        return
+    await _scrub_clickhouse(org, namespace, candidate_id)
+
+
+async def _scrub_clickhouse(org: str, namespace: str, candidate_id: str) -> None:
     await _default_client().execute(
         "ALTER TABLE loom.learnings_queue UPDATE proposed_value = '', "
         "rationale = '', decision_reason = '', evidence = '' "
@@ -488,10 +719,14 @@ async def scrub_private_candidate(org: str, namespace: str, candidate_id: str) -
 
 
 async def delete_candidate_through(org: str, namespace: str, cid: str, version: int) -> None:
-    await _default_client().execute(
-        "DELETE FROM loom.learnings_queue WHERE org = {org:String} "
-        "AND namespace = {ns:String} "
-        "AND candidate_id = {cid:UUID} AND version <= {v:UInt64} "
-        "SETTINGS lightweight_deletes_sync = 2",
-        params={"org": org, "ns": namespace, "cid": cid, "v": version},
-    )
+    with governance_journal.not_journalled("store.settled"):
+        if pg.enabled():
+            await pg_learnings.delete_candidate_through(org, namespace, cid, version)
+            return
+        await _default_client().execute(
+            "DELETE FROM loom.learnings_queue WHERE org = {org:String} "
+            "AND namespace = {ns:String} "
+            "AND candidate_id = {cid:UUID} AND version <= {v:UInt64} "
+            "SETTINGS lightweight_deletes_sync = 2",
+            params={"org": org, "ns": namespace, "cid": cid, "v": version},
+        )

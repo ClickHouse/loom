@@ -8,14 +8,14 @@ import hashlib
 import hmac
 import time
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from server.auth import login, machines, source_registration
 from server.auth.context import current_auth
 from server.auth.single_user import acting_subject
-from server.clients import gdrive
+from server.clients import _vendor, gdrive
 from server.clients._vendor import RateLimited, Unreachable, VendorError
 from server.core import request_work
 from server.core.ch import get_client, own_write_reads, set_query_tag
@@ -23,9 +23,11 @@ from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
+    LoomServerError,
     OverloadedError,
     ValidationError,
 )
+from server.core.secrets_at_rest import seal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -36,7 +38,15 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import crawl_authority, crawl_delegation, crawl_expansion
+from server.knowledge.app import (
+    catalog_admin,
+    crawl_authority,
+    crawl_delegation,
+    crawl_expansion,
+    mirror_readiness,
+    source_draw,
+    source_gates,
+)
 from server.knowledge.app import sources as ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_crawl import Options
@@ -51,18 +61,43 @@ def unavailable() -> ValidationError:
     return ValidationError("crawl source authority unavailable", code="CREDENTIAL_REFUSED")
 
 
+@contextmanager
+def _refusals(*, retryable: bool | None = None) -> Iterator[None]:
+    """A refusal of the crawl authority's checks (the presenter's permit, the registrant's
+    approval) as a crawl op answers it: `unavailable()`, whatever refused. One made after a
+    read the check needed failed (`fail_closed.marks_unverified`), and a failed SCIM
+    standing read, answer 503: the check could not tell, so it admits nothing and a later
+    try may pass. `retryable`: True where no caller has written yet, so a resend of an op
+    that is not idempotent is safe too; None leaves it to the op. A coded error is
+    answered as raised."""
+    try:
+        yield
+    except login.SignInUnavailable:
+        raise _standing_unavailable(retryable) from None
+    except (PermissionError, ValueError) as e:
+        if isinstance(e, LoomServerError):
+            raise
+        if getattr(e, "unverified", False):
+            raise _standing_unavailable(retryable) from None
+        raise unavailable() from None
+
+
+def _standing_unavailable(retryable: bool | None) -> BackendUnavailableError:
+    return BackendUnavailableError(
+        "crawl source standing unavailable", operation="crawl", retryable=retryable
+    )
+
+
 @asynccontextmanager
 async def private() -> AsyncIterator[None]:
+    """A crawl op's private work, its failures as the op answers them. An upstream that
+    answered, in the scope its caller watches (`_vendor.watching`), that its API is turned
+    off is refused as such (`ops._disabled_refusal`), never as the authority."""
     if not request_work.mark_mirrored():
         raise unavailable()
-    with private_work():
+    with private_work(), _refusals():
         try:
             yield
-        except login.SignInUnavailable:
-            # The SCIM standing read failed: never admit; a later try may pass.
-            raise BackendUnavailableError(
-                "crawl source standing unavailable", operation="crawl"
-            ) from None
         except (Unreachable, RateLimited, TimeoutError):
             # The provider failed to answer or throttled the call; it did not refuse the
             # credential.
@@ -72,9 +107,18 @@ async def private() -> AsyncIterator[None]:
                 raise BackendUnavailableError(
                     "crawl provider unavailable", operation="crawl"
                 ) from None
+            if (off := _vendor.disabled()) is not None:
+                raise ops._disabled_refusal(off) from None
             raise unavailable() from None
-        except (source_registration.Refused, ValueError):
-            raise unavailable() from None
+
+
+@asynccontextmanager
+async def _registering() -> AsyncIterator[None]:
+    """`private` for add, update and rotate, in a scope of their own that notes an
+    upstream's answer that its API is turned off; a check's caller opens its scope."""
+    with _vendor.watching():
+        async with private():
+            yield
 
 
 async def require_operator(
@@ -82,15 +126,11 @@ async def require_operator(
 ) -> source_registration.AdminPermit:
     if source.credential_mode != "crawl" or not request_work.mark_mirrored():
         raise unavailable()
-    # Remove and sync_now call this outside `private()`: refuse here as it would.
-    try:
+    # Every caller but `check` calls this outside `private()`: refuse here as it would.
+    # Each asks it before it writes (remove's ask under the lease follows only link
+    # retractions, which a refusal marks pending again), so its 503 is safe to resend.
+    with _refusals(retryable=True):
         return await source_registration.current_permit(crawl_authority.scope(source), fresh=fresh)
-    except login.SignInUnavailable:
-        raise BackendUnavailableError(
-            "crawl source standing unavailable", operation="crawl"
-        ) from None
-    except (source_registration.Refused, ValueError):
-        raise unavailable() from None
 
 
 @dataclasses.dataclass
@@ -108,7 +148,7 @@ class _Draft:
         if time.monotonic() >= self.deadline:
             raise TimeoutError("crawl registration deadline")
         await self.permit.validate(source.org, fresh=fresh)
-        if not settings.knowledge_mirrored_sources_enabled or not settings.auth_actually_required():
+        if not await mirror_readiness.serving() or not settings.auth_actually_required():
             raise unavailable()
         await ops._require_source_namespace(source.org, source.namespace)
         await ops._require_no_erasure(source.org, source.namespace)
@@ -151,6 +191,7 @@ async def _approve(
             standing=draft,
             limits=bounds,
             deadline=draft.deadline,
+            org=source.org,
         )
         await crawl_delegation.require_read_only(
             account,
@@ -170,7 +211,7 @@ async def _approve(
             source,
             registrant_subject=subject,
             approval_enc=approval,
-            secret_enc=ops._sealed(ops._SECRET_PURPOSE, credential),
+            secret_enc=seal(ops._SECRET_PURPOSE, credential),
             credential_enc="",
         )
         await draft.validate()
@@ -224,13 +265,15 @@ async def add(
     kind: str,
     config: dict[str, Any],
     items: list[dict[str, Any]],
+    tier: str,
+    tier_override: str,
 ) -> KnowledgeSourceAddOutput:
     set_query_tag("knowledge.crawl.add")
     if kind != "gdrive":
         raise BadConfigError("a crawl source is a gdrive source")
     if input.crawl_options is None:
         raise BadConfigError("crawl_options is required for crawl credential mode")
-    async with private():
+    async with _registering():
         if not input.credential:
             raise unavailable()
         source = KnowledgeSource(
@@ -241,15 +284,25 @@ async def add(
             source_id=str(uuid.uuid4()),
             config=config,
             items=items,
+            # A rolling kind that takes no kind options, so never mined: no default applies.
+            mine_decisions=False,
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),
-            created_by=acting_subject(),
+            discover_org_wide=bool(input.discover_org_wide),
+            created_by=acting_subject(input.org),
+            tier=tier,
+            tier_override=tier_override,
         )
+        if not input.dry_run:
+            # A shape an older build cannot list waits for the fleet, before the proof.
+            await source_gates.require_fleet(source_gates.gate_of(kind, items, {}, config))
         source = _renew(source, input.credential)
-        source, draft = await _approve(source, input.credential, expected=None)
+        with source_draw.live_scope(source):  # the budget its turns draw on
+            source, draft = await _approve(source, input.credential, expected=None)
         if not input.dry_run:
             await _commit(source, draft)
+            catalog_admin.start_index(source)
         return KnowledgeSourceAddOutput(
             name=name,
             kind=kind,
@@ -279,14 +332,16 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
             await permit.validate(source.org)
         return KnowledgeSourceCheckOutput(
             name=source.name,
-            summary="the delegated read-only authority was accepted",
+            summary=await ops.standing_summary(
+                source, "the delegated read-only authority was accepted"
+            ),
             checked_at=ops._now_iso(),
         )
 
 
 async def rotate(source: KnowledgeSource, credential: str) -> KnowledgeSourceRotateOutput:
     set_query_tag("knowledge.crawl.rotate")
-    async with private():
+    async with _registering():
         # `_approve`'s draft proves the operator with a fresh permit.
         changed, draft = await _approve(_renew(source, credential), credential, expected=source)
         await _commit(changed, draft)
@@ -299,7 +354,7 @@ async def update(
     source: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
     set_query_tag("knowledge.crawl.update")
-    async with private():
+    async with _registering():
         # The operator is proven before the items are compared, so a refusal of the change
         # says nothing about which items a source reads to a caller who may not see them.
         await _draft(source, source)
@@ -309,14 +364,18 @@ async def update(
             and input.crawl_options is None
             and not ops._names_items(input)
         ):
-            # A crawl source is never mined, so the switch alone is no change, and an
-            # update registers the source again: its approval and sync state would go.
+            # A crawl source copies a rolling kind and is never mined, so the switch alone
+            # is no change, and an update registers the source again: its approval and
+            # sync state would go.
             raise BadConfigError("name an item, a link, include or crawl_options to change")
         added = ops._items_of("gdrive", input.add_items, input.add_links, "add_", held=source)
         removed = ops._as_held(
             source, ops._items_of("gdrive", input.remove_items, input.remove_links, "remove_")
         )
         change = ops._updated(source, added, removed, ops._include(input.include, "gdrive"))
+        await source_gates.require_fleet(
+            source_gates.gate_of("gdrive", change.source.items, {}, change.source.config)
+        )
         candidate = dataclasses.replace(
             change.source,
             crawl_options=(

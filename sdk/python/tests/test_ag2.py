@@ -16,6 +16,8 @@ from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import RECALL_PINS, automatic_read, recorded
+from _toolset_fake import LISTING, REPLY, loaded_toolset
 from ag2 import Agent as AG2Agent
 from ag2 import Middleware
 from ag2.assembly import AssemblerMiddleware
@@ -56,6 +58,8 @@ class _TransportState:
 class _FakeAgent:
     """A loom.Agent: ``call`` serves the tools, ``memory`` the policy."""
 
+    automatic_read = automatic_read
+
     def __init__(
         self, reply: dict[str, Any] | Exception, memory: _FakeMemory | None = None
     ) -> None:
@@ -88,6 +92,21 @@ def test_every_verb_is_a_function_tool_with_looms_schema() -> None:
     for t, spec in zip(tools, LOOM_TOOL_SPECS, strict=True):
         assert t.schema.function.description == spec["description"]
         assert t.schema.function.parameters == spec["parameters"]
+
+
+def test_a_loaded_toolset_helper_serves_its_listed_tools() -> None:
+    agent, helper, calls = loaded_toolset()
+    tools = loom_tools(agent, tools=helper)
+    assert [t.name for t in tools] == [t["name"] for t in LISTING]
+    assert tools[0].schema.function.parameters == LISTING[0]["inputSchema"]
+    search = ToolCallEvent(name="loom_search", arguments=json.dumps({"query": "q"}))
+    config = TrackingConfig(TestConfig(search, "Done."))
+    reply = asyncio.run(AG2Agent("assistant", config=config, tools=tools).ask("Search."))
+    assert asyncio.run(reply.content()) == "Done."
+    # A search names no namespace: the server reads the caller's home and own namespaces.
+    assert calls == [{"name": "loom_search", "arguments": {"query": "q"}}]
+    (result,) = [m for m in config.calls[-1].messages if isinstance(m, ToolResultEvent)]
+    assert REPLY in str(result.result)
 
 
 def test_only_keeps_a_subset() -> None:
@@ -144,12 +163,11 @@ def test_the_policy_adds_loom_s_memories_to_the_prompt_the_model_sees() -> None:
         (
             "Which seat does Alice like?",
             {
+                **RECALL_PINS,
                 "top_k": 3,
+                "namespace_scope": "this",
                 "tags": ["travel"],
                 "user_id": "alice",
-                "namespace_scope": "this",
-                "bodies": "full",
-                "explain": False,
             },
         )
     ]
@@ -215,27 +233,23 @@ def test_the_policy_stays_within_memory_search_s_top_k_bound() -> None:
     assert kw["top_k"] == 500
 
 
-def test_a_real_agent_posts_the_policy_s_memory_search() -> None:
-    posts: list[tuple[str, dict[str, Any]]] = []
-
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
-        return {"results": []}
-
+def test_a_real_agent_posts_the_policy_s_memory_search_as_an_automatic_read() -> None:
     agent = Agent(org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k")
-    agent.transport.post = post  # type: ignore[method-assign]
+    posts = recorded(agent.transport)
     policy = LoomRecallPolicy(agent, user_id="alice", top_k=2)
     asyncio.run(policy.apply([], _asked("seat"), None))  # type: ignore[arg-type]
-    ((path, body),) = posts
+    ((path, body, headers),) = posts
     assert path == "/v1/memory.search"
-    keys = ("query", "top_k", "user_id", "namespace_scope", "bodies", "explain")
+    # The client's own read: its per-item setting and the mark.
+    assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    keys = ("query", "top_k", "user_id", "namespace_scope", *RECALL_PINS)
     assert {k: body[k] for k in keys} == {
+        **RECALL_PINS,
         "query": "seat",
         "top_k": 2,
         "user_id": "alice",
         "namespace_scope": "this",
-        "bodies": "full",
-        "explain": False,
     }
 
 

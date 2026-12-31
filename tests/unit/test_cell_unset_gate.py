@@ -197,17 +197,17 @@ def test_the_server_reads_the_state_once_and_runs_one_refresh_loop(
 def test_token_state_starts_no_cell_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     """The lifespan's own read replaces it: a booted web process runs one loop."""
     from server.auth import keyring, revocation
-    from server.core import grant_cache
+    from server.core import pg_listen
 
     for mod, name in (
         (revocation, "load_at_boot"),
         (keyring, "refresh"),
-        (grant_cache, "poll"),
+        (pg_listen, "poll"),
     ):
         monkeypatch.setattr(mod, name, AsyncMock())
     for mod in (revocation, keyring):
         monkeypatch.setattr(mod, "start_refresh_loop", lambda *_a: "loop")
-    monkeypatch.setattr(grant_cache, "start_poll_loop", lambda *_a: "loop")
+    monkeypatch.setattr(pg_listen, "start", lambda: "loop")
     read = AsyncMock(return_value=True)
     monkeypatch.setattr(cell, "refresh", read)
     monkeypatch.setattr(settings, "cell", "eu-1")
@@ -309,7 +309,7 @@ def test_an_auto_cell_process_with_a_matching_state_takes_the_lease(
 ) -> None:
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "public_base_url", "https://eu-1.example.test")
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     monkeypatch.setattr(leader, "newer_build", lambda _name: 0)
     _rows(monkeypatch, "enforced", current=cell.as_value(cell.mine()))
     lease = _auto(_Lock([True]))
@@ -322,7 +322,7 @@ def test_a_cell_on_process_with_a_matching_state_starts_its_workers_at_boot(
 ) -> None:
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(settings, "public_base_url", "https://eu-1.example.test")
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     _rows(monkeypatch, "enforced", current=cell.as_value(cell.mine()))
     assert asyncio.run(leader.decide_supervisor("on")).held is True
 

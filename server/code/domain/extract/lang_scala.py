@@ -1,5 +1,7 @@
 """Scala: classes, case classes, objects, traits, enums, type aliases, named givens with a
-body, functions, calls, constructions and the supertypes a definition lists.
+body, functions, calls, constructions and the supertypes a definition lists, and imports as
+include edges to Scala, Java and Kotlin files and package objects through the JVM import
+ladder (`jvm_imports`).
 
 Chunks and edges come from `lane_units`, not the stamped chunker and edge walker, so the
 lane moves no stamp: a namespace gains its Scala rows by `loom code backfill --languages
@@ -408,7 +410,7 @@ def _bound_names(node: Any, source: bytes) -> list[str]:
 def _import_record(
     pf: ParsedFile, package: str, segs: list[str], name: str, values: Collection[str]
 ) -> jvm_imports.JvmImport | None:
-    """The F1 record of one imported path (`name` '' for a wildcard): its specifiers are the
+    """The record of one imported path (`name` '' for a wildcard): its specifiers are the
     path's own and, inside a package, the package-relative one; none for a platform path or
     one that starts at a value the file binds. None for an Ammonite directive (`$ivy`)."""
     rooted = bool(segs) and segs[0] == "_root_"
@@ -421,32 +423,39 @@ def _import_record(
     specs = jvm_imports.import_specs(pf.path, package, dotted)
     if package and not rooted and not dotted.startswith(f"{package}."):
         specs += jvm_imports.import_specs(pf.path, package, f"{package}.{dotted}")
-    tail = "" if name else "/*"
+    tail = "" if name else jvm_imports.WILDCARD
     return jvm_imports.JvmImport(name, dotted, tuple(dict.fromkeys(f"{s}{tail}" for s in specs)))
+
+
+# One import as read: its record, and whether F1 reads it (a `given` import brings
+# instances, never a type, so its wildcard on what it names is an include only)
+_Read = tuple[jvm_imports.JvmImport | None, bool]
 
 
 def _selector_records(
     pf: ParsedFile, package: str, segs: list[str], sel: Any, values: Collection[str]
-) -> list[jvm_imports.JvmImport | None]:
+) -> list[_Read]:
     """The records of one selector after `segs`: a name, a rename (`D => E`, `F as G`; one
     to `_` hides a name and binds none), a wildcard (`_`, `*`), or a group of them. A
-    `given` selector imports instances, never a type."""
+    `given` selector (`given`, `given Ordering[?]`) imports instances, never a type."""
     t = sel.type
     if t == "identifier":
         name = node_text(sel, pf.source).strip("`")
-        return [_import_record(pf, package, [*segs, name], name, values)]
+        return [(_import_record(pf, package, [*segs, name], name, values), True)]
     if t in ("arrow_renamed_identifier", "as_renamed_identifier"):
         name, alias = sel.child_by_field_name("name"), sel.child_by_field_name("alias")
         if name is None or alias is None or alias.type == "wildcard":
             return []
         bound = node_text(alias, pf.source).strip("`")
         written = node_text(name, pf.source).strip("`")
-        return [_import_record(pf, package, [*segs, written], bound, values)]
+        return [(_import_record(pf, package, [*segs, written], bound, values), True)]
     if t == "namespace_wildcard":
-        given = node_text(sel, pf.source) == "given"
-        return [] if given else [_import_record(pf, package, segs, "", values)]
+        binds = node_text(sel, pf.source) != "given"
+        return [(_import_record(pf, package, segs, "", values), binds)]
     if t == "namespace_selectors":
-        return [
+        given = any(c.type == "given" for c in sel.children)
+        opened = [(_import_record(pf, package, segs, "", values), False)] if given else []
+        return opened + [
             r for c in sel.named_children for r in _selector_records(pf, package, segs, c, values)
         ]
     return []
@@ -454,33 +463,34 @@ def _selector_records(
 
 def _declaration_records(
     pf: ParsedFile, node: Any, package: str, values: Collection[str]
-) -> list[jvm_imports.JvmImport]:
+) -> list[tuple[jvm_imports.JvmImport, bool]]:
     """The records of one `import_declaration`, whose comma-separated paths are its
     children: a plain path imports its last name."""
-    out: list[jvm_imports.JvmImport | None] = []
+    out: list[_Read] = []
     segs: list[str] = []
     for child in node.children:
         if child.type == "identifier":
             segs.append(node_text(child, pf.source).strip("`"))
         elif child.type == ",":
             if segs:
-                out.append(_import_record(pf, package, segs, segs[-1], values))
+                out.append((_import_record(pf, package, segs, segs[-1], values), True))
             segs = []
         elif child.is_named:
             out.extend(_selector_records(pf, package, segs, child, values))
             segs = []
     if segs:
-        out.append(_import_record(pf, package, segs, segs[-1], values))
-    return [r for r in out if r is not None]
+        out.append((_import_record(pf, package, segs, segs[-1], values), True))
+    return [(r, binds) for r, binds in out if r is not None]
 
 
-def import_list(pf: ParsedFile) -> tuple[list[str], list[jvm_imports.JvmImport]]:
-    """(packages in force, import records) for F1, file-wide whatever an import's scope.
-    The packages: the file-level package (`package a.b` then `package c` is `a.b.c`), the
-    outer ones of its chain (`a.b`), then each packaging block's; '' for a file with no
-    package clause, and none for a file with code both in and outside packaging blocks,
-    since a site there may be in the empty package or in a block's. Each import's
-    specifiers are built under the package in force where it is written."""
+def _imports(pf: ParsedFile) -> tuple[list[str], list[tuple[jvm_imports.JvmImport, bool]]]:
+    """(packages in force, every import's record with whether F1 reads it), file-wide
+    whatever an import's scope. The packages: the file-level package (`package a.b` then
+    `package c` is `a.b.c`), the outer ones of its chain (`a.b`), then each packaging
+    block's; '' for a file with no package clause, and none for a file with code both in
+    and outside packaging blocks, since a site there may be in the empty package or in a
+    block's. Each import's specifiers are built under the package in force where it is
+    written."""
     if pf.tree is None:
         return [""], []
     chain: list[str] = []
@@ -521,6 +531,22 @@ def import_list(pf: ParsedFile) -> tuple[list[str], list[jvm_imports.JvmImport]]
     return list(dict.fromkeys([*reversed(chain), *blocks])) or [""], records
 
 
+def import_list(pf: ParsedFile) -> tuple[list[str], list[jvm_imports.JvmImport]]:
+    """(packages in force, import records) for F1 (`_imports`), a `given` import left out."""
+    packages, reads = _imports(pf)
+    return packages, [r for r, binds in reads if binds]
+
+
+def wanted_paths(from_path: str, specs: list[str]) -> list[str]:
+    """Every repository path the imports may name, for one membership read."""
+    return jvm_imports.wanted_paths(from_path, specs, LANG_SCALA)
+
+
+def resolve_imports(from_path: str, specs: list[str], present: set[str]) -> list[str]:
+    """The indexed files the imports name (`jvm_imports.resolve_imports`)."""
+    return jvm_imports.resolve_imports(from_path, specs, present, LANG_SCALA)
+
+
 def type_origins(
     pf: ParsedFile,
     sites: Sequence[OwnedSite],
@@ -545,15 +571,16 @@ def type_origins(
 
 
 def parse_scala(path: str, source: bytes) -> ParsedFile:
-    """Every type, object, named given and function of one Scala file. The tree stays on the
-    result for the sites; read node text with `node_text(node, pf.source)`, not
-    `Node.text`."""
+    """Every type, object, named given and function of one Scala file, and its imports as
+    include specifiers (`resolve_imports` settles them). The tree stays on the result for
+    the sites; read node text with `node_text(node, pf.source)`, not `Node.text`."""
     pf = ParsedFile(
         path=path, lang=LANG_SCALA, tree=bounded_parse.parse(_parser(), source), source=source
     )
     walk = _ScalaWalk(pf)
     walk.run()
     pf.symbols = walk.clipped()
+    pf.includes = list(dict.fromkeys(s for r, _binds in _imports(pf)[1] for s in r.specs))
     return pf
 
 
@@ -582,5 +609,7 @@ __all__ = [
     "import_list",
     "parse_scala",
     "reference_sites",
+    "resolve_imports",
     "type_origins",
+    "wanted_paths",
 ]

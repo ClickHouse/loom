@@ -30,8 +30,12 @@ if str(ROOT) not in sys.path:  # run as a file
 
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
+    applied_fields,
+    every_agent_ops,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 from server.operations.read_projection import ProjectedRow  # noqa: E402
 
@@ -105,12 +109,18 @@ _UINT64_FIELDS = {
     ("server.knowledge.api.models_reports", "KnowledgeReportSearchHit"): "version",
     ("server.knowledge.api.models_reports", "KnowledgeReportSearchHitServed"): "version",
 }
-# Keep the existing Client.Search method and SearchHit result type.
+# Keep the existing Client.Search method and SearchHit result type, and the assistant
+# stream's own AssistantUsage (assistant_stream.go).
 _GROUP_NAMES = {"search": "LoomSearch"}
-_ROOT_NAMES = {"SearchHit": "WireSearchHit"}
-# These fields have server defaults but are the usual reason to make the call.
-# WithInput still allows callers to omit them (for example, pack by situation).
-_POSITIONAL_DEFAULTS = {"context.pack": "query", "working_memory.set": "content"}
+_ROOT_NAMES = {"SearchHit": "WireSearchHit", "AssistantUsage": "WireAssistantUsage"}
+# These fields are optional (a server default, or another field in their place) but are
+# the usual reason to make the call. WithInput still allows callers to omit them (for
+# example, pack by situation, or read several documents through items).
+_POSITIONAL_DEFAULTS = {
+    "context.pack": "query",
+    "knowledge.get": "source_uri",
+    "working_memory.set": "content",
+}
 _OPTION_FIELDS = {
     "context.pack": {
         "token_budget": "WithPackTokenBudget",
@@ -248,6 +258,8 @@ class Emitter:
         unsigned = unsigned or schema.get("x-loom-go-uint64", False)
         if "$ref" in schema:
             return self.names[_ref_key(schema["$ref"])]
+        if "oneOf" in schema and all(set(m) == {"$ref"} for m in schema["oneOf"]):
+            return _RAW  # a union of models: the caller decodes the branch it holds
         if "anyOf" in schema:
             branches = [item for item in schema["anyOf"] if item.get("type") != "null"]
             # A UInt64 that also takes a decimal string for JavaScript: Go's uint64 is exact.
@@ -287,7 +299,11 @@ class Emitter:
         if props and extra == {}:
             # typed fields on an open object: a map keeps every key and map indexing
             return f"map[string]{_RAW}"
-        if "patternProperties" in schema or (props and isinstance(extra, dict)):
+        patterned = schema.get("patternProperties", {})
+        if not props and len(patterned) == 1 and extra is True:
+            # keys of one pattern, which the server checks: a map of their one value type
+            return f"map[string]{self.render(next(iter(patterned.values())))}"
+        if patterned or (props and isinstance(extra, dict)):
             raise ValueError(f"unsupported Go object schema: {schema}")
         if not props:
             if extra is False or ("properties" in schema and "additionalProperties" not in schema):
@@ -416,11 +432,12 @@ def build_sources() -> tuple[str, str]:
     )
     policies = "\n".join(
         f'"{op.name}": {{idempotent: {str(op.idempotent).lower()}, '
-        f"readOnly: {str(op.read_only).lower()}}},"
+        f"readOnly: {str(op.read_only).lower()}, replays: {str(op.replays).lower()}}},"
         for op in sorted(ALL_OPERATIONS, key=lambda item: item.name)
     )
     client += (
-        "\n// Read-only operations bypass the server replay cache.\n"
+        "\n// Read-only operations, and those that declare replays false, bypass the server\n"
+        "// replay cache.\n"
         "var operationPolicies = map[string]operationPolicy{\n" + policies + "\n}\n"
     )
     session_content = "\n".join(f"{json.dumps(name)}: true," for name in session_content_ops())
@@ -428,6 +445,13 @@ def build_sources() -> tuple[str, str]:
         "\n// Session-content operations: the client refuses to send one on its own once the\n"
         "// session protection store reads anything but clean.\n"
         "var sessionContentOperations = map[string]bool{\n" + session_content + "\n}\n"
+    )
+    stores_content = "\n".join(f"{json.dumps(name)}: true," for name in stores_content_ops())
+    client += (
+        "\n// Operations that store content under a label the server computes: a client\n"
+        "// built with RequireWriteLabels sends one only once the server reports labels\n"
+        "// enforced.\n"
+        "var storesContentOperations = map[string]bool{\n" + stores_content + "\n}\n"
     )
     asked = "\n".join(
         f'"{name}": {{fields: []string{{{", ".join(json.dumps(f) for f in fields)}}}, '
@@ -438,6 +462,25 @@ def build_sources() -> tuple[str, str]:
         "\n// Operations whose answer carries the coverage block: the request fields that ask\n"
         "// for another time, and the answer field that holds the block.\n"
         "var pastTimeOperations = map[string]pastTimeOperation{\n" + asked + "\n}\n"
+    )
+    applied = "\n".join(
+        f"{json.dumps(name)}: {{"
+        + ", ".join(f"{{{json.dumps(f)}, {json.dumps(p)}}}" for f, p in fields.items())
+        + "},"
+        for name, fields in applied_fields().items()
+    )
+    client += (
+        "\n// Operations whose request fields a client checks were applied: per field, in the\n"
+        "// order the server lists them, the answer field only a server that applied it sends\n"
+        "// (empty when ignored_args alone tells). A field of each entries item is written\n"
+        "// entries[].<name>.\n"
+        "var appliedFieldOperations = map[string][]appliedField{\n" + applied + "\n}\n"
+    )
+    reasons = "\n".join(f"{json.dumps(r)}: {json.dumps(c)}," for r, c in reason_classes().items())
+    client += (
+        "\n// Each refusal reason with an error class of its own, by the class's name: an\n"
+        "// answer whose code is the class's code and whose reason is listed sets Error.Class.\n"
+        "var reasonClasses = map[string]string{\n" + reasons + "\n}\n"
     )
     return "\n\n".join(parts) + "\n", client
 
@@ -482,18 +525,25 @@ def _client_source(
         )
 
     methods = set()
+    # The reads whose agent defaults to every agent's rows: their methods send "*" there.
+    every_agent = frozenset(every_agent_ops())
     for op, schema in inputs.items():
         group, rest = op.split(".", 1)
         service, method = group_name(group), _name(rest)
         if (service, method) in methods:
             raise ValueError(f"duplicate Go method {service}.{method} for {op}")
         methods.add((service, method))
-        parts.extend(_client_methods(emitter, op, service, method, schema))
+        parts.extend(_client_methods(emitter, op, service, method, schema, op in every_agent))
     return "\n\n".join(parts) + "\n"
 
 
 def _client_methods(
-    emitter: Emitter, op: str, service: str, method: str, schema: dict[str, Any]
+    emitter: Emitter,
+    op: str,
+    service: str,
+    method: str,
+    schema: dict[str, Any],
+    every_agent: bool,
 ) -> list[str]:
     input_type, output_type = f"{_name(op)}Input", f"{_name(op)}Output"
     properties = schema.get("properties", {})
@@ -562,7 +612,10 @@ def _client_methods(
         name = _name(field)
         typ = emitter.render(properties[field])
         default = f"s.client.identity.{name}"
-        if typ == "string":
+        if field == "agent" and every_agent:
+            # The bound agent would narrow a read of every agent's rows to its own.
+            body.append(f'if in.{name} == nil {{ in.{name} = Ptr("*") }}')
+        elif typ == "string":
             if field in required:
                 body.append(f'if in.{name} == "" {{ in.{name} = {default} }}')
             else:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from server.settings.catalog import OP_BUDGETS_P99_MS
+from tests.integration._eventually import eventually
 
 
 @pytest.mark.asyncio
@@ -106,6 +107,18 @@ async def test_per_user_isolation(agent) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_get_under_any_agent_naming_a_user_reads_that_users_row(agent) -> None:
+    """bob writes the key after alice: a get under any agent that names alice reads
+    hers, and one that names no user reads the newest row."""
+    await agent.memory.set("tea_by_user", "sencha", memory_type="semantic", user_id="alice")
+    await agent.memory.set("tea_by_user", "oolong", memory_type="semantic", user_id="bob")
+    alice = await agent.memory.get("tea_by_user", agent_id="*", user_id="alice")
+    assert alice is not None and alice["value"] == "sencha"
+    newest = await agent.memory.get("tea_by_user", agent_id="*")
+    assert newest is not None and newest["value"] == "oolong"
+
+
+@pytest.mark.asyncio
 async def test_get_by_key_finds_the_row_another_agent_wrote(agent) -> None:
     """A get names a key, not the agent that wrote it —
     the same user's row is served under any agent; another user's is not."""
@@ -116,3 +129,30 @@ async def test_get_by_key_finds_the_row_another_agent_wrote(agent) -> None:
         await agent.memory.get("coffee_type_any_agent", agent_id="some-other-agent", user_id="bob")
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_a_get_that_asks_names_the_embedding_models_holding_a_vector_of_the_row(
+    agent,
+) -> None:
+    """A read with include_embedding_models names the model a search embeds its query
+    with once the write's vector is stored, and a read without it carries no such field.
+    Under the Postgres authority memory.set answers at its commit, before the vector
+    reaches ClickHouse, so the named read polls."""
+    await agent.memory.set("deploy_day", "deploys go out on Tuesday mornings", "semantic")
+    scope = {"org": agent.org, "namespace": agent.namespace, "agent": agent.agent}
+    body = {**scope, "memory_key": "deploy_day"}
+    plain = await agent.transport.post("/v1/memory.get", body)
+    assert plain["found"] is True and "embedding_models" not in plain
+    search = await agent.transport.post(
+        "/v1/memory.search", {**scope, "query": "when do deploys go out"}
+    )
+
+    async def named() -> list[str]:
+        out = await agent.transport.post(
+            "/v1/memory.get", {**body, "include_embedding_models": True}
+        )
+        return out["embedding_models"]
+
+    models = await eventually(named, description="the row's vector is stored")
+    assert models == [search["embedding_model"]]

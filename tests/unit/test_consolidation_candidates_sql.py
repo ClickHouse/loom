@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
 from server.memory.domain import fact_scope
@@ -17,7 +18,8 @@ from server.memory.domain.entity_sentinels import (
     PARSE_FAILED_SENTINEL,
     SENTINEL_ENTITIES,
 )
-from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
+from server.memory.store.rows import MemoryRow
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -36,18 +38,21 @@ def _row(
     vector: str,
     entities: list[str],
     memory_id: str | None = None,
+    *,
+    memory_type: str = "semantic",
     **columns: str,
 ) -> list[str]:
-    """A memory `age_s` seconds old and its vector, which carries `entities`; under
-    `memory_id`, or an id the table draws. `columns`: other columns of the memory, each
-    with its value as an SQL expression."""
+    """A memory of `memory_type` `age_s` seconds old and its vector, which carries
+    `entities`; under `memory_id`, or an id the table draws. `columns`: other columns of
+    the memory, each with its value as an SQL expression."""
     its_id = f"'{memory_id}'" if memory_id else "generateUUIDv4()"
+    status = columns.pop("status", "'active'")
     names = "".join(f", {name}" for name in columns)
     values = "".join(f", {value}" for value in columns.values())
     return [
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         f"memory_type, value, status, version, created_at, memory_id{names}) VALUES ('o', "
-        f"'n', 'a', '-', '-', '{key}', 'semantic', 'value of {key}', 'active', 1, "
+        f"'n', 'a', '-', '-', '{key}', '{memory_type}', 'value of {key}', {status}, 1, "
         f"now() - {age_s}, {its_id}{values})",
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, embedding_model, embedding_dim, embedding, memory_key_embedding, "
@@ -59,21 +64,36 @@ def _row(
 def _candidates(
     *rows: list[str], ids: tuple[str, ...] = (), keys: tuple[str, ...] = ()
 ) -> list[dict[str, Any]]:
-    setup = [*EMBEDDINGS, ddl("memory"), *(statement for row in rows for statement in row)]
-    params = {
+    setup = [
+        *EMBEDDINGS,
+        ddl("memory"),
+        ddl("memory_records"),
+        *(statement for row in rows for statement in row),
+    ]
+    params: dict[str, Any] = {
         "org": "o",
-        "ns": "n",
         "agent": "a",
         "uid": "-",
         "limit": 10,
         "model": "m",
-        "definition": DEFINITION,
+        "unmerged": sorted(JUDGED_ALONE_TYPES),
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "guarded": 0,
         "ids": list(ids),
         "keys": list(keys),
     }
-    return run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
+    sql = label_scope.fill(
+        consolidate._CONSOLIDATION_CANDIDATES_SQL, label_scope.every_row("n"), params
+    )
+    return run(setup, sql, params)
+
+
+def test_the_candidate_read_runs_only_once_its_places_are_filled() -> None:
+    """Fails when clickhouse-local runs the template as written. ClickHouse then reports a
+    syntax error past the bare place, which names no cause."""
+    with pytest.raises(AssertionError, match=r"/\*label:m\*/ is not filled"):
+        run([], consolidate._CONSOLIDATION_CANDIDATES_SQL, {})
 
 
 def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
@@ -87,6 +107,7 @@ def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
         version=1,
         now=datetime(2024, 1, 1),
         sensitivity="",
+        label=consolidate._merged_label(cluster),
     )
 
 
@@ -178,18 +199,21 @@ def test_a_read_that_names_ids_answers_those_rows_only() -> None:
 
 # What takes a row out of the candidates, as a column of `loom.memory` and its value.
 _HELD = {
+    "status": "'conflicted'",
     "requires_review": "1",  # put under review
     "pinned": "1",
     "lock_mode": "'no_delete'",
     "sensitivity": "'high'",
     "tombstoned_at": "now()",  # deleted
+    "source_class": "'external'",
 }
 
 
 def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
-    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview.
-    Fails when the read that names such a row's id and key answers it: an apply would
-    take it as a member still as previewed and retire it."""
+    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview,
+    and an external row, which a preview another build made may name. Fails when the read
+    that names such a row's id and key answers it: an apply would take it as a member
+    still as previewed and retire it."""
     ids = tuple(f"{n}0000000-0000-4000-8000-000000000000" for n in range(1, len(_HELD) + 1))
     held = [
         _row(f"k_{column}", 100, _ONES, ["bowie"], memory_id, **{column: value})
@@ -202,6 +226,38 @@ def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
     # The rows are there to be read: the one beside them that nothing holds is answered.
     (read,) = _candidates(*held, free, ids=(*ids, _DOG_NAME), keys=(*keys, "free"))
     assert (read["memory_key"], read["memory_id"]) == ("free", _DOG_NAME)
+
+
+def _external(key: str, age_s: int, attested_sha: str = "") -> list[str]:
+    """An external row of `_ONES` and entity `bowie` whose text hashes to 'abc', attested
+    to bind `attested_sha`, or nobody's when it is ''."""
+    by = "'reviewer'" if attested_sha else "''"
+    return _row(
+        key,
+        age_s,
+        _ONES,
+        ["bowie"],
+        source_class="'external'",
+        content_sha256="'abc'",
+        verified_by=by,
+        verified_sha256=f"'{attested_sha}'",
+    )
+
+
+@pytest.mark.parametrize("attested_sha", ["", "old", "abc"])
+def test_an_external_row_is_never_merged(attested_sha: str) -> None:
+    """An asserted row beside an external one of the same vector and entity, the external
+    one attested by nobody, attested for other text, or attested for its text. Fails when
+    the external row is read: its summary would be an external row nobody attested, which
+    memory.ask holds out of its pool."""
+    asserted = _row("dog_name", 100, _ONES, ["bowie"], source_class="'asserted'")
+    external = _external("dog_food", 200, attested_sha)
+    rows = _candidates(asserted, external)
+    assert [(r["memory_key"], r["source_class"]) for r in rows] == [("dog_name", "asserted")]
+    # Named by an apply, as a preview another build made before it left external rows out.
+    assert [
+        r["memory_key"] for r in _candidates(asserted, external, keys=("dog_name", "dog_food"))
+    ] == ["dog_name"]
 
 
 def _tags(values: list[str]) -> str:
@@ -234,3 +290,106 @@ def test_a_scoped_row_never_joins_a_cluster() -> None:
     # An apply that names the scoped rows, as a preview made before they were scoped did.
     keys = tuple(f"k_{i}" for i in range(len(ids)))
     assert _candidates(everywhere, *scoped, ids=ids, keys=keys) == []
+
+
+def _record(key: str, status: str = "active") -> list[str]:
+    """A decision record of `key` in `status`, as `decision.record` writes one."""
+    return [
+        "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name, "
+        "memory_key, identity_agent, status) VALUES (generateUUIDv4(), 'o', 'n', "
+        f"generateUUIDv4(), 'decision', '{key}', 'a', '{status}')"
+    ]
+
+
+def test_consolidation_never_merges_kind_rows() -> None:
+    """A row of each type judged alone (`JUDGED_ALONE_TYPES`) near a fact, under one
+    identity. Fails when the read answers one: a merge would take its text and leave it
+    live, or retire it with its status and its record."""
+    kinds = [
+        _row(f"k_{kind}", 100, _ONES, ["bowie"], memory_type=kind)
+        for kind in sorted(JUDGED_ALONE_TYPES)
+    ]
+    rows = _candidates(*kinds, _row("fact", 200, _ONES, ["bowie"]))
+    assert [r["memory_key"] for r in rows] == ["fact"]
+
+
+def test_a_private_note_is_never_merged() -> None:
+    """Fails when a note is answered: a merge would carry the tag that names its team onto
+    the summary of memories that are no note, or of another team's."""
+    note = _row("note", 100, _ONES, ["pg"], tags=_tags(["private-to:payments"]))
+    rows = _candidates(note, _row("fact", 200, _ONES, ["pg"]))
+    assert [r["memory_key"] for r in rows] == ["fact"]
+    assert consolidate._held_since(_head(tags=["private-to:payments"]), {"content_sha256": "sha"})
+
+
+def test_a_captured_decision_without_kind_state_still_consolidates() -> None:
+    """Two captured decisions tagged `decision` only, one with a superseded record. Fails
+    when a decision without kind state is left out: namespaces that record no kind would
+    stop merging their captured decisions."""
+    rows = _candidates(
+        _row("chose_pg", 100, _ONES, ["pg"], memory_type="decision", tags=_tags(["decision"])),
+        _row("chose_pg_2", 200, _ONES, ["pg"], memory_type="decision", tags=_tags(["decision"])),
+        _record("chose_pg_2", "superseded"),
+    )
+    assert [r["memory_key"] for r in rows] == ["chose_pg", "chose_pg_2"]
+    assert [[r["memory_key"] for r in c] for c in consolidate._cluster_rows(rows, _THRESHOLD)] == [
+        ["chose_pg", "chose_pg_2"]
+    ]
+
+
+def test_a_recorded_or_set_aside_decision_is_never_merged() -> None:
+    """A decision with an active record and one set aside, beside a captured one. Fails
+    when either is answered: a merge would carry the set-aside tags onto the summary, and
+    tombstone the recorded one with its record and edges left behind."""
+    captured = _row("captured", 100, _ONES, ["pg"], memory_type="decision")
+    recorded = _row("recorded", 200, _ONES, ["pg"], memory_type="decision")
+    aside = _row(
+        "aside",
+        300,
+        _ONES,
+        ["pg"],
+        memory_type="decision",
+        tags=_tags(["decision", "set-aside:priority", "set-aside-on:2026-12-15"]),
+    )
+    rows = _candidates(captured, recorded, aside, _record("recorded"))
+    assert [r["memory_key"] for r in rows] == ["captured"]
+    # Named by an apply, as a preview made before the record or the set-aside did.
+    keys = ("captured", "recorded", "aside")
+    assert [
+        r["memory_key"]
+        for r in _candidates(captured, recorded, aside, _record("recorded"), keys=keys)
+    ] == ["captured"]
+
+
+def _head(**changes: object) -> MemoryRow:
+    row = MemoryRow(
+        memory_id="m1",
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="chose_pg",
+        memory_type="decision",
+        value="v",
+        confidence=1.0,
+        version=1,
+        content_sha256="sha",
+        pinned=False,
+        created_at=datetime(2026, 1, 1),
+        expires_at=None,
+        tags=["decision"],
+    )
+    return row.model_copy(update=changes)
+
+
+def test_a_member_retyped_or_set_aside_since_the_read_is_held() -> None:
+    """A type-only or tags-only rewrite keeps the hash. Fails when the merge takes a member
+    that became a hypothesis, or a decision set aside, after its read."""
+    member = {"content_sha256": "sha"}
+    assert not consolidate._held_since(_head(), member)
+    assert consolidate._held_since(_head(status="conflicted"), member)
+    assert consolidate._held_since(_head(memory_type="hypothesis"), member)
+    assert consolidate._held_since(_head(tags=["decision", "set-aside:scope"]), member)
+    # A mixed-case tag is a caller's, inert: no kind state.
+    assert not consolidate._held_since(_head(tags=["decision", "Set-Aside:scope"]), member)

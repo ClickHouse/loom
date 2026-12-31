@@ -37,7 +37,6 @@ def lease(monkeypatch: pytest.MonkeyPatch) -> _Lease:
 
 def test_check_stop_outside_a_pass_does_nothing(lease: _Lease) -> None:
     lease.stale = True  # a request path: no pass, no lease of its own
-    pass_context.clear()
     pass_context.check_stop()
     assert pass_context.stop_requested() is False
 
@@ -206,7 +205,7 @@ async def test_the_supervisor_records_a_stopped_pass_and_keeps_its_loop(
     from server.workers import status_store
     from server.workers import supervisor as sup
     from server.workers.registry import WorkerSpec
-    from tests.unit.test_supervisor_lease import _no_stagger
+    from tests.unit.test_supervisor_lease import _no_boot_wait
 
     rows: list[dict[str, Any]] = []
     passes: list[int] = []
@@ -220,7 +219,7 @@ async def test_the_supervisor_records_a_stopped_pass_and_keeps_its_loop(
         return None
 
     monkeypatch.setattr(status_store, "drain", _drained)
-    monkeypatch.setattr(sup, "_begin_loop", _no_stagger)
+    monkeypatch.setattr(sup, "_begin_loop", _no_boot_wait)
     monkeypatch.setattr(sup, "_record_status_row", lambda name, **kw: rows.append(kw))
     monkeypatch.setattr(sup, "enabled_workers", lambda: [WorkerSpec("w", 0.01, _pass)])
     s = sup.WorkerSupervisor()

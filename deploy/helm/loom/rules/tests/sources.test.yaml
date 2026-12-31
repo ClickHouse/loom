@@ -1,0 +1,347 @@
+# promtool tests for rules/sources.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: a draw refused every minute
+    interval: 1m
+    input_series:
+      - series: loom_upstream_budget_draws_total{job="loom/loom.loom",instance="loom-web-1:12",kind="notion",method_class="default",principal_class="sync",outcome="refused"}
+        values: 0+1x90
+      - series: loom_upstream_budget_draws_total{job="loom/loom.loom",instance="loom-web-1:12",kind="notion",method_class="default",principal_class="sync",outcome="granted"}
+        values: 0+20x90
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomUpstreamThrottled
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoomUpstreamThrottled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: notion
+              method_class: default
+            exp_annotations:
+              summary: The notion upstream's default budget is exhausted
+              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomupstreamthrottled
+  - name: the upstream answers three rate limits in every 15 minutes
+    interval: 1m
+    input_series:
+      - series: loom_upstream_budget_throttles_total{job="loom/loom.loom",instance="loom-web-1:12",kind="slack",method_class="conversations.history"}
+        values: 0+0.25x90
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomUpstreamThrottled
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LoomUpstreamThrottled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: slack
+              method_class: conversations.history
+            exp_annotations:
+              summary: The slack upstream's conversations.history budget is exhausted
+              description: "For 30 minutes callers stopped on the budget, or the upstream kept answering rate limits. Health → Sources filtered to Paused lists the paused sources of the namespaces you administer, with their end times, and Library → Sources shows a namespace's; the runbook lists the paused and throttled budgets by org and credential."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomupstreamthrottled
+  - name: draws granted at once or after a wait fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_upstream_budget_draws_total{job="loom/loom.loom",instance="loom-web-1:12",kind="notion",method_class="default",principal_class="live",outcome="granted"}
+        values: 0+30x90
+      - series: loom_upstream_budget_draws_total{job="loom/loom.loom",instance="loom-web-1:12",kind="notion",method_class="default",principal_class="sync",outcome="waited"}
+        values: 0+5x90
+      - series: loom_upstream_budget_throttles_total{job="loom/loom.loom",instance="loom-web-1:12",kind="notion",method_class="default"}
+        values: 0+0.1x90
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: LoomUpstreamThrottled
+        exp_alerts: []
+  - name: another release's refusals fire nothing here
+    interval: 1m
+    input_series:
+      - series: loom_upstream_budget_draws_total{job="loom/other",instance="loom-other-1:12",kind="notion",method_class="default",principal_class="sync",outcome="refused"}
+        values: 0+1x90
+      - series: loom_upstream_budget_draws_total{job="loom/loom.loom",instance="loom-web-1:12",kind="notion",method_class="default",principal_class="sync",outcome="granted"}
+        values: 0+20x90
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: LoomUpstreamThrottled
+        exp_alerts: []
+  - name: two sources whose card probe fails for 40 minutes
+    interval: 1m
+    input_series:
+      - series: loom_catalog_cards_probe_failing{job="loom/loom.loom",instance="workers-1"}
+        values: 2x40
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A source card's examples fail, or name a field its source lacks"
+              description: "2 active sources have a card whose last probe failed an example, or whose examples rely on a field the source's last complete listing did not provide. ops.incidents names each as a source_contract incident with the reason card_probe_failing."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcatalogcardprobefailing
+  - name: every probe passes
+    interval: 1m
+    input_series:
+      - series: loom_catalog_cards_probe_failing{job="loom/loom.loom",instance="workers-1"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts: []
+  - name: another release's failing probe
+    interval: 1m
+    input_series:
+      - series: loom_catalog_cards_probe_failing{job="loom/other",instance="workers-1"}
+        values: 3x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts: []
+  - name: a source loses a proven word, then qualifies again
+    interval: 1m
+    input_series:
+      - series: loom_source_requalify_sources{job="loom/loom.loom",instance="workers-1"}
+        values: 1x20 0x20
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomSourceRequalifyFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "1 sources lost a proven capability word on a qualification run"
+              description: "ops.incidents names each as a source_contract incident with the reason requalify_failed and the words it lost; the source's computed rung dropped with them. Qualify it again with knowledge.source.sync_now qualify=true once the upstream or the spec is fixed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcerequalifyfailed
+      - eval_time: 30m
+        alertname: LoomSourceRequalifyFailed
+        exp_alerts: []
+  - name: another release's lost word
+    interval: 1m
+    input_series:
+      - series: loom_source_requalify_sources{job="loom/other",instance="workers-1"}
+        values: 2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomSourceRequalifyFailed
+        exp_alerts: []
+  - name: two sources of a kind pass their bound
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="gdrive"}
+        values: 0x10 2x20
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="notion"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomSourceSyncBehind
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: LoomSourceSyncBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: gdrive
+            exp_annotations:
+              summary: 2 gdrive source(s) have not synced within their freshness bound
+              description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
+  - name: an observed source with a third of its presenters stale for an hour
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_observed_stale_ratio{job="loom/loom.loom",instance="loom-workers-1:12",kind="notion"}
+        values: 0.1x10 0.34x90
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LoomObservedListingStale
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: LoomObservedListingStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: notion
+            exp_annotations:
+              summary: "An observed notion source's presenters read nothing from it"
+              description: "For an hour more than a fifth of one observed source's presenters held no complete listing within knowledge_source_acl_stale_seconds, so they read none of its items. knowledge.source.inspect answers each observed source's stale and waiting counts to the administrators of its namespace; the runbook lists the causes."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomobservedlistingstale
+  - name: an observed source's stale share at a fifth fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_observed_stale_ratio{job="loom/loom.loom",instance="loom-workers-1:12",kind="notion"}
+        values: 0.2x120
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: LoomObservedListingStale
+        exp_alerts: []
+  - name: sources within their bound, or paused, fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="slack"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LoomSourceSyncBehind
+        exp_alerts: []
+  - name: two processes reporting a kind raise one alert
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="gdrive"}
+        values: 1x20
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-2:12",kind="gdrive"}
+        values: 3x20
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomSourceSyncBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: gdrive
+            exp_annotations:
+              summary: 3 gdrive source(s) have not synced within their freshness bound
+              description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
+  # A source whose turns end ok while one of its projects lags is counted in its kind's
+  # series like any other late source: the alert names its kind, and no source or project.
+  - name: a source behind through one project raises the alert for its kind alone
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="linear"}
+        values: 0x5 1x20
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoomSourceSyncBehind
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoomSourceSyncBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: linear
+            exp_annotations:
+              summary: 1 linear source(s) have not synced within their freshness bound
+              description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
+  - name: the old lease holder stops exporting, the new holder reads every source in time
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-1:12",kind="gdrive"}
+        values: 1x10 stale
+      - series: loom_knowledge_source_behind{job="loom/loom.loom",instance="loom-workers-2:12",kind="gdrive"}
+        values: _x11 0x20
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomSourceSyncBehind
+        exp_alerts: []
+  - name: tombstones make up 15% of a table and 200,000 rows
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 0.15x150
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="document_facets"}
+        values: 0.05x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 200000x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="document_facets"}
+        values: 900000x150
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.1x150
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              table: item_links
+            exp_annotations:
+              summary: Tombstones make up 15% of item_links
+              description: "More than knowledge_derived_deleted_share_alert of the table's rows, and more than 100,000 rows, are tombstones, for two hours: every scan and FINAL read of the table reads them."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomderivedtabledeletedshare
+  - name: half of a table's rows are tombstones, but only 5,000 of them
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="address_aliases"}
+        values: 0.5x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="address_aliases"}
+        values: 5000x150
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.1x150
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []
+  - name: an admin raised the threshold above the share
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 0.2x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 200000x150
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.3x150
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []
+  # workers-0 stops at 60m and workers-1 starts at 68m. Seven minutes is past the 5-minute
+  # lookback of an instant read, so the alert stays pending through the gap only because
+  # the rule reads each series over [10m], and stays one alert only because it takes the
+  # max by table across the two holders' series.
+  - name: a seven-minute gap while the workers' lease changes hands
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 0.15x60
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-1",table="item_links"}
+        values: _x68 0.15x90
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 200000x60
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-1",table="item_links"}
+        values: _x68 200000x90
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.1x60
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-1"}
+        values: _x68 0.1x90
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              table: item_links
+            exp_annotations:
+              summary: Tombstones make up 15% of item_links
+              description: "More than knowledge_derived_deleted_share_alert of the table's rows, and more than 100,000 rows, are tombstones, for two hours: every scan and FINAL read of the table reads them."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomderivedtabledeletedshare
+  - name: no reading, as with an older leader or the worker not running
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="web-1"}
+        values: 10x150
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []

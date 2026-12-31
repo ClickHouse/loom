@@ -42,6 +42,7 @@ from server.core.ttl_cache import clear_all
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from tests.unit import test_code_structural_verdicts as verdicts
+from tests.unit.code_fixtures import RepairState
 from tests.unit.test_code_structural_verdicts import (  # noqa: F401 — the fixture pins org/ns
     _impact,
     _intel_on,
@@ -261,15 +262,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> None:
     async def listing_gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, Any]:
         return {ns: (None if ns == "secret" else True) for ns in namespaces or ()}
 
-    async def scope_refusal(message: str, *a: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     def repositories(org: str, members: Any) -> dict[str, tuple[str, str]]:
         return {m: REPOS[m] for m in members if m in REPOS}
 
     monkeypatch.setattr(group_store, "groups_of_org", groups_of_org)
     monkeypatch.setattr(repos, "listing_gates", listing_gates)
-    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(cross_repo, "_repositories", repositories)
     for cache in (
         groups._ORG_GROUPS,
@@ -1118,8 +1115,17 @@ async def test_a_later_piece_of_a_split_java_method_reads_no_variable(
         # linked only once the declaration pattern has read past the run, and the count
         # pattern over it
         (["UserHandler<" * (2**20 // 12) + " UserHandler h) {", U_SITE], U_ID),
+        # a text block's line of escaped quotes that no quote closes: each literal the scan
+        # opens there ends at the line's end, and the site below still reads
+        (["RouterFunction<?> r(UserHandler h) {", '  String s = """', '\\"' * 2**19, U_SITE], U_ID),
     ],
-    ids=["site-line", "type-run-above", "declarations-above", "declaration-after-the-run"],
+    ids=[
+        "site-line",
+        "type-run-above",
+        "declarations-above",
+        "declaration-after-the-run",
+        "unclosed-text-block-above",
+    ],
 )
 async def test_a_megabyte_java_chunk_reads_in_linear_time(
     lines: list[str], keys: list[str]
@@ -1131,6 +1137,34 @@ async def test_a_megabyte_java_chunk_reads_in_linear_time(
     started = time.perf_counter()
     assert await _java_keys(repo, _defined(defs, "UserHandler.get")) == keys
     assert time.perf_counter() - started < 1.0
+
+
+def test_a_java_chunk_read_for_two_names_is_stripped_once() -> None:
+    """`lines_naming` answers each name with rows of its own, so a chunk that holds two
+    handlers' names comes back once per name: its code lines are read once per request."""
+    path = f"{JAVA_WEB}/UserRoutes.java"
+    lines = [
+        "RouterFunction<ServerResponse> r(UserHandler h) {",
+        "  return route()",
+        '    .GET("/u/{id}", h::get)',
+        '    .GET("/l", h::list)',
+        "    .build(); }",
+    ]
+    chunk = _chunk(path, 1, lines)
+    sites = [
+        _route(path, 3, "GET /u/{id}", FUNCTIONAL_CONFIDENCE),
+        _route(path, 4, "GET /l", FUNCTIONAL_CONFIDENCE),
+    ]
+    owners = {"UserHandler"}
+    with patch.object(cross_repo, "_code_lines", wraps=cross_repo._code_lines) as stripped:
+        keys = cross_repo._passing_keys(
+            [("get", sites), ("list", sites)],
+            [[dict(chunk)], [dict(chunk)]],
+            {"get": owners, "list": owners},
+            {},
+        )
+    assert keys == [*U_ID, *contracts.route_query_keys("GET /l")]
+    assert stripped.call_count == 1
 
 
 @pytest.mark.parametrize(
@@ -1719,7 +1753,7 @@ async def test_a_group_call_prices_the_group_shape() -> None:
 # ---- the ops --------------------------------------------------------------------------
 
 
-class _CallersRepo(_Repo):
+class _CallersRepo(RepairState, _Repo):
     """The walk's reads for one seed with no caller, beside the leg's."""
 
     async def symbols_by_name(self, org: str, ns: str, name: str, limit: int = 10) -> list[Any]:

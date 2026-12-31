@@ -29,9 +29,9 @@ import os
 import socket
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import retention_stamps, write_deadline
 from server.core.ch_errors import error_code
@@ -115,12 +115,23 @@ class _Pin:
 _carried: contextvars.ContextVar[_Write | None] = contextvars.ContextVar(
     "rmt_carry_write", default=None
 )
-# When (monotonic) the lease this task's sends are made under ends (`under_lease`).
-_lease_end: contextvars.ContextVar[float | None] = contextvars.ContextVar(
-    "rmt_carry_lease_end", default=None
+# The ends (monotonic) of the leases this task's sends are made under (`under_lease`),
+# each read at a send: the end of a lease its holder renews moves.
+_lease_ends: contextvars.ContextVar[tuple[Callable[[], float], ...]] = contextvars.ContextVar(
+    "rmt_carry_lease_ends", default=()
 )
+
+
+class _Claim(NamedTuple):
+    """The unanswered sends of a claim (`claim_writes`), and whether an answer to a batch
+    that may have been sent twice leaves it among them."""
+
+    pending: set[str]
+    keep_resent: bool
+
+
 # All enclosing claims retain unanswered sends, including sends in nested claims.
-_claim_writes: contextvars.ContextVar[tuple[set[str], ...]] = contextvars.ContextVar(
+_claim_writes: contextvars.ContextVar[tuple[_Claim, ...]] = contextvars.ContextVar(
     "rmt_claim_writes", default=()
 )
 _pinned: list[_Pin] = []
@@ -129,11 +140,17 @@ _pinned: list[_Pin] = []
 _TRANSIT_S = 15.0
 # Past the server bound: the clock reading's own error and a commit's tail.
 _RELEASE_MARGIN_S = 5.0
-# (server clock in epoch seconds, time.monotonic()) at the last measure: the
+# (server clock in epoch seconds, time.monotonic()) at the measure kept: the
 # server's clock advances with the monotonic one, so a host clock step moves nothing.
 _server_anchor: tuple[float, float] | None = None
-_skew_at = -math.inf
+_skew_due = -math.inf  # when (monotonic) the clock is measured again
 _SKEW_REFRESH_S = 60.0
+# A reading slower than this may be late (`_measure_skew`).
+# not a setting: it stays below `_TRANSIT_S`, past which a late reading refuses every send.
+_SLOW_SAMPLE_S = 5.0
+# The wait after a slow or a failed reading.
+# not a setting: a late first reading refuses every carried send until the next one.
+_SLOW_REFRESH_S = 5.0
 # The client the watcher runs on; the settle uses it too.
 _watch_ch: Any = None
 # A server without the cluster answers for itself.
@@ -242,13 +259,16 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     """This process's acknowledgement, when it changed or is due again; False
     when the write failed (the writes then stop once the last one ages)."""
     global _published
+    from server.core.ch import uncounted_attempts
+
     value = json.dumps(acknowledged(), sort_keys=True)
     now = time.monotonic()  # taken before the send: freshness never overstated
     if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
-        # The process's row, not the call's that found it stale: no write deadline.
-        with write_deadline.lifted():
+        # The process's row, not the call's that found it stale: no write deadline, and no
+        # send of that call's write (`ch.write_attempts`).
+        with write_deadline.lifted(), uncounted_attempts():
             await ch.insert(
                 ACK_TABLE,
                 [{"process": process_id(), "fingerprints": value}],
@@ -271,16 +291,16 @@ def _fresh() -> bool:
     return _read_ok and _published is not None and time.monotonic() - _published[1] < _ADMIT_S
 
 
-_RENEW: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
+_LOCKS: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
 
 
-def _renewing() -> asyncio.Lock:
-    """The lock one renewal at a time holds (per event loop: a lock binds to one)."""
-    global _RENEW
+def _one_at_a_time(what: str) -> asyncio.Lock:
+    """The lock one `what` at a time holds (per event loop: a lock binds to one)."""
     loop = asyncio.get_running_loop()
-    if _RENEW is None or _RENEW[0] is not loop:
-        _RENEW = (loop, asyncio.Lock())
-    return _RENEW[1]
+    held = _LOCKS.get(what)
+    if held is None or held[0] is not loop:
+        held = _LOCKS[what] = (loop, asyncio.Lock())
+    return held[1]
 
 
 async def _admit(ch: Any, t: _Table) -> None:
@@ -290,7 +310,7 @@ async def _admit(ch: Any, t: _Table) -> None:
     BackendUnavailable when any step fails."""
     if _fresh() and t.stored is not None and _server_anchor is not None:
         return
-    async with _renewing():  # one renewal for every write that found it stale
+    async with _one_at_a_time("renewal"):  # one renewal for every write that found it stale
         if _fresh() and t.stored is not None and _server_anchor is not None:
             return
         if not (
@@ -346,11 +366,14 @@ async def writing() -> AsyncIterator[None]:
         _carried.reset(token)
 
 
-def note_ended(query_id: str) -> None:
+def note_ended(query_id: str, *, resent: bool = False) -> None:
     """The server answered this send (its rows, or an error of its own): the query
-    is over and holds nothing back."""
-    for pending in _claim_writes.get():
-        pending.discard(query_id)
+    is over and holds nothing back. With `resent`, the driver may have sent the batch again
+    by itself under the same id: the send before it may still run on another replica, so a
+    claim that asked for it keeps the id (`claim_writes`)."""
+    for claim in _claim_writes.get():
+        if not (resent and claim.keep_resent):
+            claim.pending.discard(query_id)
     write = _carried.get()
     if write is not None:
         write.ended.add(query_id)
@@ -359,8 +382,8 @@ def note_ended(query_id: str) -> None:
 def note_send(query_id: str, deadline: float = 0.0, max_s: float = 0.0) -> None:
     """The client sent one batch of this carried write as `query_id`, to start by
     `deadline` (server clock) and run for at most `max_s`."""
-    for pending in _claim_writes.get():
-        pending.add(query_id)
+    for claim in _claim_writes.get():
+        claim.pending.add(query_id)
     write = _carried.get()
     if write is not None:
         write.query_ids.append(query_id)
@@ -369,42 +392,66 @@ def note_send(query_id: str, deadline: float = 0.0, max_s: float = 0.0) -> None:
 
 
 async def _measure_skew(ch: Any) -> None:
-    """A server-clock lower bound: its sampled stamp precedes receipt of the reply."""
-    global _server_anchor, _skew_at
+    """Measure the server's clock. The reading is late by however long the reply waited to be
+    read, so it is a lower bound unless that clock steps back. A slow reading replaces the
+    kept one only when it gives a later clock, and is repeated after `_SLOW_REFRESH_S`: a
+    bound more than `_TRANSIT_S` behind makes the server refuse every carried send."""
+    global _server_anchor, _skew_due
+    sent = time.monotonic()
     row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
     back = time.monotonic()
     if row is None:
         raise BackendUnavailableError("rmt carry: the server's clock cannot be read; retry")
-    _server_anchor = (int(row["ms"]) / 1000, back)
-    _skew_at = back
+    server_s, known = int(row["ms"]) / 1000, server_now()
+    slow = back - sent > _SLOW_SAMPLE_S
+    if not slow or known is None or server_s > known:
+        _server_anchor = (server_s, back)
+    _skew_due = back + (_SLOW_REFRESH_S if slow else _SKEW_REFRESH_S)
 
 
 def server_now() -> float | None:
-    """The server's clock (epoch seconds) as last measured; None before that."""
+    """The server's clock (epoch seconds) by the measure kept; None before the first."""
     if _server_anchor is None:
         return None
     server_s, mono = _server_anchor
     return server_s + (time.monotonic() - mono)
 
 
+def lease_end() -> float | None:
+    """When the first of the leases this task's sends are made under ends; None outside
+    any."""
+    ends = _lease_ends.get()
+    return min(end() for end in ends) if ends else None
+
+
+def _fixed(at: float) -> Callable[[], float]:
+    return lambda: at
+
+
 @contextlib.contextmanager
-def under_lease(ends_at: float) -> Iterator[None]:
+def under_lease(ends_at: float | Callable[[], float]) -> Iterator[None]:
     """Every insert in this block starts by `ends_at` (monotonic: the publisher's
     deadline, at or before its lease's end) plus the transit allowance, however long it
-    waits to be sent; one not carried is sent guarded all the same."""
-    previous = _lease_end.get()
-    token = _lease_end.set(ends_at if previous is None else min(previous, ends_at))
+    waits to be sent; one not carried is sent guarded all the same. A lease its holder
+    renews passes a callable, read at each send, so a renewal moves the end."""
+    end = ends_at if callable(ends_at) else _fixed(ends_at)
+    token = _lease_ends.set((*_lease_ends.get(), end))
     try:
         yield
     finally:
-        _lease_end.reset(token)
+        _lease_ends.reset(token)
 
 
 @contextlib.contextmanager
-def claim_writes(ends_at: float) -> Iterator[set[str]]:
-    """Track sends without server completion in every enclosing claim."""
+def claim_writes(
+    ends_at: float | Callable[[], float], *, keep_resent: bool = False
+) -> Iterator[set[str]]:
+    """Track sends without server completion in every enclosing claim; `ends_at` as
+    `under_lease` takes it. With `keep_resent`, a batch the driver may have sent again by
+    itself counts as unanswered whatever its answer, for a claim whose end says that no send
+    of it can still land."""
     pending: set[str] = set()
-    token = _claim_writes.set((*_claim_writes.get(), pending))
+    token = _claim_writes.set((*_claim_writes.get(), _Claim(pending, keep_resent)))
     try:
         with under_lease(ends_at):
             yield pending
@@ -415,25 +462,43 @@ def claim_writes(ends_at: float) -> Iterator[set[str]]:
 def unanswered_claim_writes() -> bool:
     """Whether an enclosing claim (`claim_writes`) has a send the server has not
     answered: the claim then keeps its key until that send can no longer run."""
-    return any(_claim_writes.get())
+    return any(claim.pending for claim in _claim_writes.get())
+
+
+async def unanswered_over(ch: Any, ids: list[str], noticed: float) -> bool:
+    """Whether the sends `ids`, found unanswered at `noticed` (monotonic), can no longer
+    run: past their release time (`send_bound_s` on), or past their start deadline, which
+    their start guard refuses them after, with none of them running on the server. A
+    content writer runs nothing else in their bucket until then."""
+    now = time.monotonic()
+    if now >= noticed + send_bound_s():
+        return True
+    return now >= noticed + _TRANSIT_S and await _still_running(ch, ids) == 0
 
 
 def sent_under_lease() -> bool:
-    return _lease_end.get() is not None
+    return bool(_lease_ends.get())
 
 
 def lease_writes_end() -> float | None:
     """When (monotonic) a send made under the current lease can no longer be running on
     the server: the lease's end, the latest a send may start, plus `send_bound_s`; None
     outside a lease."""
-    end = _lease_end.get()
+    end = lease_end()
     return None if end is None else end + send_bound_s()
 
 
 async def _refresh_skew(ch: Any) -> None:
-    if time.monotonic() - _skew_at > _SKEW_REFRESH_S:
-        with contextlib.suppress(Exception):  # the last measure stays
+    global _skew_due
+    if time.monotonic() <= _skew_due:
+        return
+    async with _one_at_a_time("clock reading"):  # one reading for every send that found it due
+        if time.monotonic() <= _skew_due:
+            return
+        try:
             await _measure_skew(ch)
+        except Exception:  # noqa: BLE001 — the measure kept stays, and the sends go on with it
+            _skew_due = time.monotonic() + _SLOW_REFRESH_S
 
 
 async def measure_server_clock(ch: Any) -> None:
@@ -476,7 +541,7 @@ def clock_send_deadline(anchor: tuple[float, float]) -> float:
 
 
 def _deadline_at(now: float) -> float:
-    lease = _lease_end.get()
+    lease = lease_end()
     start = now if lease is None else min(now, now + lease - time.monotonic())
     return start + _TRANSIT_S
 
@@ -513,11 +578,14 @@ async def _still_running(ch: Any, ids: list[str]) -> int | None:
     return None
 
 
-# A carried insert of another schema on the service never acknowledges in this one.
-_WRITERS_SQL = (
-    "SELECT DISTINCT splitByChar('/', {id})[2] AS process FROM {source} "
-    "WHERE startsWith({id}, {{prefix:String}}) AND current_database = {{db:String}}"
-)
+def _writers_sql(source: str) -> str:
+    """The processes with a carried insert running in `source`. A carried insert of another
+    schema on the service never acknowledges in this one."""
+    column = _id_column()
+    return (
+        f"SELECT DISTINCT splitByChar('/', {column})[2] AS process FROM {source} "
+        f"WHERE startsWith({column}, {{prefix:String}}) AND current_database = {{db:String}}"
+    )
 
 
 async def _running_writers(ch: Any) -> set[str] | None:
@@ -530,7 +598,7 @@ async def _running_writers(ch: Any) -> set[str] | None:
     for source in [*sources, "system.processes"]:
         try:
             rows = await ch.query_all(
-                _WRITERS_SQL.format(source=source, id=_id_column()),
+                _writers_sql(source),
                 {"prefix": CARRY_QUERY_PREFIX, "db": database()},
             )
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server
@@ -829,11 +897,11 @@ async def carry_unknown_columns(
 
 
 def reset_for_tests() -> None:
-    global _watcher, _gen, _published, _read_ok, _watch_ch, _SETTLING, _server_anchor, _skew_at
+    global _watcher, _gen, _published, _read_ok, _watch_ch, _SETTLING, _server_anchor, _skew_due
     if _watcher is not None:
         _watcher.cancel()
     _watcher = _watch_ch = _SETTLING = None
-    _server_anchor, _skew_at = None, -math.inf
+    _server_anchor, _skew_due = None, -math.inf
     _pinned.clear()
     for t in _TABLES.values():
         t.stored = None

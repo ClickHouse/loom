@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
 UPDATE = "update"
 CONTRADICTION = "contradiction"
@@ -37,6 +37,53 @@ NOTHING = "nothing"
 # The policies under which a confident update retires the older row; `manual_review`
 # only flags it, and `append_only` is never judged.
 RETIRING_POLICIES = ("newest_wins", "auto_reinforce")
+
+VALUE_QUALIFIER = r"(?:on|in|at|for|by|during|after|before|until|with)"
+DENOMINATOR = r"\s+(?:per|each|every)\s+"
+# “per 1000 clients” includes the count. “per 1000 for billing”
+# leaves the service on the whole claim.
+_COUNTED = (
+    r"\d+(?:,\d{3})*(?![\w-])"
+    rf"(?:\s+(?!(?:{VALUE_QUALIFIER}|per|each|every|instead|again|to)\b)[\w-]+)?"
+)
+RATE_PER = rf"(?:{DENOMINATOR}(?:{_COUNTED}|[\w-]+))"
+
+# One quantity with a named property and unit, optionally per item. A list,
+# comparison or change of units needs the ordinary review.
+_MEASURE = re.compile(
+    r"(?P<label>[a-z][\w -]{1,150}) (?:is|are|=) (?:now )?\d+(?:[.,]\d+)? ?"
+    rf"(?P<unit>[a-z]+){RATE_PER}{{0,3}}\.?",
+    re.I,
+)
+_TIME_UNITS = frozenset(
+    (
+        "ms s sec secs min mins hr hrs second seconds millisecond milliseconds "
+        "minute minutes hour hours day days week weeks"
+    ).split()
+)
+
+
+def _measure(text: str) -> str:
+    found = _MEASURE.fullmatch(text.strip().lower())
+    if not found:
+        return ""
+    words = set(found["label"].split())
+    # An earlier clause can disagree even when the final measurements coexist.
+    if words & {"and", "but", "or", "is", "are", "was", "were", "equals"}:
+        return ""
+    counts = bool(words & {"count", "quantity", "number"})
+    duration = bool(words & {"duration", "delay", "interval", "timeout", "latency", "wait"})
+    if counts == duration:
+        return ""
+    if duration:
+        return "duration" if found["unit"] in _TIME_UNITS else ""
+    return "count" if found["unit"] not in _TIME_UNITS else ""
+
+
+def different_measures(left: str, right: str) -> bool:
+    """A count and a wait can both apply to the same operation."""
+    return {_measure(left), _measure(right)} == {"duration", "count"}
+
 
 # A value is cut to this many characters in the prompt.
 MAX_VALUE_CHARS = 700  # not a setting: the thresholds were calibrated on this prompt
@@ -360,10 +407,11 @@ def later_close_siblings(vectors: list[list[float]], types: list[str], floor: fl
     """The indexes of a batch's rows that have an EARLIER row of the same type at
     cosine >= `floor`. The verdicts compare each row with the store only, so an
     update inside one batch is marked here; the later row is the newer statement
-    (the batch keeps reading order). Rows without a vector, and definitions, never pair."""
+    (the batch keeps reading order). Rows without a vector, and rows judged alone
+    (`memory_types.JUDGED_ALONE_TYPES`), never pair."""
     groups: dict[tuple[str, int], list[int]] = {}
     for i, (vec, kind) in enumerate(zip(vectors, types, strict=True)):
-        if vec and kind != DEFINITION:
+        if vec and kind not in JUDGED_ALONE_TYPES:
             groups.setdefault((kind, len(vec)), []).append(i)
     out: set[int] = set()
     for idx in groups.values():

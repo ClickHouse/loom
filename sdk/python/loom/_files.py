@@ -16,9 +16,11 @@ def write_atomic(path: Path, data: bytes, mode: int | None = None) -> None:
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     # `O_BINARY` is where an open is otherwise in text mode, which would rewrite line ends.
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    # 0o666 under the umask, the mode of a file created as usual. Outside the `try`: a
-    # name this run did not create is not its to remove.
-    fd = os.open(tmp, flags, 0o666)
+    # Created with `mode`, so no other user can open a private file while it is written,
+    # else with 0o666, the mode of a file created as usual; either under the umask, and
+    # the chmod below sets `mode` past it. Outside the `try`: a name this run did not
+    # create is not its to remove.
+    fd = os.open(tmp, flags, 0o666 if mode is None else mode)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)

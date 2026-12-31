@@ -2,8 +2,10 @@ import { cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhoAmI } from "../api";
+import type { DeploymentStatus } from "../api/deployment";
 import { operatorItems } from "../layout/Sidebar";
 import { Setup } from "../views/Setup";
+import { Deployment } from "../views/admin/Deployment";
 import { DeploymentSettings } from "../views/admin/DeploymentSettings";
 import { ErasuresPanel } from "../views/admin/Erasures";
 import { Health } from "../views/admin/Health";
@@ -11,6 +13,7 @@ import { Orgs } from "../views/admin/Orgs";
 import { Transfers } from "../views/admin/Transfers";
 import { resetNamespaceRoleCache } from "./namespaceRole";
 import { useStore } from "./state";
+import { EMPTY_NAMESPACE_HEALTH } from "../test/namespaceHealth";
 
 // A token can hold platform_admin without wielding it: a scoped or delegated token, or one a
 // third-party client's sign-in issued. The server counts the role as writer there
@@ -25,7 +28,6 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listTokens: vi.fn(async () => []),
     listMine: vi.fn(async () => []),
-    countMemories: vi.fn(async () => 0),
     listCodeRepos: vi.fn(async () => []),
     listBlacklist: vi.fn(async () => ({ rows: [] })),
     listErasures: vi.fn(async () => ({ rows: [] })),
@@ -38,8 +40,26 @@ const HOLDS_ONLY: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"], wielded_roles: 
 // A platform admin's whoami from an older replica, which answers without the field.
 const OLDER_REPLICA: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"] };
 
-const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|org\.(list|get|create|update|delete)\b)/;
-const ORG_WIDE = "One user, across the org";
+const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|deployment\.|org\.(list|get|create|update|delete)\b)/;
+const ORG_WIDE = "One user id, across the org";
+
+// A complete `deployment.status` answer that lists no move, absorb, next move or way in.
+// Typed as the page reads it, so a field the type gains fails this file's type check
+// until the stub answers it.
+const DEPLOYMENT_STATUS: DeploymentStatus = {
+  shape: "clickhouse",
+  deployment_id: "d-1",
+  authority: "clickhouse",
+  authority_epoch: 0,
+  clickhouse: { kind: "clickhouse", address: "ch:8123/loom", version: "26.11", secure: false },
+  postgres: null,
+  version: "1.5.0",
+  build_commit: "abc1234",
+  moves: [],
+  absorbs: [],
+  next_moves: [],
+  bring_in: [],
+};
 
 function sent(): string[] {
   return vi.mocked(fetch).mock.calls.map(([u]) => (u instanceof Request ? u.url : String(u)));
@@ -60,7 +80,7 @@ const settle = () => new Promise((r) => setTimeout(r, 20));
 /** What each platform page offers the caller once it settles. */
 async function offered() {
   render(<Health />);
-  const workers = screen.queryByRole("tab", { name: /Workers/ }) !== null;
+  const workers = screen.queryByRole("heading", { name: "Background workers" }) !== null;
   await settle();
   cleanup();
   render(<DeploymentSettings />);
@@ -75,15 +95,24 @@ async function offered() {
   const orgs = screen.queryByText("Platform admins only") === null;
   await settle();
   cleanup();
+  render(<Deployment />);
+  const deployment = screen.queryByText("Platform admins only") === null;
+  await settle();
+  cleanup();
   render(<Setup />);
   const models = (await screen.findAllByRole("tab")).some((t) => t.textContent === "Models & keys");
   cleanup();
   render(<ErasuresPanel />);
-  await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
-  const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-  const orgWide = within(dialog).queryByText(ORG_WIDE) !== null;
+  // A token with no tenant role but the platform one is offered no erasure at all.
+  const erase = await screen.findByRole("button", { name: "Erase data" });
+  let orgWide = false;
+  if (erase.getAttribute("aria-disabled") !== "true") {
+    await userEvent.click(erase);
+    const dialog = await screen.findByRole("dialog", { name: "Erase data" });
+    orgWide = within(dialog).queryByText(ORG_WIDE) !== null;
+  }
   cleanup();
-  return { workers, settings, transfers, orgs, models, orgWide };
+  return { workers, settings, transfers, orgs, deployment, models, orgWide };
 }
 
 beforeEach(() => {
@@ -93,9 +122,22 @@ beforeEach(() => {
     "fetch",
     vi.fn(
       async () =>
-        new Response(JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [] }), {
-          status: 200,
-        }),
+        new Response(
+          JSON.stringify({
+            rows: [],
+            workers: {},
+            transfers: [],
+            orgs: [],
+            settings: [],
+            changes: [],
+            entries: [],
+            ...EMPTY_NAMESPACE_HEALTH,
+            ...DEPLOYMENT_STATUS,
+          }),
+          {
+            status: 200,
+          },
+        ),
     ),
   );
 });
@@ -114,6 +156,7 @@ describe("platform pages follow the roles the server counts", () => {
       settings: false,
       transfers: false,
       orgs: false,
+      deployment: false,
       models: false,
       orgWide: false,
     });
@@ -130,20 +173,24 @@ describe("platform pages follow the roles the server counts", () => {
       "admin:orgs",
       "admin:settings",
       "admin:transfers",
+      "admin:deployment",
     ]);
+    // The org-wide erasure is an org admin's: the platform role administers no org.
     expect(await offered()).toEqual({
       workers: true,
       settings: true,
       transfers: true,
       orgs: true,
+      deployment: true,
       models: true,
-      orgWide: true,
+      orgWide: false,
     });
     const platform = sent().filter((u) => PLATFORM_ONLY.test(u));
     for (const path of [
       "/v1/admin/workers.status",
       "/v1/admin/settings.list",
       "/v1/instance.transfer.list",
+      "/v1/deployment.status",
       "/v1/org.list",
     ]) {
       expect(platform.some((u) => u.endsWith(path))).toBe(true);

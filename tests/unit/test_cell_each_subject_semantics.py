@@ -1,4 +1,5 @@
-"""The deployment CLI revokes one exact subject across orgs through shared steps."""
+"""The deployment CLI revokes one exact subject in the org it names, or a bot's name in
+every org, through shared steps."""
 
 from __future__ import annotations
 
@@ -10,9 +11,9 @@ from typing import Any
 import pytest
 
 
-@pytest.mark.parametrize("subject", ["sa:worker", "person@example.com"])
-def test_ordinary_cli_global_subject_is_recorded_and_finished_without_org_expansion(
-    subject: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("subject", "org"), [("sa:worker", ""), ("person@example.com", "acme")])
+def test_ordinary_cli_subject_is_recorded_and_finished_without_org_expansion(
+    subject: str, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import subject_revocation
     from server.cli import access
@@ -32,6 +33,10 @@ def test_ordinary_cli_global_subject_is_recorded_and_finished_without_org_expans
     def no_org_expansion(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the global command must not use org alias expansion")
 
+    async def known(org: str, subject: str) -> str:
+        return ""
+
+    monkeypatch.setattr(subject_revocation, "unknown_org_refusal", known)
     monkeypatch.setattr(subject_revocation, "record", record)
     monkeypatch.setattr(subject_revocation, "finish", finish)
     monkeypatch.setattr(subject_revocation, "revoke_in_org", no_org_expansion)
@@ -39,12 +44,13 @@ def test_ordinary_cli_global_subject_is_recorded_and_finished_without_org_expans
     monkeypatch.setattr(access, "_print_revoked", lambda *args, **kwargs: None)
     parser = argparse.ArgumentParser()
     access._add_revoke_token_parser(parser.add_subparsers(dest="command", required=True))
-    args = parser.parse_args(["revoke-token", "--subject", subject, "--reason", "retire"])
+    in_org = ["--org", org] if org else []
+    args = parser.parse_args(["revoke-token", "--subject", subject, *in_org, "--reason", "retire"])
     assert access._cmd_revoke_token(args) == 0
     assert [name for name, _, _ in calls] == ["record", "finish"]
     assert all(value == subject for _, value, _ in calls)
-    assert calls[0][2]["reason"] == "retire"
-    assert calls[1][2]["org"] == "-"
+    assert calls[0][2]["reason"] == "retire" and calls[0][2]["org"] == org
+    assert calls[1][2]["org"] == (org or "-")
     assert calls[0][2]["by"] == calls[1][2]["by"]
     assert calls[0][2]["by"].startswith("cli:")
 
@@ -85,13 +91,14 @@ async def test_subject_completion_requires_connected_account_cleanup(
             raise ConnectionError("connected-account cleanup unavailable")
         events.append("closed")
 
-    async def families(value):
-        assert value == subject and "closed" in events
+    async def families(value, *, org):
+        assert value == subject and org == "" and "closed" in events
         events.append("sessions")
         return {"family": 0}
 
-    async def revoke_created(subjects, *, revoked_by):
-        assert subjects == [subject] and revoked_by == "operator" and "closed" in events
+    async def revoke_created(subjects, *, revoked_by, org):
+        assert subjects == [subject] and revoked_by == "operator" and org == ""
+        assert "closed" in events
         events.append("tokens")
         return {"sa:retired-child"}
 

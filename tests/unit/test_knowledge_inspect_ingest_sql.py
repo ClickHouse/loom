@@ -6,8 +6,8 @@ with an older published job, a stalled run and a later job queued behind it, job
 retrying for the extractor, for access and on the file itself, a revision conflict, and a
 store outage retried, an outage that used up its attempts, a defect, a retried job running
 again, a pending job with a cancel, two failures a later write replaced (a text write, a
-delete), one a metadata edit did not, one a reindex did and one a write in the job's last
-second did not, an artifact that broke the contract, and two published transcripts' jobs
+delete), one a metadata edit did not, one a reindex did not and one a write in the job's
+last second did not, an artifact that broke the contract, and two published transcripts' jobs
 waiting out a store outage to write their turn maps, one with a cancel. A job row written
 twice collapses under FINAL. Another namespace's job and cancel are not counted. Two
 ingested documents carry an extraction's coverage, one that lost structure, and a text
@@ -182,10 +182,11 @@ SETUP = [
     # The extractor answered an artifact that breaks the contract: the extractor's fault.
     _job("files/invalid.sql", 21, "failed", age_s=70, error_code="invalid_artifact"),
     # A text document, a file ingest over it that failed, then a metadata edit with reindex:
-    # it rewrites the document (ingested_at now), a write that replaces the job.
+    # it stores the document's text again and keeps its ingested_at, so it replaces nothing
+    # and the failure stands.
     _doc("files/reindexed.md", ingested_at="2026-01-01 00:00:00"),
     _job("files/reindexed.md", 23, "failed", age_s=300, updated_s=200, error_code="encoding"),
-    _doc("files/reindexed.md", version=2),
+    _doc("files/reindexed.md", version=2, ingested_at="2026-01-01 00:00:00"),
     # A job that failed at S.400 and a document row written in the same second S (stored as
     # whole seconds): the write may have come after the job, and it does not replace it.
     _doc("files/same.md", ingested_at=SAME_SECOND),
@@ -221,12 +222,32 @@ SETUP = [
 ]
 
 
+# Jobs held while their dependency is down, each with the message of the failure that
+# held it.
+HELD = [
+    ddl("documents"),
+    ddl("knowledge_ingestions"),
+    ddl("knowledge_ingest_cancels"),
+    *(
+        _job(uri, n, "pending", age_s=60, error_code="dependency_hold", error_message=message)
+        for uri, n, message in (
+            ("files/held.toml", 31, "the extractor is unreachable: ConnectError"),
+            ("files/held.md", 32, "the extractor answered 403"),
+            ("files/held.sql", 33, "BackendUnavailableError"),
+        )
+    ),
+]
+
+
 class _Local:
+    def __init__(self, setup: list[str] = SETUP) -> None:
+        self.setup = setup
+
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        return run(SETUP, sql, params)
+        return run(self.setup, sql, params)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        rows = run(SETUP, sql, params)
+        rows = run(self.setup, sql, params)
         return rows[0] if rows else None
 
 
@@ -239,10 +260,10 @@ def _samples(row: dict[str, Any], code: str) -> dict[str, str]:
 
 
 def test_the_namespace_jobs_are_counted_by_state_under_final() -> None:
-    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     assert int(h["sources"]) == 23
-    # fixed, removed and reindexed: each document row was written or deleted after the job.
-    assert int(h["replaced"]) == 3
+    # fixed and removed: each document row was written or deleted after the job.
+    assert int(h["replaced"]) == 2
     # queued, down, retry, token, gone, bad, store, exhausted, defect, rerun, cancelled, and
     # the deleted document's (its job ended after the delete). The removed source, deleted
     # after its job failed, is not counted.
@@ -256,7 +277,7 @@ def test_the_namespace_jobs_are_counted_by_state_under_final() -> None:
 
 
 def test_each_state_is_its_own_finding() -> None:
-    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     # The open job is the oldest one: the stalled run, not the job queued behind it.
     # A running job that last failed on the extractor is the backlog's; a cancelled pending
     # one is not. A published transcript's job waiting to write its turn map is, with or
@@ -280,10 +301,11 @@ def test_each_state_is_its_own_finding() -> None:
         "files/token.md": _id(7),
         "files/gone.md": _id(8),
     }
-    # The metadata edit after the failure replaced nothing.
+    # The metadata edit after the failure replaced nothing, with a reindex or without.
     assert _samples(h, "ingest_content_rejected") == {
         "files/bad.sql": _id(9),
         "files/meta.md": _id(22),
+        "files/reindexed.md": _id(23),
         "files/same.md": _id(24),
     }
     assert _samples(h, "ingest_failed_on_server") == {
@@ -295,14 +317,16 @@ def test_each_state_is_its_own_finding() -> None:
 
 
 def test_an_empty_namespace_reads_zero() -> None:
-    h = _go(store.ingestion_health("o", "none", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "none", lease_s=LEASE_S, cancels=None, ch=_Local()))
     assert int(h["sources"]) == 0 and int(h["open_jobs"]) == 0
     assert all(int(h[c]) == 0 for c in store.INGEST_CHECKS)
 
 
 def test_a_listed_source_carries_its_newest_and_oldest_open_job() -> None:
     rows = _go(
-        store.source_jobs("o", "ns", [REPORT, "docs/a.md", "nope"], lease_s=LEASE_S, ch=_Local())
+        store.source_jobs(
+            "o", "ns", [REPORT, "docs/a.md", "nope"], lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
     )
     by = {r["source_uri"]: r for r in rows}
     assert set(by) == {REPORT, "docs/a.md"}
@@ -340,6 +364,7 @@ def test_the_failure_classes_read_the_code_and_the_message_class() -> None:
                 "files/invalid.sql",
             ],
             lease_s=LEASE_S,
+            cancels=None,
             ch=_Local(),
         )
     )
@@ -358,8 +383,24 @@ def test_the_failure_classes_read_the_code_and_the_message_class() -> None:
     }
 
 
+def test_a_held_job_reads_the_class_of_the_failure_that_held_it() -> None:
+    """A job held uncharged while its dependency is down is an outage's, as a retried one
+    is: the extractor's, a refused credential, or the backlog's."""
+    uris = ["files/held.toml", "files/held.md", "files/held.sql"]
+    rows = _go(store.source_jobs("o", "ns", uris, lease_s=LEASE_S, cancels=None, ch=_Local(HELD)))
+    assert {r["source_uri"]: r["latest_failure_class"] for r in rows} == {
+        "files/held.toml": "extractor_unavailable",
+        "files/held.md": "missing_access",
+        "files/held.sql": "retrying",
+    }
+
+
 def test_a_pending_job_with_a_cancel_reads_cancelled() -> None:
-    (r,) = _go(store.source_jobs("o", "ns", ["files/cancelled.md"], lease_s=LEASE_S, ch=_Local()))
+    (r,) = _go(
+        store.source_jobs(
+            "o", "ns", ["files/cancelled.md"], lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
+    )
     assert (r["latest_state"], r["latest_error_code"], r["latest_failure_class"]) == (
         "cancelled",
         "cancelled",
@@ -375,14 +416,21 @@ def test_a_pending_job_with_a_cancel_reads_cancelled() -> None:
     )
     assert r["latest_updated_at"] < cancel["t"]
     # Another namespace's cancel row of an id leaves this namespace's job open.
-    (q,) = _go(store.source_jobs("o", "ns", ["docs/queued.md"], lease_s=LEASE_S, ch=_Local()))
+    (q,) = _go(
+        store.source_jobs("o", "ns", ["docs/queued.md"], lease_s=LEASE_S, cancels=None, ch=_Local())
+    )
     assert (q["latest_state"], int(q["open_jobs"])) == ("pending", 1)
 
 
 def test_a_published_transcript_waiting_for_its_turn_map_is_retrying_and_never_cancelled() -> None:
     rows = _go(
         store.source_jobs(
-            "o", "ns", ["files/call.vtt", "files/standup.vtt"], lease_s=LEASE_S, ch=_Local()
+            "o",
+            "ns",
+            ["files/call.vtt", "files/standup.vtt"],
+            lease_s=LEASE_S,
+            cancels=None,
+            ch=_Local(),
         )
     )
     got = {
@@ -398,14 +446,49 @@ def test_a_published_transcript_waiting_for_its_turn_map_is_retrying_and_never_c
     assert got == {"files/call.vtt": waiting, "files/standup.vtt": waiting}
 
 
+def test_bound_cancels_say_which_pending_job_reads_cancelled() -> None:
+    """Under the Postgres authority a cancel is the job's in Postgres: the bound ids say
+    which pending job reads cancelled, and loom.knowledge_ingest_cancels is not read."""
+    uris = ["files/cancelled.md", "docs/queued.md"]
+
+    def states(cancels: list[str]) -> dict[str, str]:
+        rows = _go(
+            store.source_jobs("o", "ns", uris, lease_s=LEASE_S, cancels=cancels, ch=_Local())
+        )
+        return {r["source_uri"]: r["latest_state"] for r in rows}
+
+    # The cancels table holds job 17's row; Postgres says job 1 is cancelled.
+    assert states([_id(1)]) == {"files/cancelled.md": "pending", "docs/queued.md": "cancelled"}
+    assert states([]) == {"files/cancelled.md": "pending", "docs/queued.md": "pending"}
+    # Job 26, a published transcript's waiting to write its turn map, takes no cancel.
+    h = _go(
+        store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=[_id(17), _id(26)], ch=_Local())
+    )
+    assert (int(h["pending"]), int(h["cancelled"])) == (6, 2)
+    listed = _go(
+        store.sources_without_document(
+            "o", "ns", limit=50, lease_s=LEASE_S, cancels=[_id(1)], ch=_Local()
+        )
+    )
+    assert {r["source_uri"]: r["latest_state"] for r in listed}["docs/queued.md"] == "cancelled"
+
+
 def test_sources_without_a_document_are_listed_newest_first() -> None:
-    rows = _go(store.sources_without_document("o", "ns", limit=3, lease_s=LEASE_S, ch=_Local()))
+    rows = _go(
+        store.sources_without_document(
+            "o", "ns", limit=3, lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
+    )
     assert [r["source_uri"] for r in rows] == [
         "docs/queued.md",
         "files/down.sql",
         "files/retry.toml",
     ]
-    rows = _go(store.sources_without_document("o", "ns", limit=50, lease_s=LEASE_S, ch=_Local()))
+    rows = _go(
+        store.sources_without_document(
+            "o", "ns", limit=50, lease_s=LEASE_S, cancels=None, ch=_Local()
+        )
+    )
     uris = {r["source_uri"] for r in rows}
     assert REPORT not in uris and "files/removed.md" not in uris and len(rows) == 13
 
@@ -447,9 +530,9 @@ def test_the_listed_documents_carry_their_coverage_without_failed_unit_names() -
 
 
 def test_a_failure_a_later_write_replaced_is_no_finding() -> None:
-    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=_Local()))
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Local()))
     for code in store.INGEST_CHECKS:
-        replaced = {"files/fixed.toml", "files/removed.md", "files/reindexed.md"}
+        replaced = {"files/fixed.toml", "files/removed.md"}
         assert not replaced & set(_samples(h, code)), code
     rows = _go(
         store.source_jobs(
@@ -465,6 +548,7 @@ def test_a_failure_a_later_write_replaced_is_no_finding() -> None:
                 "files/same.md",
             ],
             lease_s=LEASE_S,
+            cancels=None,
             ch=_Local(),
         )
     )
@@ -482,8 +566,8 @@ def test_a_failure_a_later_write_replaced_is_no_finding() -> None:
     # Nor one written in the second the job ended: ingested_at counts whole seconds, so a
     # write in that second is not told after the job, and its failure stands.
     assert int(by["files/same.md"]["replaced"]) == 0
-    # A reindex rewrote the document after the failure: a write that replaced it.
-    assert int(by["files/reindexed.md"]["replaced"]) == 1
+    # A reindex after the failure stored the document's text again with its ingested_at.
+    assert int(by["files/reindexed.md"]["replaced"]) == 0
     # The job that published a document ended after the row it wrote.
     assert int(by["files/conf.toml"]["replaced"]) == 0
     # Nor one followed by a metadata edit, which keeps the row's ingested_at.
@@ -509,9 +593,115 @@ def test_the_job_reads_leave_out_a_row_past_the_tables_ttl() -> None:
             return await super().query_one(sql, params, **kw)
 
     ch = _Recording()
-    _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, ch=ch))
-    _go(store.source_jobs("o", "ns", ["repo://queued.sql"], lease_s=LEASE_S, ch=ch))
-    _go(store.sources_without_document("o", "ns", limit=20, lease_s=LEASE_S, ch=ch))
-    _go(store.format_unavailable_sources("o", "ns", lease_s=LEASE_S, ch=ch))
+    _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=ch))
+    _go(store.source_jobs("o", "ns", ["repo://queued.sql"], lease_s=LEASE_S, cancels=None, ch=ch))
+    _go(store.sources_without_document("o", "ns", limit=20, lease_s=LEASE_S, cancels=None, ch=ch))
+    _go(store.format_unavailable_sources("o", "ns", lease_s=LEASE_S, cancels=None, ch=ch))
     reads = [sql for sql in sent if "knowledge_ingestions FINAL" in sql]
     assert len(reads) == 4 and all(UNEXPIRED in sql for sql in reads)
+
+
+def test_an_audio_job_no_transcriber_takes_is_a_format_no_extractor_takes() -> None:
+    """An audio or video job's format is its row's (its options declare none), so one
+    with no file name to read it by is listed under its format too."""
+    setup = [
+        ddl("documents"),
+        ddl("knowledge_ingestions"),
+        ddl("knowledge_ingest_cancels"),
+        _job(
+            "files/call.mp3",
+            30,
+            "failed",
+            age_s=60,
+            error_code="no_extractor",
+            filename="call.mp3",
+            content_type="audio/mpeg",
+            format="audio",
+        ),
+        _job(
+            "files/clip",
+            31,
+            "failed",
+            age_s=60,
+            error_code="no_extractor",
+            format="video",
+            options='{"format":"text"}',
+        ),
+        _job("files/down.sql", 5, "failed", age_s=60, error_code="format_unavailable"),
+    ]
+
+    class _Media(_Local):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            return run(setup, sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            rows = run(setup, sql, params)
+            return rows[0] if rows else None
+
+    rows = _go(
+        store.format_unavailable_sources("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Media())
+    )
+    assert {r["source_uri"]: r["declared_format"] for r in rows} == {
+        "files/call.mp3": "audio",
+        "files/clip": "video",
+        "files/down.sql": "",
+    }
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Media()))
+    assert _samples(h, "extractor_unavailable") == {
+        "files/call.mp3": _id(30),
+        "files/clip": _id(31),
+        "files/down.sql": _id(5),
+    }
+
+
+def test_an_audio_jobs_waits_are_the_backlogs_and_the_transcribers_codes_the_extractors() -> None:
+    """An audio or video job waiting for a quota, the spend share, a busy transcriber or an
+    unread opt-out list runs again by itself: the backlog's, never the file's. One waiting
+    for a transcriber that cannot be reached, or whose remote transcriber has no price set,
+    is the deployment's to answer."""
+    waits = ["over_quota", "over_budget", "quota_unread", "extractor_busy", "optout_unreadable"]
+    setup = [
+        ddl("documents"),
+        ddl("knowledge_ingestions"),
+        ddl("knowledge_ingest_cancels"),
+        *(
+            _job(
+                f"files/{code}.mp3",
+                40 + n,
+                "pending",
+                age_s=60,
+                error_code=code,
+                error_message="the job waits",
+                format="audio",
+            )
+            for n, code in enumerate(waits)
+        ),
+        _job(
+            "files/unreachable.mp3",
+            50,
+            "pending",
+            age_s=60,
+            error_code="extractor_unavailable",
+            error_message="the transcriber cannot be reached; the job waits for it",
+            format="audio",
+        ),
+        _job(
+            "files/unpriced.mp3", 51, "failed", age_s=60, error_code="stt_unpriced", format="audio"
+        ),
+    ]
+
+    class _Media(_Local):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            return run(setup, sql, params)
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            rows = run(setup, sql, params)
+            return rows[0] if rows else None
+
+    h = _go(store.ingestion_health("o", "ns", lease_s=LEASE_S, cancels=None, ch=_Media()))
+    assert set(_samples(h, "ingest_backlog")) == {f"files/{code}.mp3" for code in waits}
+    assert _samples(h, "extractor_unavailable") == {
+        "files/unreachable.mp3": _id(50),
+        "files/unpriced.mp3": _id(51),
+    }
+    assert _samples(h, "ingest_content_rejected") == {}

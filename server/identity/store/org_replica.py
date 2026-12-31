@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import org_registry, pg
+from server.core import election_fence, org_registry, pg
 from server.core.cell import TENANCY_ADD
 from server.core.errors import BackendUnavailableError
 
@@ -57,11 +57,16 @@ _SAVE = (
     "THEN greatest(loom.org_sync_state.seq, excluded.seq) ELSE excluded.seq END"
 )
 _REGISTRY = "SELECT required_at, backfilled_at FROM loom.org_registry_state"
+# Leader-only (`LEADER_WRITES`): both are fenced by the workers election's term.
 _REQUIRE = (
-    "INSERT INTO loom.org_registry_state (id, required_at) VALUES (true, now()) "
+    "INSERT INTO loom.org_registry_state (id, required_at) "
+    f"SELECT true, now() WHERE {election_fence.fence(1, 2)} "
     "ON CONFLICT (id) DO NOTHING"
 )
-_BACKFILLED = "UPDATE loom.org_registry_state SET backfilled_at = now() WHERE backfilled_at IS NULL"
+_BACKFILLED = (
+    "UPDATE loom.org_registry_state SET backfilled_at = now() "
+    f"WHERE backfilled_at IS NULL AND {election_fence.fence(1, 2)}"
+)
 
 
 def stored(row: dict[str, Any]) -> dict[str, Any]:
@@ -111,14 +116,22 @@ async def apply(cell: str, generation: str, seq: int, rows: list[dict[str, Any]]
     """In one transaction: each directory row above the version held here, with the org's
     loom.tenancy row, then the feed position, so a killed pass resumes at the next entry."""
     async with pg.transaction() as conn:
-        for row in rows:
-            await conn.execute(TENANCY_ADD, row["org"])
-        if rows:
-            # The change_seq rule: the seq lock, then the seqs, held to the commit.
-            await conn.execute("SELECT pg_advisory_xact_lock($1)", org_registry.ORGS_SEQ_LOCK)
-        for row in rows:
-            await conn.execute(_UPSERT, row["org"], *(row[f] for f in FIELDS))
+        await write_rows(conn, rows)
         await conn.execute(_SAVE, cell, UUID(generation), seq)
+
+
+async def write_rows(conn: Any, rows: list[dict[str, Any]]) -> None:
+    """Each directory row (`stored`) above the version held here, with the org's
+    loom.tenancy row where it has none, in the caller's transaction on `conn`. Besides the
+    sync worker, a move's flip writes its org's row at the target this way
+    (`loom cell move apply`)."""
+    for row in rows:
+        await conn.execute(TENANCY_ADD, row["org"])
+    if rows:
+        # The change_seq rule: the seq lock, then the seqs, held to the commit.
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", org_registry.ORGS_SEQ_LOCK)
+    for row in rows:
+        await conn.execute(_UPSERT, row["org"], *(row[f] for f in FIELDS))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -142,8 +155,8 @@ async def cell_now() -> datetime:
 
 async def require() -> None:
     """Make the registry required on this cell; never undone."""
-    await pg.execute(_REQUIRE)
+    await pg.execute(_REQUIRE, *election_fence.fence_args())
 
 
 async def mark_backfilled() -> None:
-    await pg.execute(_BACKFILLED)
+    await pg.execute(_BACKFILLED, *election_fence.fence_args())

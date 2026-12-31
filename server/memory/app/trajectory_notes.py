@@ -38,12 +38,18 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.llm import customer
 from server.memory.api.models_crud import MemoryDeleteInput, MemorySetInput
 from server.memory.domain.extraction_policy import with_policy
-from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE, EVENT_TAG, FROM_OBSERVATION_TAG
+from server.memory.domain.transcript_rows import (
+    EVENT_SOURCE_TRACE,
+    EVENT_TAG,
+    FROM_OBSERVATION_TAG,
+    HINT_KEY_PREFIX,
+)
 from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
@@ -371,7 +377,7 @@ def hint_entities_for(observations: list[Observation]) -> list[str]:
 
 
 def hint_memory_key(session_id: str) -> str:
-    return f"hint:{hashlib.sha1(session_id.encode()).hexdigest()[:16]}"
+    return f"{HINT_KEY_PREFIX}{hashlib.sha1(session_id.encode()).hexdigest()[:16]}"
 
 
 def session_tag(session_id: str) -> str:
@@ -653,24 +659,33 @@ async def supersede_session_procedures(
             from server.core.ch import get_client
 
             ch = get_client()
+        params: dict[str, Any] = {
+            "org": session["org"],
+            "agent": session.get("agent") or "-",
+            "uid": session.get("user_id") or "-",
+            "sid": sid,
+            "tag": session_tag(sid),
+        }
+        # The namespace and the derived shadow rows the request reads, as memory.delete
+        # resolves each key over both names.
+        names = await label_scope.where(
+            params,
+            org=session["org"],
+            targets=[session["namespace"]],
+            table="loom.memory",
+            requested=False,
+        )
         rows = await ch.query_all(
-            """
-            SELECT memory_key, agent, user_id, session_id
+            f"""
+            SELECT DISTINCT memory_key, agent, user_id, session_id
             FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND agent = {agent:String} AND user_id = {uid:String}
-              AND session_id = {sid:String}
-              AND memory_type = 'procedural' AND has(tags, {tag:String})
+            WHERE org = {{org:String}} AND {names}
+              AND agent = {{agent:String}} AND user_id = {{uid:String}}
+              AND session_id = {{sid:String}}
+              AND memory_type = 'procedural' AND has(tags, {{tag:String}})
               AND tombstoned_at IS NULL
             """,
-            params={
-                "org": session["org"],
-                "ns": session["namespace"],
-                "agent": session.get("agent") or "-",
-                "uid": session.get("user_id") or "-",
-                "sid": sid,
-                "tag": session_tag(sid),
-            },
+            params=params,
         )
     except Exception as e:  # noqa: BLE001 — no read: nothing superseded this pass
         log.debug("session procedures read skipped: %s", e)

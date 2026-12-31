@@ -9,14 +9,18 @@ under a key variant reinforces it and is not written.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.app import bulk_set as _bulk_set_mod
 from server.memory.app import session_summary as _session_summary_mod
+from server.memory.app.bulk_rows import IdentityDupes
 from server.memory.app.extract import handler as mem_extract
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.observability import degradations
@@ -24,11 +28,30 @@ from tests.unit import clickhouse_local
 from tests.unit.memory_rows import projection_row
 
 VALUE = "User's task branch is master."
+# A removal entry the caller does not hold: a row that carries it is one it may not read.
+ENTRY = "finance#0:default_label"
+
+
+@pytest.fixture
+def hiding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loader whose scope of each namespace leaves out the rows carrying `ENTRY`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (ENTRY,) for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
 
 
 class _StubCH:
-    def __init__(self, keeper: tuple[str, str] | None, *, fail_lookup: bool = False) -> None:
+    def __init__(
+        self,
+        keeper: tuple[str, str] | None,
+        *,
+        fail_lookup: bool = False,
+        tags: tuple[str, ...] = (),
+    ) -> None:
         self.keeper = keeper
+        self.tags = tags
         self.fail_lookup = fail_lookup
         self.insert_calls: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.lookups: list[tuple[str, dict[str, Any]]] = []
@@ -45,11 +68,12 @@ class _StubCH:
             key, mid = self.keeper
             return [
                 {
+                    "namespace": "personal",
                     "head_sha": sha256_value(VALUE),
                     "session_id": "s-old",
                     "memory_key": key,
                     "memory_id": mid,
-                    "head_tags": [],
+                    "head_tags": list(self.tags),
                 }
             ]
         return []
@@ -112,6 +136,10 @@ def _input(key: str = "user_clickhouse_task_branch", session: str = "s-new") -> 
     )
 
 
+def _keeper_keys(found: IdentityDupes) -> list[str]:
+    return [keeper.memory_key for keepers in found.values() for keeper in keepers]
+
+
 def _memory_rows(ch: _StubCH) -> list[dict[str, Any]]:
     return [r for table, rows, _ in ch.insert_calls if table == "loom.memory" for r in rows]
 
@@ -131,11 +159,26 @@ async def test_same_content_under_another_key_reinforces_the_keeper_and_writes_n
     assert [(e["memory_id"], e["event_type"]) for e in events] == [("mid-keeper", "evidence")]
     sql, params = ch.lookups[0]
     # any session, any key: no session or key filter is bound
-    assert set(params) == {"org", "ns", "agent", "uid", "shas", "live"}
+    assert set(params) == {"org", "lk_n", "ls_t0", "agent", "uid", "shas", "live"}
     assert "select_sequential_consistency = 1" in sql  # a lagging replica must not hide the keeper
     assert "IN {live:Array(String)}" in sql  # any live status is the same fact
     assert params["live"] == ["active", "duplicate", "conflicted"]
     assert params["shas"] == [sha256_value(VALUE)] and params["uid"] == "u"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tags", [["repo:1111111111"], []], ids=["tagged", "untagged"])
+async def test_another_repositorys_row_is_no_keeper(harness, tags: list[str]) -> None:
+    """Fails when an entry folds into a row its own repository is not served: the caller is
+    told it is stored, and no session of its repository is served it."""
+    ch = _StubCH(keeper=("user_task_branch", "mid-keeper"), tags=("repo:2222222222",))
+    events = harness(ch)
+    batch = _input()
+    batch.entries[0].tags = tags
+    out = await mem_extract.handle_memory_bulk_set(batch)
+    assert out.identity_duplicates == {} and events == []
+    [row] = _memory_rows(ch)
+    assert row["memory_key"] == "user_clickhouse_task_branch" and row["tags"] == tags
 
 
 @pytest.mark.asyncio
@@ -155,6 +198,34 @@ async def test_new_content_is_written_as_before(harness) -> None:
     events = harness(ch)
     out = await mem_extract.handle_memory_bulk_set(_input())
     assert len(_memory_rows(ch)) == 1 and out.identity_duplicates == {} and events == []
+
+
+class _StubCHHidingTheKeeper(_StubCH):
+    """The keeper carries `ENTRY`: a lookup that tests the removals on each key's newest
+    version leaves it out, as the label condition does."""
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        if "content_sha256 IN" in sql and "hasAny(reach_removed" in sql.split("HAVING", 1)[-1]:
+            self.lookups.append((sql, params or {}))
+            return []
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_caller_cannot_read_is_no_keeper(harness, hiding: None) -> None:
+    """Fails when the identity dedup takes a row the caller's label scope leaves out for
+    the keeper of an entry's bytes: the entry would write nothing, reinforce the hidden row
+    and name its key in `identity_duplicates`."""
+    ch = _StubCHHidingTheKeeper(keeper=("user_task_branch", "mid-hidden"))
+    events = harness(ch)
+    out = await mem_extract.handle_memory_bulk_set(_input())
+    assert len(_memory_rows(ch)) == 1 and out.identity_duplicates == {} and events == []
+    sql, _params = ch.lookups[0]
+    selected = sql.split("HAVING", 1)[0]
+    assert "{ns:String}" not in sql and "namespace IN {lk_n:Array(String)}" in selected
+    assert "argMax(reach_removed, version) AS reach_removed" in selected
 
 
 @pytest.mark.asyncio
@@ -255,15 +326,20 @@ def _version_row(
     tombstoned: bool = False,
     memory_id: str = "",
     memory_type: str = "semantic",
+    removed: str = "",
+    ends: tuple[str, str] = ("NULL", "NULL"),
 ) -> str:
     quoted = value.replace("'", "\\'")
     tombstoned_at = "now()" if tombstoned else "NULL"
     mid = f"'{memory_id}'" if memory_id else "generateUUIDv4()"
+    reach_removed = f"['{removed}']" if removed else "[]"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, memory_id, value, content_sha256, status, tombstoned_at, version) "
+        "memory_type, memory_id, value, content_sha256, status, tombstoned_at, version, "
+        "reach_removed, expires_at, valid_to) "
         f"VALUES ('test', 'personal', 'cursor', 'u', '{session}', '{key}', '{memory_type}', "
-        f"{mid}, '{quoted}', '{sha256_value(value)}', '{status}', {tombstoned_at}, {version})"
+        f"{mid}, '{quoted}', '{sha256_value(value)}', '{status}', {tombstoned_at}, {version}, "
+        f"{reach_removed}, {ends[0]}, {ends[1]})"
     )
 
 
@@ -287,7 +363,7 @@ async def test_a_superseded_version_with_the_same_bytes_is_not_a_keeper() -> Non
         _version_row("user_task_note", VALUE, 1, session="s-other"),
     )
     got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
-    assert [key for key, _ in got.values()] == ["user_task_note"]
+    assert _keeper_keys(got) == ["user_task_note"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -297,7 +373,7 @@ async def test_a_definition_is_never_the_keeper() -> None:
     definition = _version_row("definition/task-branch", VALUE, 1, memory_type="definition")
     ch = _versions_ch(definition, _version_row("user_task_note", VALUE, 1, session="s-other"))
     got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
-    assert [key for key, _ in got.values()] == ["user_task_note"]
+    assert _keeper_keys(got) == ["user_task_note"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -311,23 +387,47 @@ async def test_a_key_whose_current_value_holds_the_bytes_is_the_keeper() -> None
         _version_row("other_key", "unrelated", 1, session="s-other"),
     )
     got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
-    assert [key for key, _ in got.values()] == ["user_task_branch"]
+    assert _keeper_keys(got) == ["user_task_branch"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_a_key_deleted_or_retired_since_is_not_a_keeper() -> None:
-    """A key whose newest version is a tombstone or no longer live is not the fact,
-    though its newest version still carries the bytes."""
+async def test_a_key_deleted_retired_or_ended_since_is_not_a_keeper() -> None:
+    """A key whose newest version is a tombstone, no longer live or past its end is not the
+    fact, though its newest version still carries the bytes; one whose end was lifted is."""
+    past = "now() - 60"
     ch = _versions_ch(
         _version_row("user_task_branch", VALUE, 1),
         _version_row("user_task_branch", VALUE, 2, tombstoned=True),
         _version_row("user_task_alt", VALUE, 1),
         _version_row("user_task_alt", VALUE, 2, status="superseded"),
+        _version_row("user_task_expired", VALUE, 1),
+        _version_row("user_task_expired", VALUE, 2, ends=(past, "NULL")),
+        _version_row("user_task_ended", VALUE, 1),
+        _version_row("user_task_ended", VALUE, 2, ends=("NULL", past)),
+        _version_row("user_task_note", VALUE, 1, session="s-other", ends=("NULL", past)),
+        _version_row("user_task_note", VALUE, 2, session="s-other", ends=("now() + 60", "NULL")),
+    )
+    got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
+    assert _keeper_keys(got) == ["user_task_note"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_key_whose_newest_version_the_caller_cannot_read_is_not_a_keeper(
+    hiding: None,
+) -> None:
+    """The label condition judges each key's newest version: a key whose newest version
+    carries a removal the caller does not hold is no keeper, and the version before it,
+    which the caller could read, does not stand in for it."""
+    ch = _versions_ch(
+        _version_row("user_task_branch", VALUE, 1),
+        _version_row("user_task_branch", VALUE, 2, removed=ENTRY),
+        _version_row("user_task_hidden", VALUE, 1, session="s-other", removed=ENTRY),
         _version_row("user_task_note", VALUE, 1, session="s-other"),
     )
     got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
-    assert [key for key, _ in got.values()] == ["user_task_note"]
+    assert _keeper_keys(got) == ["user_task_note"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -342,15 +442,17 @@ async def test_the_same_key_in_two_sessions_picks_one_keeper_every_time() -> Non
         _version_row("user_task_branch", VALUE, 1, session="a", memory_id=first),
     )
     got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
-    assert list(got.values()) == [("user_task_branch", first)]
+    [keepers] = got.values()
+    assert keepers[0][:2] == ("user_task_branch", first)
 
 
 @pytest.mark.asyncio
 async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ClickHouse may not hold a rewrite or a delete yet: a keeper whose head on the
-    authority holds other bytes, or none, is not one, and its entry is written."""
+    """ClickHouse may not hold a rewrite, a delete or an end yet: a keeper whose head on the
+    authority holds other bytes, or none, or is past its end, is not one, and its entry is
+    written."""
     from server.memory.app import bulk_set
     from server.memory.store import pg_memory
 
@@ -359,13 +461,19 @@ async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
         {"head_sha": sha, "session_id": "s1", "memory_key": "kept", "memory_id": "m1"},
         {"head_sha": sha, "session_id": "s1", "memory_key": "rewritten", "memory_id": "m2"},
         {"head_sha": sha, "session_id": "s1", "memory_key": "deleted", "memory_id": "m3"},
+        {"head_sha": sha, "session_id": "s1", "memory_key": "ended", "memory_id": "m4"},
     ]
 
     async def _heads(keys: Any) -> dict[Any, Any]:
-        held = {"kept": {"content_sha256": sha}, "rewritten": {"content_sha256": "b" * 64}}
+        held = {
+            "kept": {"content_sha256": sha},
+            "rewritten": {"content_sha256": "b" * 64},
+            "ended": {"content_sha256": sha, "valid_to": datetime(2026, 1, 1)},
+        }
         # the authority's id: a key re-set since keeps its bytes under a new one
         return {
             k: {
+                "namespace": k[1],
                 "status": "active",
                 "memory_type": "semantic",
                 "memory_id": f"auth-{k[5]}",
@@ -376,8 +484,37 @@ async def test_under_postgres_a_keeper_is_one_the_authority_still_holds(
         }
 
     monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
-    kept = await bulk_set._keepers_on_the_authority(_input(), found)
+    kept = await bulk_set._keepers_on_the_authority(_input(), found, LabelScope(("personal",)))
     assert [(r["memory_key"], r["memory_id"]) for r in kept] == [("kept", "auth-kept")]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_head_the_caller_cannot_read_is_no_keeper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a keeper's head on the authority is taken though the caller's label scope
+    leaves it out: the entry would fold into a row the caller cannot read."""
+    from server.memory.app import bulk_set
+    from server.memory.store import pg_memory
+
+    sha = sha256_value(VALUE)
+    found = [
+        {"head_sha": sha, "session_id": "s1", "memory_key": key, "memory_id": key}
+        for key in ("shown", "hidden")
+    ]
+
+    async def _heads(keys: Any) -> dict[Any, Any]:
+        return {
+            k: {"namespace": k[1], "status": "active", "memory_type": "semantic"}
+            | {"memory_id": f"auth-{k[5]}", "content_sha256": sha}
+            | {"reach_removed": [ENTRY] if k[5] == "hidden" else []}
+            for k in keys
+        }
+
+    monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
+    label = LabelScope(("personal",), unheld={"personal": (ENTRY,)})
+    kept = await bulk_set._keepers_on_the_authority(_input(), found, label)
+    assert [r["memory_key"] for r in kept] == ["shown"]
 
 
 @pytest.mark.asyncio
@@ -406,6 +543,7 @@ async def test_under_postgres_a_keeper_clickhouse_does_not_hold_yet_is_found(
         held = {"just_written": sha, "rewritten": "b" * 64}
         return {
             k: {
+                "namespace": k[1],
                 "status": "active",
                 "memory_type": "semantic",
                 "memory_id": f"auth-{k[5]}",
@@ -423,7 +561,7 @@ async def test_under_postgres_a_keeper_clickhouse_does_not_hold_yet_is_found(
     monkeypatch.setattr(pg_memory, "unpublished_keepers", _unpublished)
     monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
     got = await bulk_set._bulk_identity_dupes(_ClickHouseHoldsNone(), _input())
-    assert got == {(sha, EVERYWHERE_KEY): ("just_written", "auth-just_written")}
+    assert got == {(sha, EVERYWHERE_KEY): [("just_written", "auth-just_written", ())]}
     assert asked == [("test", "personal", "cursor", "u", [sha], scope)]
 
 
@@ -444,7 +582,7 @@ async def test_under_postgres_an_unpublished_definition_is_never_the_keeper(
 
     async def _heads(keys: Any) -> dict[Any, Any]:
         head = {"status": "active", "memory_id": "auth-1", "content_sha256": sha}
-        return {k: {**head, "memory_type": "definition"} for k in keys}
+        return {k: {**head, "namespace": k[1], "memory_type": "definition"} for k in keys}
 
     class _ClickHouseHoldsNone:
         async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
@@ -475,6 +613,7 @@ async def test_under_postgres_a_key_rewritten_a_moment_ago_keeps_its_new_bytes(
     async def _heads(keys: Any) -> dict[Any, Any]:
         return {
             k: {
+                "namespace": k[1],
                 "status": "active",
                 "memory_type": "semantic",
                 "memory_id": "auth-k",
@@ -485,7 +624,10 @@ async def test_under_postgres_a_key_rewritten_a_moment_ago_keeps_its_new_bytes(
 
     class _ClickHouseShowsTheOld:
         async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-            return [{"head_sha": old_sha, "session_id": "s1", "memory_key": "k", "memory_id": "m"}]
+            return [
+                {"namespace": "personal", "head_sha": old_sha, "session_id": "s1"}
+                | {"memory_key": "k", "memory_id": "m"}
+            ]
 
     monkeypatch.setattr("server.core.pg.enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "unpublished_keepers", _unpublished)
@@ -496,7 +638,7 @@ async def test_under_postgres_a_key_rewritten_a_moment_ago_keeps_its_new_bytes(
         _BulkSetEntry(memory_key="y", memory_type="semantic", value=new),
     ]
     got = await bulk_set._bulk_identity_dupes(_ClickHouseShowsTheOld(), batch)
-    assert got == {(new_sha, EVERYWHERE_KEY): ("k", "auth-k")}
+    assert got == {(new_sha, EVERYWHERE_KEY): [("k", "auth-k", ())]}
 
 
 @pytest.mark.asyncio
@@ -511,6 +653,7 @@ async def test_under_postgres_a_keeper_delivered_between_the_two_reads_is_found(
 
     sha = sha256_value(VALUE)
     keeper = {"head_sha": sha, "session_id": "s1", "memory_key": "k", "memory_id": "m"}
+    keeper |= {"namespace": "personal"}
     delivered = False
 
     async def _unpublished(*_a: Any, scope: Any) -> list[dict[str, Any]]:
@@ -519,6 +662,7 @@ async def test_under_postgres_a_keeper_delivered_between_the_two_reads_is_found(
     async def _heads(keys: Any) -> dict[Any, Any]:
         return {
             k: {
+                "namespace": k[1],
                 "status": "active",
                 "memory_type": "semantic",
                 "memory_id": "auth-k",
@@ -538,7 +682,7 @@ async def test_under_postgres_a_keeper_delivered_between_the_two_reads_is_found(
     monkeypatch.setattr(pg_memory, "unpublished_keepers", _unpublished)
     monkeypatch.setattr(pg_memory, "heads_by_keys", _heads)
     got = await bulk_set._bulk_identity_dupes(_ClickHouseAfterTheDelivery(), _input())
-    assert got == {(sha, EVERYWHERE_KEY): ("k", "auth-k")}
+    assert got == {(sha, EVERYWHERE_KEY): [("k", "auth-k", ())]}
 
 
 class _StubCHWithAheadHead(_StubCHWithLiveKey):
@@ -591,8 +735,6 @@ async def test_under_postgres_the_lookup_holds_a_deleted_head_apart_from_the_liv
 ) -> None:
     """One read, deleted heads included: a write over a deleted key goes above it, while
     the skip, pin and id state is built from the live rows alone."""
-    from datetime import datetime
-
     from server.memory.app import bulk_rows, bulk_set
     from server.memory.store import MemoryRow
 

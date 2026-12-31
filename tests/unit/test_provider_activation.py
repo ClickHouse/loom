@@ -57,6 +57,27 @@ async def test_key_and_llm_update_can_activate_without_reembedding(dependencies)
 
 
 @pytest.mark.asyncio
+async def test_a_local_llm_save_rechecks_the_host_under_the_lock(dependencies, monkeypatch):
+    setup = setup_input(
+        llm={"provider": "local", "model": "custom:3b", "base_url": "https://models.example/v1"},
+        keys={},
+    )
+    # The host exception can be removed after the probe.
+    monkeypatch.setattr(activation.settings, "model_endpoint_insecure_allowed", "{}")
+    with pytest.raises(HTTPException) as refused:
+        await activation.save_configuration(setup)
+    assert refused.value.status_code == 422
+    activation.write_configuration.assert_not_awaited()
+    monkeypatch.setattr(
+        activation.settings, "model_endpoint_insecure_allowed", '{"models.example":"model server"}'
+    )
+    result = await activation.save_configuration(setup)
+    assert result.state == "active"
+    assert activation.seal_configuration.call_args.args[0].llm == setup.llm
+    activation.rebuild_inventory.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_validation_uses_persisted_credentials_before_replica_refresh(
     dependencies, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -106,6 +127,35 @@ async def test_keeping_the_local_embedder_and_changing_the_llm_rebuilds_nothing(
     )
     assert result.state == "active"
     activation.apply_configuration.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_saved_settings_that_do_not_open_refuse_a_save_naming_the_sealing_root(
+    dependencies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal names the signing root, which opens no stored value, or none
+    of the ways that open the saved settings."""
+    monkeypatch.setattr(activation.settings, "sealing_kms_key", "")
+    monkeypatch.setattr(
+        activation,
+        "configurations",
+        AsyncMock(
+            return_value=[
+                {"config_id": uuid4(), "state": "active", "version": 123, "envelope": "old"}
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        activation, "open_configuration", Mock(side_effect=ValueError("secret detail"))
+    )
+    with pytest.raises(HTTPException) as error:
+        await activation.save_configuration(setup_input(expected_version="123"))
+    assert error.value.status_code == 409
+    detail = str(error.value.detail)
+    assert "as LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in detail
+    assert "run `loom secrets reseal` on the release that saved them" in detail
+    assert "signing" not in detail and "secret detail" not in detail
+    activation.write_configuration.assert_not_awaited()
 
 
 @pytest.mark.asyncio

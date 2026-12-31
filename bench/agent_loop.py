@@ -13,6 +13,10 @@ Two prompt-cache breakpoints ride on every request: the system block (which cach
 tools and the system prompt) and the last block of the newest turn, added to a copy of
 the history so the stored messages never change.
 
+With a reduce path the request also offers the provider's code-execution tool, and the
+model may call the other tools from the code it runs: those programmatic calls are
+answered with tool results alone, in the container the reply named.
+
 Costs come from the usage each reply reports:
 
 * observed: priced from the cache reads and writes the API reported;
@@ -31,9 +35,10 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol, TextIO
 
@@ -54,6 +59,12 @@ except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.pat
 BUDGET_MESSAGE = "Tool budget used up. Answer now from what you have found."
 # The client-side tool search of the shipped arms, budgeted apart from the Loom calls.
 TOOL_SEARCH = "ToolSearch"
+# The name the code-execution tool of a reduce path goes by; its type comes from the caller.
+CODE_EXECUTION = "code_execution"
+# Why a loop ended whose code kept calling tools, or whose turn the provider kept
+# pausing, past the turn cap: a broken run.
+PENDING_AT_CAP = "programmatic calls still pending at the turn cap"
+PAUSED_AT_CAP = "the provider still paused the turn at the turn cap"
 
 # How one model request is retried: 5xx and 529 up to 6 sends and 429 up to 12 waits
 # (bench._http), a transport error up to 6 sends (`_post`); a turn with long thinking can
@@ -61,6 +72,8 @@ TOOL_SEARCH = "ToolSearch"
 REQUEST_ATTEMPTS = 6
 REQUEST_WAITS_429 = 12
 REQUEST_TIMEOUT_S = 300.0
+# Refusals one request may spend learning what its model takes, each a rebuilt send.
+MAX_NEGOTIATION = 4
 
 # Lists a JSON tool result may be trimmed in when they sit one level down.
 _NESTED_LIST_KEYS = ("results", "hits", "messages", "turns", "items")
@@ -96,12 +109,17 @@ CALIBRATION_HIGH_USD = 2.0
 
 @dataclass(frozen=True)
 class LoopLimits:
-    tool_calls: int = 10  # Loom calls only
+    tool_calls: int = 10  # every call but a tool search
     tool_search_calls: int = 3  # shipped arms: ToolSearch, counted apart from Loom calls
     model_turns: int = 12  # the last request is the forced answer
     result_chars: int = 12_000  # a tool result's cap, about 4,000 tokens
     max_tokens: int = 4096  # per request, before traits.output_cap adds the thinking reserve
     effort: str = "medium"
+
+    def budgets(self) -> dict[str, int]:
+        """Every limit but `effort`: the loop's budgets as a plan holds them, with the
+        effort held beside them."""
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "effort"}
 
 
 @dataclass(frozen=True)
@@ -148,6 +166,22 @@ class ToolCall:
     text: str  # kept in memory for treatment proofs; rows store refs and keys, not the text
     matches: dict[str, str] = field(default_factory=dict)
     trace: dict[str, Any] = field(default_factory=dict)
+    call_id: str = ""  # the tool_use id
+    caller: str = "direct"  # the tool_use's caller type: a code-execution type when code called it
+    turn: int = 0  # the loop turn (0-based) whose reply asked for the call: one parallel batch
+    ended_ms: int = 0  # ms from the loop's start to the call's result
+    args: dict[str, Any] = field(default_factory=dict)  # in memory only, as `text`
+
+
+@dataclass(frozen=True, slots=True)
+class RequestHead:
+    """What one paid request sent besides its messages: what a treatment proof reads."""
+
+    system_sha256: str
+    offered: tuple[str, ...]  # tool names sent, in order (the code-execution tool included)
+    container: str  # the code-execution container sent, "" for none
+    forced: bool
+    messages: int  # how many of the loop's messages the request carried
 
 
 @dataclass
@@ -160,14 +194,28 @@ class LoopResult:
     tool_search_calls: int
     messages: list[dict[str, Any]]  # the whole conversation, for transcripts only
     # Why the loop stopped without an answer: a model request that failed after its
-    # retries (429, 5xx, transport). The row is an error, not a wrong answer.
+    # retries (429, 5xx, transport) or whose reply was not JSON, or code that kept calling
+    # tools, or a turn the provider kept pausing, past the turn cap. The row is an error,
+    # not a wrong answer.
     error: str = ""
+    heads: list[RequestHead] = field(default_factory=list)  # one per paid request
+
+
+class RefusedRequest(httpx.HTTPStatusError):
+    """A model request the API refused, which `run_loop` raises with every request it
+    paid before it (`requests`)."""
+
+    def __init__(self, e: httpx.HTTPStatusError, requests: list[RequestUsage]) -> None:
+        super().__init__(str(e), request=e.request, response=e.response)
+        self.requests = requests
 
 
 class Dispatcher(Protocol):
-    async def call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
-        """Never raises: a refused or failed call, HTTP or transport, returns
-        ToolOutcome(is_error=True) with a non-empty text."""
+    async def call(self, name: str, args: dict[str, Any], *, call_id: str = "") -> ToolOutcome:
+        """A refused or failed call, HTTP or transport, returns ToolOutcome(is_error=True)
+        with a non-empty text. `call_id` is the model's tool_use id; a Loom dispatcher may
+        declare it as the call's tool_call_id, and raises ValueError for an id the
+        server's ledger would not record, which ends the whole loop, not one call."""
         ...
 
 
@@ -182,38 +230,72 @@ async def run_loop(
     limits: LoopLimits,
     model_sem: asyncio.Semaphore,  # bounds the model requests in flight across loops
     after_first: Sequence[dict[str, Any]] = (),  # messages sent after the first user turn
+    reduce_tool_type: str = "",  # the provider's code-execution tool type; "" offers none
 ) -> LoopResult:
     """Ask, run the tools the model calls, and ask again until it answers in text.
 
     A tool search result's loaded definitions join the offered tools from the next
     request on, and its note follows that turn's tool results, as Claude Code sends them.
 
-    A model request that still fails after its retries (429, 5xx, a transport error)
-    ends the loop with `error` set and every request paid so far; any other HTTP error
-    (a request the API refuses, a bad key) raises, since every loop would fail alike."""
+    With `reduce_tool_type` every request also offers the code-execution tool and sends
+    back the container the last reply named. A reply whose calls the model's code made
+    is answered with tool results alone, as the provider requires: the tool search notes
+    wait for the next reply with no such call, and no request is forced while code waits
+    on its calls. Code still waiting after `model_turns + 2` requests ends the loop with
+    `PENDING_AT_CAP`. A reply the provider paused (`pause_turn`: a long code-execution
+    turn) goes back as it is, with no user message after it, and the next request
+    resumes the turn; one still paused after `model_turns + 2` requests ends the loop
+    with `PAUSED_AT_CAP`.
+
+    A model request that still fails after its retries (429, 5xx, a transport error), or
+    whose reply is not JSON, ends the loop with `error` set and every request paid so far;
+    any other HTTP error (a request the API refuses, a bad key) raises `RefusedRequest`
+    with the requests paid so far, since every loop would fail alike."""
     messages: list[dict[str, Any]] = [{"role": "user", "content": first_user}, *after_first]
     requests: list[RequestUsage] = []
+    heads: list[RequestHead] = []
     calls: list[ToolCall] = []
     calls_left, searches_left = limits.tool_calls, limits.tool_search_calls
     answer, limit_hit, error = "", False, ""
+    code_tool = [{"type": reduce_tool_type, "name": CODE_EXECUTION}] if reduce_tool_type else []
+    sent_tools = [*tools, *code_tool]
+    system_sha256 = hashlib.sha256(system.encode()).hexdigest()
+    container = ""
+    held_notes: dict[str, None] = {}
+    pending = False  # the last reply's calls came from code that waits on their results
+    paused = False  # the provider paused the last reply's turn
+    started = time.perf_counter()
     turn = 0
     while True:
         turn += 1
-        forced = calls_left == 0 or turn >= limits.model_turns
+        if (pending or paused) and turn > limits.model_turns + 2:
+            error = PAUSED_AT_CAP if paused else PENDING_AT_CAP
+            break
+        forced = not (pending or paused) and (calls_left == 0 or turn >= limits.model_turns)
         try:
             data = await _send(
-                client, model, system, tools, messages, forced, limits, model_sem, requests
+                client,
+                model,
+                _Request(system, system_sha256, sent_tools, messages, forced, container),
+                limits,
+                model_sem,
+                requests,
+                heads,
             )
-        except httpx.TransportError as e:
+        except (httpx.TransportError, httpx.DecodingError) as e:
             error = f"model request failed: {type(e).__name__}: {e}"
             break
         except httpx.HTTPStatusError as e:
             if not _retried_out(e):
-                raise
+                raise RefusedRequest(e, requests) from e
             error = f"model request failed: {e}"
             break
+        container = str((data.get("container") or {}).get("id") or container)
         content = data.get("content") or []
         messages.append({"role": "assistant", "content": content})  # thinking blocks unchanged
+        paused = data.get("stop_reason") == "pause_turn"
+        if paused:
+            continue
         uses = [b for b in content if b.get("type") == "tool_use"]
         if forced or not uses:
             answer, limit_hit = _text_of(content), forced
@@ -231,14 +313,18 @@ async def run_loop(
                     calls_left -= 1
             granted.append(ok)
         tool_results, outcomes = await _run_calls(
-            dispatcher, uses, granted, limits.result_chars, calls
+            dispatcher, uses, granted, limits.result_chars, calls, turn=turn - 1, started=started
         )
         offered = {t["name"] for t in tools}
         loaded = [t for o in outcomes for t in o.loads if t["name"] not in offered]
         if loaded:  # a new list: the unchanged one is reused as is on every request
             tools = [*tools, *{t["name"]: t for t in loaded}.values()]
-        notes = dict.fromkeys(o.note for o in outcomes if o.note)
-        tool_results += [{"type": "text", "text": note} for note in notes]
+            sent_tools = [*tools, *code_tool]
+        held_notes.update(dict.fromkeys(o.note for o in outcomes if o.note))
+        pending = any(_caller(use) != "direct" for use in uses)
+        if not pending:
+            tool_results += [{"type": "text", "text": note} for note in held_notes]
+            held_notes.clear()
         messages.append({"role": "user", "content": tool_results})
     return LoopResult(
         answer=answer,
@@ -249,7 +335,14 @@ async def run_loop(
         tool_search_calls=limits.tool_search_calls - searches_left,
         messages=messages,
         error=error,
+        heads=heads,
     )
+
+
+def _caller(use: dict[str, Any]) -> str:
+    """Who asked for a call: `direct` for the model, else the code-execution tool type
+    whose code made it."""
+    return str((use.get("caller") or {}).get("type") or "direct")
 
 
 async def _run_calls(
@@ -258,26 +351,30 @@ async def _run_calls(
     granted: list[bool],
     result_chars: int,
     calls: list[ToolCall],
+    *,
+    turn: int,
+    started: float,
 ) -> tuple[list[dict[str, Any]], list[ToolOutcome]]:
     """One tool_result per tool_use, in block order, and the outcomes of the granted
     calls: those run together and are appended to `calls`; a call past its budget gets
     BUDGET_MESSAGE as an error."""
     ran = [use for use, ok in zip(uses, granted, strict=True) if ok]
-    timed = await asyncio.gather(*(_timed(dispatcher, use) for use in ran))
+    timed = await asyncio.gather(*(_timed(dispatcher, use, started) for use in ran))
     outcomes = iter(timed)
     results = []
     for use, ok in zip(uses, granted, strict=True):
         if not ok:
             results.append(_tool_result(use["id"], BUDGET_MESSAGE, is_error=True))
             continue
-        outcome, latency_ms = next(outcomes)
+        outcome, latency_ms, ended_ms = next(outcomes)
         content, truncated = fit_result(outcome.text, result_chars)
         text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+        args = use.get("input") or {}
         calls.append(
             ToolCall(
                 tool=use["name"],
                 op=outcome.op,
-                args_sha256=_args_sha256(use.get("input") or {}),
+                args_sha256=_args_sha256(args),
                 result_chars=len(text),
                 truncated=truncated,
                 latency_ms=latency_ms,
@@ -285,16 +382,25 @@ async def _run_calls(
                 text=text,
                 matches=outcome.matches,
                 trace=outcome.trace,
+                call_id=use["id"],
+                caller=_caller(use),
+                turn=turn,
+                ended_ms=ended_ms,
+                args=args,
             )
         )
         results.append(_tool_result(use["id"], content, is_error=outcome.is_error))
-    return results, [outcome for outcome, _ in timed]
+    return results, [outcome for outcome, _, _ in timed]
 
 
-async def _timed(dispatcher: Dispatcher, use: dict[str, Any]) -> tuple[ToolOutcome, int]:
+async def _timed(
+    dispatcher: Dispatcher, use: dict[str, Any], started: float
+) -> tuple[ToolOutcome, int, int]:
+    """The call's outcome, its latency and when it ended after `started`, in ms."""
     start = time.perf_counter()
-    outcome = await dispatcher.call(use["name"], use.get("input") or {})
-    return outcome, round((time.perf_counter() - start) * 1000)
+    outcome = await dispatcher.call(use["name"], use.get("input") or {}, call_id=use["id"])
+    end = time.perf_counter()
+    return outcome, round((end - start) * 1000), round((end - started) * 1000)
 
 
 def _tool_result(
@@ -323,40 +429,77 @@ def _retried_out(e: httpx.HTTPStatusError) -> bool:
     return status == 429 or status >= 500
 
 
+@dataclass(frozen=True)
+class _Request:
+    """One turn's request: what `_payload` builds from and what its head records."""
+
+    system: str
+    system_sha256: str
+    tools: Sequence[dict[str, Any]]
+    messages: list[dict[str, Any]]
+    forced: bool
+    container: str
+
+
+class _NoRoom(Exception):
+    """A starved turn's re-send would carry no more room than the cut request did."""
+
+
 async def _send(
     client: httpx.AsyncClient,
     model: str,
-    system: str,
-    tools: Sequence[dict[str, Any]],
-    messages: list[dict[str, Any]],
-    forced: bool,
+    request: _Request,
     limits: LoopLimits,
     model_sem: asyncio.Semaphore,
     requests: list[RequestUsage],
+    heads: list[RequestHead],
 ) -> dict[str, Any]:
-    """One model turn's reply. Each reply's usage goes into `requests` as it arrives, so a
-    re-send that fails still leaves the paid first reply counted."""
-    tool_choice = {"type": "none"} if forced else {"type": "auto"}
+    """One model turn's reply. Each reply's usage goes into `requests` and its request's
+    head into `heads` as it arrives, so a re-send that fails still leaves the paid first
+    reply counted. A turn whose thinking spent its cap is re-sent within the negotiation
+    and sized again after each refusal, so a refusal that leaves no more room than the
+    cut request had keeps the cut reply."""
 
     def build() -> dict[str, Any]:
-        return _payload(model, system, tools, messages, tool_choice, limits)
+        return _payload(model, request, limits)
 
     payload, data = await _post_negotiated(client, model, build, model_sem)
-    requests.append(_usage(data, forced))
-    spent = _anthropic._thinking_tokens(data)
-    traits.note_hidden(model, spent)  # every reply sets the reserve, as Loom's client does
+    requests.append(_usage(data, request.forced))
+    heads.append(_head(payload, request))
+    # Every reply sets the reserve, as Loom's client does.
+    _anthropic._note(model, data)
     if not _anthropic._thinking_starved(data):
         return data
-    # The reply spent its whole cap on thinking: send the same turn again with room.
+    # The reply spent its whole cap on thinking: send the same turn again with room,
+    # unless its cap already had all the room a re-send adds.
     sent_cap = int(payload["max_tokens"])
 
     def build_with_room() -> dict[str, Any]:
-        return {**build(), "max_tokens": traits.starved_cap(model, sent_cap, spent)}
+        # Sized on each build: a refusal that names the output limit lowers the room, and
+        # once it is no more than the cut request had, the turn keeps the cut reply.
+        room = traits.starved_cap(model, limits.max_tokens, sent_cap)
+        if room is None:
+            raise _NoRoom
+        return {**build(), "max_tokens": room}
 
-    _, data = await _post_negotiated(client, model, build_with_room, model_sem)
-    requests.append(replace(_usage(data, forced), resent=True))
-    traits.note_hidden(model, _anthropic._thinking_tokens(data))
+    try:
+        payload, data = await _post_negotiated(client, model, build_with_room, model_sem)
+    except _NoRoom:
+        return data
+    requests.append(replace(_usage(data, request.forced), resent=True))
+    heads.append(_head(payload, request))
+    _anthropic._note(model, data)
     return data
+
+
+def _head(payload: dict[str, Any], request: _Request) -> RequestHead:
+    return RequestHead(
+        system_sha256=request.system_sha256,
+        offered=tuple(str(t["name"]) for t in payload["tools"]),
+        container=str(payload.get("container") or ""),
+        forced=request.forced,
+        messages=len(request.messages),
+    )
 
 
 async def _post_negotiated(
@@ -367,9 +510,9 @@ async def _post_negotiated(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(the payload sent, the reply). A 400 that teaches the model's traits something (a
     field it refuses, its output limit) rebuilds the payload and sends it again, at most
-    traits.MAX_NEGOTIATION times; any other error raises."""
+    MAX_NEGOTIATION times; any other error raises."""
     payload = build()
-    for _ in range(traits.MAX_NEGOTIATION):
+    for _ in range(MAX_NEGOTIATION):
         try:
             return payload, await _post(client, payload, model_sem)
         except httpx.HTTPStatusError as e:
@@ -385,7 +528,8 @@ async def _post(
     """The reply to one request. bench._http retries 429 and 5xx and leaves a transport
     error (a reset, a timeout) to its caller; here one is retried until REQUEST_ATTEMPTS
     sends have failed, with the 5xx backoff between them and no model slot held while
-    waiting, so one dropped connection does not end a paid loop."""
+    waiting, so one dropped connection does not end a paid loop. A body that is not JSON
+    (a gateway's error page, say) raises `httpx.DecodingError`."""
     failed = 0
     while True:
         try:
@@ -404,7 +548,10 @@ async def _post(
             if failed == REQUEST_ATTEMPTS:
                 raise
         await asyncio.sleep(backoff_5xx_s(failed - 1))
-    data: dict[str, Any] = r.json()
+    try:
+        data: dict[str, Any] = r.json()
+    except ValueError as e:
+        raise httpx.DecodingError(f"the reply is not JSON: {e}", request=r.request) from e
     return data
 
 
@@ -422,14 +569,7 @@ def _usage(data: dict[str, Any], forced: bool) -> RequestUsage:
     )
 
 
-def _payload(
-    model: str,
-    system: str,
-    tools: Sequence[dict[str, Any]],
-    messages: list[dict[str, Any]],
-    tool_choice: dict[str, str],
-    limits: LoopLimits,
-) -> dict[str, Any]:
+def _payload(model: str, request: _Request, limits: LoopLimits) -> dict[str, Any]:
     """The request body, minus what the model is known to refuse. It sends no `temperature`
     (current models refuse one that is not their default) and no `thinking` (they refuse
     disabled thinking; their default is adaptive). The effort is set here rather than from
@@ -438,11 +578,15 @@ def _payload(
     payload: dict[str, Any] = {
         "model": model,
         "max_tokens": traits.output_cap(model, limits.max_tokens),
-        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-        "tools": tools,  # the same list object on every request
-        "tool_choice": tool_choice,
-        "messages": _with_tail_breakpoint(messages),
+        "system": [
+            {"type": "text", "text": request.system, "cache_control": {"type": "ephemeral"}}
+        ],
+        "tools": request.tools,  # the same list object on every request
+        "tool_choice": {"type": "none"} if request.forced else {"type": "auto"},
+        "messages": _with_tail_breakpoint(request.messages),
     }
+    if request.container:
+        payload["container"] = request.container
     if "output_config.effort" not in t.refused and "output_config" not in t.refused:
         payload["output_config"] = {"effort": limits.effort}
     return payload
@@ -523,10 +667,14 @@ def _largest_list(obj: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     return max(found, key=lambda pair: len(json.dumps(pair[0][pair[1]], ensure_ascii=False)))
 
 
+# A model id's date suffix, in either spelling: `-20251001` or `-2024-08-06`.
+_DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
 def model_family(model: str) -> str:
-    """The model id without a date suffix: `claude-haiku-4-5-20251001` is `claude-haiku-4-5`."""
-    head, _, tail = model.rpartition("-")
-    return head if len(tail) == 8 and tail.isdigit() else model
+    """The model id without its provider prefix or date suffix: `claude-haiku-4-5-20251001`
+    is `claude-haiku-4-5`, and `openai/gpt-4o-2024-08-06` is `gpt-4o`."""
+    return _DATE_SUFFIX.sub("", model.rpartition("/")[2])
 
 
 def observed_cost_usd(model: str, requests: Sequence[RequestUsage]) -> float:

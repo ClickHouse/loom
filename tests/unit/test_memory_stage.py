@@ -4,6 +4,7 @@ hedge an undecided value carries, and the SQL twin of the rule."""
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -141,6 +142,47 @@ def test_undisputed_clears_the_dispute_of_an_undecided_row(verdict: str) -> None
     assert (out.verdict, out.peers, out.refined_peers, out.review) == ("clear", [], [], False)
     proposed = memory_stage.undisputed(result, "decision", [CODING, "decision:proposed"])
     assert (proposed.verdict, proposed.review) == ("clear", False)
+
+
+def test_a_distilled_event_disputes_nothing() -> None:
+    """Two step records of one run read alike; neither contradicts the other."""
+    tags, trace = ["event", "from_observation"], "observe.extract:event:a>b"
+    result = ConflictResult(verdict="conflict", peers=[PEER], refined_peers=[PEER], review=True)
+    out = memory_stage.undisputed(result, "semantic", tags, source_trace=trace)
+    assert (out.verdict, out.peers, out.refined_peers, out.review) == ("clear", [], [], False)
+    duplicate = ConflictResult(verdict="duplicate", peers=[PEER])
+    assert memory_stage.undisputed(duplicate, "semantic", tags, source_trace=trace) is duplicate
+    assert memory_stage.disputes_nothing({"memory_type": "semantic", "source_trace": trace})
+
+
+@pytest.mark.parametrize(
+    ("tags", "trace"),
+    [
+        (["event", "from_observation"], "pipeline"),
+        (["nature", "observation"], "pipeline"),
+        (["hint", "from_observation"], "observe.extract:hint"),
+    ],
+)
+def test_a_claim_tagged_like_a_step_record_still_disputes(tags: list[str], trace: str) -> None:
+    """Tags are the writer's (an extracted fact may carry `observation`), and a session's
+    hint is a claim: only the distiller's event trace marks an event."""
+    result = ConflictResult(verdict="conflict", peers=[PEER])
+    assert memory_stage.undisputed(result, "semantic", tags, source_trace=trace) is result
+    row = {"memory_type": "semantic", "tags": tags, "source_trace": trace}
+    assert not memory_stage.disputes_nothing(row)
+
+
+@pytest.mark.parametrize("end", ["expires_at", "valid_to"])
+def test_a_row_past_either_end_disputes_nothing(end: str) -> None:
+    """No search serves it, so it contradicts nothing; one that ends later still does. A
+    version not yet written may carry its zone, a stored one does not."""
+    row = {"memory_type": "semantic", "expires_at": None, "valid_to": None}
+    now = datetime.now(UTC)
+    assert not memory_stage.disputes_nothing(row)
+    for zone in (UTC, None):
+        past, later = ((now + timedelta(days=d)).replace(tzinfo=zone) for d in (-1, 1))
+        assert memory_stage.disputes_nothing({**row, end: past})
+        assert not memory_stage.disputes_nothing({**row, end: later})
 
 
 def test_undisputed_takes_back_the_judgement_a_clear_owes() -> None:

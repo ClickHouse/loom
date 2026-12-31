@@ -1,6 +1,16 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, installApi, MIN_TARGET_PX } from "./fixtures";
+import {
+  ARCHIVE_SOURCE,
+  ARCHIVE_UNDO_HASH,
+  archiveJobId,
+  boxOf,
+  installApi,
+  knowledgeSourcesFixture,
+  MIN_TARGET_PX,
+  routeArchiveImports,
+  settled,
+} from "./fixtures";
 
 // The Library's cards and rows: a phone-width card keeps its parts inside it, and the row's
 // More menu shows before a hover and on a touch screen.
@@ -22,18 +32,191 @@ test("a library row's More menu shows without a hover, with a pointer or a touch
       viewport: { width: 1400, height: 900 },
     });
     const page = await context.newPage();
-    await open(page, "/library");
+    await open(page, "/documents");
     const row = page.locator("main [data-doc-row]").first();
     await expect(row.getByRole("button", { name: /^Actions for / })).toBeVisible();
     await context.close();
   }
 });
 
+test("the phone layout keeps focus on Add and hands removed controls to the picker", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 900 });
+  await installApi(page, { knowledgeRows: 4 });
+  const collections = [
+    { namespace: "col-notes", title: "Notes", parent: "", description: "", role: "writer", personal: false },
+  ];
+  await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
+  await page.goto("/documents?collection=col-notes");
+  await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+  const add = page.getByRole("button", { name: "Add document", exact: true });
+  await add.focus();
+  for (const width of [375, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(add).toHaveText(width === 375 ? "Add" : "Add document");
+    await expect(add).toBeFocused();
+    const bounds = await boxOf(add);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+  }
+  const picker = page.getByRole("button", { name: "Show the documents of" });
+  for (const name of ["New collection", "See who"]) {
+    const action = page.getByRole("button", { name, exact: true });
+    await action.focus();
+    await expect(action).toBeFocused();
+    await page.setViewportSize({ width: 375, height: 900 });
+    await expect(picker).toBeFocused();
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(add).toHaveText("Add document");
+  }
+});
+
+test.describe("phone header", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("a member can pass a collection document to an agent without sharing its contents", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text: string) => sessionStorage.setItem("copied", text) },
+      });
+    });
+    await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+    const collections = [
+      { namespace: "col-notes", title: "Field notes", role: "writer", parent: "", personal: false, description: "" },
+    ];
+    await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
+    await page.goto("/documents?collection=col-notes");
+    const first = page.locator("main [data-doc-row]").first();
+    await expect(first).toBeVisible();
+    await expect(page.getByRole("button", { name: "See who" })).toHaveText("See who");
+    await first.getByRole("button", { name: /^Actions for / }).click();
+    await page.getByRole("menuitem", { name: "Copy for agent" }).click();
+    await expect(page.getByText(/Document reference copied/).first()).toBeVisible();
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("copied") ?? "null"))).toEqual({
+      name: "loom_fetch",
+      arguments: { namespace: "col-notes", source_uri: "docs/runbooks/handbook-000.md" },
+    });
+  });
+
+  test("a source date and chunk count wrap before they hide the filename", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 });
+    await installApi(page, { knowledgeRows: 1 });
+    await page.route("**/v1/knowledge.list", (r) =>
+      r.fulfill({
+        json: {
+          total: 1,
+          next_cursor: null,
+          rows: [
+            {
+              title: "Team handbook",
+              source_uri: "docs/guide.md",
+              original_filename: "guide.md",
+              description: "Guide for the team",
+              tags: [],
+              chunk_count: 6,
+              has_blob: true,
+              superseded: false,
+              ingested_at: "2026-09-19T00:00:00Z",
+              source_modified_at: "2024-09-19T00:00:00Z",
+            },
+          ],
+        },
+      }),
+    );
+    await page.goto("/documents");
+    const row = page.locator("main [data-doc-row]").first();
+    await expect(row.getByText(/Source date/)).toBeVisible();
+    // The name is the line's first text, and what passes the line's edge is cut off.
+    const line = row.locator("span.truncate").filter({ hasText: /^guide\.md/ });
+    const fits = () =>
+      line.evaluate((el) => {
+        const name = document.createRange();
+        name.selectNode(el.firstChild!);
+        const { width, right } = name.getBoundingClientRect();
+        return width > 0 && right <= el.getBoundingClientRect().right;
+      });
+    expect(await fits()).toBe(true);
+    await page.setViewportSize({ width: 390, height: 812 });
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Most chunks" }).click();
+    await expect(row.getByText("6 chunks", { exact: true })).toBeVisible();
+    expect(await fits()).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  for (const width of [320, 375, 430]) {
+    test(`the first document and source controls are reachable at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 });
+      await installApi(page, { knowledgeRows: 10, knowledgeSources: knowledgeSourcesFixture() });
+      await page.goto("/documents");
+      const sources = page.getByRole("button", { name: "Sources (1)" });
+      const add = page.getByRole("button", { name: "Add document", exact: true });
+      const first = page.locator("main [data-doc-row]").first();
+      await expect(sources).toBeVisible();
+      await expect(first).toBeVisible();
+      const heading = await boxOf(page.getByRole("heading", { name: "Documents", exact: true }));
+      for (const action of [sources, add]) {
+        const box = await boxOf(action);
+        expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
+        expect(box.y).toBeLessThan(heading.y + heading.height);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      }
+      expect((await boxOf(first)).y).toBeLessThanOrEqual(290);
+      const title = first.getByText("Runbook 0: lane 0 recovery", { exact: true });
+      expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(
+        true,
+      );
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (width === 375) {
+        const tools = page.getByRole("button", { name: "Tools", exact: true });
+        await tools.click();
+        const dates = page.getByRole("button", { name: "Dates", exact: true });
+        await expect(page.getByRole("button", { name: "Checks", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Query history", exact: true })).toBeVisible();
+        await dates.click();
+        await expect(page.getByLabel("As recorded at", { exact: true })).toBeVisible();
+        await dates.click();
+        await tools.click();
+        await expect(dates).toBeHidden();
+        await expect(tools).toHaveAttribute("aria-expanded", "false");
+      }
+      await sources.click();
+      await expect(page.getByRole("tab", { name: "Sources", exact: true })).toBeVisible();
+      await sources.click();
+      await first.getByRole("button", { name: /^Preview / }).click();
+      await expect(page.getByRole("dialog", { name: "Runbook 0: lane 0 recovery" })).toBeVisible();
+    });
+  }
+});
+
 test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
 
+  test("a date filter stays in the accessible names of collapsed Dates and Tools", async ({ page }) => {
+    await open(page, "/documents");
+    const tools = page.getByRole("button", { name: /^Tools\b/ });
+    const dates = page.getByRole("button", { name: /^Dates\b/ });
+    await tools.click();
+    await dates.click();
+    const from = page.getByRole("group", { name: "Document dates" }).getByLabel("From", { exact: true });
+    await from.fill("2020-01-01");
+    await expect(page).toHaveURL(/from=2020-01-01/);
+    await dates.click();
+    await expect(dates).toHaveAttribute("aria-expanded", "false");
+    await expect(dates).toHaveAccessibleName("Dates, some in force");
+    await tools.click();
+    await expect(tools).toHaveAttribute("aria-expanded", "false");
+    await expect(tools).toHaveAccessibleName("Tools, date filter active");
+    await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+
+    await tools.click();
+    await dates.click();
+    await from.clear();
+    await expect(dates).toHaveAccessibleName("Dates");
+    await tools.click();
+    await expect(tools).toHaveAccessibleName("Tools");
+  });
+
   test("a library card keeps its metadata and tags inside the card", async ({ page }) => {
-    await open(page, "/library");
+    await open(page, "/documents");
     const cards = page.locator("main [data-doc-row]");
     await expect(cards.first()).toBeVisible();
     const outside = await page.evaluate(() =>
@@ -63,7 +246,7 @@ test("a sort over a partly loaded library says it covers the loaded documents", 
     has_blob: false,
   }));
   await page.route("**/v1/knowledge.list", (route) => route.fulfill({ json: { rows, next_cursor: "more" } }));
-  await page.goto("/library");
+  await page.goto("/documents");
   const bar = page.getByRole("search", { name: "Search and filters" });
   await expect(bar).toContainText("3 shown");
   await page.getByLabel("Sort documents").first().click();
@@ -96,7 +279,7 @@ test("a passage search that found nothing offers a report, and a partial answer 
           : { results: [] },
     }),
   );
-  await page.goto("/library");
+  await page.goto("/documents");
   await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
   await page.getByRole("button", { name: "Find a passage" }).click();
   const panel = page.getByRole("region", { name: "Find a passage" });
@@ -181,7 +364,7 @@ test("an opened document offers a report, and its schema check shows what it dec
       },
     }),
   );
-  await page.goto(`/library?doc=${encodeURIComponent(uri)}`);
+  await page.goto(`/documents?doc=${encodeURIComponent(uri)}`);
   const preview = page.getByRole("dialog", { name: title });
   const report = preview.getByRole("button", { name: /^Report a problem…/ });
   await expect(report).toBeVisible();
@@ -233,7 +416,7 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
       ...Array.from({ length: 8 }, (_, i) => entry(`col-notes-${i}`, "col-notes", `Session ${i + 1} notes`)),
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-notes");
+    await page.goto("/documents?collection=col-notes");
     const back = page.getByRole("button", { name: "Back to Customer interviews" });
     await expect(back).toBeVisible();
     const box = await boxOf(back);
@@ -248,7 +431,7 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
   });
 
-  test("goes back to the namespace when the parent is one the person cannot read", async ({ page }) => {
+  test("says what a parent the person cannot read is, with no way back to the namespace", async ({ page }) => {
     await installApi(page, { knowledgeRows: 4 });
     const collections = [
       {
@@ -261,13 +444,15 @@ test.describe("a collection's path on a phone with a touch pointer", () => {
       },
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-shared");
-    const back = page.getByRole("button", { name: /^Back to Namespace / });
+    await page.goto("/documents?collection=col-shared");
+    // A collection sits in no namespace: the namespace picked at the top is no place above it.
+    const back = page.getByRole("button", { name: "Back: a collection you can't open" });
     await expect(back).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Back to Namespace / })).toHaveCount(0);
     const box = await boxOf(back);
     expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
     await back.tap();
-    await expect(page).not.toHaveURL(/collection=/);
+    await expect(page.getByText(/^col-hidden: a collection you can't open/)).toBeVisible();
   });
 });
 
@@ -296,7 +481,7 @@ test.describe("a collection's path at 1400 px", () => {
       ...Array.from({ length: 8 }, (_, i) => entry(`col-notes-${i}`, "col-notes", `Session ${i + 1} notes`)),
     ];
     await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
-    await page.goto("/library?collection=col-notes");
+    await page.goto("/documents?collection=col-notes");
     const path = page.getByRole("navigation", { name: "Collection path" });
     await expect(path).toBeVisible();
     // The path and the chips share one line; the tree stands in for the select.
@@ -314,7 +499,7 @@ test.describe("a collection's path at 1400 px", () => {
       "Customer interviews from the third quarter's discovery round",
     );
     await page.keyboard.press("Escape");
-    await path.getByRole("link", { name: /^Namespace / }).focus();
+    await chips.getByRole("link", { name: "Session 1 notes" }).focus();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     const first = page.locator("main [data-doc-row]").first();
     await expect(first).toBeVisible();
@@ -328,4 +513,153 @@ test.describe("a collection's path at 1400 px", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
+});
+
+// The keyboard alone reaches the Library's Sources panel from the rail and moves between
+// its tabs with the arrow keys, each tab in the address.
+test("Documents opens sources in place and the arrow keys move through the tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  await page.goto("/memories");
+  await expect(page.locator("main h1").first()).toBeVisible();
+  const entry = page.getByRole("link", { name: "Documents", exact: true });
+  await entry.press("Enter");
+  const toggle = page.getByRole("button", { name: "Sources (1)" });
+  await toggle.press("Enter");
+  await expect(page).toHaveURL(/[?&]sources=open/);
+  await expect(entry).toHaveAttribute("aria-current", "page");
+  const sources = page.getByRole("tab", { name: "Sources", exact: true });
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  // Tab from the page's heading until the panel's selected tab has the focus.
+  for (let i = 0; i < 80 && !(await sources.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(sources).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  const catalogue = page.getByRole("tab", { name: "Catalogue" });
+  await expect(catalogue).toBeFocused();
+  await expect(catalogue).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=catalogue/);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=live/);
+  // Radix moves the focus on a timer: a second press before it lands moves from the old tab.
+  await page.keyboard.press("ArrowLeft");
+  await expect(catalogue).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  await expect(page).not.toHaveURL(/sources_tab=/);
+});
+
+// A namespace admin sets a source's archive date in its Edit card dialog; a passage of the
+// source found afterwards carries the Archived badge, and its name says the date.
+test("a source archived in its Edit card dialog labels its passages Archived", async ({ page }) => {
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  const [source] = knowledgeSourcesFixture();
+  const name = String(source.name);
+  const sent: Record<string, unknown>[] = [];
+  let archivedOn: string | null = null;
+  const lifecycle = () =>
+    archivedOn ? { status: "archived", archived_on: archivedOn, preferred: [] } : { status: "current" };
+  await page.route(/\/v1\/knowledge\.source\.(inspect|update)$/, async (route) => {
+    if (route.request().url().endsWith(".inspect")) {
+      return route.fulfill({ json: { ...source, documents: [], card: { lifecycle: null } } });
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    sent.push(body);
+    archivedOn = typeof body.archived_on === "string" && body.archived_on ? body.archived_on : null;
+    const card = { lifecycle: archivedOn ? lifecycle() : null };
+    return route.fulfill({ json: { name, card } });
+  });
+  await page.route("**/v1/knowledge.search", (route) =>
+    route.fulfill({
+      json: {
+        results: [
+          {
+            source_uri: "docs/design/overview.md",
+            chunk_idx: 0,
+            content: "The design overview the team kept in the old drive.",
+            score: 0.8,
+            tags: [`source:${name}`],
+            use_guidance: {
+              next_step: archivedOn ? "recheck_source" : "use",
+              reasons: archivedOn ? ["source_archived"] : [],
+              lifecycle: lifecycle(),
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/documents?sources=open");
+  await page.getByRole("list", { name: "Document sources" }).getByRole("button", { name, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name, exact: true });
+  await dialog.getByRole("button", { name: "Edit card…" }).click();
+  const card = page.getByRole("dialog", { name: `Edit card: ${name}` });
+  await card.getByLabel("Archived on").fill("2026-01-31");
+  expect(await violations(page)).toEqual([]);
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  expect(sent).toEqual([expect.objectContaining({ name, archived_on: "2026-01-31" })]);
+  expect(sent[0]).not.toHaveProperty("preferred_sources");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Find a passage" }).click();
+  const panel = page.getByRole("region", { name: "Find a passage" });
+  const field = panel.getByRole("textbox", { name: "Passage to find" });
+  await field.fill("design overview");
+  await field.press("Enter");
+  const hits = panel.getByRole("list", { name: "Passages found" }).getByRole("listitem");
+  await expect(hits).toHaveCount(1);
+  const hit = hits.first();
+  await expect(hit.getByText("Archived", { exact: true })).toBeVisible();
+  await expect(hit.getByRole("button", { name: /, Archived on 2026-01-31\.$/ })).toBeVisible();
+});
+
+// The keyboard alone undoes a chat source's history import from its details. Escape in the
+// name step closes the step alone and gives the focus back to Undo import; Enter on the
+// typed name confirms the count's hash, and the focus moves to the job's state line, since
+// the button leaves with the job's state.
+test("the keyboard undoes a source's history import, Escape closing the name step alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page, { knowledgeRows: 4 });
+  const sent = await routeArchiveImports(page, ["done_undo_previewed"]);
+  const id = archiveJobId("done_undo_previewed");
+  await page.goto("/library?sources=open");
+  await page.getByRole("button", { name: ARCHIVE_SOURCE, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: ARCHIVE_SOURCE, exact: true });
+  const job = dialog.getByRole("group", { name: `History import of ${ARCHIVE_SOURCE}` });
+  const undo = job.getByRole("button", { name: "Undo import", exact: true });
+  await expect(undo).toBeVisible();
+  // Tab inside the details until Undo import has the focus.
+  for (let i = 0; i < 200 && !(await undo.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(undo).toBeFocused();
+  await page.keyboard.press("Enter");
+  const step = page.getByRole("dialog", { name: `Undo the import into ${ARCHIVE_SOURCE}?` });
+  const typed = step.getByLabel(/to confirm$/);
+  await expect(typed).toBeFocused();
+  await settled(step);
+  await page.keyboard.press("Escape");
+  await expect(step).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(undo).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(typed).toBeFocused();
+  await page.keyboard.type(ARCHIVE_SOURCE);
+  await page.keyboard.press("Enter");
+  await expect(step).toHaveCount(0);
+  await expect(job.getByRole("status").first()).toBeFocused();
+  expect(sent).toEqual([
+    expect.objectContaining({ name: ARCHIVE_SOURCE, undo_job: id, dry_run: true }),
+    expect.objectContaining({ name: ARCHIVE_SOURCE, undo_job: id, dry_run: true }),
+    expect.objectContaining({
+      name: ARCHIVE_SOURCE,
+      undo_job: id,
+      confirm: ARCHIVE_SOURCE,
+      preview_sha256: ARCHIVE_UNDO_HASH,
+    }),
+  ]);
 });

@@ -1,10 +1,10 @@
 """Which knowledge.list filters combine (FR-43). Pure: no I/O.
 
 `delimiter` lists one folder in path order. A filter that orders the list another way or
-selects by marks, drafts, protection, properties or hidden text does not combine with it;
-every other filter combines with every other one and with the cursor. `deleted_only`
-lists one namespace's deleted documents by deletion time, so only the scope, the page,
-the projection and `uri_prefix` combine with it."""
+selects by marks, the decisions a document rests on, drafts, protection, properties or
+hidden text or an address fragment does not combine with it. The other filters combine
+with each other and with the cursor. `deleted_only` lists deleted documents by deletion
+time, so only the scope, the page, the projection and `uri_prefix` combine with it."""
 
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ DELIMITER_EXCLUSIVE: tuple[str, ...] = (
     "has_open_draft",
     "my_drafts",
     "protected",
+    "cause",
+    "rests_on",
+    "uri_contains",
 )
 
 # The fields whose value, when not the default, refuses `deleted_only`, in the order a
@@ -49,20 +52,30 @@ DELETED_ONLY_EXCLUSIVE: tuple[str, ...] = (
     "mine",
     "holds_hidden_text",
     "hidden_not_checked",
+    "cause",
+    "rests_on",
+    "uri_contains",
 )
-# The fields a `deleted_only` page applies: the scope, the page, the projection, and
-# `uri_prefix`, which finds one document's tombstone by its address (a prefix of the
-# table's sort key, so it narrows the read without changing the order).
+# The fields a `deleted_only` page applies: the scope, the page, the projection, the reply
+# budget, and `uri_prefix`, which finds one document's tombstone by its address (a prefix
+# of the table's sort key, so it narrows the read without changing the order). `audience`
+# is part of the scope: the gate admits the namespace only when the audience reads it too,
+# before any listing runs.
 # Every KnowledgeListInput field is in exactly one of the two tuples
 # (tests/unit/test_list_filters.py census).
 DELETED_ONLY_COMPATIBLE: tuple[str, ...] = (
     "org",
     "namespace",
+    "audience",
     "uri_prefix",
     "limit",
     "cursor",
     "fields",
     "deleted_only",
+    "reply_chars",
+    # `include_per_item` is the per-item scope the transport binds before the handler
+    # runs; neither listing reads a mirrored copy, so it changes neither page.
+    "include_per_item",
 )
 
 ONE_FOLDER = "delimiter lists one folder: send at most one uri_prefix"

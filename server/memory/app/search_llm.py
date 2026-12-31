@@ -8,10 +8,10 @@ extraction preamble are imported lazily inside each fn.
 from __future__ import annotations
 
 import asyncio
-import math
+import hashlib
 from collections.abc import Callable
 
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.llm.json_text import strip_code_fence
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.search_prompts import (
@@ -20,7 +20,7 @@ from server.memory.domain.search_prompts import (
     _LLM_TRIPLE_PROMPT,
     _VERB_SYNONYM_PROMPT,
 )
-from server.memory.domain.search_text import canonicalize_verb
+from server.memory.domain.search_text import canonicalize_verb, verb_phrase
 from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
@@ -128,18 +128,20 @@ async def extract_derived_intent_llm(
 
 
 def _org_key(key: str) -> str:
-    """`key` within the request's org (`genai.request_org`, as the embedding
-    cache scopes its keys); "" outside a request, where nothing is cached: an
-    org never learns from a fast reply what another asked."""
-    from server.observability.genai import request_org
+    """`key` within the request's org (`genai.cache_org`, as the embedding
+    cache scopes its keys); "" outside a request and under private work, where
+    nothing is cached: an org never learns from a fast reply what another asked."""
+    from server.observability.genai import cache_org
 
-    org = request_org()
+    org = cache_org()
     return f"{org}\0{key}" if org else ""
 
 
-# Each answer the LLM gave, by org and text; a miss calls the LLM again.
+# Each answer the LLM gave, by org and a digest of the text, so a key's size does not
+# follow the query's; a miss calls the LLM again. An answer names what a query named, so
+# it lives no longer than the server caches' erasure bound.
 _QUERY_ENTITY_CACHE: TtlCache[str, list[list[str]]] = TtlCache(
-    math.inf, name="memory.query_entities", maxsize=2048
+    ENTRY_LIFE_MAX_S, name="memory.query_entities", maxsize=2048
 )
 
 
@@ -154,14 +156,18 @@ async def extract_query_triples_llm(
     look up matching stored triples in loom.entity_triples for the
     triple-boost leg of graph mode. Cached per org and query, fail-open
     ([] on error). Wildcard '?' permitted for unknown subject or object —
-    the matcher treats it as a SQL LIKE %% on that field.
+    the matcher treats it as a SQL LIKE %% on that field. The subject and
+    object are canonical; the verb is as said, case-folded and underscore-
+    joined (`verb_phrase`) but not stemmed: `expand_verb_synonyms` stems it
+    once, and a stem stemmed again can change (`found_by` -> `find_by`).
 
     `on_llm_call` fires only when a real completion is issued (cache
     hits cost nothing).
     """
     if not query or not query.strip():
         return []
-    key = _org_key("TRIPLES:" + query.strip().lower())
+    asked = query.strip().lower().encode("utf-8", "surrogatepass")
+    key = _org_key("TRIPLES:" + hashlib.blake2b(asked, digest_size=16).hexdigest())
     cached = _QUERY_ENTITY_CACHE.get(key) if key else None
     if cached is not None:
         return [tuple(t) for t in cached]  # type: ignore[misc]
@@ -193,9 +199,9 @@ async def extract_query_triples_llm(
             if not isinstance(item, dict):
                 continue
             s = canonical_entity_text(str(item.get("s", "")))
-            v = canonicalize_verb(str(item.get("v", "")))
+            v = verb_phrase(" ".join(str(item.get("v", "")).split()))
             o = canonical_entity_text(str(item.get("o", ""))) or "?"
-            if not v or len(v) < 2:
+            if len(canonicalize_verb(v)) < 2:
                 continue
             if not s and not o:
                 continue
@@ -209,7 +215,7 @@ async def extract_query_triples_llm(
 
 
 _VERB_SYNONYM_CACHE: TtlCache[str, list[str]] = TtlCache(
-    math.inf, name="memory.verb_synonyms", maxsize=10_000
+    ENTRY_LIFE_MAX_S, name="memory.verb_synonyms", maxsize=10_000
 )
 
 

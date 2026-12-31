@@ -118,10 +118,29 @@ FAILING_FULL = tier_health.failed(None, "clang_full", "harness exit 1: x", T0).t
             "./objects\nfatal: failed to write object",
             "permission",
         ),
+        # Loom's refusal of an entry's remote
+        (
+            "repository job refused: the entry's remote is not a path on the server or a "
+            "remote code.repo.add takes",
+            "egress",
+        ),
     ],
 )
 def test_an_error_is_classified_into_its_kind(text: str, kind: str) -> None:
     assert tier_health.classify(text) == kind
+
+
+def test_a_full_dependents_queue_is_its_own_kind_whose_fix_is_the_drain() -> None:
+    """The record keeps the error's class name (`caller_text`), so `ScanQueueFull`, which a
+    worker of the previous version raises on a full scan record, is what the kind's pattern
+    reads."""
+    error = f"commit {'c' * 12}: ScanQueueFull"
+    record = tier_health.failed(None, "ingest", error, T0)
+    assert record.kind == "dependents_backlog"
+    assert "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS" in record.fix
+    assert tier_health.owner(record.kind) == "operator"
+    assert tier_health.reason(record.kind) == "repair queue full"
+    assert tier_health.error_line(record.kind, record.error) == error
 
 
 def test_an_egress_fix_names_the_proxy_that_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -153,6 +172,34 @@ def test_an_egress_fix_names_the_proxy_that_refused(monkeypatch: pytest.MonkeyPa
         assert record.kind == "egress" and record.error.endswith(reason)
         assert record.fix.startswith("Loom refused the job")
         assert tier_health.error_line("egress", record.error).endswith(reason)
+
+
+def test_the_refusal_of_an_entrys_remote_has_a_fix_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the record of Loom's refusal of an entry's remote is another kind than
+    `egress`, when its error or error line is another text than the fixed sentence, or
+    when its fix is the allowlist's or a proxy's: it says what the entry's admin and the
+    operator do, with the git proxy set too, where every other `egress` text reads as
+    that proxy's refusal."""
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    from server.settings import settings
+
+    for proxy in ("", "http://proxy.example:3128"):
+        monkeypatch.setattr(settings, "code_git_proxy_url", proxy)
+        record = tier_health.failed(None, "fetch", UNREAD_REMOTE_REFUSAL, T0)
+        assert (record.kind, record.error) == ("egress", UNREAD_REMOTE_REFUSAL)
+        assert tier_health.error_line("egress", record.error) == UNREAD_REMOTE_REFUSAL
+        for named in (
+            "code.repo.add",
+            "git_remote",
+            "github_token",
+            "a path on the server",
+            "does not print",
+        ):
+            assert named in record.fix
+        assert "outbound_hosts_allowlist" not in record.fix and "git proxy" not in record.fix
+        assert tier_health.fix_for("egress", record.error, name_where=False) == record.fix
 
 
 def test_a_harness_exit_that_names_a_network_error_is_a_network_failure() -> None:
@@ -266,7 +313,7 @@ def test_a_credential_fix_names_the_host_the_submodule_and_the_setting() -> None
 @pytest.mark.parametrize(
     "secret",
     [
-        "https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r",
+        "https://x-access-token:" + "ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r",
         "token ghp_abc" + "0" * 33,
         "Authorization: Basic eC1hY2Nlc3MtdG9rZW46c2VjcmV0",
         "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
@@ -559,6 +606,25 @@ def test_every_compiler_tier_whose_worker_is_off_is_switched_off(
     assert recorder.switched_off_tiers() == frozenset()
 
 
+def _assert_root_needs(fix: str) -> None:
+    """A JVM note's fix says what each skip reason needs: Gradle's wrapper and version,
+    sbt's version and its Scala, who installs sbt, and the layouts no action makes
+    indexable; no tool waits for a later Loom version."""
+    for words in (
+        "A Gradle root needs its wrapper (gradlew) for Gradle 8.5 or newer",
+        "outside src/*/resources, buildSrc and its included builds",
+        "an Android build and Scala under Gradle are not indexed and need no action",
+        "Kotlin under Maven is not indexed and needs no action",
+        "An sbt root needs sbt 1.9.0 or newer in project/build.properties and a Scala "
+        "source outside project/ and src/*/resources",
+        "sbt 2 is not supported and Java under sbt is not indexed, and neither needs action",
+        "sbt is not installed for the tier is the operator's: run the toolchain install",
+        "a pom.xml, a Gradle settings or build file, or a build.sbt in a directory above them",
+    ):
+        assert words in fix, words
+    assert "not built by this Loom version" not in fix
+
+
 def test_a_jvm_note_is_unavailable_with_its_own_kind_reason_owner_and_fix() -> None:
     error = "./ (gradle: not built by this Loom version)"
     note = tier_health.unavailable(None, "jvm", error, T0, kind="jvm_not_built")
@@ -566,8 +632,10 @@ def test_a_jvm_note_is_unavailable_with_its_own_kind_reason_owner_and_fix() -> N
     assert not note.failing and note.failed_passes == 0
     assert tier_health.REASONS["jvm_not_built"] == "no build root built"
     assert tier_health.OWNER_BY_KIND["jvm_not_built"] == "tenant"
-    assert note.fix.startswith("No build root of this repository built")
-    assert "Gradle and sbt roots are not built by this Loom version" in note.fix
+    assert note.fix.startswith(
+        "No build root of this repository built, so its Java, Kotlin and Scala files"
+    )
+    _assert_root_needs(note.fix)
     assert note.fix.endswith("The note clears at the first pass that builds a root.")
     assert tier_health.parse("jvm", note.to_json()) == note
     # a note without a kind is still a dependency the tier cannot fetch
@@ -628,7 +696,7 @@ async def test_a_lost_lease_records_nothing() -> None:
     repo = _StateRepo()
 
     async def lost(*_: Any) -> None:
-        raise EntryLockLost("entry lease lost")
+        raise EntryLockLost("scip_entry:o/n")
 
     await _run_tier("server.code.workers.scip_delta", repo, lost)
     assert repo.writes == []
@@ -789,7 +857,7 @@ def test_as_of_counts_a_compiler_tiers_lag_from_the_published_status() -> None:
 
 def test_a_remote_url_credential_is_redacted_from_a_fetch_error() -> None:
     health = tier_health.failed(
-        None, "fetch", "fetch https://bot:s3cretvalue@git.example.com/o/r.git: refused", T0
+        None, "fetch", "fetch https://bot:" + "s3cretvalue@git.example.com/o/r.git: refused", T0
     )
     assert "s3cretvalue" not in health.error
     assert "https://***@git.example.com/o/r.git" in health.error
@@ -839,7 +907,7 @@ async def test_an_entry_a_held_call_stopped_is_not_recorded_healthy() -> None:
 
     fresh = PassBudget(started=time.monotonic(), stop_after=time.monotonic() + 600)
     await ingest_pass._run_leg(result, fresh, [plan], "walk", held)
-    ingest_pass._ingest_served(plan.cfg, result)
+    await ingest_pass._ingest_served(_StateRepo(), plan.cfg, result)
     assert result.unserved == {("o", "code-x")}
     assert result.tier_outcomes == {}
     assert not result.partial
@@ -863,8 +931,8 @@ async def test_a_held_commit_is_not_recorded_healthy(monkeypatch: pytest.MonkeyP
     stream = pass_stream.CommitStream(_Cfg(), _StateRepo(), "b" * 40, "a" * 40, ["c" * 40], result)
     stream._ctx = {}
     assert await stream.step(None) is False
-    ingest_pass._ingest_served(_Cfg(), result)
-    assert result.tier_outcomes == {}
+    await ingest_pass._ingest_served(_StateRepo(), _Cfg(), result)
+    assert result.tier_outcomes == {} and result.unblocked == set()
 
 
 @pytest.mark.asyncio
@@ -922,7 +990,7 @@ async def test_scip_full_records_the_full_run(
             "4.0 GiB free at /cache, at or below the 5 GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
         ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
-        "lease_lost": EntryLockLost("entry lease lost"),
+        "lease_lost": EntryLockLost("scip_entry:o/n"),
     }.get(outcome)
 
     async def full_index(*_: Any, **__: Any) -> Any:
@@ -984,7 +1052,8 @@ def test_a_full_disk_is_disk_even_when_the_transfer_hung_up() -> None:
     assert tier_health.classify(text) == "disk"
 
 
-def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_full() -> None:
+@pytest.mark.asyncio
+async def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_full() -> None:
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
 
@@ -993,9 +1062,85 @@ def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_f
     result = CodeIngestResult()
     result.cut("code-y:walk", cfg=cut_cfg)
     for cfg in (_Cfg(), cut_cfg, other_org):
-        ingest_pass._ingest_served(cfg, result)
+        await ingest_pass._ingest_served(_StateRepo(), cfg, result)
     # another org's entry of the same namespace was served: the cut is not its
     assert result.tier_outcomes == {("o", "code-x", "ingest"): "", ("p", "code-y", "ingest"): ""}
+
+
+def _failing(kind: str, error: str) -> str:
+    """A failing ingest record of `kind`, as `recorder.record` stores it."""
+    return json.dumps(
+        {
+            "error": error,
+            "failed_passes": 148,
+            "failing_since": "2026-01-01T00:00:00+00:00",
+            "fix": "",
+            "kind": kind,
+            "last_failed_at": "2026-01-02T00:00:00+00:00",
+            "last_ok_at": "",
+            "state": "failing",
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "error", "unblocked", "readable", "cleared"),
+    [
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", True, True, True),
+        ("unknown", "commit bbbbbbbbbbbb: a write timed out", True, True, False),
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", False, True, False),
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", True, False, False),
+    ],
+    ids=["dependents_backlog", "another kind", "commits waited", "record unreadable"],
+)
+async def test_a_cut_pass_whose_commits_did_not_wait_clears_only_a_dependents_backlog_record(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    error: str,
+    unblocked: bool,
+    readable: bool,
+    cleared: bool,
+) -> None:
+    """A budget cut leaves the entry unserved, so its parser tier is not known healthy. A
+    `dependents_backlog` record says the next commit waits for the drain: an entry whose
+    commits did not wait this pass (one landed, or none was left) shows it no longer does,
+    and the recovered record is written. A record of another kind stays, since a commit
+    that did not wait says nothing about it, and so does the backlog record of an entry
+    whose commits waited or whose record cannot be read."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    now = datetime(2026, 1, 3, tzinfo=UTC)
+    monkeypatch.setattr(recorder, "utc_now", lambda: now)
+    stored = _failing(kind, error)
+    repo = _StateRepo({"tier_health:ingest": stored})
+    if not readable:
+
+        async def unreadable(org: str, ns: str, key: str) -> str:
+            raise RuntimeError("the state read timed out")
+
+        monkeypatch.setattr(repo, "get_state", unreadable)
+    result = CodeIngestResult()
+    result.cut("code-x:walk", cfg=_Cfg())
+    if unblocked:
+        result.unblocked.add(("o", "code-x"))
+    await ingest_pass._ingest_served(repo, _Cfg(), result)
+    for (org, ns, tier), failure in result.tier_outcomes.items():
+        await recorder.record(repo, org, ns, tier, failure or None)
+    if not cleared:
+        assert result.tier_outcomes == {} and repo.writes == []
+        return
+    assert json.loads(repo.state["tier_health:ingest"]) == {
+        "error": "",
+        "failed_passes": 0,
+        "failing_since": "",
+        "fix": "",
+        "kind": "",
+        "last_failed_at": "",
+        "last_ok_at": "2026-01-03T00:00:00+00:00",
+        "state": "ok",
+    }
 
 
 @pytest.mark.asyncio
@@ -1018,6 +1163,34 @@ async def test_a_failed_clone_records_the_fetch_tier(
     assert await ingest_pass._run_repo(cfg, result) is None
     error = result.tier_outcomes[("o", "code-x", "fetch")]
     assert error.startswith("clone https://github.com/o/r.git: fatal: could not read Username")
+
+
+@pytest.mark.asyncio
+async def test_a_clone_refused_for_the_entrys_remote_records_the_sentence_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the clone step of a pass records, for Loom's refusal of an entry's
+    remote, another text in the `fetch` tier than the fixed sentence: the record holds
+    no part of the remote."""
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+
+    async def refused_clone(*_: Any) -> tuple[bool, str]:
+        return False, UNREAD_REMOTE_REFUSAL
+
+    monkeypatch.setattr(bootstrap, "clone_in_background", refused_clone)
+    cfg = type(
+        "Refused",
+        (_Cfg,),
+        {
+            "git_dir": str(tmp_path / "none.git"),
+            "git_remote": "git+ssh://git@git.example/acme/api.git",
+        },
+    )()
+    result = CodeIngestResult()
+    assert await ingest_pass._run_repo(cfg, result) is None
+    assert result.tier_outcomes[("o", "code-x", "fetch")] == UNREAD_REMOTE_REFUSAL
 
 
 @pytest.mark.asyncio
@@ -1096,7 +1269,7 @@ async def test_a_walk_step_that_fails_in_its_own_handler_records_the_ingest_tier
     result = CodeIngestResult()
     run = ingest_pass._maybe_reconcile if step == "reconcile" else ingest_pass._maybe_rechunk
     await run(repo, _Cfg(), "a" * 40, result)  # logged, never raised
-    ingest_pass._ingest_served(_Cfg(), result)
+    await ingest_pass._ingest_served(_StateRepo(), _Cfg(), result)
     assert result.tier_outcomes[("o", "code-x", "ingest")] == f"{step}: RuntimeError"
 
 
@@ -1171,3 +1344,261 @@ async def test_a_failed_git_step_keeps_its_output_for_the_record(tmp_path: Path)
     with pytest.raises(Exception) as ei:
         await compiler_tier.git(tmp_path, "rev-parse", "HEAD")
     assert "rev-parse" in recorder.error_text(ei.value)
+
+
+# --- the JVM tier's failure kinds -----------------------------------------------------
+
+_JVM_CLOSING = "jvm harness: a build failed — nothing written, the window retries"
+_EXIT_LINES = (
+    ">> jvm build failed: ./ (exit 152: a process used its CPU time limit, "
+    "LOOM_CODE_SANDBOX_CPU_SECONDS)",
+    ">> jvm build failed: ./ (exit 137: killed, often out of memory; "
+    "LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)",
+)
+
+
+# what a build prints before its failure, with the tree's path as the tools print it
+_JVM_PROGRESS = "".join(f"[INFO] Compiling /work/tree/src/main/java/F{n}.java\n" for n in range(40))
+
+
+def _jvm_output(*failed: tuple[str, str]) -> str:
+    """The JVM harness's output as `print_failures` prints it: for each failed root, the
+    last 40 lines of its log with their own line ends, a line break when the last has
+    none, then its fixed line; the closing line after the last."""
+    out = ""
+    for log, line in failed:
+        tail = "".join((_JVM_PROGRESS + log).splitlines(keepends=True)[-40:])
+        out += (tail if tail.endswith("\n") else tail + "\n") + line + "\n"
+    return out + _JVM_CLOSING + "\n"
+
+
+def _jvm_record(out: str) -> tier_health.TierHealth:
+    """The record the worker writes for the harness exit that printed `out`."""
+    from server.code.app.index import tier_health as health_app
+
+    err = compiler_tier.harness_failure(1, out, Unmasked(out.encode()))
+    return tier_health.failed(None, "jvm", health_app.error_text(err), T0, kind=err.kind)
+
+
+def _jvm_cases() -> list[tuple[str, str]]:
+    """Each log of test_jvm_roots.py with the fixed line `failure` prints for it, and the
+    sandbox limits' lines over a Maven log."""
+    from tests.unit.test_jvm_roots import FAILED_LOGS, MAVEN_COMPILE
+
+    return [*FAILED_LOGS.values(), *((MAVEN_COMPILE, line) for line in _EXIT_LINES)]
+
+
+def _without_marker(line: str) -> str:
+    return line.split(": ", 1)[1]
+
+
+def test_jvm_error_line_from_the_kept_record() -> None:
+    """The record keeps 600 characters, which hold the last fixed line: the error line is
+    that line after its marker, the root, the why and the cause the harness read."""
+    for log, line in _jvm_cases():
+        rec = _jvm_record(_jvm_output((log, line)))
+        assert rec.kind == ("jvm_dependency" if "dependencies unavailable" in line else "jvm_build")
+        assert len(rec.error) == tier_health.ERROR_CHARS
+        assert line in rec.error
+        expected = _without_marker(line)
+        if len(expected) > tier_health.ERROR_LINE_CHARS:
+            expected = "…" + expected[-(tier_health.ERROR_LINE_CHARS - 1) :]
+        assert tier_health.error_line(rec.kind, rec.error) == expected
+        assert "/work/tree" not in tier_health.error_line(rec.kind, rec.error)
+
+
+def test_jvm_fix_agrees_between_the_record_and_the_banner() -> None:
+    """The stored fix reads the whole output, the problems banner the kept record: both
+    hold the same last fixed line, so the fixes are one."""
+    for log, line in _jvm_cases():
+        rec = _jvm_record(_jvm_output((log, line)))
+        assert tier_health.fix_for(rec.kind, rec.error, name_where=False) == rec.fix
+
+
+def test_jvm_kind_with_two_roots() -> None:
+    from tests.unit.test_jvm_roots import MAVEN_COMPILE, MAVEN_DEPENDENCY
+
+    build = (MAVEN_COMPILE, ">> jvm build failed: a: [ERROR] a/App.java:[1,1] cannot find symbol")
+    dependency = (
+        MAVEN_DEPENDENCY,
+        ">> jvm dependencies unavailable: b: [ERROR] Could not transfer",
+    )
+    rec = _jvm_record(_jvm_output(build, dependency))
+    assert rec.kind == "jvm_dependency"
+    assert tier_health.error_line(rec.kind, rec.error) == "b: [ERROR] Could not transfer"
+    assert rec.fix == tier_health.fix_for("jvm_dependency", "")
+    assert rec.fix.startswith("The build could not download a dependency or plugin")
+
+
+def test_jvm_kind_is_the_last_fixed_lines() -> None:
+    """A failed root's log tail comes before its fixed line and can hold a line that reads
+    as a fixed line: the last fixed line gives the kind, as it gives the error line."""
+    from tests.unit.test_jvm_roots import MAVEN_COMPILE, MAVEN_COMPILE_LINE
+
+    # a log whose forged line ends it, with or without a line break (a JVM killed mid-line)
+    for forged in (
+        f"{MAVEN_COMPILE}>> jvm dependencies unavailable: x\n",
+        f"{MAVEN_COMPILE}>> jvm dependencies unavailable: x",
+    ):
+        rec = _jvm_record(_jvm_output((forged, MAVEN_COMPILE_LINE)))
+        assert rec.kind == "jvm_build"
+        assert tier_health.error_line(rec.kind, rec.error) == _without_marker(MAVEN_COMPILE_LINE)
+        assert rec.fix.startswith("The repository's build failed")
+    out = f">> jvm build failed: x\n>> jvm dependencies unavailable: ./: y\n{_JVM_CLOSING}\n"
+    assert tier_health.classify(out) == "jvm_dependency"
+
+
+def test_jvm_kinds_win_over_later_kinds() -> None:
+    """A build's log tail comes before the fixed lines and can read as any later kind;
+    a full disk stays the disk."""
+    refused = "Connection refused\n>> jvm dependencies unavailable: ./: Could not GET 'x'\n"
+    assert tier_health.classify(refused) == "jvm_dependency"
+    built = "fatal: could not read Username for 'https://h'\n>> jvm build failed: ./: x\n"
+    assert tier_health.classify(built) == "jvm_build"
+    for marker in (">> jvm build failed: ./", ">> jvm dependencies unavailable: ./"):
+        assert tier_health.classify(f"No space left on device\n{marker}: x\n") == "disk"
+
+
+@pytest.mark.parametrize(
+    ("why", "names"),
+    [
+        ("exit 152: a process used its CPU time limit", ["LOOM_CODE_SANDBOX_CPU_SECONDS"]),
+        (
+            "exit 137: killed, often out of memory",
+            [
+                "LOOM_CODE_SCIP_JVM_HEAP_MB",
+                ".mvn/jvm.config",
+                "org.gradle.jvmargs",
+                ".jvmopts",
+                "lowers it",
+            ],
+        ),
+        (
+            "a JVM ran out of heap",
+            [
+                "LOOM_CODE_SCIP_JVM_HEAP_MB",
+                ".mvn/jvm.config",
+                "org.gradle.jvmargs",
+                ".jvmopts",
+                "raises",
+            ],
+        ),
+        (
+            "a JVM could not reserve its memory",
+            ["LOOM_CODE_SANDBOX_MEMORY_MB", "org.gradle.jvmargs", ".jvmopts"],
+        ),
+        ("a JVM the build started was killed", ["the javac Maven forks", "Gradle's build JVM"]),
+        ("a thread could not start", ["LOOM_CODE_SANDBOX_MAX_PIDS"]),
+        (
+            "the build asks for a JDK the tier does not have",
+            [
+                "LOOM_CODE_SCIP_JVM_BIN_DIR",
+                "toolchain resolver plugin",
+                "org.gradle.toolchains.foojay-resolver-convention",
+                "Gradle older than 8.5",
+                "sbt older than 1.9.0",
+            ],
+        ),
+        (
+            "semanticdb-scalac has no release for this Scala version",
+            ["the plugin's version in the pom", "ThisBuild / semanticdbVersion", "4.15.2"],
+        ),
+        (
+            "com.acme:core is built in this repository, not by this root's default build",
+            ["the root's default build"],
+        ),
+    ],
+)
+def test_jvm_fix_by_why(why: str, names: list[str]) -> None:
+    """Each why the harness writes has its own fix, naming the side that acts and what
+    it changes; the why counts right after the root, not in the cause after it."""
+    cause = "[ERROR] (a JVM ran out of heap) in a test name"
+    fix = tier_health.fix_for(
+        "jvm_build", f"log\n>> jvm build failed: app ({why}): {cause}\n{_JVM_CLOSING}"
+    )
+    for name in names:
+        assert name in fix
+    assert fix.endswith("retries every pass.")
+    without_why = tier_health.fix_for("jvm_build", f">> jvm build failed: app: {cause}\n")
+    assert without_why.startswith("The repository's build failed")
+    assert fix != without_why
+
+
+def test_jvm_fix_without_a_why_is_the_builds() -> None:
+    """A why counts only at the line's first ` (`, before any `: `: a why's words in the
+    cause, or after a directory that holds ` (`, leave the build's fix."""
+    for line in (
+        ">> jvm build failed: app: [ERROR] cannot find symbol",
+        ">> jvm build failed: app (scip-java wrote no index)",
+        ">> jvm build failed: app: [ERROR] (a JVM ran out of heap) x",
+        ">> jvm build failed: app: [ERROR] x (a JVM ran out of heap)",
+        ">> jvm build failed: mods (old): [ERROR] (a JVM ran out of heap) x",
+    ):
+        fix = tier_health.fix_for("jvm_build", line)
+        assert fix.startswith("The repository's build failed: the error names the root")
+
+
+def test_every_jvm_kind_has_a_fix_of_its_own() -> None:
+    """Each JVM kind a record can carry is answered by name: a failed build by its why,
+    every other kind by its own text, so no kind falls through to another kind's fix."""
+    kinds = {kind for kind in tier_health.REASONS if kind.startswith("jvm_")}
+    assert kinds == {"jvm_build", *tier_health._JVM_FIXES}
+    assert len({tier_health.fix_for(kind, "") for kind in kinds}) == len(kinds)
+
+
+def test_jvm_fix_whys_are_the_harness_words() -> None:
+    """The fixes read the whys in the words `jvm_roots.py failure` writes them."""
+    from tests.unit.test_jvm_roots import jvm_roots
+
+    whys = [why for why, _ in jvm_roots._WORDS]
+    whys += list(jvm_roots.EXIT_WHYS.values()) + [f"g:a {jvm_roots.SIBLING_WHY}"]
+    generic = tier_health.fix_for("jvm_build", ">> jvm build failed: a: x")
+    fixes = {tier_health.fix_for("jvm_build", f">> jvm build failed: a ({why}): x") for why in whys}
+    assert generic not in fixes
+    assert len(fixes) == len(whys)
+
+
+def test_jvm_kinds_owners_and_reasons() -> None:
+    assert tier_health.REASONS["jvm_build"] == "JVM build failed"
+    assert tier_health.REASONS["jvm_dependency"] == "JVM dependency unavailable"
+    assert tier_health.REASONS["jvm_partly_built"] == "some sources not built"
+    assert tier_health.OWNER_BY_KIND["jvm_build"] == "tenant"
+    assert tier_health.OWNER_BY_KIND["jvm_partly_built"] == "tenant"
+    assert tier_health.OWNER_BY_KIND["jvm_dependency"] == "shared"
+
+
+def test_jvm_fixed_line_stays_in_the_classified_tail() -> None:
+    """A reactor of sixty modules keeps the fixed line in the tail the worker classifies."""
+    blocks = "".join(
+        f"[INFO] Building mod-{n} 1.0 [{n}/60]\n"
+        f"[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ mod-{n} ---\n"
+        "[INFO] Compiling 12 source files with javac [debug target 17] to target/classes\n"
+        for n in range(1, 61)
+    )
+    error = (
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0"
+        ":compile (default-compile) on project mod-60: Compilation failure"
+    )
+    out = f"{blocks}{error}\n>> jvm build failed: ./: {error}\n{_JVM_CLOSING}\n"
+    assert tier_health.classify(out[-compiler_tier.HARNESS_TAIL_CHARS :]) == "jvm_build"
+
+
+def test_partly_built_note() -> None:
+    error = "g (gradle: not built by this Loom version)"
+    note = tier_health.unavailable(None, "jvm", error, T0, kind="jvm_partly_built")
+    assert (note.state, note.kind, note.error) == ("unavailable", "jvm_partly_built", error)
+    assert not note.failing and note.failed_passes == 0
+    assert tier_health.owner(note.kind) == "tenant"
+    assert tier_health.reason(note.kind) == "some sources not built"
+    assert note.fix.startswith("Part of this repository was not built")
+    _assert_root_needs(note.fix)
+    assert note.fix.endswith("The note clears at the first pass that leaves no source out.")
+    later = T0 + timedelta(hours=1)
+    after = tier_health.unavailable(
+        tier_health.unavailable(None, "jvm", "./ (x)", T0, kind="jvm_not_built"),
+        "jvm",
+        error,
+        later,
+        kind="jvm_partly_built",
+    )
+    assert after.failing_since == later.isoformat(timespec="seconds")

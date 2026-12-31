@@ -80,6 +80,15 @@ test("a non-string main_root is unreadable; a record without one, or with an unk
   assert.equal(readDurable(file).state, "ok");
 });
 
+test("a record with a malformed work value stays readable", (t) => {
+  const env = home(t);
+  const file = durablePath("sessions", "s1", { env });
+  for (const work of [5, "x", null, { name: 1 }]) {
+    assert.equal(writeDurable(file, { ...record("s1"), work }), true);
+    assert.equal(readDurable(file).state, "ok", JSON.stringify(work));
+  }
+});
+
 test("a missing record reads missing; torn JSON or a wrong shape reads unreadable", (t) => {
   const env = home(t);
   const file = durablePath("sessions", "s1", { env });

@@ -83,13 +83,22 @@ def _top_level_parts(text: str) -> list[str]:
     return out
 
 
+def declaration_signature(signature: str) -> str:
+    """The build constraint distinguishes symbol IDs but is not part of a Go type."""
+    if signature.endswith("]"):
+        declaration, marker, _ = signature.rpartition(" [go:build ")
+        if marker:
+            return declaration
+    return signature
+
+
 def _shape(signature: str) -> tuple[int, bool, str]:
     """(parameter count, variadic, result types) of a Go signature as
     `lang_go._params` writes it — `[T any](ctx context.Context, keys
     ...string) ([]byte, error)`. Parameter names are dropped, so
     `Append(v any)` and `Append(value any)` agree; a parameter group
     `a, b int` counts two."""
-    sig = signature.split(" [go:build", 1)[0].strip()
+    sig = declaration_signature(signature).strip()
     if sig.startswith("["):
         depth = 0
         for i, ch in enumerate(sig):
@@ -333,55 +342,56 @@ def implementor_type_names(
     return out
 
 
-def candidate_method_ids(
+def candidate_method_keys(
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],
-) -> list[str]:
-    """The concrete methods whose signatures the interface side wants to check: every
-    `function` row of a method name one of this file's interfaces requires, outside this
-    file. The ingest reads their rows once and hands the signatures in as
-    `go_method_sigs`."""
+) -> list[tuple[str, str]]:
+    """The (qualified_name, symbol_id) keys of every row outside this file that the lane
+    reads by key: the methods an interface here requires, the fields a receiver chain types
+    through, the bound types' struct and type rows, and the consts and vars the receivers
+    name. The ingest reads them once for `go_method_sigs`, `go_struct_embeds`,
+    `go_value_types`, `go_type_elems` and `go_type_aliases`."""
     if pf.lang != "go":
         return []
     local = {s.id for s in pf.symbols}
     d = _Derivation(pf, name_table, edge_cls=None)
-    ids: list[str] = []
+    keys: list[tuple[str, str]] = []
     for iface in (s for s in pf.symbols if s.kind == "interface"):
         for name in d.wanted_of(iface):
             for sid, qn, kind in name_table.get(name, []):
                 if kind == "function" and _type_prefix(qn) and sid not in local:
-                    ids.append(sid)
+                    keys.append((qn, sid))
     # The field rows a receiver chain of this file may type through
     # (`c.compression.String()` with `c`'s struct elsewhere)
     from server.code.domain.extract.go_receivers import GoReceiverTyper
 
     typer = GoReceiverTyper(pf)
     for _head, field in typer.chain_fields():
-        for sid, _qn, kind in name_table.get(field, []):
+        for sid, qn, kind in name_table.get(field, []):
             if kind == "field" and sid not in local:
-                ids.append(sid)
+                keys.append((qn, sid))
     # The struct rows of the bound types, for the embeds their signatures list (`type T
     # struct{+Base}`) — cross-file promotion; Their `type` rows too, for a named
     # container's element
     for tname in typer.type_names():
-        for sid, _qn, kind in name_table.get(tname, []):
+        for sid, qn, kind in name_table.get(tname, []):
             if kind in ("struct", "type") and sid not in local:
-                ids.append(sid)
+                keys.append((qn, sid))
     # Package-level consts / vars the file's receivers name but the tree does not type —
     # their rows carry the declared type
     from server.code.domain.extract.go_receivers import unbound_receiver_heads
 
     for head in unbound_receiver_heads(pf, typer):
-        for sid, _qn, kind in name_table.get(head, []):
+        for sid, qn, kind in name_table.get(head, []):
             if kind in ("const", "var") and sid not in local:
-                ids.append(sid)
-    return list(dict.fromkeys(ids))
+                keys.append((qn, sid))
+    return list(dict.fromkeys(keys))
 
 
 def value_type(signature: str) -> str:
     """The declared type in a const / var row's signature: `const KindA Kind` → `Kind`,
     `var Default` → ''."""
-    parts = signature.split(" ", 2)
+    parts = declaration_signature(signature).split(" ", 2)
     if len(parts) != 3 or parts[0] not in ("const", "var"):
         return ""
     tname = parts[2].strip().lstrip("*")
@@ -395,7 +405,7 @@ def type_alias_target(signature: str) -> str:
     """The type a `type` row aliases: `type Dynamic = Variant` → `Variant`, `type D =
     chcol.Dynamic` → `chcol.Dynamic`; '' for a defined type (`type Kind int`) or
     anything that is not a plain named target."""
-    m = _TYPE_HEAD.match(signature)
+    m = _TYPE_HEAD.match(declaration_signature(signature))
     if m is None or not m.group(1).startswith("= "):
         return ""
     target = m.group(1)[2:].strip().lstrip("*")
@@ -406,7 +416,7 @@ def type_element(signature: str) -> str:
     """The element type a named container's row declares: `type ColDate32 []Date32` →
     `Date32`, `type Set map[string]*Item` → `Item`, `type Kind int` → '' (not a
     container)."""
-    m = _TYPE_HEAD.match(signature)
+    m = _TYPE_HEAD.match(declaration_signature(signature))
     if m is None:
         return ""
     under = m.group(1).strip()
@@ -442,10 +452,206 @@ def type_element(signature: str) -> str:
 def struct_embeds(signature: str) -> list[str]:
     """The embedded types a struct row's signature lists: `type T
     struct{+Base,+io.Closer}` → ['Base', 'io.Closer']; [] otherwise."""
-    if "{+" not in signature or not signature.endswith("}"):
+    body = declaration_signature(signature).rpartition("struct{")[2]
+    if not body.endswith("}"):
         return []
-    inner = signature[signature.index("{") + 1 : -1]
-    return [part[1:] for part in inner.split(",") if part.startswith("+")]
+    return [part[1:] for part in body[:-1].split(",") if part.startswith("+")]
+
+
+def receiver_owners(
+    pf: ParsedFile,
+    table: dict[str, list[tuple[str, str, str]]],
+    packages: dict[str, str],
+    own: str,
+    scoped: set[str],
+) -> set[str]:
+    """The bare-name maps can describe one reachable package for each type."""
+    from server.code.domain.extract.go_receivers import GoReceiverTyper, receiver_types
+
+    typer = GoReceiverTyper(pf)
+    directories = set(packages.values()) - {""}
+    competing = {
+        name
+        for name in scoped
+        if len(
+            {
+                qn
+                for _, qn, kind in table.get(name, ())
+                if kind in ("type", "struct", "interface")
+                and (
+                    qn == f"{own}::{name}"
+                    or qn.partition("::")[0].rpartition(".")[0] in directories
+                )
+            }
+        )
+        > 1
+    }
+    used = receiver_types(pf, typer) if competing else set()
+    selected: dict[str, set[tuple[bool, str]]] = {}
+    for written in set(typer.type_spellings()) | used:
+        alias, _, name = written.rpartition(".")
+        if name in competing and ("" in used or written not in used):
+            continue
+        if name in scoped:
+            selected.setdefault(name, set()).add(
+                (bool(alias), packages.get(alias, "") if alias else own)
+            )
+    keep = set()
+    for name, scopes in selected.items():
+        if len(scopes) != 1:
+            continue
+        foreign, owner = next(iter(scopes))
+        if not owner:
+            continue
+        if not foreign:
+            keep.add(f"{own}::{name}")
+            continue
+        candidates = {
+            qn
+            for _, qn, kind in table.get(name, [])
+            if kind in ("type", "struct", "interface")
+            and qn.partition("::")[0].rpartition(".")[0] == owner
+        }
+        if len(candidates) == 1:
+            keep.update(candidates)
+    return keep
+
+
+def receiver_dependencies(
+    pf: ParsedFile, rows: list[dict[str, Any]]
+) -> tuple[dict[str, set[str]], set[str]]:
+    """Required owner of each short name and declarations reachable from a
+    conditional receiver. Include intermediate aliases from the caller."""
+    from itertools import chain
+
+    needed: dict[str, set[str]] = {}
+    children: dict[str, set[str]] = {}
+    reached = set()
+    local = ((s.kind, s.qualified_name, s.signature) for s in pf.symbols)
+    other = ((r["kind"], r["qualified_name"], str(r.get("signature") or "")) for r in rows)
+    for kind, qn, signature in chain(local, other):
+        declaration = declaration_signature(signature)
+        if kind == "struct":
+            targets = struct_embeds(declaration)
+        elif kind == "type":
+            targets = [type_alias_target(declaration) or type_element(declaration)]
+        elif kind == "field":
+            targets = [declaration.lstrip("*")]
+        elif kind in ("var", "const"):
+            targets = [value_type(declaration)]
+        else:
+            continue
+        if signature != declaration:
+            reached.add(qn)
+        scope = qn.partition("::")[0]
+        for target in targets:
+            alias, _, bare = target.rpartition(".")
+            if bare:
+                name = "" if alias else f"{scope}::{bare}"
+                needed.setdefault(bare, set()).add(name)
+                if name:
+                    children.setdefault(qn, set()).add(name)
+    pending = list(reached)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child not in reached:
+                reached.add(child)
+                pending.append(child)
+    return needed, reached
+
+
+def agreed_receiver_rows(
+    pf: ParsedFile,
+    table: dict[str, list[tuple[str, str, str]]],
+    groups: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """A name can bind a type only if every candidate ID is accounted for.
+    A joined compiler row can provide both IDs. Package docs bind no names."""
+    local = {s.qualified_name for s in pf.symbols if s.kind != "module"}
+    expected: dict[str, set[str]] = {}
+    owners: dict[str, set[str]] = {}
+    for name in {group[0]["name"] for group in groups.values()}:
+        for sid, qn, kind in table.get(name, ()):
+            if kind == "module":
+                continue
+            owners.setdefault(qn.partition("::")[2], set()).add(qn)
+            if qn in groups:
+                expected.setdefault(qn, set()).add(sid)
+    out = []
+    for qn, group in groups.items():
+        if qn in local:
+            continue
+        seen = set()
+        shapes = set()
+        binding = None
+        for row in group:
+            sid = row["symbol_id"]
+            seen.add(sid)
+            twins = set(row.get("tier_ids") or ())
+            if row.get("parser_name") == qn and sid in twins and len(twins) == 2:
+                seen.update(twins)
+            kind = row["kind"]
+            sig = declaration_signature(str(row.get("signature") or ""))
+            shapes.add((kind, sig))
+            if kind in ("field", "const", "var") or (kind == "type" and type_element(sig)):
+                binding = row
+        if len(shapes) == 1 and seen >= expected.get(qn, set()):
+            agreed = group[0]
+            # Choosing a package for the container or field does not
+            # establish what its declaring file imported under a qualifier.
+            if "." in next(iter(shapes))[1] and len(owners.get(qn.partition("::")[2], ())) > 1:
+                agreed = {**agreed, "unresolved": True}
+            out.append(agreed)
+        elif binding is not None:
+            # Removing a binding would expose a same-file method or cause a
+            # container's own method to be mistaken for its element's.
+            out.append({**binding, "unresolved": True})
+    return out
+
+
+def receiver_bindings(
+    rows: list[dict[str, Any]], own: str, packages: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Value, field and element lookups use the caller's exact type spelling."""
+    from server.code.domain.extract.go_receivers import UNRESOLVED_RECEIVER
+
+    prefixes: dict[str, set[str]] = {}
+    for alias, directory in packages.items():
+        if directory:
+            prefixes.setdefault(directory, set()).add(alias + ".")
+    elements: dict[str, str] = {}
+    values: dict[str, str] = {}
+    for row in rows:
+        kind = row["kind"]
+        signature = str(row.get("signature") or "")
+        scope, _, name = row["qualified_name"].partition("::")
+        if kind in ("var", "const") and scope == own:
+            t = value_type(signature)
+            if t or row.get("unresolved"):
+                values[name] = UNRESOLVED_RECEIVER if row.get("unresolved") else t
+            continue
+        if kind == "type":
+            target = type_element(signature)
+            dest = elements
+        elif kind == "field":
+            name = name.replace("::", ".")
+            target = declaration_signature(signature)
+            dest = values
+        else:
+            continue
+        if not target:
+            continue
+        aliases = {""} if scope == own else prefixes.get(scope.rpartition(".")[0], set())
+        for prefix in aliases:
+            key = prefix + name
+            t = target
+            if row.get("unresolved") or key in dest:
+                t = UNRESOLVED_RECEIVER
+            elif prefix and "." not in target:
+                # An exported method can belong to an unexported type.
+                t = prefix + target
+            dest[key] = t
+    return values, elements
 
 
 def implementor_edges(
@@ -468,8 +674,9 @@ def implementor_edges(
 
 __all__ = [
     "IMPLEMENTS_CONFIDENCE",
-    "candidate_method_ids",
+    "candidate_method_keys",
     "compatible",
+    "declaration_signature",
     "implementor_edges",
     "implementor_type_names",
     "interface_method_names",
@@ -481,8 +688,8 @@ def go_clauses_of(
     name_table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, str]:
     """{package clause: directory scope} for the repository directories a file imports,
-    read off the name table's qualified names (`root.ch::Client` → clause `ch` for
-    directory `root`). A clause equal to an existing alias adds nothing."""
+    read off the name table's qualified names (`/.ch::Client` → clause `ch` for the top
+    level `/`). A clause equal to an existing alias adds nothing."""
     dirs = {d for d in go_packages.values() if d}
     if not dirs:
         return {}

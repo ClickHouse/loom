@@ -44,6 +44,11 @@ EVENT_COLUMNS = (
     "llm_calls",
     "response_tokens",
     "status_class",
+    "prompt_id",
+    "tool_call_id",
+    "bot",
+    "unpriced_calls",
+    "cost_by_model",
 )
 
 
@@ -57,3 +62,26 @@ def event_source(db: str = "loom") -> str:
 
 
 ALL_EVENTS = event_source()
+
+# The `args` entry, valued "true", of a request's row whose arguments are withheld
+# (`request_work.args_withheld`, `ledger.emit_agent_event`): its call touched a labelled
+# row or repeats one that did, it was refused before anything could tell, or its arguments,
+# the answer fields it copies or its error message hold a per-item decision's key
+# (`withhold_args`). A history policy leaf that compares arguments counts such rows in its
+# window as calls it may ask about (`policy_rules.compile_leaf`).
+ARGS_WITHHELD = "args_withheld"
+
+# The `args` entry, valued "true", of a request's row whose request held its store parts
+# back (`request_work.withhold_store_parts`): its statements' cost depends on rows its
+# caller may not be admitted to, so the row keeps none of their figures
+# (`event_args.request_work_columns`) and `cost.summary` counts their compute only for an
+# org admin (`insights.store.usage_measures.compute_sql`).
+STORE_PARTS_WITHHELD = "store_parts_withheld"
+
+
+def not_egress_sql(column: str = "kind") -> str:
+    """A WHERE term that leaves out the deployment's outbound host refusal rows (org '',
+    kind 'egress', `server/observability/egress.py`), which no tenant made: a read across
+    orgs that counts rows as operations, errors or usage adds it. A read scoped to an org
+    never meets them."""
+    return f"{column} != 'egress'"

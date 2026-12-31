@@ -204,7 +204,6 @@ def password_server(ch_client) -> Iterator[tuple[str, str, str, str, str]]:
         yield base, org, ns, email, password
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_password_login_and_the_sdk_uses_the_stored_session(password_server) -> None:
     base, org, ns, email, password = password_server
     login = _Login(base)
@@ -418,7 +417,6 @@ def _loom(home: Path, *args: str) -> Any:
     return json.loads(done.stdout) if done.stdout.strip() else None
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_joining_a_namespace_is_requested_and_approved_from_the_cli(
     password_server, ch_client, tmp_path, monkeypatch
 ) -> None:
@@ -585,6 +583,8 @@ def test_a_lost_refresh_answer_costs_a_sign_in_and_nothing_else(
     )
     first = _stored()
     assert _refresh(base, first["refresh_token"]).status_code == 200  # the answer is lost
-    with pytest.raises(AuthInvalid, match="run `loom login`"):
+    # The entry is dropped with the session: the message names where to sign in again.
+    again = re.escape(f"run `loom login --server {base.rstrip('/')} --profile default`")
+    with pytest.raises(AuthInvalid, match=again):
         credentials.access_token(refused=first["access_token"])
     assert _whoami(base, made["token"])["authenticated"] is True

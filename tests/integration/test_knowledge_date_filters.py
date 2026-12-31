@@ -1,7 +1,8 @@
 """knowledge.search and knowledge.list filter by a document's date and search can
-require every tag, against a running server and its ClickHouse: the bounds are
-inclusive, a document without a source date is filtered by its write time, a filtered
-search fills its page from the documents inside the range, an empty range is refused,
+require every tag or leave tagged documents out, against a running server and its
+ClickHouse: the bounds are inclusive, a document without a source date is filtered by
+its write time, a filtered search fills its page from the documents inside the range
+or outside the excluded tags, an empty range is refused,
 and while documents are rewritten across the boundary no search returns a chunk dated
 outside what it asked for."""
 
@@ -14,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._document_search import document_writer
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -45,7 +47,7 @@ async def _op(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> dict[str,
 
 def _entry(uri: str, **fields: Any) -> dict[str, Any]:
     text = f"The deploy window for service {uri} opens after the freeze."
-    return {"source_uri": uri, "title": uri, "content": text, **fields}
+    return {"source_uri": uri, "title": uri, "content": text, "labels": [], **fields}
 
 
 async def _write(c: httpx.AsyncClient, org: str, entries: list[dict[str, Any]]) -> None:
@@ -53,6 +55,9 @@ async def _write(c: httpx.AsyncClient, org: str, entries: list[dict[str, Any]]) 
     bucket however many documents it carries."""
     answer = await _op(c, "knowledge.bulk_add", org, entries=entries, replace=True)
     assert "ignored_args" not in answer, answer["ignored_args"]
+    assert [r["source_uri"] for r in answer["written"]] == [e["source_uri"] for e in entries], (
+        answer["outcomes"]
+    )
 
 
 async def _search(c: httpx.AsyncClient, org: str, **body: Any) -> list[dict[str, Any]]:
@@ -82,6 +87,7 @@ def _uris(hits: list[dict[str, Any]]) -> set[str]:
 @pytest.mark.asyncio
 async def test_search_and_list_keep_the_documents_dated_inside_the_range(
     control_plane_url: str,
+    mint_test_token: Any,
 ) -> None:
     """Fails when a bound is exclusive, when a document without a source date is dropped
     or a dated one is judged by its write time, when a filtered search returns a short
@@ -97,7 +103,7 @@ async def test_search_and_list_keep_the_documents_dated_inside_the_range(
         **{f"outside-{i}": "2019-01-01T00:00:00+00:00" for i in range(8)},
     }
     inside = {"at-since", "at-until", *(f"inside-{i}" for i in range(4))}
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+    async with document_writer(control_plane_url, mint_test_token, org, [NS]) as c:
         started = datetime.now(UTC) - timedelta(seconds=5)
         await _write(
             c,
@@ -112,6 +118,11 @@ async def test_search_and_list_keep_the_documents_dated_inside_the_range(
         assert len(hits) == 5 and _uris(hits) <= inside
         assert _uris(await _search(c, org, top_k=20, **bounds)) == inside
         assert await _listed(c, org, **bounds) == inside
+        # Both the inside and outside paths contain the fragment.
+        assert await _listed(c, org, uri_contains="SIDE-", **bounds) == {
+            f"inside-{i}" for i in range(4)
+        }
+
         # A page of the list is cut after the filter too.
         page = await _op(c, "knowledge.list", org, limit=4, **bounds)
         assert len(page["rows"]) == 4 and page["next_cursor"]
@@ -145,11 +156,12 @@ async def test_search_and_list_keep_the_documents_dated_inside_the_range(
 @pytest.mark.asyncio
 async def test_until_before_since_and_a_bound_without_an_offset_are_refused(
     control_plane_url: str,
+    mint_test_token: Any,
 ) -> None:
     """Fails when a swapped range answers an empty page, which reads as "no document",
     or a time without an offset is read in some zone."""
     org = unique_org("date-range-refused")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+    async with document_writer(control_plane_url, mint_test_token, org, [NS]) as c:
         for op, body in (("knowledge.search", {"query": "deploy"}), ("knowledge.list", {})):
             swapped = await _post(c, op, org, since=UNTIL, until=SINCE, **body)
             assert swapped.status_code == 422, swapped.text
@@ -163,10 +175,12 @@ async def test_until_before_since_and_a_bound_without_an_offset_are_refused(
 
 
 @pytest.mark.asyncio
-async def test_search_requires_every_tag_as_written(control_plane_url: str) -> None:
+async def test_search_requires_every_tag_as_written(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
     """Fails when the switch keeps the any-tag match, or matches a tag in another case."""
     org = unique_org("tags-every")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+    async with document_writer(control_plane_url, mint_test_token, org, [NS]) as c:
         await _write(
             c,
             org,
@@ -182,8 +196,44 @@ async def test_search_requires_every_tag_as_written(control_plane_url: str) -> N
 
 
 @pytest.mark.asyncio
+async def test_search_leaves_out_an_excluded_tag_as_written(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when an excluded tag is matched in another case, applied after the ranking
+    so that a page comes back short, ignored beside `tags`, or left out of a search
+    ordered by date or of a search at a past record time."""
+    org = unique_org("exclude-tags")
+    async with document_writer(control_plane_url, mint_test_token, org, [NS]) as c:
+        await _write(
+            c,
+            org,
+            [
+                *(_entry(f"draft-{i}", tags=["draft"]) for i in range(8)),
+                _entry("billing-draft", tags=["billing", "draft"]),
+                _entry("other-case", tags=["Draft"]),
+                _entry("billing", tags=["billing"]),
+                *(_entry(f"kept-{i}") for i in range(3)),
+            ],
+        )
+        kept = {"other-case", "billing", *(f"kept-{i}" for i in range(3))}
+        left_out = {"exclude_tags": ["draft"]}
+
+        # Nine of fourteen documents carry the tag and a page of five is asked for.
+        assert _uris(await _search(c, org, top_k=5, **left_out)) == kept
+        assert _uris(await _search(c, org, top_k=20, **left_out)) == kept
+        assert _uris(await _search(c, org, top_k=20, tags=["billing"], **left_out)) == {"billing"}
+        recent = await _search(c, org, top_k=20, search_mode="lexical", order="recent", **left_out)
+        assert _uris(recent) == kept
+
+        # A record time a second after the write, which a past-time read takes as settled.
+        await asyncio.sleep(1.1)
+        at = datetime.now(UTC).isoformat()
+        assert _uris(await _search(c, org, top_k=20, known_as_of=at, **left_out)) == kept
+
+
+@pytest.mark.asyncio
 async def test_eight_filtered_searches_during_a_rewrite_of_the_range(
-    control_plane_url: str, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Twelve documents are rewritten four times, each write moving every document
     across the range's boundary, while eight filtered searches start one after another
@@ -201,7 +251,7 @@ async def test_eight_filtered_searches_during_a_rewrite_of_the_range(
             for i, uri in enumerate(uris)
         ]
 
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+    async with document_writer(control_plane_url, mint_test_token, org, [NS], timeout=120) as c:
         await _write(c, org, entries(0))
 
         async def rewrite() -> None:

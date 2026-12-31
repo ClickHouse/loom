@@ -1,5 +1,5 @@
-"""`loom instance export` and `loom instance import`: move orgs from one deployment into
-another (`docs/operations/consolidation.md`)."""
+"""`loom instance export`, `loom instance import` and `loom instance merge`: move orgs from
+one deployment into another (`docs/operations/consolidation.md`)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._apply import add_apply_flags
+from server.cli.instance_absorb import add_absorb_parser
+from server.cli.instance_merge import add_defer_wider_access, add_merge_parser, run_merge
+from server.cli.instance_wait import add_erasure_wait
 
 
 def register_instance_cli(sub: Any) -> None:
@@ -36,6 +39,23 @@ def register_instance_cli(sub: Any) -> None:
         "(repeat; default: every memory namespace of the orgs)",
     )
     e.add_argument("--out", required=True, type=Path, help="A new or empty directory")
+    e.add_argument(
+        "--with-memory-history",
+        action="store_true",
+        help="Include eligible revisions of live memories for import on ClickHouse alone",
+    )
+    e.add_argument(
+        "--with-activity",
+        action="store_true",
+        help="Include eligible turns, saves and pending tasks on ClickHouse alone. "
+        "Claimed work enters triage",
+    )
+    e.add_argument(
+        "--with-mirrored-turns",
+        action="store_true",
+        help="Include activity and turns restricted to matching mirrored documents on ClickHouse",
+    )
+    add_erasure_wait(e)
     e.set_defaults(func=_cmd_export)
     i = isub.add_parser(
         "import",
@@ -51,20 +71,35 @@ def register_instance_cli(sub: Any) -> None:
         default="",
         help="The digest the dry run printed: --apply refuses a plan that changed since",
     )
+    add_defer_wider_access(i)
     add_apply_flags(i, writes="write the plan")
-    i.set_defaults(func=_cmd_import, apply_gated=False)  # its own hint names the digest
+    i.set_defaults(func=cmd_import, apply_gated=False)  # its own hint names the digest
+    add_merge_parser(isub, run_merge)
+    add_absorb_parser(isub)
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
-    from server.cli._ch import reads, run_connected
+    from server.cli._ch import check_mode_steps, reads, run_connected
     from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
     from server.cli.instance_bundle import TransferRefused
     from server.cli.instance_export import export
 
     async def _run(ch: Any) -> dict[str, Any]:
+        # The export reads much of what the first boot's one-time steps copied, so it
+        # refuses before its first read while one has not passed.
+        await check_mode_steps()
         # SIGTERM unwinds the export too, so its writer removes what it wrote.
         return await cancel_on_sigterm(
-            export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
+            export(
+                ch,
+                orgs=args.orgs,
+                namespaces=args.namespaces,
+                out=args.out,
+                with_memory_history=args.with_memory_history,
+                with_activity=args.with_activity,
+                with_mirrored_turns=args.with_mirrored_turns,
+                wait_for_erasures=args.wait_for_erasures,
+            )
         )
 
     try:
@@ -82,8 +117,9 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_import(args: argparse.Namespace) -> int:
-    from server.cli._ch import check_acceptance, run_connected
+def cmd_import(args: argparse.Namespace) -> int:
+    """`loom instance import`, and the import `loom instance merge` runs."""
+    from server.cli._ch import check_acceptance, check_mode_steps, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
     from server.core import org_quota
@@ -102,6 +138,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
         raise SystemExit(str(e)) from None
 
     async def _run(ch: Any) -> int:
+        # The plan decides what to write from much of what the first boot's one-time steps
+        # copied: a revoked grant not yet copied would read as absent and be written live.
+        # So the import refuses before its first read while one has not passed.
+        await check_mode_steps()
         # Every read sees the target's latest writes, on whichever replica it lands: what a
         # rerun must not write again is decided by them. No request waits on the run, so
         # the blacklist checks each value whole rather than within a request's budget.
@@ -113,7 +153,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
         # limits, which this process has not read.
         await org_quota.load_once()
         try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
-            planned = await plan_import(ch, bundle, rules)
+            planned = await plan_import(
+                ch, bundle, rules, defer_wider_access=args.defer_wider_access
+            )
         except TransferRefused as e:
             raise SystemExit(f"{args.bundle}: {e}") from None
         p = planned.plan
@@ -146,6 +188,13 @@ def _cmd_import(args: argparse.Namespace) -> int:
         except TransferRefused as e:
             raise SystemExit(str(e)) from None
         print(json.dumps(receipt, indent=2, default=str))
+        if p.deferred:
+            print(
+                "Partial import. Keep the bundle. After correcting the destination grants, "
+                "plan and apply this bundle again with the same map.",
+                file=sys.stderr,
+            )
+            return 3
         return 0
 
     return run_connected(_run, orgs=())

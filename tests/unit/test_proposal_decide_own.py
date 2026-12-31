@@ -14,8 +14,9 @@ from fastapi import HTTPException
 from server.auth.context import current_auth as _bound_auth
 from server.auth.jwt import AuthInfo
 from server.core.hashing import sha256_value
+from server.core.principals import actor_for
 from server.memory.app import proposals as p
-from server.memory.domain import memory_stage, trust
+from server.memory.domain import memory_stage
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from server.operations.base import Role
@@ -85,7 +86,7 @@ async def _decide(
 ) -> list[p.DecideResult]:
     """`decision` on each key, by `auth` under its own actor, naming the text it read."""
     hashes = {key: sha256_value(text) for key, text in texts.items()}
-    actor = trust.actor_for(auth.subject, is_service_account=auth.is_service_account)
+    actor = actor_for(auth.subject, is_service_account=auth.is_service_account)
     with acting_as(auth):
         return await decide_as_caller(
             "o", "n", list(texts), decision, actor=actor, approved_sha256=hashes, ch=desk.ch
@@ -129,6 +130,64 @@ async def test_an_admin_keeps_its_own_capture_without_attesting(
     assert (out.decided, head["status"], head["verified_by"]) == (True, "active", "")
     assert head["tags"] == memory_stage.adopted_tags(TAGS, roles=("user",))
     assert _audited(desk) == [("memory.proposal_accept", "k", True)]
+
+
+async def test_an_admin_keeps_its_own_capture_on_its_own_call_reading_no_rule(
+    desk: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an administrator keeping the capture it wrote, on its own call, reads
+    the namespace's review rule, so a rule that cannot be read refuses a keep it does not
+    decide."""
+    from server.core.errors import OverloadedError
+    from server.memory.app import review_routes
+    from tests.unit.principals import over_http
+
+    async def unread(*_a: Any) -> bool:
+        raise OverloadedError("the namespace's review rule could not be read")
+
+    monkeypatch.setattr(review_routes, "rule_on", unread)
+    own_namespace(monkeypatch, True)
+    await _seed(desk, _row(1, "k", "a fact", actor="human:alice"))
+    with over_http():
+        [out] = await _decide(ALICE, "accept", {"k": "a fact"}, desk)
+    assert (out.decided, out.status) == (True, "active")
+    assert _audited(desk) == [("memory.proposal_accept", "k", True)]
+
+
+async def test_an_unread_rule_refuses_a_batch_that_holds_an_admins_own_proposal(
+    desk: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch holding an administrator's own capture beside a proposal they
+    made that is no capture passes on a review rule that could not be read, or writes
+    either row; or when the capture decided alone then reads the rule or is not kept."""
+    from server.core.errors import OverloadedError
+    from server.memory.app import review_routes
+    from tests.unit.principals import over_http
+
+    asked: list[str] = []
+
+    async def unread(org: str, namespace: str) -> bool:
+        asked.append(namespace)
+        raise OverloadedError("the namespace's review rule could not be read")
+
+    monkeypatch.setattr(review_routes, "rule_on", unread)
+    own_namespace(monkeypatch, True)
+    said, proposed = "a fact I said", "a fact I proposed"
+    await _seed(
+        desk,
+        _row(1, "said", said, actor="human:alice"),
+        _row(2, "proposed", proposed, actor="human:alice", capture=False),
+    )
+    with over_http(), pytest.raises(OverloadedError):
+        await _decide(ALICE, "accept", {"said": said, "proposed": proposed}, desk)
+    heads = await _heads(desk)
+    assert {key: head["status"] for key, head in heads.items()} == {
+        "said": "proposed",
+        "proposed": "proposed",
+    }
+    with over_http():
+        [kept] = await _decide(ALICE, "accept", {"said": said}, desk)
+    assert (kept.decided, kept.status, asked) == (True, "active", ["n"])
 
 
 async def test_a_writer_keeps_drops_and_reopens_its_captures(

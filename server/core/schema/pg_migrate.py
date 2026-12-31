@@ -1,9 +1,12 @@
 """Postgres migrations: numbered SQL files in `schemas/pg_migrations/`, applied in
 order at boot under a session advisory lock, each ordinary file in a transaction
-with its ledger row (`loom.pg_migrations`, the file's SHA-256). Declared online indexes
-run concurrently outside transactions under a separate session key. The router's directory
-(`schemas/router_migrations/`, `server/router/directory.py`) migrates the same way,
-on its own database, ledger schema and lock. For schema `loom`, `migrate` also marks
+with its ledger row (`loom.pg_migrations`, the file's SHA-256); on a new deployment the
+first file's row carries the run's aim, for the upgrade floor (`_begin`). Declared online
+indexes, and their drops, run concurrently outside transactions under a separate
+session key; an index a later file drops is recorded without a build and checked on no
+boot. The router's directory (`schemas/router_migrations/`,
+`server/router/directory.py`) migrates the same way, on its own database, ledger schema
+and lock. For schema `loom`, `migrate` also marks
 its session as one that ran the tenancy check and, after the files and before the lock
 goes, runs `cell_triggers.ensure` (docs/architecture/cells.md).
 
@@ -27,9 +30,10 @@ from pathlib import Path
 from typing import Any
 
 from server.core import pg
+from server.core.background import retrieve_task
 from server.core.ch import set_query_tag
 from server.core.paths import PG_MIGRATIONS_DIR
-from server.core.schema import pg_online_index
+from server.core.schema import pg_online_index, upgrade_floor
 from server.core.schema.journal import migration_number, sorted_migrations
 
 log = logging.getLogger(__name__)
@@ -148,7 +152,7 @@ async def _failed_migration(
         pass
     if not task.done():
         task.cancel()
-    task.add_done_callback(pg.retrieve_task)
+    task.add_done_callback(retrieve_task)
     try:
         await asyncio.wait({task}, timeout=max(0, end - time.monotonic()))
     except BaseException:  # noqa: BLE001 — preserve the first failure on repeated cancellation.
@@ -172,18 +176,31 @@ async def _failed_migration(
     finally:
         if not release.done():
             release.cancel()
-        release.add_done_callback(pg.retrieve_task)
+        release.add_done_callback(retrieve_task)
 
 
-def _validated(
-    mig_dir: Path, schema: str
-) -> tuple[list[Path], dict[str, pg_online_index.OnlineIndex | None]]:
+Online = pg_online_index.OnlineIndex | pg_online_index.DroppedIndex
+
+
+def _validated(mig_dir: Path, schema: str) -> tuple[list[Path], dict[str, Online | None]]:
     files = migration_files(mig_dir)
     # Validate every online declaration before even creating the ledger.
-    indexes = {f.name: pg_online_index.parse(f.read_text()) for f in files}
+    indexes = {f.name: pg_online_index.declared(f.read_text()) for f in files}
     if any(index is not None and index.schema != schema for index in indexes.values()):
         raise ValueError("online-index target differs from its ledger schema")
+    built: set[str] = set()
+    for f in files:
+        index = indexes[f.name]
+        if isinstance(index, pg_online_index.OnlineIndex):
+            built.add(index.qualified)
+        elif index is not None and index.qualified not in built:
+            raise ValueError(f"{f.name} drops an online index no earlier file declares")
     return files, indexes
+
+
+def _retired(indexes: dict[str, Online | None]) -> set[str]:
+    """The online indexes a file drops."""
+    return {i.qualified for i in indexes.values() if isinstance(i, pg_online_index.DroppedIndex)}
 
 
 async def migrate_borrowed(
@@ -224,11 +241,70 @@ def _online_key(schema: str, lock_key: int) -> int:
     return key
 
 
-async def _applied(conn: Any, schema: str, files: list[Path]) -> dict[str, str]:
+def _floored(schema: str, files: list[Path]) -> bool:
+    """Whether the upgrade floor judges the ledger: the server's own, of the files it ships."""
+    return (
+        schema == "loom"
+        and bool(files)
+        and files[0].parent.resolve() == PG_MIGRATIONS_DIR.resolve()
+    )
+
+
+async def _applied(
+    conn: Any, schema: str, files: list[Path], *, announce: bool = False
+) -> dict[str, str]:
+    """The ledger, refused below the upgrade floor unless it is a new deployment's first run
+    stopped short of its aim, which the run's first read (`announce`) logs."""
     rows = await conn.fetch(f"SELECT filename, checksum FROM {schema}.pg_migrations")
     applied = {r["filename"]: r["checksum"] for r in rows}
     plan(applied, files)
+    if _floored(schema, files) and (
+        older := upgrade_floor.refusal("Postgres", applied, upgrade_floor.POSTGRES)
+    ):
+        aim = await _aim(conn, schema, files[0].name)
+        if not upgrade_floor.stopped_short(aim, applied):
+            raise SystemExit(older)
+        if announce:
+            log.info(
+                "the Postgres ledger is a new deployment's first run, short of migration %s", aim
+            )
     return applied
+
+
+async def _aim(conn: Any, schema: str, first: str) -> int | None:
+    """The aim the ledger row of `first` carries (`_begin`), or None. A ledger an older
+    build created has no such column, and its rows read as None."""
+    aim = await conn.fetchval(
+        f"SELECT to_jsonb(m) ->> 'new_deployment_aim' FROM {schema}.pg_migrations m "
+        "WHERE filename = $1",
+        first,
+    )
+    return None if aim is None else int(aim)
+
+
+async def _begin(conn: Any, files: list[Path], schema: str) -> dict[str, str]:
+    """Apply a new deployment's first file, an ordinary one, with its ledger row, which
+    carries the run's aim, its newest file: a later run that finds the ledger below the
+    upgrade floor and short of that aim resumes it (`upgrade_floor.stopped_short`). Returns
+    the ledger it leaves; a lock wait is retried, as `_apply` retries one."""
+    first, aim, digest = files[0], migration_number(files[-1].name), checksum(files[0])
+    column = (
+        f"ALTER TABLE {schema}.pg_migrations ADD COLUMN IF NOT EXISTS new_deployment_aim integer"
+    )
+    record = (
+        f"INSERT INTO {schema}.pg_migrations (filename, checksum, new_deployment_aim) "
+        "VALUES ($1, $2, $3)"
+    )
+
+    async def _attempt() -> None:
+        async with conn.transaction():
+            await conn.execute(column)
+            await conn.execute(first.read_text())
+            await conn.execute(record, first.name, digest, aim)
+
+    await pg.retry_lock_waits(f"Postgres migration {first.name}", _attempt)
+    log.info("applied Postgres migration %s", first.name)
+    return {first.name: digest}
 
 
 async def _record_online(conn: Any, path: Path, schema: str, *, pending: bool) -> None:
@@ -246,7 +322,7 @@ async def _record_online(conn: Any, path: Path, schema: str, *, pending: bool) -
 async def _online(
     conn: Any,
     path: Path,
-    index: pg_online_index.OnlineIndex,
+    index: Online,
     schema: str,
     lock_key: int,
     files: list[Path],
@@ -255,7 +331,11 @@ async def _online(
     online_key = _online_key(schema, lock_key)
     await lock(conn, online_key)
     applied = await _applied(conn, schema, files)
-    await pg_online_index.build(conn, index, recorded=path.name in applied)
+    if isinstance(index, pg_online_index.DroppedIndex):
+        if path.name not in applied:
+            await pg_online_index.drop(conn, index)
+    else:
+        await pg_online_index.build(conn, index, recorded=path.name in applied)
     # A shipped blocking migrator may wait here; the concurrent build is over.
     await lock(conn, lock_key)
     applied = await _applied(conn, schema, files)
@@ -268,22 +348,31 @@ async def _online(
 async def _migrate(
     conn: Any,
     files: list[Path],
-    indexes: dict[str, pg_online_index.OnlineIndex | None],
+    indexes: dict[str, Online | None],
     schema: str,
     lock_key: int,
 ) -> list[str]:
     done: list[str] = []
+    retired = _retired(indexes)
     await lock(conn, lock_key)
     if schema == "loom":
         await conn.execute(f"SET {pg.TENANCY_MARKER} = 'on'")
     await conn.execute("SET lock_timeout = '5s'")
     await conn.execute("SET synchronous_commit = 'on'")
     await conn.execute(_ledger(schema))
-    applied = await _applied(conn, schema, files)
+    applied = await _applied(conn, schema, files, announce=True)
+    if not applied and _floored(schema, files):
+        applied = await _begin(conn, files, schema)
+        done.extend(applied)
     for path in files:
         set_query_tag("migrate.postgres.apply")
         index = indexes[path.name]
-        if index is not None:
+        if isinstance(index, pg_online_index.OnlineIndex) and index.qualified in retired:
+            # A later file drops it: never built, its file recorded as it stands.
+            changed = path.name not in applied
+            if changed:
+                await _record_online(conn, path, schema, pending=True)
+        elif index is not None:
             changed = await _online(conn, path, index, schema, lock_key, files)
             applied = await _applied(conn, schema, files)
         else:
@@ -295,7 +384,9 @@ async def _migrate(
             done.append(path.name)
     for index in indexes.values():
         set_query_tag("migrate.postgres.verify")
-        if index is not None and await pg_online_index.ready(conn, index) is not True:
+        if not isinstance(index, pg_online_index.OnlineIndex) or index.qualified in retired:
+            continue
+        if await pg_online_index.ready(conn, index) is not True:
             raise ValueError(f"recorded online-index {index.qualified} is absent or invalid")
     if schema == "loom":
         from server.core import cell_triggers

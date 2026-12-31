@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Mapping
 from typing import TypeGuard
 
@@ -75,13 +76,18 @@ def _coerce_field(value: object, type_name: str) -> str | int | float | bool:
             raise ValueError("bool is not integer")
         if not isinstance(value, (int, float, str)):
             raise ValueError(f"cannot coerce {type(value).__name__} to integer")
+        if isinstance(value, float) and math.isfinite(value) and not value.is_integer():
+            raise ValueError("a number with a fraction is not an integer")
         return int(value)
     if type_name == "number":
         if isinstance(value, bool):
             raise ValueError("bool is not number")
         if not isinstance(value, (int, float, str)):
             raise ValueError(f"cannot coerce {type(value).__name__} to number")
-        return float(value)
+        number = float(value)
+        if not math.isfinite(number):  # JSON reads 1e999 as infinity, and `NaN` as itself
+            raise ValueError("not a finite number")
+        return number
     if type_name == "boolean":
         if isinstance(value, bool):
             return value
@@ -167,7 +173,7 @@ def _json_object_from_text(text: str) -> dict[str, object]:
         raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
     try:
         obj = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:  # as `parse.reply_payload` reads a reply
         raise ExtractionError(f"invalid JSON object in LLM response: {e}") from e
     if not isinstance(obj, dict):
         raise ExtractionError("LLM response JSON was not an object")
@@ -209,7 +215,8 @@ def _coerce_one_field(field_name: str, raw_value: object, spec: object) -> Recor
         return value_str
     try:
         return _coerce_field(raw_value, str(spec))
-    except (ValueError, TypeError) as e:
+    except (ValueError, TypeError, OverflowError) as e:
+        # OverflowError: an infinite float sent for an integer, an integer past a float.
         raise ExtractionError(
             f"field {field_name!r} could not coerce to {spec}: {e}",
         ) from e

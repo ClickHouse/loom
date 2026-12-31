@@ -17,27 +17,35 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot; then a grant (several sorted by namespace).
+admins, or the trusts, or a public client's URL (`public_client_change`); then a bot;
+then a grant (several sorted by namespace), a person's consent to the bot
+(`consent_change`) or a group's (`group_consent_change`), inside which nothing is
+claimed.
 The retention clauses' claim (`retention_clauses_change`) comes after an account claim
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
 503. An invitation's claim (`invite_change`) is held alone: accepting spends the
-link under it and grants after leaving it.
+link under it and grants after leaving it. A tracker source's claim (`source_change`)
+is held alone, or by `tracker.source.add` inside its namespaces' account claims, and
+nothing is claimed inside it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from server.core.ch import own_write_reads, statement_timeout
+from server.core import pg
+from server.core.ch import own_write_reads, statement_timeout, timeout_cut_a_write
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import Lease, LeaseUnavailable, release_shielded, take, work_left
+from server.core.listed_names import quoted_name
 from server.core.shielded import to_its_end
 
 # A change reads and writes one grant row, so a live one is done in seconds; the
@@ -49,6 +57,9 @@ WAIT_S = 10.0
 # after which its claim is taken over.
 CHANGE_S = 20.0
 _STATEMENT_S = 10
+# How long after a change starts a write of it can still land: the change's own bound and
+# that of a statement sent as the change is cut off.
+LANDS_WITHIN_S = CHANGE_S + _STATEMENT_S
 
 
 class NotClaimed(BackendUnavailableError):
@@ -64,7 +75,8 @@ _held: ContextVar[tuple[float, tuple[Lease, ...]] | None] = ContextVar(
 
 async def to_its_end_within_claims[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
     """`to_its_end` past the change's bound, so the caller learns whether `write` landed even
-    then, but not past the claims it holds: cut off there (TimeoutError), it may still
+    then, but not past the claims it holds: cut off there (TimeoutError), or by a
+    cancellation of the task it runs in (a stop that does not wait for it), it may still
     commit, so the claims are left to expire by their TTL, and it never lands after a later
     holder's write."""
     held = _held.get()
@@ -72,11 +84,15 @@ async def to_its_end_within_claims[T](write: Coroutine[Any, Any, T], *, name: st
 
     async def capped() -> T:
         cap = asyncio.timeout(left)
+        stopped = False
         try:
             async with cap:
                 return await write
+        except asyncio.CancelledError:  # the task is stopped: what `write` sent may land
+            stopped = True
+            raise
         finally:
-            if cap.expired():
+            if stopped or cap.expired():
                 for lease in held[1] if held else ():
                     lease.let_expire()
 
@@ -118,13 +134,19 @@ def account_change(
     return _claimed(*_account(org, namespace), wait_s=wait_s, statement_s=statement_s)
 
 
-def accounts_change(org: str, namespaces: list[str]) -> AbstractAsyncContextManager[None]:
-    """`account_change` for several namespaces of `org`, taken sorted within one wait,
-    then one bound on the change, ending inside the first claim's TTL."""
+def accounts_change(
+    org: str, namespaces: list[str], *, wait_s: float | None = None
+) -> AbstractAsyncContextManager[None]:
+    """`account_change` for several namespaces of `org`, taken sorted within one wait
+    (`WAIT_S` by default, 0: each at once), then one bound on the change, ending inside
+    the first claim's TTL."""
     names = sorted(set(namespaces))
     keys = [_account(org, ns) for ns in names]
     return _claimed_all(
-        keys, f"the accounts {', '.join(names)} of {org}", wait_s=WAIT_S, statement_s=_STATEMENT_S
+        keys,
+        f"the accounts {', '.join(names)} of {org}",
+        wait_s=WAIT_S if wait_s is None else wait_s,
+        statement_s=_STATEMENT_S,
     )
 
 
@@ -142,7 +164,7 @@ def collections_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's collection tree from the read that checks a move to its
     write: two moves at once could each pass the cycle check and together close
     a cycle."""
-    return _claimed("collections:" + json.dumps(org), f"the collections of {org}")
+    return _claimed("collections:" + json.dumps(org), f"the collections of {quoted_name(org)}")
 
 
 def service_account_change(org: str, name: str) -> AbstractAsyncContextManager[None]:
@@ -155,20 +177,76 @@ def service_account_change(org: str, name: str) -> AbstractAsyncContextManager[N
 def bot_change(name: str) -> AbstractAsyncContextManager[None]:
     """Hold the bot `name` from the check that it exists to its save: two
     creates at once must not both find it free, the second key replacing the
-    first one's."""
+    first one's. A person's approval holds it from its read of the bot to the
+    consent it records, so no save or disable lands between them."""
     return _claimed("bot:" + json.dumps(name), f"the bot {name}")
+
+
+def public_client_change(org: str, url: str) -> AbstractAsyncContextManager[None]:
+    """Hold the client ID URL `url` in `org` from the check that no other bot of the org
+    registers it to the save of the bot that does: two creates at once must not both find
+    it free."""
+    return _claimed("public_client:" + json.dumps([org, url]), "the public client's URL")
+
+
+def source_change(org: str, name: str) -> AbstractAsyncContextManager[None]:
+    """Hold the registry row of the tracker source `name` of `org` from the read that
+    takes it as stored to the write of its next version. Every op that writes the row
+    holds it: a change is written over the row as another change left it, of two adds of
+    a name one finds it free, and a change that began before a removal ended writes
+    nothing."""
+    return _claimed(
+        "tracker_source:" + json.dumps([org, name]), f"the tracker source {quoted_name(name)}"
+    )
+
+
+def consent_change(org: str, bot: str, person: str) -> AbstractAsyncContextManager[None]:
+    """Hold the person's consents to the bot from the read that finds the live one to the
+    version written: two approvals at once must not each start a consent, nor a renewal
+    write a live version over a revoke."""
+    return _claimed(
+        "consent:" + json.dumps([org, bot, person]), f"the consent of {person!r} to bot {bot!r}"
+    )
+
+
+def group_consent_change(org: str, bot: str, group: str) -> AbstractAsyncContextManager[None]:
+    """Hold an org admin's group consent of the bot for one group from the read that finds
+    the live one to the version written: two sets at once must not each start a consent,
+    nor a set write a live version over a revoke."""
+    return _claimed(
+        "group_consent:" + json.dumps([org, bot, group]),
+        f"the group consent of {group!r} to bot {bot!r}",
+    )
 
 
 def model_calls_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's model-call switch from its read to its write: an org
     admin's change must not write back the lock a platform admin set since."""
-    return _claimed("model_calls:" + json.dumps(org), f"the model-call switch of {org}")
+    return _claimed(
+        "model_calls:" + json.dumps(org), f"the model-call switch of {quoted_name(org)}"
+    )
+
+
+def embedding_route_change(org: str) -> AbstractAsyncContextManager[None]:
+    """Hold the org's embedding route from its read to its write: an org admin's save
+    must not write back the admission or hold a platform admin set since."""
+    return _claimed(
+        "embedding_route:" + json.dumps(org), f"the embedding route of {quoted_name(org)}"
+    )
+
+
+def embedding_route_admissions() -> AbstractAsyncContextManager[None]:
+    """Hold every org's embedding route admission while one is changed, deployment-wide:
+    two admissions checked apart could each take a private range the other overlaps."""
+    return _claimed("embedding_route_admissions", "the embedding route admissions")
 
 
 def org_retention_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's default retention from its read to its write: the change times a
     write records follow the value it replaces."""
-    return _claimed("org_retention:" + json.dumps(org), f"the default retention of {org}")
+    return _claimed(
+        "org_retention:" + json.dumps(org), f"the default retention of {quoted_name(org)}"
+    )
 
 
 def retention_clauses_change() -> AbstractAsyncContextManager[None]:
@@ -207,7 +285,9 @@ async def _claimed_all(
     try:
         for name, guarded in keys:
             left = deadline - time.monotonic()
-            if held and left <= 0:  # the wait is spent: another attempt would outlast it
+            # The wait is spent: another attempt would outlast it. With no wait, each
+            # claim is tried once.
+            if held and wait_s > 0 and left <= 0:
                 raise GrantBusyError(f"{guarded} could not be claimed in time; retry shortly")
             try:
                 with statement_timeout(statement_s):
@@ -244,7 +324,11 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
     """The change itself: cut off at `change_s`, each statement at `statement_s`
     server-side, so it ends well before its claim may be taken over. Its reads
     are sequentially consistent: the last holder may have written on another
-    replica."""
+    replica. A change cut off from a Postgres COMMIT on, or at a ClickHouse write
+    or DDL statement whose attempt had started, answers `outcome_unknown`: the write may
+    be with its store, and nobody heard its answer. After a cut statement the retry hint
+    is `statement_s`, the longest the server runs a statement it waits on; a mutation the
+    statement queued is applied after that."""
     try:
         if change_s <= 0:
             raise TimeoutError
@@ -252,6 +336,16 @@ async def _bounded(what: str, statement_s: float, change_s: float) -> AsyncItera
             with own_write_reads(), statement_timeout(statement_s):
                 yield
     except TimeoutError as e:
+        cut_a_statement = timeout_cut_a_write(e)
+        if pg.timeout_cut_a_commit(e) or cut_a_statement:
+            raise BackendUnavailableError(
+                f"the change to {what} was cut off at a write and may be in force; "
+                "read it before sending it again",
+                operation="grant_change",
+                outcome_unknown=True,
+                # A cut statement can run for its bound; a commit that was sent is there.
+                retry_after_s=math.ceil(statement_s) if cut_a_statement else 1,
+            ) from e
         raise BackendUnavailableError(
             f"the change to {what} did not finish in time; retry shortly", operation="grant_change"
         ) from e

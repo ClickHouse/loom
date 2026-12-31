@@ -27,7 +27,12 @@ or operator tool reads or writes what they remove:
   when an earlier migration created `x` as a table and no file under those
   directories names it. The tools under `scripts/`, `bench/` and `dev/` run
   against the production service, and a read of a dropped table there fails
-  only when someone next runs the tool.
+  only when someone next runs the tool. The Postgres migrations
+  (`schemas/pg_migrations/`) drop a table under the same rule, a table an
+  `ALTER TABLE ... RENAME TO` moved out of the way of a new table of its name,
+  which the same migration creates, among the ones created. Nothing checks that
+  the new table serves the build before it, so such a migration passes only by
+  name in REVIEWED_REMAKES.
 
 A dropped skip index or projection costs the old colour an optimisation, not
 a column, but a setting that names it (`ignore_data_skipping_indices`, an
@@ -43,6 +48,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "schemas" / "migrations"
+PG_MIGRATIONS = ROOT / "schemas" / "pg_migrations"
 # Where a reader of a loom object can live: the server and the operator tools.
 SOURCE_DIRS = ("server", "scripts", "bench", "dev")
 SOURCE_SUFFIXES = {".py", ".sh", ".sql"}
@@ -67,7 +73,11 @@ CREATED_MV = re.compile(
 )
 DROPPED_TABLE = re.compile(r"\bDROP\s+TABLE\s+IF\s+EXISTS\s+loom\.(\w+)\s*;", re.IGNORECASE)
 CREATED_TABLE = re.compile(
-    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)", re.IGNORECASE
+    r"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)", re.IGNORECASE
+)
+# A Postgres table renamed (old name, new name): the new name holds the rows it held.
+RENAMED_TABLE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?loom\.(\w+)\s+RENAME\s+TO\s+(\w+)", re.IGNORECASE
 )
 
 
@@ -105,6 +115,12 @@ REVIEWED_REPLACES = {
     "181_oauth_signin_state_key_limit.sql": "a KeeperMap on the same Keeper path with the "
     "same columns: its keys live in Keeper, so the new table keeps every key and only its "
     "key limit changes",
+}
+# A Postgres table remade under its name, its old copy renamed and dropped, by migration
+# file, with the reason no build before the migration serves on the new table.
+REVIEWED_REMAKES = {
+    "154_content_key_wraps.sql": "loom.content_keys, its keys stored wrapped, in the first "
+    "release after 1.4, whose upgrade is a full stop (rolling-upgrades.md)",
 }
 # A column drop no release can read, by migration file, with the reason.
 REVIEWED_COLUMN_DROPS = {
@@ -145,6 +161,11 @@ def drop_violations(migrations: list[tuple[str, str]], server_src: str) -> list[
     out: list[str] = []
     for name, raw in migrations:
         sql = _without_comments(raw)
+        # A table renamed out of the way of a new one its reviewed migration creates in its
+        # place.
+        if name in REVIEWED_REMAKES:
+            remade = set(CREATED_TABLE.findall(sql))
+            tables |= {new for old, new in RENAMED_TABLE.findall(sql) if old in remade}
         for kind, dropped, created in (
             ("materialized view", DROPPED_VIEW.findall(sql), views),
             ("table", DROPPED_TABLE.findall(sql), tables),
@@ -166,6 +187,10 @@ def drop_violations(migrations: list[tuple[str, str]], server_src: str) -> list[
 
 def test_every_drop_in_the_tree_is_of_an_object_no_build_names() -> None:
     assert drop_violations(_migrations(), _source()) == []
+
+
+def test_every_postgres_drop_is_of_a_table_no_build_names() -> None:
+    assert drop_violations(_migrations(PG_MIGRATIONS), _source()) == []
 
 
 def dropped_index_violations(migrations: list[tuple[str, str]], server_src: str) -> list[str]:
@@ -229,6 +254,18 @@ def test_a_dropped_table_is_a_superseded_table_no_build_names() -> None:
     ]
     # The drop comes after the create in apply order, not before it.
     assert len(drop_violations([drop, _BASE], server_src="")) == 1
+    # A table a reviewed migration renamed out of the way of a new one of its name is
+    # dropped as one created; one renamed with nothing in its place, or by a migration not
+    # reviewed, is not.
+    renamed = "ALTER TABLE loom.old RENAME TO old_copy;\n"
+    remade = renamed + "CREATE TABLE loom.old (id int);\n"
+    dropped = "DROP TABLE IF EXISTS loom.old_copy;"
+    (reviewed,) = REVIEWED_REMAKES
+    assert drop_violations([_BASE, (reviewed, remade + dropped)], server_src="") == []
+    for name, sql in ((reviewed, renamed + dropped), ("003_move.sql", remade + dropped)):
+        assert drop_violations([_BASE, (name, sql)], server_src="") == [
+            f"{name} drops loom.old_copy, which no earlier migration creates as a table"
+        ]
 
 
 def test_detector_reads_statements_not_comments() -> None:
@@ -265,8 +302,15 @@ def test_detector_reads_statements_not_comments() -> None:
 # key is also the ReplacingMergeTree's merge key: a reordered key merges the
 # same rows, a key with other columns does not, and needs the reason here.
 REVIEWED_KEY_CHANGES = {
+    "memory_chunks": "a named user's import replaces only that user's copy of the same "
+    "passage. The empty suffix keeps earlier rows with their tombstones",
+    "memory_chunk_sources": "each named import keeps its links by user and content hash. "
+    "The empty suffix keeps all other links in their existing replacement groups",
     "code_pr_reviews": "path joins the key: a review comment's path is fixed on the forge, "
     "so one comment is still one row",
+    "operator_edges": "author joins the key: each author's edge between two keys is its own "
+    "row, which only that author's tombstone retracts, and every reader takes an edge's "
+    "author rows as one edge",
 }
 
 
@@ -274,29 +318,113 @@ def _columns(stmt: str) -> list[str]:
     return [line.strip().rstrip(",") for line in stmt.splitlines() if line.strip().startswith("`")]
 
 
-@pytest.mark.parametrize("directory", [MIGRATIONS, REBUILD_FIXTURE], ids=["repo", "fixture"])
-def test_a_rebuild_target_restates_its_table_and_keeps_its_key_columns(directory: Path) -> None:
+def _definition(name: str, rest: str) -> tuple[str, str]:
+    return name.strip("`"), " ".join(rest.replace("`", "").split())
+
+
+def _created_columns(stmt: str) -> dict[str, str]:
+    """A CREATE statement's column definitions by name: the runner compares a target's
+    columns with the live table's by name, order left out (`table_rebuild.columns`)."""
+    return dict(_definition(*line.split(None, 1)) for line in _columns(stmt))
+
+
+_ALTER_TABLE = re.compile(r"^ALTER\s+TABLE\s+loom\.(\w+)\s+(.+)$", re.IGNORECASE | re.DOTALL)
+_ADDED_COLUMN = re.compile(
+    r"^ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\S+)\s+(.+?)(?:\s+AFTER\s+\S+|\s+FIRST)?$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _clauses(body: str) -> list[str]:
+    """`body` split at the commas outside parentheses and quotes."""
+    out, depth, quoted, start = [], 0, False, 0
+    for i, ch in enumerate(body):
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch in "()":
+            depth += 1 if ch == "(" else -1
+        elif not quoted and not depth and ch == ",":
+            out.append(body[start:i])
+            start = i + 1
+    return [c.strip() for c in [*out, body[start:]]]
+
+
+def _added_columns(stmt: str) -> tuple[str, dict[str, str]]:
+    """The table an `ALTER TABLE loom.<t>` statement names ('' for another statement) and
+    the column definitions its `ADD COLUMN IF NOT EXISTS` clauses add, by name."""
+    m = _ALTER_TABLE.match(stmt)
+    if m is None:
+        return "", {}
+    added = (_ADDED_COLUMN.match(c) for c in _clauses(m.group(2)))
+    return m.group(1), dict(_definition(*a.groups()) for a in added if a)
+
+
+def _rebuild_problems(migrations: list[tuple[str, str]]) -> tuple[list[str], int]:
+    """What each rebuild target in `migrations` changes beyond its table's layout, and how
+    many targets were read. A target restates the columns the table's last CREATE and
+    every later `ADD COLUMN IF NOT EXISTS` give it, and keeps its key columns."""
     from server.core.schema import table_rebuild as tr
     from server.core.schema.journal import split_statements
 
     created: dict[str, str] = {}
+    columns: dict[str, dict[str, str]] = {}
+    problems: list[str] = []
     seen = 0
-    for name, sql in _migrations(directory):
+    for name, sql in migrations:
         stmts = split_statements(sql)
         for stmt, table in tr.targets_in(sql, stmts).items():
             seen += 1
-            before = created[table]
-            assert _columns(stmt) == _columns(before), f"{name} changes the columns of loom.{table}"
-            old = set(tr.layout_of(before).sorting_key.split(", "))
+            if _created_columns(stmt) != columns[table]:
+                problems.append(f"{name} changes the columns of loom.{table}")
+            old = set(tr.layout_of(created[table]).sorting_key.split(", "))
             new = set(tr.layout_of(stmt).sorting_key.split(", "))
-            assert old == new or table in REVIEWED_KEY_CHANGES, (
-                f"{name} changes which rows of loom.{table} merge ({sorted(old ^ new)}): "
-                "say why in REVIEWED_KEY_CHANGES"
-            )
-        body = _without_comments(sql)
-        for m in CREATED_TABLE.finditer(body):
-            created[m.group(1)] = body[m.start() : body.find(";\n", m.start())]
+            if old != new and table not in REVIEWED_KEY_CHANGES:
+                problems.append(
+                    f"{name} changes which rows of loom.{table} merge ({sorted(old ^ new)}): "
+                    "say why in REVIEWED_KEY_CHANGES"
+                )
+        for stmt in stmts:
+            if table := tr.created_table(stmt):
+                created[table], columns[table] = stmt, _created_columns(stmt)
+            elif (altered := _added_columns(stmt))[0] in columns:
+                table, added = altered
+                columns[table] = added | columns[table]
+    return problems, seen
+
+
+@pytest.mark.parametrize("directory", [MIGRATIONS, REBUILD_FIXTURE], ids=["repo", "fixture"])
+def test_a_rebuild_target_restates_its_table_and_keeps_its_key_columns(directory: Path) -> None:
+    problems, seen = _rebuild_problems(_migrations(directory))
+    assert problems == []
     assert seen >= 3 or directory == MIGRATIONS
+
+
+_TABLE_T = "(\n    `k` String,\n    `v` UInt64{}\n)\nENGINE = ReplacingMergeTree(v)\nORDER BY k;\n"
+
+
+@pytest.mark.parametrize(
+    ("restated", "problems"),
+    [
+        (",\n    `d` Nullable(DateTime) DEFAULT NULL", []),
+        ("", ["003_t_key.sql changes the columns of loom.t"]),
+    ],
+    ids=["restated", "dropped"],
+)
+def test_a_rebuild_target_restates_a_column_an_alter_added(
+    restated: str, problems: list[str]
+) -> None:
+    journal = [
+        ("001_t.sql", "CREATE TABLE IF NOT EXISTS loom.t\n" + _TABLE_T.format("")),
+        (
+            "002_t_d.sql",
+            "ALTER TABLE loom.t\n    ADD COLUMN IF NOT EXISTS d Nullable(DateTime) DEFAULT NULL;\n",
+        ),
+        (
+            "003_t_key.sql",
+            "-- loom: rebuild-if-empty t\nCREATE TABLE loom.t\n" + _TABLE_T.format(restated),
+        ),
+    ]
+    assert _rebuild_problems(journal) == (problems, 1)
 
 
 def test_a_module_sharing_the_tables_name_does_not_name_it() -> None:

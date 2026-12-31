@@ -4,7 +4,12 @@ namespace, and the SQL fragments that select held documents inside ClickHouse.
 A hold is one row of `loom.legal_holds` per (org, namespace, hold_no), a new version per
 change. A document is held when an active hold of its namespace names one of the
 `source:<name>` tags of its head (the newest row of its address, live or a tombstone in
-its restore window) or its address. docs/architecture/legal-holds.md has the design.
+its restore window), its address, or the repository whose document set holds it (by its
+`repo-doc:<id>:` address). A namespace's mirror holds no holds of its own: the source
+targets of its namespace's holds keep the mirror's copies. Its derived shadow holds none
+either: every target of its namespace's holds keeps the shadow's documents, which are the
+namespace's own documents stored apart under a label. docs/architecture/legal-holds.md has
+the design.
 """
 
 from __future__ import annotations
@@ -13,22 +18,31 @@ import hashlib
 import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
+from server.code.domain.index.remote import repo_id_of, written_ref
+from server.code.domain.index.repo_documents import ADDRESS_ROOT, address_prefix, rid_of
 from server.core.errors import ValidationError
+from server.core.listed_names import quoted_name
+from server.core.naming import is_mirror_name, shadow_targets
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.knowledge.domain.sources import normalize_name, source_tag
-from server.memory.domain import trust
 
 # The number of the migration that creates loom.legal_holds;
 # tests/unit/test_legal_holds_migration.py ties it to the file.
 LEGAL_HOLDS_MIGRATION = 244
+# The number of the statement-free migration past which every build projects a
+# namespace's holds onto its mirror and reads `repository` targets: a hold on a mirrored
+# source or a repository is written only once the fleet runs it.
+HOLD_TARGETS_MIGRATION = 273
 MAX_ACTIVE_HOLDS = 200  # not a setting: wire contract
 MAX_TARGETS = 500  # not a setting: wire contract
 MAX_REASON = 500  # not a setting: wire contract
-TARGET_KINDS = ("source", "document")
+TARGET_KINDS = ("source", "document", "repository")
+_KINDS_SQL = "(" + ", ".join(f"'{k}'" for k in TARGET_KINDS) + ")"
 HOLD_STATES = ("active", "released")
 LEASE_TTL_S = 30  # not a setting: one write's bound
 _LABEL = re.compile(r"^[Hh]-([1-9][0-9]{0,8})$")
@@ -43,7 +57,10 @@ def parse_hold_label(label: str) -> int:
     """ "H-7" or "h-7" -> 7; ValueError for anything else."""
     m = _LABEL.match(label.strip())
     if m is None:
-        raise ValueError(f"{label!r} is not a legal hold id (H-<number>)")
+        raise ValueError(
+            "a legal hold id is H-<number>, where the number is at least 1, has no leading "
+            "zero and has at most nine digits"
+        )
     return int(m.group(1))
 
 
@@ -54,7 +71,9 @@ def lease_name(org: str, namespace: str) -> str:
 
 _NOT_MOVED = "Loom couldn't check legal holds, so nothing was moved. Try again in a minute."
 # HoldsUnreadableError's message by what the call would have done: `move_over` is a move
-# whose copy replaces a deleted document.
+# whose copy replaces a deleted document; `retire` is a source worker's commit, whose
+# copies past retention may be removed already and whose refusal a hold placed while it
+# ran also answers.
 UNREADABLE: Final[Mapping[str, str]] = MappingProxyType(
     {
         "delete": "Loom couldn't check legal holds, so nothing was deleted. Try again in a minute.",
@@ -62,6 +81,10 @@ UNREADABLE: Final[Mapping[str, str]] = MappingProxyType(
         "move_over": _NOT_MOVED,
         "retag": "Loom couldn't check legal holds, so nothing was written. Try again in a minute.",
         "remove": "Loom couldn't check legal holds, so nothing was removed. Try again in a minute.",
+        "retire": (
+            "A legal hold, or holds Loom couldn't read, kept copies this commit reports gone, "
+            "so its checkpoint was not stored. Try again in a minute."
+        ),
         "erase": (
             "Loom couldn't check legal holds, so the erasure was not started. "
             "Try again in a minute."
@@ -84,9 +107,10 @@ class HoldsUnreadable(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Target:
-    kind: str  # source | document
-    value: str  # the source's name (normalized) | the document's address
-    source_id: str = ""  # the source's id at placement; '' for a document
+    kind: str  # source | document | repository
+    # the source's name (normalized) | the document's address | the repository's 10-hex id
+    value: str
+    source_id: str = ""  # the source's id at placement; '' for a document or a repository
 
     def key(self) -> str:
         return f"{self.kind}:{self.value}"
@@ -162,7 +186,7 @@ def source_name_of(doc_tags: Sequence[str]) -> str | None:
 def placer_name(actor: str) -> str:
     """How a message names a person: "human:ana@acme.com" -> "ana@acme.com". The wire
     fields keep the actor as stored."""
-    return actor.removeprefix(trust.HUMAN_PREFIX).removeprefix(trust.PROCESS_PREFIX)
+    return actor.removeprefix(HUMAN_PREFIX).removeprefix(PROCESS_PREFIX)
 
 
 def would_run_sha256(
@@ -193,60 +217,105 @@ def would_run_sha256(
     return digest.hexdigest()
 
 
+def repository_record_name(rid: str) -> str:
+    """The `source_name` of a deferral record the repository document leg writes: its
+    `repo:<id>` tag, which names the repository in hold reads and never a source."""
+    return f"repo:{rid}"
+
+
 @dataclass(frozen=True, slots=True)
 class HeldSet:
     """The active holds of one namespace, as the targets they name."""
 
     sources: Mapping[str, tuple[int, ...]]  # source name -> hold numbers, sorted
     docs: Mapping[str, tuple[int, ...]]  # address -> hold numbers, sorted
+    repos: Mapping[str, tuple[int, ...]] = field(default_factory=dict)  # repo id -> holds
 
     def covers(
         self, source_names: str | Collection[str] | None, source_uri: str
     ) -> tuple[int, ...]:
         """The numbers of the holds that cover a document: by one source name (a caller
         that knows only the deleting source), every source name of its head, or none,
-        and by its address."""
+        by its address, and by the repository its address names (`repo-doc:<id>:<path>`).
+        A repository goes by the address alone: a source's document that only links it
+        carries its `repo:<id>` tag too, and no repository target holds it."""
         names = (source_names,) if isinstance(source_names, str) else (source_names or ())
         found = {n for name in names for n in self.sources.get(name, ())}
-        return tuple(sorted({*found, *self.docs.get(source_uri, ())}))
+        by_repo = self.repos.get(rid_of(source_uri), ()) if self.repos else ()
+        return tuple(sorted({*found, *self.docs.get(source_uri, ()), *by_repo}))
 
     def has_sources(self) -> bool:
         return bool(self.sources)
 
     def empty(self) -> bool:
-        return not self.sources and not self.docs
+        return not self.sources and not self.docs and not self.repos
 
     def source_tags(self) -> list[str]:
         return sorted(source_tag(n) for n in self.sources)
+
+    def repo_prefixes(self) -> list[str]:
+        """The address prefix of each held repository's document set."""
+        return sorted(address_prefix(r) for r in self.repos)
 
 
 EMPTY = HeldSet({}, {})
 
 
-def held_set_of(holds: Iterable[Hold]) -> HeldSet:
-    """The held set of active holds; ValueError for a released one, which holds nothing."""
-    sources: dict[str, set[int]] = {}
-    docs: dict[str, set[int]] = {}
+def held_set_of(holds: Iterable[Hold], *, documents: bool = True) -> HeldSet:
+    """The held set of active holds; ValueError for a released one, which holds nothing.
+    `documents` False, for a mirror read through its namespace's holds, keeps the source
+    targets alone: a document or repository target names an address of the namespace,
+    and the same address in the mirror is another copy."""
+    by_kind: dict[str, dict[str, set[int]]] = {k: {} for k in TARGET_KINDS}
     for h in holds:
         if h.state != "active":
             raise ValueError(f"{h.label} is {h.state}, not active")
         for t in h.targets:
-            (sources if t.kind == "source" else docs).setdefault(t.value, set()).add(h.hold_no)
-    return HeldSet(
-        {k: tuple(sorted(v)) for k, v in sources.items()},
-        {k: tuple(sorted(v)) for k, v in docs.items()},
-    )
+            if documents or t.kind == "source":
+                by_kind[t.kind].setdefault(t.value, set()).add(h.hold_no)
+
+    def numbers(kind: str) -> dict[str, tuple[int, ...]]:
+        return {k: tuple(sorted(v)) for k, v in by_kind[kind].items()}
+
+    return HeldSet(numbers("source"), numbers("document"), numbers("repository"))
+
+
+def held_set_in(namespace: str, holds: Iterable[Hold]) -> HeldSet:
+    """What `holds` cover in `namespace`: in a mirror, which holds none of its own and is
+    read through its namespace's holds, their source targets alone; in a derived shadow,
+    read through its target's holds, every target."""
+    return held_set_of(holds, documents=not is_mirror_name(namespace))
+
+
+def _repository_id(value: str) -> str:
+    """The 10-hex id a repository target's value names: `repo:<id>`, `<id>` or a git
+    remote. ValidationError for anything else, which names the value as `written_ref`
+    reads it, as a quoted name (`quoted_name`): no reference reader bounds a target's
+    value at the wire. It names no value where `written_ref` answers ''."""
+    rid = repo_id_of(value)
+    if not rid:
+        named = written_ref(value)
+        raise ValidationError(
+            f"target repository: {quoted_name(named) if named else 'the value sent'} "
+            "names no repository; name one by its remote (host/owner/name) or its repo:<id> tag"
+        )
+    return rid
 
 
 def normalized_targets(raw: Sequence[tuple[str, str]]) -> tuple[Target, ...]:
     """Each (kind, value) once, in the order given: a source's name normalized, an
-    address stripped. ValidationError naming the first entry of an unknown kind or with
-    no value."""
+    address stripped, a repository taken as its id. ValidationError for the first entry
+    of an unknown kind, with no value, or naming no repository."""
     out: dict[tuple[str, str], Target] = {}
     for kind, value in raw:
         if kind not in TARGET_KINDS:
-            raise ValidationError(f"target {kind}:{value}: kind is source or document")
-        value = normalize_name(value) if kind == "source" else value.strip()
+            raise ValidationError(f"target {kind}:{value}: kind is source, document or repository")
+        if kind == "source":
+            value = normalize_name(value)
+        elif kind == "repository":
+            value = _repository_id(value) if value.strip() else ""
+        else:
+            value = value.strip()
         if not value:
             raise ValidationError(f"target of kind {kind} names nothing")
         out.setdefault((kind, value), Target(kind, value))
@@ -258,27 +327,81 @@ def target_key(t: Target) -> str:
     return hashlib.sha256(t.key().encode()).hexdigest()
 
 
-# SQL fragments (SELECTs only, never in a mutation). Every statement binds `{org:String}`
-# and `{held_ns:Array(String)}`; `where` is fixed SQL over `state`, `hold_no`, `t.kind` and
-# `t.value` chosen from the constants below, its parameters bound.
+# The repository id of a `repo-doc:<id>:<path>` address, as `rid_of` reads it.
+REPO_ID_SQL = "splitByChar(':', source_uri)[2]"
+
+# SQL fragments (SELECTs only, never in a mutation). Every statement binds the parameters
+# `held_params` builds; `where` is fixed SQL over `state`, `hold_no`, `t.kind` and `t.value`
+# chosen from the constants below, its parameters bound.
 ACTIVE = "state = 'active'"
 
 
+def held_params(org: str, held_ns: Iterable[str], *, owners: Mapping[str, str]) -> dict[str, Any]:
+    """`{org:String}`, `{held_ns:Array(String)}`, `{held_mirrors:Array(Tuple(String,
+    String))}`, the (mirror, namespace) pair of each mirror of `held_ns` that `owners`
+    (mirror -> namespace, from the mirror registry) names, and `{held_shadows:...}`, the
+    (shadow, target) pair of each derived shadow of `held_ns`, by its name. A mirror holds
+    no holds of its own; its namespace's source targets keep its copies, so a mirror
+    `owners` leaves out reads no hold: `owners` is `{}` only where `held_ns` holds no
+    mirror. A shadow holds none either; every target of its target's holds keeps its
+    documents."""
+    names = list(held_ns)
+    return {
+        "org": org,
+        "held_ns": names,
+        "held_mirrors": sorted(
+            {(m, owners[m]) for m in names if m in owners and is_mirror_name(m)}
+        ),
+        "held_shadows": sorted(shadow_targets(names).items()),
+    }
+
+
+# A target of a kind this build does not know fails the statement: unread is held.
+_KNOWN_KIND = f"throwIf(t.kind NOT IN {_KINDS_SQL}, 'legal hold target of an unknown kind') = 0"
+# The (mirror, namespace) and (shadow, target) pairs `held_params` binds.
+_MIRRORS = "{held_mirrors:Array(Tuple(String, String))}"
+_SHADOWS = "{held_shadows:Array(Tuple(String, String))}"
+
+
+def _copied_targets(pairs: str, where: str, *, sources_only: bool) -> str:
+    """(copy, hold_no, kind, value) of the targets of the holds `where` selects of each
+    owner of `pairs` (copy, owner), under the copy's name."""
+    kinds = " AND t.kind = 'source'" if sources_only else ""
+    return f"""
+SELECT c.copy_ns AS namespace, h.hold_no AS hold_no, h.kind AS kind, h.value AS value
+FROM (
+    SELECT namespace, hold_no, t.kind AS kind, t.value AS value
+    FROM loom.legal_holds FINAL ARRAY JOIN targets AS t
+    WHERE org = {{org:String}} AND ({where})
+      AND has(arrayMap(p -> p.2, {pairs}), namespace)
+      AND {_KNOWN_KIND}{kinds}
+) AS h
+INNER JOIN (
+    SELECT p.1 AS copy_ns, p.2 AS owner FROM (SELECT arrayJoin({pairs}) AS p)
+) AS c ON c.owner = h.namespace"""
+
+
 def held_targets_sql(where: str = ACTIVE) -> str:
-    """(namespace, hold_no, kind, value) of the holds `where` selects. A target of a kind
-    this build does not know fails the statement: unread is held."""
+    """(namespace, hold_no, kind, value) of the holds `where` selects; for each mirror of
+    `held_mirrors` the source targets of its namespace's holds under the mirror's name;
+    and for each shadow of `held_shadows` every target of its target's holds under the
+    shadow's name. The registry names a mirror's namespace (under the Postgres authority,
+    in Postgres), so the caller binds the pairs; a mirror written `deleted` keeps its
+    pair, since its copies may wait for an erasure."""
     return f"""
 SELECT namespace, hold_no, t.kind AS kind, t.value AS value
 FROM loom.legal_holds FINAL ARRAY JOIN targets AS t
 WHERE org = {{org:String}} AND namespace IN {{held_ns:Array(String)}} AND ({where})
-  AND throwIf(t.kind NOT IN ('source', 'document'), 'legal hold target of an unknown kind') = 0
+  AND {_KNOWN_KIND}
+UNION ALL{_copied_targets(_MIRRORS, where, sources_only=True)}
+UNION ALL{_copied_targets(_SHADOWS, where, sources_only=False)}
 """
 
 
 def held_documents_sql(where: str = ACTIVE) -> str:
     """(namespace, source_uri) the holds `where` selects cover: any `source:` tag of the
-    head (FINAL), or the address. `hasAny` on the base tags column lets `tags_bloom` drop
-    granules before the ARRAY JOIN."""
+    head (FINAL), the address, or a repository's document address. `hasAny` on the base
+    tags column lets `tags_bloom` drop granules before the ARRAY JOIN."""
     targets = held_targets_sql(where)
     tag = "concat('source:', value)"
     return f"""
@@ -291,6 +414,12 @@ UNION DISTINCT
 SELECT namespace, source_uri FROM loom.documents
 WHERE org = {{org:String}} AND namespace IN {{held_ns:Array(String)}}
   AND (namespace, source_uri) IN (SELECT namespace, value FROM ({targets}) WHERE kind = 'document')
+UNION DISTINCT
+SELECT namespace, source_uri FROM loom.documents
+WHERE org = {{org:String}} AND namespace IN {{held_ns:Array(String)}}
+  AND startsWith(source_uri, '{ADDRESS_ROOT}')
+  AND (namespace, {REPO_ID_SQL})
+      IN (SELECT namespace, value FROM ({targets}) WHERE kind = 'repository')
 """
 
 
@@ -306,6 +435,25 @@ def covered_sql(where: str = ACTIVE) -> str:
 
 HELD_TARGETS_SQL = held_targets_sql()
 HELD_DOCUMENTS_SQL = held_documents_sql()
+
+
+def originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> str:
+    """The (namespace, sha) of the originals and artifacts of the held namespaces'
+    documents a hold keeps (`held`), else of those it does not keep: those their heads
+    name, or with `stored` those every stored version of them names, as a user's scope
+    reads the kept ones. A hold keeps a document's stored versions, so for a held
+    document whose held head ClickHouse stores, the original of an older version stays
+    while its row does. With `among`, only those of the hashes bound as `{shas}`."""
+    final = "" if stored else " FINAL"
+    return (
+        "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
+        f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
+        "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+        f"AND (namespace, source_uri) {'' if held else 'NOT '}IN ({HELD_DOCUMENTS_SQL})"
+        ") WHERE sha != ''" + (" AND sha IN {shas:Array(String)}" if among else "")
+    )
+
+
 # A release or target removal: {h:UInt32} the hold, {gone:Array(String)} the target_key of
 # each target let go (500 x 64 characters fit one parameter).
 LET_GO = (

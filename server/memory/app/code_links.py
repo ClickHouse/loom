@@ -18,12 +18,13 @@ import asyncio
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import RepoReads
+from server.code.app.index.entry_lock import entry_lease_ttl_s, fenced
 from server.code.domain.anchor import (
     Definition,
     Mention,
@@ -40,7 +41,7 @@ from server.code.domain.index.state import StateEntry
 from server.core import org_registry, pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
-from server.core.leases import Lease
+from server.core.leases import Lease, cluster_lease
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import event_refs
 from server.memory.app.code_link_reads import (
@@ -117,12 +118,24 @@ async def backfill(
     that fell behind the queue's TTL), and drop the links of memories no longer stored.
     Returns where the next page starts; None when the scan is done."""
     idents, heads = await store.backfill_page(after, limit, code.code_namespaces())
+    await link_identities(idents, heads, result, refused=refused)
+    return idents[-1] if len(idents) == limit else None
+
+
+async def link_identities(
+    idents: Sequence[tuple[str, ...]],
+    heads: list[dict[str, Any]],
+    result: link_pass.PassResult,
+    *,
+    refused: Collection[str],
+) -> None:
+    """Link the `heads` a page of identities (`idents`) read, and drop the links of the
+    identities no longer stored."""
     stored = {tuple(str(h[c]) for c in IDENTITY) for h in heads}
     gone = await store.for_identities([i for i in idents if i not in stored])
     await store.insert(store.tombstones(gone))
     result.unlinked += len(gone)
     await link_memories(heads, result, refused=refused)
-    return idents[-1] if len(idents) == limit else None
 
 
 async def _link_org(
@@ -835,7 +848,13 @@ async def sweep_unlinkable(
     return ({"after": list(nxt)} if nxt else {"done_at": time.time()}), dropped
 
 
-def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[Lease]:
-    """The lease on reading the memory queue; LeaseBusy while another host holds it past
-    `wait_s`."""
-    return link_pass.repository_locks.lease("code_links/queue", wait_s=wait_s)
+@asynccontextmanager
+async def queue_lease(*, wait_s: float = 1.0) -> AsyncIterator[Lease]:
+    """The lease on reading the memory queue, renewed for the block, whose writes through the
+    code store (the worker's cursors) stop once it is lost; LeaseBusy while another host holds
+    it past `wait_s`. A killed holder's lease expires after `entry_lease_ttl_s()`, which
+    outlasts the last cursor insert it sent."""
+    ttl_s = entry_lease_ttl_s()
+    async with cluster_lease("code_links/queue", ttl_s=ttl_s, wait_s=wait_s) as lease:
+        with fenced(lease):
+            yield lease

@@ -1,8 +1,9 @@
 """A repository or tracker source that takes a name back from a soft-deleted directory
 row writes it again before its entry or source: live, built as a first row from this add,
-never behind the soft-deleted one, with the retention, review rule, cost caps and capture
-choice the name had, and a restriction the name held stays. Every other caller of the
-directory writers leaves a soft-deleted row as it is."""
+never behind the soft-deleted one, with the retention, review rule, memory protection,
+clean-up, cost caps, capture choice and person grouping the name had, and a restriction
+the name held stays. Every other caller of the directory writers leaves a soft-deleted
+row as it is."""
 
 from __future__ import annotations
 
@@ -29,9 +30,13 @@ KEPT = {
     "retention_lowered_at": LATER - timedelta(days=2),
     "retention_lengthened_at": LATER - timedelta(days=9),
     "review_policy": "on",
+    "memory_protection": "people",
+    "writer_proposals": "required",
+    "clean_up_auto": "misleading",
     "daily_cost_cap_usd": 5.0,
     "daily_user_cost_cap_usd": 1.0,
     "capture_generation_io": False,
+    "facet_person_grouping": "deny",
 }
 
 
@@ -116,6 +121,13 @@ def test_a_live_restricted_row_keeps_no_join_rule() -> None:
     assert kept_join_rule(_deleted(classification="restricted", active=True)) == ""
 
 
+def test_a_soft_deleted_standard_row_keeps_no_join_rule() -> None:
+    """Only a restriction keeps a rule: a standard row that was closed keeps none."""
+    from server.identity.domain.take_back import kept_join_rule
+
+    assert kept_join_rule(_deleted(join_policy="closed")) == ""
+
+
 def _stub_rows(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> _Client:
     """The directory answers `row`; returns the client every write goes to."""
     from contextlib import asynccontextmanager
@@ -154,16 +166,27 @@ async def test_an_ingest_pass_leaves_a_soft_deleted_code_row_deleted() -> None:
 
 
 def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
-    """Stubs `repo_admin._register`'s other writes for acme/p; returns them by name."""
+    """Stubs what `repo_admin._register` reads and writes for acme/p beside the take-back;
+    returns the write stubs by name."""
     from server.code.app import repo_admin
     from server.code.app.index import bootstrap
 
     stubs = {"entry": AsyncMock(), "stage": AsyncMock(), "sync": AsyncMock()}
     cfg = SimpleNamespace(org="acme", namespace="code-p")
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
+    # No erasure reaches the name: the add reads the ledger and refuses while one does.
+    monkeypatch.setattr(
+        "server.erasure.app.ledger_reads.unfinished_reaching", AsyncMock(return_value=[])
+    )
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(
+        repo_admin,
+        "current_auth",
+        lambda: SimpleNamespace(subject="alice", org="acme", wields_platform_admin=False),
+    )
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
+    # The registry reads, and lists no index of acme/p @ master.
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(repo_admin.reg, "insert_entry", stubs["entry"])
     monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
     monkeypatch.setattr(repo_admin, "registry_repos", lambda: [cfg])
@@ -183,12 +206,14 @@ async def _code_add(join_policy: str = "open") -> Any:
         git_remote="https://github.com/acme/p",
         provider="github",
         branch="master",
-        classification="standard",
-        join_policy=join_policy,
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
         remote_head="abc",
+        entry=repo_admin.EntryKeywords(
+            classification="standard",
+            join_policy=join_policy,
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+        ),
     )
 
 
@@ -287,8 +312,14 @@ async def test_an_add_cut_short_once_its_writes_began_keeps_the_name(
 
         client.insert = _first_row  # type: ignore[method-assign]
     task = asyncio.create_task(_code_add())
+    # An add that ends early fails below with its own error.
+    task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
+    # A cancel that waits for the write cannot end the add while the case holds the write up:
+    # an add found cancelled after this wait did not wait for it.
+    await asyncio.wait({task}, timeout=0.05)
+    assert not task.cancelled()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -316,8 +347,13 @@ async def test_a_put_back_cut_short_writes_every_name_back(
 
     client.insert = _slow  # type: ignore[method-assign]
     task = asyncio.create_task(put_back([_deleted(), None, _deleted(namespace="code-q")]))
+    # A put-back that ends early fails below: it returns from a failed write, which it only logs.
+    task.add_done_callback(lambda _: writing.set())
     await writing.wait()
     task.cancel()
+    # As for the add above: a put-back found cancelled after this wait did not wait for its write.
+    await asyncio.wait({task}, timeout=0.05)
+    assert not task.cancelled()
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -337,18 +373,23 @@ async def test_a_put_back_ends_with_the_claims_the_add_holds(
     from server.identity.app.registration import put_back
 
     client = _stub_rows(monkeypatch, None)
+    release = asyncio.Event()
 
     async def _stuck(table: str, rows: list[dict[str, Any]]) -> None:
-        await asyncio.Event().wait()
+        await release.wait()
 
     client.insert = _stuck  # type: ignore[method-assign]
     lease = Mock()
     token = grant_claims._held.set((time.monotonic() + 0.05, (lease,)))
     try:
-        async with asyncio.timeout(5):
-            await put_back([_deleted()])
+        # A task copies the context when it is created: the claims are set before this one.
+        task = asyncio.create_task(put_back([_deleted()]))
+        done, _ = await asyncio.wait({task}, timeout=5)
+        release.set()
+        await task
     finally:
         grant_claims._held.reset(token)
+    assert done  # the claims ended the put-back, not the release of its insert
     lease.let_expire.assert_called_once_with()
 
 
@@ -418,7 +459,13 @@ async def test_a_tracker_name_taken_back_keeps_its_restriction(
     client = _stub_rows(monkeypatch, row)
     monkeypatch.setattr(sources, "_namespace_taken", AsyncMock(return_value=False))
     deleted = row
-    standard = {"namespace": "tracker-ops", "repos": [], "restricted": False, "join_policy": ""}
+    standard = {
+        "namespace": "tracker-ops",
+        "repos": [],
+        "restricted": False,
+        "join_policy": "",
+        "audience": None,
+    }
     if kept:
         with pytest.raises(ValidationError, match="restricted: true"):
             await sources._admit_namespace("acme", standard)

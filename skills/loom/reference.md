@@ -60,7 +60,7 @@ merged rules from later sessions needs the Loom plugin or the CI workflow.
 ## History — what memory held at another time
 
 Two clocks. `known_as_of` is record time: what Loom had recorded by that
-instant. `as_of` is world time: what held on that date. `search.query`†,
+instant. `as_of` is world time: what held on that date. `search.query`,
 `memory.search`‡, `memory.get`, `memory.list` and `memory.ask` take both;
 `knowledge.get` takes `known_as_of` or `revision`, `knowledge.search`
 `known_as_of`. An answer for another time carries a `coverage` block
@@ -134,7 +134,7 @@ session brief or the task inbox.
 | `context.pack` | The token-budgeted bundle for a task: profile, working memory, relevant memories (every author), your own pinned and recently recalled rows (the memory stack), procedures, decisions, namespace health, mentor hints; optionally knowledge, conversations, recent runs. `mode`: `startup`, `task`, `debug`, `handoff`. |
 | `context.offload`† | Park a large blob (a log, a diff, a tool result) and get a pointer and summary. |
 | `context.fetch`† | Read back the parts of an offloaded blob that match a pattern. |
-| `search.query`† | One search over memory, profile, knowledge and conversations (`loom_search` over MCP). |
+| `search.query` | One search over memory, profile, knowledge and conversations (`loom_search` over MCP). |
 
 ## Profiles — always-loaded context about the user and the agent
 
@@ -273,4 +273,4 @@ facts stay in memory. `context.pack` loads it at session start.
 |---|---|
 | `namespace.list_mine` | The namespaces your token reaches. |
 | `grants.invite`†, `grants.create`, `grants.list` | Add a person by login handle or email (`grants.invite`†, which grants at once or answers a link to pass on); share with a service account or an end user's `user:<id>`, or on a collection with a group, an agent or everyone (`grants.create`); both admin. List the grants. |
-| `erasure.request`, `erasure.status`†‡ | Erase everything about a user or subject, across every table that can hold memory content (org admin for a user, admin for a namespace). |
+| `erasure.request`, `erasure.status`†‡ | Erase what is filed under a user id, one or more namespaces, one session's raw turns or one person's words, in every table that can hold memory content (org admin for a user id or several namespaces, admin for one namespace). Over MCP it serves the `session` scope alone: an admin asks for the others over HTTP, with `loom erasure` or with Erase data on the dashboard. |

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable
-from datetime import UTC, datetime
+from collections.abc import Coroutine, Iterable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.errors import AuthInsufficientError
+from server.core.listed_names import quoted_name, quoted_scope
+from server.core.principals import is_platform
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -38,7 +40,7 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     never lands over a later holder's take-back; each row never behind the first row the
     add wrote, as on a tie the row inserted last wins. A put-back that fails or is cut off
     leaves live a name whose take-back landed."""
-    from server.auth.authz import identity_write
+    from server.auth import namespace_rows
     from server.auth.grant_claims import to_its_end_within_claims
     from server.core.ch import get_client
     from server.core.datetimes import naive_utc_now_seconds
@@ -50,13 +52,10 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     now = naive_utc_now_seconds()
     back = [{**row, "updated_at": max(now, row["updated_at"])} for row in deleted]
     org = str(deleted[0]["org"])  # one add: one org
-
-    async def _write() -> None:
-        with identity_write(org):
-            await get_client().insert("loom.namespaces", back)
-
     try:
-        await to_its_end_within_claims(_write(), name="namespace.put_back")
+        await to_its_end_within_claims(
+            namespace_rows.write(org, back, ch=get_client()), name="namespace.put_back"
+        )
     except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
         logger.warning(
             "%s: %s may stay live after a failed add: %s",
@@ -85,6 +84,54 @@ async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | 
     return (await retention_repo.org_days([org], ch=ch)).get(org, 0)
 
 
+# The request ledger's tables, whose rows a namespace's retention reaches.
+_LEDGER_TABLES = ("loom.agent_events", "loom.agent_events_private")
+
+
+async def ledger_retention(org: str, *, ch: _CHClient | None = None) -> tuple[int, datetime | None]:
+    """How long the request ledger (`_LEDGER_TABLES`) keeps every row of `org` at the
+    least: the fewest days (the shortest of its namespaces' own `retention_days`, its
+    default, and the ledger's global window as this process's settings and the default the
+    TTL leader last recorded (`retention_state.note_defaults`) give it; 0: forever), and
+    the time before which a row may have followed a shorter retention no longer recorded
+    (the latest lengthening of a namespace's own or of the org's default, plus the time a
+    row stamped before it can still land in; None: none was lengthened). The recorded
+    default covers a process still on a longer setting than the leader's. The three reads
+    run side by side. Raises when a read fails."""
+    from server.core.background import gather_or_cancel
+    from server.core.repo_base import _default_client
+    from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
+    from server.identity.store import retention as retention_repo
+    from server.settings import settings
+    from server.storage import retention_state
+
+    client = ch or _default_client()
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        retention_repo.namespace_bounds(org, ch=client),
+        retention_repo.org_row(org, ch=client),
+        retention_state.table_states(client),
+    )
+    (own_days, own_lengthened), default, recorded = await gather_or_cancel(*reads)
+    default = default or {}
+    days = (
+        own_days,
+        int(default.get("retention_days") or 0),
+        int(settings.retention_agent_events_days or 0),
+        *(
+            state.default_days
+            for table, state in recorded.items()
+            if table in _LEDGER_TABLES and state.default_days != FOREVER_DAYS
+        ),
+    )
+    lengthened = max(own_lengthened, read_time(default.get("retention_lengthened_at")))
+    settled = (
+        None
+        if lengthened <= EPOCH
+        else lengthened + timedelta(seconds=retention_state.eligibility_delay_s())
+    )
+    return min((d for d in days if d > 0), default=0), settled
+
+
 async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether (org, namespace) is in use (`directory().in_use`) and the caller fails the
     gate's ADMIN check on it there. A path that registers a name as new refuses it then.
@@ -101,16 +148,12 @@ async def refused_as_in_use(org: str, namespace: str, *, ch: _CHClient | None = 
     return True
 
 
-async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
+def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsufficientError:
     """The refusal of a non-admin who would rewrite a registered name or register an
     in-use one as new: one answer, so the two cannot be told apart."""
-    from server.auth.authz import Role, scope_refusal
-
-    return await scope_refusal(
-        f"{caller!r} is not an admin of {org}/{namespace}; cannot update an existing namespace",
-        Role.ADMIN,
-        org,
-        namespace,
+    return AuthInsufficientError(
+        f"{quoted_name(caller)} is not an admin of {quoted_scope(org, namespace)}; "
+        "cannot update an existing namespace"
     )
 
 
@@ -146,6 +189,18 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     return bool(verdict)
 
 
+def refuse_platform_creator(subject: str) -> None:
+    """Refuse a create by an operator in another org (`platform:<subject>`,
+    `principals.subject_in`), before anything is written: the creator of a namespace, a
+    collection, a repository or a tracker source administers it, and a platform grant gives
+    viewer or writer only."""
+    if is_platform(subject):
+        raise AuthInsufficientError(
+            "an operator of the deployment creates no namespace, collection, repository or "
+            "tracker source in another org: a platform grant opens one that exists there"
+        )
+
+
 def admin_grantee(namespace: str, subject: str) -> str:
     """Who the admin grant of a namespace the caller `subject` creates goes to: `subject`,
     or for a delegated token the account that created it, whose grant is the one that
@@ -179,6 +234,8 @@ async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
             "granted_at": now,
             "granted_by": grantee,
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
             "version": time.time_ns(),
         }
     )
@@ -193,5 +250,6 @@ __all__ = [
     "namespace_row",
     "not_admin_error",
     "put_back",
+    "refuse_platform_creator",
     "refused_as_in_use",
 ]

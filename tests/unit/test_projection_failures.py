@@ -20,8 +20,21 @@ def _no_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_session_from_source_resource_id_parses_message_ingest_id() -> None:
+    """A capture's source name gives its session only when it splits into exactly the
+    operation, the session and the run: a session or run id that holds `:` leaves no part
+    to read as the session, and a failure's retry then reads and writes nothing."""
     assert _session_from_source_resource_id("memory.set_from_messages:s-1:r-1") == "s-1"
-    assert _session_from_source_resource_id("other") == "-"
+    assert _session_from_source_resource_id("memory.set_from_messages:-:-") == "-"
+    for unread in (
+        "other",
+        "",
+        "memory.set_from_messages:s-1",
+        "memory.set_from_messages:proj:42:-",
+        "memory.set_from_messages::42:-",
+        "memory.set_from_messages::-",
+        "memory.bulk_set:s-1:r-1",
+    ):
+        assert _session_from_source_resource_id(unread) is None, unread
 
 
 async def test_a_retry_reports_an_unsupported_projection() -> None:
@@ -315,7 +328,7 @@ async def test_a_failed_interval_repair_replays_only_the_repair(monkeypatch) -> 
     from server.memory.app import projections
     from server.memory.app.projection_errors import TriplesRepairFailed, bulk_projection_payload
 
-    async def failing_repair(input, triples, *, ch, at):
+    async def failing_repair(input, triples, *, ch, at, rmap=None):
         raise RuntimeError("repair read timed out")
 
     monkeypatch.setattr(projections, "_repair_contradictory_triples", failing_repair)
@@ -338,7 +351,7 @@ async def test_a_failed_interval_repair_replays_only_the_repair(monkeypatch) -> 
 
     repaired: list = []
 
-    async def repair(input, triples, *, ch, at):
+    async def repair(input, triples, *, ch, at, rmap=None):
         repaired.extend(
             (t["subject"], t["object"], t["last_seen"], t["seen_at"], at) for t in triples
         )
@@ -369,7 +382,7 @@ async def test_a_repair_replay_repairs_the_names_the_write_stored(monkeypatch) -
     from server.memory.app import projections
     from server.memory.app.projection_errors import TriplesRepairFailed, bulk_projection_payload
 
-    async def failing_repair(input, triples, *, ch, at):
+    async def failing_repair(input, triples, *, ch, at, rmap=None):
         raise RuntimeError("repair read timed out")
 
     monkeypatch.setattr(projections, "_repair_contradictory_triples", failing_repair)
@@ -386,7 +399,7 @@ async def test_a_repair_replay_repairs_the_names_the_write_stored(monkeypatch) -
 
     repaired: list = []
 
-    async def repair(input, triples, *, ch, at):
+    async def repair(input, triples, *, ch, at, rmap=None):
         repaired.extend((t["subject"], t["object"]) for t in triples)
         return []
 
@@ -407,13 +420,13 @@ async def test_a_replay_finishes_the_closes_the_failed_repair_made(monkeypatch) 
 
     made = IntervalRepair("alice", "works_with", "carol", "bob", datetime(2026, 10, 1, 9))
 
-    async def close(input, triples, *, ch, at):
+    async def close(input, triples, *, ch, at, rmap=None):
         return [made]
 
     async def edges(input, repairs, *, ch):
         closed.extend(repairs)
 
-    async def retire(input, repairs, triple_memories, *, ch):
+    async def retire(input, repairs, triple_memories, *, ch, rmap=None):
         raise RuntimeError("retire down")
 
     closed: list = []
@@ -433,10 +446,10 @@ async def test_a_replay_finishes_the_closes_the_failed_repair_made(monkeypatch) 
 
     retired: list = []
 
-    async def no_close(input, triples, *, ch, at):
+    async def no_close(input, triples, *, ch, at, rmap=None):
         raise AssertionError("a replay of recorded closes derives none")
 
-    async def retire_ok(input, repairs, triple_memories, *, ch):
+    async def retire_ok(input, repairs, triple_memories, *, ch, rmap=None):
         retired.extend(repairs)
 
     monkeypatch.setattr(projections, "_repair_contradictory_triples", no_close)
@@ -474,13 +487,13 @@ async def test_the_closes_a_failed_replay_made_are_finished_by_the_next(monkeypa
     failure.payload["triples_inserted_at"] = "2026-10-01T09:00:00"
     retired: list = []
 
-    async def close(input, triples, *, ch, at):
+    async def close(input, triples, *, ch, at, rmap=None):
         return [made]
 
     async def edges(input, repairs, *, ch):
         pass
 
-    async def retire(input, repairs, triple_memories, *, ch):
+    async def retire(input, repairs, triple_memories, *, ch, rmap=None):
         raise RuntimeError("retire down")
 
     monkeypatch.setattr(projections, "_repair_contradictory_triples", close)
@@ -490,10 +503,10 @@ async def test_the_closes_a_failed_replay_made_are_finished_by_the_next(monkeypa
     assert not (await retry_failures([failure], ch=ch))[0].resolved
     assert not any("status = 'resolved'" in sql for sql in ch.executed)
 
-    async def no_close(input, triples, *, ch, at):
+    async def no_close(input, triples, *, ch, at, rmap=None):
         raise AssertionError("the recorded closes are finished, not derived again")
 
-    async def retire_ok(input, repairs, triple_memories, *, ch):
+    async def retire_ok(input, repairs, triple_memories, *, ch, rmap=None):
         retired.extend(repairs)
 
     monkeypatch.setattr(projections, "_repair_contradictory_triples", no_close)
@@ -628,7 +641,7 @@ async def test_a_replayed_triples_insert_is_dated_at_the_write(monkeypatch) -> N
                 linked.extend((r["object"], r["seen_at"]) for r in rows)
             await super().insert(table, rows, settings)
 
-    async def repair(input, triples, *, ch, at):
+    async def repair(input, triples, *, ch, at, rmap=None):
         repaired.append(at)
         return []
 
@@ -681,7 +694,7 @@ async def test_a_failed_triples_insert_replays_the_names_as_written(
                 objects.extend(r["object"] for r in rows)
             await super().insert(table, rows, settings)
 
-    async def repair(input, triples, *, ch, at):
+    async def repair(input, triples, *, ch, at, rmap=None):
         return []
 
     monkeypatch.setattr(projections, "_repair_contradictory_triples", repair)
@@ -702,7 +715,7 @@ async def test_an_insert_failure_recorded_without_its_arrival_replays_as_it_did(
     monkeypatch.setattr(projections, "naive_utc_now", lambda: now)
     repaired: list = []
 
-    async def repair(input, triples, *, ch, at):
+    async def repair(input, triples, *, ch, at, rmap=None):
         repaired.append(at)
         return []
 

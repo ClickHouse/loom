@@ -7,7 +7,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import named
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_citations import MAX_CITATIONS, Citation, Verdict
 from server.knowledge.domain.correction_plan import (
     ITEM_NAME_PATTERN,
@@ -24,7 +26,9 @@ from server.knowledge.domain.corrections import (
     MAX_STAGE_USD,
     STAGE_NAME_PATTERN,
 )
-from server.memory.api.models_common import IdentityName, version_number
+from server.memory.api.models_common import HIGH_TEXT, IdentityName, version_number
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
 CorrectionPlanStateWire = Literal[
@@ -62,7 +66,7 @@ class CorrectionLimits(BaseModel):
     )
 
 
-class KnowledgeCorrectionsOpenInput(BaseModel):
+class KnowledgeCorrectionsOpenInput(PerItemInput, AudienceInput):
     """Open a correction: the record of one investigation of doubtful shared knowledge,
     with the revision of each input as you read it now. You must be able to read every
     input: a report, as its filer or an admin of the namespace; a gap, as an admin; any
@@ -132,7 +136,7 @@ class CorrectionInspected(CorrectionInput):
 class CorrectionExternal(BaseModel):
     """A source the host read under its own credentials."""
 
-    label: str
+    label: Annotated[str, CONTENT]
     address: str = Field(
         default="", description="The source's URL as scheme, host, port and path; empty with none."
     )
@@ -159,7 +163,7 @@ class CorrectionStoredCost(CorrectionStageCost):
 class CorrectionStage(BaseModel):
     stage: str
     outcome: CorrectionOutcomeWire
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     inspected: list[CorrectionInspected] = Field(default_factory=list)
     external: list[CorrectionExternal] = Field(default_factory=list)
     outputs: list[str] = Field(
@@ -173,7 +177,9 @@ class CorrectionStage(BaseModel):
 class CorrectionPlanTarget(BaseModel):
     """The row a plan item changes. A `revise` names `memory_id`, `version` and
     `content_sha256` as `memory.get` or `memory.get_by_id` served them, and the row's
-    key, type and identity are read from it. An `add` names `memory_key` and, where they
+    key, type and identity are read from it. The row is held to `content_sha256`: a
+    later version that holds the same content is the row that was read, and the plan
+    stores the version the server reads. An `add` names `memory_key` and, where they
     are not the defaults, `memory_type`, `agent`, `user_id` and `session_id`. A
     `procedure` names the procedure's `memory_key`, its identity and `graph_digest`. A
     definition is revised or added only as the namespace-wide row under a `definition/`
@@ -182,13 +188,14 @@ class CorrectionPlanTarget(BaseModel):
     memory_id: str = Field(default="", max_length=36, description="revise: the row's id.")
     version: int | str = Field(
         default=0,
-        description="revise: the version the row was read at; an integer or its decimal"
-        " text, which is exact for a JavaScript caller.",
+        description="revise: the version the row was read at, which the row is not held"
+        " to; an integer or its decimal text, which is exact for a JavaScript caller.",
     )
     content_sha256: str = Field(
         default="",
         max_length=64,
-        description="revise: the content_sha256 the row was read at.",
+        description="revise: the content_sha256 the row was read at; the row must still"
+        " hold that content.",
     )
     memory_key: str = Field(
         default="", max_length=512, description="add: the key to write. procedure: its key."
@@ -288,12 +295,19 @@ class CorrectionPlanExisting(BaseModel):
     version: int = 0
     version_text: str = ""
     content_sha256: str = ""
-    graph: dict[str, Any] | None = Field(
+    source_class: str = Field(
+        default="",
+        description="The class the row's text is read by: the class the row stores, or"
+        " `imported` for a row that stores none or a class Loom does not know. Over MCP the"
+        " value, graph and steps of a row copied from outside Loom (`imported` or"
+        " `external`) are fenced as data.",
+    )
+    graph: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="procedure: the graph the procedure serves now."
     )
     revision: int = Field(default=0, description="procedure: the revision it serves now.")
     digest: str = Field(default="", description="procedure: the digest of the serving graph.")
-    steps: list[str] = Field(
+    steps: Annotated[list[str], CONTENT] = Field(
         default_factory=list, description="procedure: the serving graph's live steps, in order."
     )
 
@@ -315,7 +329,7 @@ class CorrectionPlanCitation(BaseModel):
     version: int | None = Field(default=None, description="The cited revision, or null.")
     verdict: Verdict
     reason: str = ""
-    passage: str = Field(
+    passage: Annotated[str, CONTENT] = Field(
         default="",
         description="With `found`: the document's text around the quote, in the form"
         " quotes are compared in. Empty with any other verdict.",
@@ -345,7 +359,9 @@ class CorrectionPlanAffected(BaseModel):
     memory_id: str = Field(default="", description="The row the item revises; empty for an add.")
     memory_key: str
     version_text: str = Field(
-        default="", description="The version the item revises, as text; empty for an add."
+        default="",
+        description="The version the plan stores of the row the item revises, as text: the"
+        " one read at submission. Empty for an add.",
     )
     revision: int = Field(
         default=0,
@@ -360,17 +376,19 @@ class CorrectionPlanItemServed(BaseModel):
     item: str
     action: CorrectionPlanActionWire
     target: CorrectionPlanTargetServed
-    proposed: dict[str, Any] | list[Any] | str | int | float | bool | None = Field(
-        default=None,
-        description="The item's value; null once a redaction of the version it published"
-        " removed it.",
+    proposed: Annotated[dict[str, Any] | list[Any] | str | int | float | bool | None, CONTENT] = (
+        Field(
+            default=None,
+            description="The item's value; null once a redaction of the version it published"
+            " removed it.",
+        )
     )
     redacted: bool = Field(
         default=False,
         description="True when the version this item published was redacted: the plan"
         " no longer holds its value.",
     )
-    proposed_steps: list[str] = Field(
+    proposed_steps: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
         description="procedure: the steps a revision to the proposed graph serves, in order.",
     )
@@ -381,9 +399,12 @@ class CorrectionPlanItemServed(BaseModel):
     )
     target_changed: bool | None = Field(
         default=None,
-        description="revise: whether the row is no longer at the item's version and hash."
-        " add: whether the key now holds a row. procedure: whether it serves another"
-        " graph than the item's graph_digest. null when you cannot tell.",
+        description="revise: whether the row is no longer the one the item was written"
+        " against. add: whether the key now holds a row. procedure: whether it serves"
+        " another graph than the item's graph_digest. false when the target holds this"
+        " plan's own write; null when you cannot tell. A revise's row is no longer that"
+        " one when it holds other content, is of another type or of high sensitivity, or"
+        " is not served to readers; a later version of the same content is no change.",
     )
     citations: list[CorrectionPlanCitation] = Field(default_factory=list)
     verdict_counts: dict[str, int] = Field(
@@ -410,11 +431,19 @@ class CorrectionOutcome(BaseModel):
         " was refused with `code`; a repeat of the accept tries it again. stale: the"
         " item's target or a document it cites changed since the plan was written."
     )
-    memory_id: str = Field(default="", description="applied: the published row's id.")
+    memory_id: str = Field(
+        default="",
+        description="applied: the published row's id. Empty for a procedure item.",
+    )
     version: int = Field(default=0, description="applied: the published version.")
     # The same number as a decimal string (a memory version is above 2^53). Set from `version`.
     version_text: str = ""
-    content_sha256: str = Field(default="", description="applied: the published content's hash.")
+    content_sha256: str = Field(
+        default="",
+        description="applied, a revise or an add: the hash a read of the published row"
+        " serves, or the hash the write answered where the read after it does not find the"
+        " plan's row. Empty for a procedure item.",
+    )
     code: str = Field(default="", description="refused: the error code of the write.")
     reason: str = Field(
         default="",
@@ -460,14 +489,22 @@ class CorrectionReportLine(BaseModel):
     )
     resolution_revision: str = Field(
         default="",
-        description="resolved: the revision the report is resolved on, as decimal text.",
+        description="resolved: the revision the report is resolved on, as decimal text, as"
+        " the report holds it. Resolved by this accept on a procedure: the version of its row"
+        " as the accept read it. On any other memory row: the version of the head at the"
+        " item's key, which is the item's published version or that of a later copy of the"
+        " published row. Resolved before the accept read the report: the report's own"
+        " revision, which for a report with no target is that of the memory row, shared copy"
+        " or document its resolution names.",
     )
     reason: str = Field(
         default="",
         description="open: item_refused (an item that lists the report is not applied),"
         " under_test (the procedure revision is not accepted yet), revision_replaced (the"
-        " procedure serves another graph), the report's own refusal code such as"
-        " target_gone, not_served_revision or awaits_promotion, or resolve_failed.",
+        " procedure serves another graph), not_served_revision (another writer's row, or"
+        " for an added row no row, is at the key in place of the row the plan published,"
+        " or a procedure write refuses the procedure's row), the report's own refusal"
+        " code such as target_gone or awaits_promotion, or resolve_failed.",
     )
     item: str = Field(default="", description="open, item_refused: the item not applied.")
 
@@ -489,14 +526,14 @@ class Correction(BaseModel):
         " evidence_unavailable, budget_exhausted or awaiting_review, with a change plan;"
         " empty while it is open or cancelled.",
     )
-    reason: str = ""
+    reason: Annotated[str, CONTENT] = ""
     decided_by: str = Field(
         default="",
         description="The person who cancelled the correction, or accepted or rejected its"
         " plan, or that token's own subject when no person stands behind it; '-' with no"
         " token, empty while nobody has.",
     )
-    decision_reason: str = Field(
+    decision_reason: Annotated[str, CONTENT] = Field(
         default="",
         description="Why the plan was rejected, in the rejecter's words; empty unless"
         " plan_state is rejected, and once a redaction or the rejecter's erasure removed it.",
@@ -549,14 +586,14 @@ class Correction(BaseModel):
     updated_at: datetime
 
 
-class KnowledgeCorrectionsOpenOutput(BaseModel):
+class KnowledgeCorrectionsOpenOutput(AudienceEcho):
     correction: Correction
     resumed: bool = Field(
         description="True when this answer is the correction an earlier open stored."
     )
 
 
-class KnowledgeCorrectionsGetInput(BaseModel):
+class KnowledgeCorrectionsGetInput(PerItemInput, AudienceInput):
     """One correction, for its opener or an admin of the namespace; anyone else is answered
     as for an id that does not exist. An input you cannot read now is served with its kind
     alone."""
@@ -566,15 +603,16 @@ class KnowledgeCorrectionsGetInput(BaseModel):
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
 
 
-class KnowledgeCorrectionsGetOutput(BaseModel):
+class KnowledgeCorrectionsGetOutput(AudienceEcho):
     found: bool
     correction: Correction | None = None
 
 
-class KnowledgeCorrectionsListInput(BaseModel):
+class KnowledgeCorrectionsListInput(PerItemInput, AudienceInput):
     """The namespace's corrections, newest change first: all of them for an admin of the
     namespace, your own for anyone else. Each filter narrows the list, and a page holds
-    `limit` rows while more match. Pass `next_cursor` back as `cursor` for the next page."""
+    `limit` rows while more match, or fewer, with a `next_cursor`, when the read stopped at
+    its scan cap. Pass `next_cursor` back as `cursor` for the next page."""
 
     org: str
     namespace: str
@@ -618,7 +656,9 @@ class CorrectionListItem(BaseModel):
     plan_items: int = Field(default=0, description="Changes in the plan; 0 with no plan.")
     applied_items: int = Field(default=0, description="Changes of the plan that are applied.")
     opened_by: str
-    report_ids: list[str] = Field(default_factory=list)
+    # The knowledge reports the correction was opened on, each about a document or a
+    # memory a reader's permission governs.
+    report_ids: Annotated[list[str], CONTENT] = Field(default_factory=list)
     attempt: int
     cost_usd: float = 0
     interrupted: bool = Field(
@@ -630,14 +670,14 @@ class CorrectionListItem(BaseModel):
     updated_at: datetime
 
 
-class KnowledgeCorrectionsListOutput(BaseModel):
+class KnowledgeCorrectionsListOutput(AudienceEcho):
     items: list[CorrectionListItem] = Field(default_factory=list)
     next_cursor: str = Field(
         default="", description="Pass as `cursor` for the next page; empty on the last page."
     )
 
 
-class KnowledgeCorrectionsCancelInput(BaseModel):
+class KnowledgeCorrectionsCancelInput(PerItemInput, AudienceInput):
     """End an open correction, or reject the change plan of a closed one, with a reason.
     Its opener or an admin of the namespace may; anyone else is answered as for an id
     that does not exist. A plan is rejected while it awaits review or is applied in part.
@@ -647,14 +687,15 @@ class KnowledgeCorrectionsCancelInput(BaseModel):
     org: str
     namespace: str
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
-    reason: str = Field(
+    # A reason that reads as high is refused, and the ledger row keeps only its length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         max_length=2000,
         description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
         " no credential, card or identity number or PIN.",
     )
 
 
-class KnowledgeCorrectionsCancelOutput(BaseModel):
+class KnowledgeCorrectionsCancelOutput(AudienceEcho):
     correction: Correction
 
 
@@ -673,7 +714,7 @@ class CorrectionExternalSource(BaseModel):
     state: CorrectionExternalStateWire
 
 
-class KnowledgeCorrectionsCheckpointInput(BaseModel):
+class KnowledgeCorrectionsCheckpointInput(PerItemInput, AudienceInput):
     """Record one stage of an open correction you opened: what it inspected, what it read
     outside Loom, how it ended and what it cost. Each inspected reference is read under
     your token and kept with its revision; one you cannot read is kept as a gap. Sending
@@ -691,7 +732,9 @@ class KnowledgeCorrectionsCheckpointInput(BaseModel):
         " ':' and '-'.",
     )
     outcome: CorrectionOutcomeWire
-    reason: str = Field(
+    # A reason or a label that reads as high is refused, and the ledger row keeps only its
+    # length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         default="",
         max_length=2000,
         description="Why, required for skipped and failed: at most 500 characters once"
@@ -703,7 +746,7 @@ class KnowledgeCorrectionsCheckpointInput(BaseModel):
         description=_INPUTS_HELP
         + " document:<source URI>@<revision> names a document as read at that revision.",
     )
-    external: list[CorrectionExternalSource] = Field(
+    external: Annotated[list[CorrectionExternalSource], HIGH_TEXT] = Field(
         default_factory=list,
         max_length=50,
         description="Sources you read under your own credentials; Loom does not read them.",
@@ -717,14 +760,14 @@ class KnowledgeCorrectionsCheckpointInput(BaseModel):
     cost: CorrectionStageCost = Field(default_factory=CorrectionStageCost)
 
 
-class KnowledgeCorrectionsCheckpointOutput(BaseModel):
+class KnowledgeCorrectionsCheckpointOutput(AudienceEcho):
     correction: Correction
 
 
-class KnowledgeCorrectionsCloseInput(BaseModel):
+class KnowledgeCorrectionsCloseInput(PerItemInput, AudienceInput):
     """End an open correction you opened with a result. `awaiting_review` takes `plan`,
-    the changes you propose: each is checked under your token (its target at the named
-    version, its quotes in the cited revisions, its supports, a dry run of the write)
+    the changes you propose: each is checked under your token (its target holding the
+    named content, its quotes in the cited revisions, its supports, a dry run of the write)
     and one that fails refuses the plan and stores nothing. Closing a correction again
     with the result and plan it holds answers it as stored; another result or plan is
     refused, and so is any result on a cancelled correction. A closed correction takes
@@ -735,12 +778,15 @@ class KnowledgeCorrectionsCloseInput(BaseModel):
     namespace: str
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
     result: CorrectionResultWire
-    reason: str = Field(
+    # A reason that reads as high is refused, and the ledger row keeps only its length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         max_length=2000,
         description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
         " no credential, card or identity number or PIN.",
     )
-    plan: list[CorrectionPlanItem] | None = Field(
+    # A plan refuses a value that reads as high and a revision of a `high` row, which the
+    # call does not show, so the ledger row keeps only its length.
+    plan: Annotated[list[CorrectionPlanItem] | None, LEDGER_WITHHELD] = Field(
         default=None,
         max_length=MAX_ITEMS,
         description=f"With result awaiting_review, and only then: 1 to {MAX_ITEMS} changes,"
@@ -748,11 +794,11 @@ class KnowledgeCorrectionsCloseInput(BaseModel):
     )
 
 
-class KnowledgeCorrectionsCloseOutput(BaseModel):
+class KnowledgeCorrectionsCloseOutput(AudienceEcho):
     correction: Correction
 
 
-class KnowledgeCorrectionsApplyInput(BaseModel):
+class KnowledgeCorrectionsApplyInput(PerItemInput, AudienceInput):
     """Accept a change plan by its hash: each item is published as your own write, under
     the target row's identity, with the correction as its trace: a memory row through
     `memory.set`, a definition then through its promotion to the namespace's shared
@@ -761,9 +807,9 @@ class KnowledgeCorrectionsApplyInput(BaseModel):
     on alone. The plan awaits review or is applied in part, and `approved_sha256` is its
     `plan_sha256`. A plan whose target or cited document changed since it was written is
     stored `stale` and refused; an item the write refuses is recorded and the rest are
-    published. Each report the plan resolves is then resolved on the revision its item
-    published, or stays open with a reason. A repeat publishes nothing twice and settles
-    the reports still open."""
+    published. Each report the plan resolves is then resolved on the revision readers are
+    served of what its item published, or stays open with a reason. A repeat publishes
+    nothing twice and settles the reports still open."""
 
     org: str
     namespace: str
@@ -775,7 +821,7 @@ class KnowledgeCorrectionsApplyInput(BaseModel):
     )
 
 
-class KnowledgeCorrectionsApplyOutput(BaseModel):
+class KnowledgeCorrectionsApplyOutput(AudienceEcho):
     correction: Correction
     outcomes: list[CorrectionOutcome] = Field(
         default_factory=list, description="Each item's outcome, as the correction holds it."

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from server.core import audit_label, label_scope
 from server.knowledge.api.models_knowledge import (
     KnowledgeDedupListInput,
     KnowledgeDedupListOutput,
@@ -12,17 +13,23 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeChunkCluster,
     _KnowledgeDocCluster,
 )
-from server.knowledge.app import copy_freshness, document_rules, source_claims
+from server.knowledge.app import copy_freshness, document_rules, field_masking, source_claims
+from server.knowledge.domain.sources import require_live_card_writer
+from server.memory.app.provenance import writer_actor
 
 
 async def handle_knowledge_dedup_list(
     input: KnowledgeDedupListInput,
 ) -> KnowledgeDedupListOutput:
-    """List cross-URI doc + optional chunk duplicate clusters."""
+    """List cross-URI doc + optional chunk duplicate clusters. Refused where a field
+    class of the namespace is hidden from the request."""
     from server.knowledge.store import chunks as knowledge_repo
 
-    # The copies of an assigned source nobody verified within the bound are in no
-    # cluster and in no count.
+    # Its clusters name documents' titles, none of them masked.
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.dedup_list")
+    # The copies of an assigned source nobody verified within the bound, and the
+    # documents of a native source withheld past its deletion bound, are in no cluster
+    # and in no count.
     withheld = await copy_freshness.withheld(input.org, [input.namespace])
     doc_rows = await knowledge_repo.find_doc_duplicate_clusters(
         input.org,
@@ -80,6 +87,13 @@ async def handle_knowledge_dedup_resolve(
 
     `keep_canonical` supersedes the duplicate URI; `swap` supersedes
     the canonical instead.
+
+    The address is one document across the namespace and its derived shadow
+    (`source_claims.document_pair`): the resolve retires the chunks of the one the caller
+    is served, where it is stored, judged by the namespace's rules. With none served it
+    runs as for a missing document, whose orphan chunks under the namespace go, unless a
+    document there the caller is not served holds them; a deleted document there is
+    judged only when the caller's labels admit it.
     """
     from fastapi import HTTPException
 
@@ -99,24 +113,46 @@ async def handle_knowledge_dedup_resolve(
         )
 
     target_uri = input.duplicate_uri if input.decision == "keep_canonical" else input.canonical_uri
+    # A live source's schema card is retired by its cards writer alone.
+    require_live_card_writer(target_uri, writer_actor())
     now = datetime.now(UTC).replace(tzinfo=None)
     # Under the source's claim, as every write of it: the retirement never lands between
     # another write's chunks and its row.
     async with source_claims.holding_source(input.org, input.namespace, target_uri):
         # An agent's retirement of a protected document is refused (423), judged on the
-        # head read under the claim, as every other write judges it.
-        heads = await source_claims.heads_under_claim(
-            input.org, input.namespace, {target_uri: None}
-        )
+        # head read under the claim, as every other write judges it. The served document
+        # is noted for the call's audit rows as it is read.
+        pair = await source_claims.document_pair(input.org, input.namespace, target_uri)
+        head = pair.served
+        stored_in = head.namespace if head is not None else input.namespace
+        retire = True
+        if head is None:
+            heads = await source_claims.heads_under_claim(
+                input.org, input.namespace, {target_uri: None}
+            )
+            head = heads.rows[target_uri]
+            if head is not None and head.superseded_at is None:
+                # A live document the caller is not served: the address's chunks there
+                # are its own, not orphans, and the call judges it as none.
+                head, retire = None, False
+            elif await label_scope.hides(input.org, input.namespace, head):
+                # A deleted document the caller's labels hide is judged as none, as an
+                # empty address is; the address's orphan chunks still go.
+                head = None
+            elif head is not None:
+                # The call's audit rows name a document it may read only to its label's
+                # readers, which the caller is.
+                audit_label.note(head)
         await document_rules.judge(
             "knowledge.dedup_resolve",
             org=input.org,
             namespace=input.namespace,
             uri=target_uri,
             actor=document_rules.review_actor(),
-            prior=heads.rows[target_uri],
+            prior=head,
         )
-        await knowledge_repo.mark_doc_superseded(input.org, input.namespace, target_uri, when=now)
+        if retire:
+            await knowledge_repo.mark_doc_superseded(input.org, stored_in, target_uri, when=now)
 
     return KnowledgeDedupResolveOutput(
         canonical_uri=input.canonical_uri,

@@ -6,6 +6,7 @@ import sys
 import uuid
 from pathlib import Path
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,10 +60,11 @@ async def test_register_then_get(control_plane_url: str, admin_tok_for) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_unregistered_returns_none(control_plane_url: str) -> None:
+async def test_get_unregistered_returns_none(control_plane_url: str, mint_test_token) -> None:
     """A namespace nobody has written to has no registry row. A data-plane
-    write against an unknown namespace succeeds and is what registers it: the row names the writer as owner,
-    kind by prefix (memory here), retention 0, and grants nothing."""
+    write against an unknown namespace succeeds and is what registers it: the row names a
+    person's token as owner and no owner for a service account's token (the suite's
+    token), kind by prefix (memory here), retention 0, and grants nothing."""
     from loom import Agent
 
     ns = f"ghost-{uuid.uuid4().hex[:6]}"
@@ -72,13 +74,63 @@ async def test_get_unregistered_returns_none(control_plane_url: str) -> None:
         # Data-plane write succeeds without prior registration…
         result = await a.memory.set("k", {"v": 1}, memory_type="semantic")
         assert int(result["version"]) > 0
-        # …and is the registration: owner = the token subject.
+        # …and is the registration, which names the writer but not as owner.
         got = await a.namespaces.get()
         assert got is not None and got["found"] is True
-        assert got["owner_email"] == "test-suite"
+        assert got["owner_email"] == ""
+        assert got["description"] == "Auto-registered on first write (memory.set) by test-suite."
         assert got["kind"] == "memory"
         assert got["retention_days"] == 0
         assert "auto-registered" in got["tags"]
+
+    person = mint_test_token(org=ORG, subject="ns-reg-person", is_service_account=False)
+    mine = f"ghost-{uuid.uuid4().hex[:6]}"
+    async with Agent(
+        org=ORG, namespace=mine, agent="w", base_url=control_plane_url, api_key=person
+    ) as a:
+        await a.memory.set("k", {"v": 1}, memory_type="semantic")
+        got = await a.namespaces.get()
+        assert got is not None and got["owner_email"] == "ns-reg-person"
+
+
+def test_the_owner_completing_the_registration_may_not_change_the_opt_out_list(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A person's first write names them owner of the namespace it registers, and they
+    complete its registration with no grant there. `namespace.get` reads them the
+    attribution opt-out list as null, so their dry run of a change to it answers 403
+    `AUTH_INSUFFICIENT`, while the same call without it stores the description."""
+    person = f"owner-{uuid.uuid4().hex[:6]}@example.com"
+    token = mint_test_token(org=ORG, subject=person, is_service_account=False)
+    where = {"org": ORG, "namespace": f"first-{uuid.uuid4().hex[:6]}"}
+
+    def call(op: str, body: dict[str, object]) -> httpx.Response:
+        return httpx.post(
+            f"{control_plane_url}/v1/{op}",
+            json={**where, **body},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=30,
+        )
+
+    r = call("memory.set", {"agent": "w", "memory_key": "k", "value": "first note"})
+    assert r.status_code == 200, r.text[:300]
+    got = call("namespace.get", {}).json()
+    assert (got["owner_email"], got["completes_registration"]) == (person, True), got
+    assert got["attribution_opt_out"] is None
+
+    owner = {"owner_email": person}
+    r = call("namespace.register", {**owner, "attribution_opt_out_add": [person], "dry_run": True})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
+
+    for word in ("required", "off"):
+        r = call("namespace.register", {**owner, "writer_proposals": word, "dry_run": True})
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[
+            :300
+        ]
+
+    r = call("namespace.register", {**owner, "description": "plans"})
+    assert r.status_code == 200, r.text[:300]
+    assert call("namespace.get", {}).json()["description"] == "plans"
 
 
 @pytest.mark.asyncio
@@ -124,9 +176,10 @@ async def test_re_register_updates_metadata(control_plane_url: str, admin_tok_fo
         base_url=control_plane_url,
         api_key=admin_tok_for(ORG),
     ) as a:
-        await a.namespaces.register(owner_email="first@x.com", tags=["v1"])
-        await a.namespaces.register(owner_email="second@x.com", tags=["v2"])
+        first = await a.namespaces.register(owner_email="first@x.com", tags=["v1"])
+        again = await a.namespaces.register(owner_email="second@x.com", tags=["v2"])
         info = await a.namespaces.get()
+    assert (first["created"], again["created"]) == (True, False)
     assert info["owner_email"] == "second@x.com"
     assert "v2" in info["tags"]
     assert "v1" not in info["tags"]
@@ -328,3 +381,75 @@ async def test_register_preserves_auth_fields(control_plane_url, admin_tok_for, 
         "password_hash silently dropped on namespace.register; "
         "a self-signed-up user would be locked out of login"
     )
+
+
+def test_a_name_that_holds_rows_takes_kind_bench_from_a_bench_prefix_only(
+    control_plane_url: str, admin_tok_for, ch_client
+) -> None:
+    """A name with no registry row that holds a memory row. Outside the bench prefixes
+    `kind: bench` answers 422 `VALIDATION_FAILED` (`reason` `bench_on_in_use`) and
+    registers nothing, and a `traffic_class` of `bench` sent with no kind registers a
+    memory namespace in the bench class. Under a bench prefix a call that sends no kind
+    registers a bench namespace. A name that holds nothing takes `kind: bench` as sent."""
+    org = unique_org("ns-held")
+    mark = uuid.uuid4().hex[:6]
+    held, bench_held, fresh = f"team-{mark}", f"bench-team-{mark}", f"api-{mark}"
+    ch_client.insert(
+        "loom.memory",
+        [
+            [org, name, "ci", "-", "-", "k", "semantic", "a stored fact", 1]
+            for name in (held, bench_held)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "memory_key",
+            "memory_type",
+            "value",
+            "version",
+        ],
+    )
+    token = admin_tok_for(org)
+
+    def call(op: str, namespace: str, **body: object) -> httpx.Response:
+        return httpx.post(
+            f"{control_plane_url}/v1/{op}",
+            json={"org": org, "namespace": namespace, **body},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=30,
+        )
+
+    def register(namespace: str, **body: object) -> httpx.Response:
+        return call("namespace.register", namespace, owner_email="test-suite", **body)
+
+    def registered(namespace: str) -> dict[str, object]:
+        r = call("namespace.get", namespace)
+        assert r.status_code == 200, r.text[:300]
+        return r.json()
+
+    r = register(held, kind="bench")
+    assert r.status_code == 422, r.text[:300]
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["field"], detail["reason"]) == (
+        "VALIDATION_FAILED",
+        "kind",
+        "bench_on_in_use",
+    ), detail
+    assert registered(held)["found"] is False
+
+    r = register(held, traffic_class="bench")
+    assert r.status_code == 200, r.text[:300]
+    got = registered(held)
+    assert (got["found"], got["kind"]) == (True, "memory"), got
+    assert "traffic_class:bench" in got["tags"]
+
+    r = register(fresh, kind="bench")
+    assert r.status_code == 200, r.text[:300]
+    assert registered(fresh)["kind"] == "bench"
+
+    r = register(bench_held)
+    assert r.status_code == 200, r.text[:300]
+    assert registered(bench_held)["kind"] == "bench"

@@ -10,21 +10,23 @@ from server.insights.api.models_analysis import (
 )
 from server.insights.app.analysis import handle_insights_catalog, handle_insights_query
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 insights_query = Operation(
     name="insights.query",
-    maturity="experimental",
+    contract=1,
     input_model=InsightsQueryInput,
     output_model=InsightsQueryOutput,
     handler=handle_insights_query,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    reply_shape=ReplyShape(kind="rows", paths=("rows",), narrow=("limit", "sql")),
 )
 
 insights_catalog = Operation(
     name="insights.catalog",
-    maturity="experimental",
+    contract=1,
     input_model=InsightsCatalogInput,
     output_model=InsightsCatalogOutput,
     handler=handle_insights_catalog,

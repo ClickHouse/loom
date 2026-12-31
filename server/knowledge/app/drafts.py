@@ -16,7 +16,6 @@ row is written before the store.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -45,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.pg_lease import PublicationPending, answered
 from server.core.repo_base import _CHClient
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
@@ -64,6 +64,7 @@ from server.knowledge.app import (
     code_readers,
     copy_freshness,
     document_rules,
+    field_masking,
     frontmatter_reads,
     link_targets,
     links_read,
@@ -71,7 +72,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.mark_refs import ref
-from server.knowledge.domain import drafts, mark_notes, write_outcome
+from server.knowledge.domain import document_review, drafts, mark_notes, write_outcome
 from server.knowledge.domain.drafts import DraftRow, DraftState, Live, OpenDraft, OpenRow
 from server.knowledge.domain.marks import Mark, actor_kind, open_parts
 from server.knowledge.domain.sections import SectionLookup, from_record
@@ -80,6 +81,7 @@ from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.pg_documents import HeadUnpublished
 from server.memory.app import provenance
 from server.memory.domain import review_policy
 from server.observability import audit
@@ -116,6 +118,7 @@ async def live_heads(org: str, namespace: str, source_uris: Sequence[str]) -> di
     """The live document at each of `source_uris` that holds one, read as the draft review
     reads it: the newer of the committed head and ClickHouse's row, the caller's own write
     included."""
+    # not served: a code draft compares the live text's hash; no text leaves
     rows = await documents_repo.get_many_by_uris(org, namespace, list(source_uris), own_write=True)
     return {
         r.source_uri: LiveHead(live_of(r), json.loads(r.metadata or "{}"), r.content_sha256)
@@ -137,8 +140,17 @@ class Proposal:
     metadata: str  # JSON, keys sorted, as loom.documents stores it
     change_note: str
     expected_draft_sha256: str | None
+    # The class the draft row stores: the one the write would store over the document
+    # the draft is held over (`writes._stored_class`), so a draft that holds a live
+    # document's text holds no weaker class than that document.
+    source_class: str
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
+    # Who wrote the text and how its writer knows it, the class as the write sent it
+    # (`writes.proposal_of`, `drafts.drafted_evidence`); '' before every live process
+    # stores them.
+    author_kind: str = ""
+    evidence_class: str = ""
 
     def sends_links(self) -> bool:
         """Whether it sends links a stored draft carries: `derived_from`, or entries of
@@ -313,7 +325,7 @@ class DraftBatch:
         if self._counts is None:
             with sequential_reads():
                 waiting = await store.open_counts(
-                    self.org, [self.namespace], actor=self.stamp["actor"]
+                    self.org, [self.namespace], actor=self.stamp["actor"], scoped=False
                 )
             counted = waiting.get(self.namespace)
             self._counts = DraftCounts(
@@ -486,7 +498,8 @@ async def _dry_run(
     doc = documents_repo.row_of(
         documents_repo.build_document_row(
             prior=prior,
-            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor", "source_class")},
+            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor")},
+            source_class=p.source_class,
             org=org,
             namespace=namespace,
             source_uri=source_uri,
@@ -553,7 +566,7 @@ def _draft_row(
         content=p.content,
         tags=p.tags,
         metadata=p.metadata,
-        source_class=stamp["source_class"],
+        source_class=p.source_class,
         content_sha256=sha,
         change_note=p.change_note,
         base_revision=live.revision if live.exists else 0,
@@ -572,6 +585,8 @@ def _draft_row(
         updated_at=at,
         version=documents_repo.version_past(own.version if own is not None else 0),
         bytes=len(p.content.encode()),
+        author_kind=p.author_kind,
+        evidence_class=p.evidence_class,
     )
 
 
@@ -682,6 +697,7 @@ def draft_out(row: DraftRow, live: Live, *, content: bool = False) -> DraftOut:
         namespace=row.namespace,
         source_uri=row.source_uri,
         title=row.title,
+        source_class=row.source_class,
         author=row.actor,
         author_kind=author_kind(row.actor),
         session_id=row.session_id,
@@ -766,14 +782,19 @@ def stored_note(source_uri: str, d: DraftStored) -> str:
     )
 
 
+def dashboard_origin() -> str:
+    """The dashboard's origin for a link a person opens: the org host the request came in
+    on, else the public base URL, else '' (a link is then a bare path)."""
+    org = org_host.current()
+    return org_host.origin(org) if org else settings.public_base_url.strip().rstrip("/")
+
+
 def review_link(namespace: str, source_uri: str, draft_id: str) -> str:
-    """Where a person reviews the draft: the Library path on the host the write came in
+    """Where a person reviews the draft: the Documents page's path on the host the write came in
     on, an org host or else the public base URL (a bare path when none is set), where
     the person's dashboard session is."""
     path = drafts.review_path(namespace, source_uri, draft_id, collection=is_collection(namespace))
-    org = org_host.current()
-    base = org_host.origin(org) if org else settings.public_base_url.strip().rstrip("/")
-    return f"{base}{path}"
+    return f"{dashboard_origin()}{path}"
 
 
 def _ordered(rows: Sequence[DraftRow], lives: Mapping[tuple[str, str], Live]) -> list[DraftRow]:
@@ -874,8 +895,10 @@ async def get_reads(
     org: str, namespace: str, source_uri: str, *, mine: bool, draft_id: str | None
 ) -> GetReads:
     """knowledge.get's reads of the document's drafts for the caller (`GetReads`), named
-    as its writes stamp the drafts it authors (`document_rules.review_actor`). A copy of
-    an assigned source nobody verified within the bound has none of its drafts read: its
+    as its writes stamp the drafts it authors (`document_rules.review_actor`). A
+    withheld document, a copy of an assigned source nobody verified within the bound or a
+    native source's past its deletion bound, and a document whose newest row the label
+    condition leaves out (`documents.label_hidden`), have none of their drafts read: the
     address answers as one that holds none. A writer check that could not be read leaves
     out what a writer alone reads of the drafts: the other authors' drafts, the marks an
     open draft clears and what publishing the named draft does. It marks the request the
@@ -885,7 +908,8 @@ async def get_reads(
     (closed), the server's too."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
-    if await copy_freshness.hidden(org, namespace, source_uri):
+    withheld = await copy_freshness.hidden(org, namespace, source_uri)
+    if withheld or await documents_repo.label_hidden(org, namespace, [source_uri], own_write=True):
         writer = await authz.row_reach(org, namespace, authz.Role.WRITER)
         return GetReads(actor, bool(writer), [], None, [], now)
     with own_write_reads():  # a get right after a write held as a draft must see it
@@ -914,14 +938,18 @@ async def _none() -> None:
 
 
 async def _lives(org: str, rows: Sequence[DraftRow]) -> dict[tuple[str, str], Live]:
-    """The live head of each listed draft's document, read without its text."""
+    """The live head of each listed draft's document, read without its text. A document
+    whose newest row the label condition leaves out (`documents.label_hidden`) has no
+    entry: its drafts are not served, as `get_reads` serves none of them."""
     by_ns: dict[str, set[str]] = {}
     for r in rows:
         by_ns.setdefault(r.namespace, set()).add(r.source_uri)
     lives: dict[tuple[str, str], Live] = {}
     for ns, uris in by_ns.items():
-        heads = await documents_repo.revision_heads(org, ns, sorted(uris))
-        for uri in uris:
+        hidden = await documents_repo.label_hidden(org, ns, sorted(uris))
+        shown = sorted(uris - hidden)
+        heads = await documents_repo.revision_heads(org, ns, shown, hidden=hidden)
+        for uri in shown:
             head = heads.get(uri)
             lives[(ns, uri)] = Live(head is not None, head.revision if head is not None else 0)
     return lives
@@ -938,8 +966,10 @@ async def listed(
     """knowledge.list's `drafts`: the caller's own drafts in `mine` (`my_drafts`) and every
     author's drafts in `writer_namespaces` (`has_open_draft`), changed within the keep
     window or still open; effective-open first, then the newest, at most
-    DRAFTS_LISTED_MAX. None at a copy address of an assigned source nobody verified
-    within the bound, as the list leaves its document out."""
+    DRAFTS_LISTED_MAX. None at a withheld document, a copy of an assigned source nobody
+    verified within the bound or a native source's past its deletion bound, nor at a
+    document the label condition leaves out (`_lives`), as the list leaves the document
+    out."""
     since = naive_utc_now_ms() - _KEEP
     limit = drafts.DRAFTS_LISTED_MAX
     held = await copy_freshness.withheld(org, sorted({*mine, *writer_namespaces}))
@@ -966,7 +996,8 @@ async def listed(
         ):
             rows[r.draft_id] = r
     lives = await _lives(org, list(rows.values()))
-    ordered = _ordered(list(rows.values()), lives)[:limit]
+    served = [r for r in rows.values() if (r.namespace, r.source_uri) in lives]
+    ordered = _ordered(served, lives)[:limit]
     return [draft_out(r, lives[(r.namespace, r.source_uri)]) for r in ordered]
 
 
@@ -1112,9 +1143,10 @@ async def waiting_counts(
     org: str, namespaces: Collection[str], *, held: copy_freshness.Withheld | None = None
 ) -> dict[str, tuple[int, datetime | None]]:
     """namespace -> (its effective-open drafts, the oldest one's `created_at`; 0 and None
-    for none), for each of `namespaces`. A draft at a copy address of an assigned source
-    nobody verified within the bound (`held`, read here when not given) is not counted,
-    as `listed` lists none there."""
+    for none), for each of `namespaces`. A draft at a document `held` withholds (read
+    here when not given), a copy of an assigned source nobody verified within the bound
+    or a native source's past its deletion bound, is not counted, as `listed` lists none
+    there."""
     wanted = sorted(set(namespaces))
     if held is None:
         held = await copy_freshness.withheld(org, wanted)
@@ -1174,7 +1206,8 @@ async def _writes_revision(row: DraftRow, prior: DocumentRow | None) -> bool:
 
     if drafts.creates(row) or not drafts.carries_links(row):
         return True
-    settled = writes.settle_text(await _body(row), prior, _author_stamp(row))
+    kind = await _writer_kind(row)
+    settled = writes.settle_text(await _body(row), prior, _author_stamp(row), kind=kind)
     return settled is None or not _relinks(row, settled)
 
 
@@ -1279,7 +1312,9 @@ async def handle_knowledge_draft_decide(
     """Publish or reject a document draft: a person's act over HTTP. A publish stores the
     draft text through the normal write path as its author, recorded as published by the
     person, with the decision's audit row written first; a reject stores the draft
-    `rejected` with the note. A repeat of a decision that landed answers it again."""
+    `rejected` with the note. A repeat of a decision that landed answers it again. The
+    answer is masked for the person's field classes, as a fetch of the draft's address
+    masks the draft, and whole where they cannot be read (`field_masking.mask_decision`)."""
     _refuse_fields(input)
     publisher = provenance.deciding_actor()
     document_rules.require_person("draft", actor=publisher)
@@ -1289,8 +1324,11 @@ async def handle_knowledge_draft_decide(
     if draft is None:
         raise NotFoundError("no such draft")
     if input.decision == "reject":
-        return await _reject(input, publisher, channel)
-    return await _publish(input, draft, publisher, channel)
+        out = await _reject(input, publisher, channel)
+    else:
+        out = await _publish(input, draft, publisher, channel)
+    await field_masking.mask_decision(input.org, out)
+    return out
 
 
 def _decided(state: str) -> PreconditionFailedError:
@@ -1322,6 +1360,16 @@ def _landed(draft: DraftRow, prior: DocumentRow | None, rows: Sequence[DraftRow]
     )
 
 
+async def _writer_kind(draft: DraftRow) -> str | None:
+    """The author kind a publish of `draft` writes its text as: the one stored with it,
+    decided where its writer's token was read (`writes.proposal_of`), else, for a draft
+    stored before every live process stored kinds, its writer's
+    (`writes.writer_author_kind`)."""
+    from server.knowledge.app import writes
+
+    return await writes.writer_author_kind(_author_stamp(draft), draft.author_kind or None)
+
+
 def _author_stamp(draft: DraftRow) -> dict[str, str]:
     return {
         "agent": draft.agent,
@@ -1333,8 +1381,9 @@ def _author_stamp(draft: DraftRow) -> dict[str, str]:
 
 
 async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
-    """The draft as the upsert its publish writes, guarded by its base, with the links its
-    write sent."""
+    """The draft as the upsert its publish writes, guarded by its base, with the links and
+    the evidence class its write sent: a draft that sent none keeps the document's class
+    over the same text, and one that sent `""` clears it."""
     return KnowledgeUpsertInput(
         org=draft.org,
         namespace=draft.namespace,
@@ -1348,6 +1397,7 @@ async def _body(draft: DraftRow) -> KnowledgeUpsertInput:
         change_note=draft.change_note,
         derived_from=_sent_sources(draft),
         replaces=await _sent_replaces(draft),
+        evidence_class=drafts.published_evidence(draft.evidence_class),
     )
 
 
@@ -1369,7 +1419,8 @@ async def _record(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> None:
     """The decision's audit row, written before the store: a decision without its record
-    does not happen. Names, numbers and hashes: the note as its hash and length."""
+    does not happen. Names, numbers and the draft's hash: the note as its length alone,
+    since a hash of a short note confirms a guess of it."""
     await audit.emit_strict(
         "knowledge.draft_decide",
         org=input.org,
@@ -1385,7 +1436,6 @@ async def _record(
             "author_session": draft.session_id,
             "token_creator": draft.token_creator,
             "channel": channel,
-            "note_sha256": hashlib.sha256(input.note.encode()).hexdigest() if input.note else "",
             "note_chars": len(input.note),
             "single_user": bool(single_user_person()),
         },
@@ -1464,8 +1514,11 @@ def _already_live(live: Live) -> PreconditionFailedError:
 
 
 def _settled(draft: DraftRow, settled: write_outcome.Settled) -> LoomServerError:
-    """The refusal of a publish the write path stored nothing for: the live revision
-    already holds the draft, or a newer one overtook it."""
+    """The refusal of a publish the write path stored nothing for: the address's head is
+    one ClickHouse does not hold (`HeadUnpublished`), the live revision already holds the
+    draft, or a newer one overtook it."""
+    if settled.unpublished:
+        return HeadUnpublished(draft.source_uri)
     live = _live(settled.live)
     if settled.outcome == "unchanged" and live.revision == draft.base_revision:
         return _already_live(live)
@@ -1484,10 +1537,15 @@ async def _publish(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> KnowledgeDraftDecideOutput:
     """Publish the draft: embedded before the claim, then judged again and stored under
-    it, after the audit row."""
+    it, after the audit row. A draft at an address where a caller's write stores no
+    document, which an earlier build held, is refused 422 first
+    (`document_review.refuse_reserved_address`) and stays open for a reject."""
     # not served: the prior row gives the live revision and whether the draft landed
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
+    )
+    document_review.refuse_reserved_address(
+        "knowledge.draft_decide", input.source_uri, exists=live_of(prior).exists
     )
     prepared: PreparedText | None = None
     if draft.state == "open" and not _landed(draft, prior):
@@ -1514,15 +1572,28 @@ def _publish_of(draft: DraftRow, publisher: str, channel: str) -> DraftPublish:
 async def _prepared(
     draft: DraftRow, publish: DraftPublish
 ) -> tuple[PreparedText | write_outcome.Settled, LinkPlan | None]:
-    """The draft text chunked and embedded as its publish writes it, no claim taken, or
-    how the write path settled it, with nothing embedded; and the draft's links resolved
-    again (`_links`), which the prepared write carries."""
+    """The draft text screened, chunked and embedded as its publish writes it, no claim
+    taken, or how the write path settled it, with nothing embedded; and the draft's links
+    resolved again (`_links`), which the prepared write carries. The width is asked first
+    (`writes.chunk_embedder`), before the screen and the links read the store. The draft
+    stores every value its own write held masked (`screening.draft_text`); a placeholder
+    its text keeps from an earlier revision is found again, so its chunk stays
+    unembedded."""
     from server.knowledge.app import writes
 
-    body = await _body(draft)
+    embedder = await writes.chunk_embedder()
+    body, screened = await writes.screened_body(await _body(draft))
     links = await _links(body)
     p = await writes.prepare_text(
-        body, route="knowledge.upsert", stamp=_author_stamp(draft), links=links, publish=publish
+        body,
+        embedder=embedder,
+        route="knowledge.upsert",
+        stamp=_author_stamp(draft),
+        links=links,
+        publish=publish,
+        carry_original=not screened.drop_original,
+        screened=screened,
+        writer_kind=await _writer_kind(draft),
     )
     return p, links
 
@@ -1588,7 +1659,15 @@ async def _publish_claimed(
         for r in rows
         if r.draft_id != draft.draft_id and drafts.effective_state(r, live) == "open"
     ]
-    result = await writes.commit_text(prepared)
+    unpublished: PublicationPending | None = None
+    try:
+        result = await writes.commit_text(prepared)
+    except PublicationPending as e:
+        if e.unapplied is not None:  # its repeat finds the publish landed, and links it again
+            raise e.unapplied from e
+        if not isinstance(e.answer, writes.CommitResult):
+            raise
+        result, unpublished = e.answer, e
     if isinstance(result, write_outcome.Settled):  # a writer without the claim moved the head
         raise _settled(draft, result)
     assert isinstance(result, writes.CommitResult)  # a publish is never judged a draft
@@ -1603,7 +1682,8 @@ async def _publish_claimed(
         revision=result.revision,
     )
     await store.insert([row])
-    return _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    answer = _answer("published", row, after, result.anchors.marks_cleared, outdates)
+    return answered(answer, unpublished)
 
 
 def _relinks(draft: DraftRow, settled: write_outcome.Settled) -> bool:

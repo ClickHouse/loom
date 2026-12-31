@@ -1,16 +1,19 @@
 """`claim_release` retires a claim: grants revoked, the credential cleared, the row kept (and the name reserved) with every other column carried forward.
 
-Only an org/platform admin of the namespace's org may release it; a
-restricted namespace needs the caller's own direct admin grant and is
-otherwise answered like a missing name; the directory row keeps every column
-but the claim. Hermetic: ClickHouse and the classification are faked.
+Only an org admin of the namespace's org may release it; a restricted namespace needs an org
+admin's own token of its org or the caller's own direct admin grant, and is otherwise
+answered like a missing name; the directory row keeps every column but the claim. Hermetic:
+ClickHouse and the classification are faked.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,11 +21,15 @@ from fastapi import HTTPException
 
 from server.auth import revocation
 from server.auth.jwt import mint_token
+from server.core.errors import LoomServerError
+from server.core.principals import actor_for
 from server.identity.app import account_admin
 from server.identity.app import claim_release as cr
 from server.identity.app import namespace_classification as nc
-from server.memory.domain.trust import actor_for
 from server.settings import settings
+
+# A grant's expiry and reason, as the release reads each live grant.
+_UNENDED = {"expires_at": None, "reason": ""}
 
 _REAL_IS_RESTRICTED = nc.is_restricted
 
@@ -57,7 +64,7 @@ class _CH:
             return [{"email": "alice@example.com"}]  # linked for SSO before the release
         if "machine_identities" in sql:
             return []  # no bot names the namespace
-        return [{"subject": "alice", "role": "admin", "granted_by": "alice"}]
+        return [{"subject": "alice", "role": "admin", "granted_by": "alice", **_UNENDED}]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **k: Any) -> None:
         self.inserts.setdefault(table, []).extend(rows)
@@ -106,8 +113,16 @@ def _tok(roles: list[str], org: str = "acme") -> str:
     return mint_token("op", org, ["*"], roles)
 
 
+def _third_party_session() -> str:
+    """An org admin's token of the org in a third-party client's session: it holds
+    org_admin, but its principal does not use it itself, so it administers no access."""
+    return mint_token("op", "acme", ["*"], ["org_admin"], session_id="s", first_party=False)
+
+
 def _status(run: Any, *a: Any, **k: Any) -> int:
-    with pytest.raises(HTTPException) as ei:
+    # The auth gates refuse with an HTTPException; a name the caller may not release is
+    # refused with the NamespaceNotFoundError a missing one gets.
+    with pytest.raises((HTTPException, LoomServerError)) as ei:
         run(*a, **k)
     return ei.value.status_code
 
@@ -147,19 +162,31 @@ def test_an_org_admin_of_another_org_is_refused(env: Any) -> None:
     assert _status(run, _tok(["org_admin"], org="other")) == 403
 
 
+@pytest.mark.parametrize("org", ["ops", "acme"])
+def test_a_platform_admin_is_refused(env: Any, org: str) -> None:
+    """A claim is the org's: the operations role releases none, in its own org or
+    another."""
+    run, _ = env
+    assert _status(run, _tok(["platform_admin"], org=org)) == 403
+
+
 def test_a_restricted_namespace_is_answered_like_a_missing_one(env: Any) -> None:
+    """An org admin's own token of the org administers access on every namespace of it; any
+    other org admin's token releases a restricted one only where the restricted gate admits
+    it."""
     run, state = env
     state["restricted"] = True
-    assert _status(run, _tok(["platform_admin"])) == 404
-    assert _status(run, _tok(["platform_admin"]), row=None) == 404
-    state["allows"] = True  # a direct admin grant + a claim naming it
     assert run(_tok(["org_admin"]))[0].released
+    assert _status(run, _third_party_session()) == 404
+    assert _status(run, _third_party_session(), row=None) == 404
+    state["allows"] = True  # a direct admin grant + a claim naming it
+    assert run(_third_party_session())[0].released
 
 
 def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run, state = env
+    run, _ = env
     rows: list[tuple[str, dict[str, Any]]] = []
 
     async def emit(event_type: str, **kw: Any) -> str:
@@ -178,9 +205,8 @@ def test_a_release_of_a_restricted_namespace_writes_the_access_audit_row(
     monkeypatch.setattr(nc, "is_restricted", _REAL_IS_RESTRICTED)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
     monkeypatch.setattr(nc, "_cache", {})  # cold, and restored after the test
-    assert _status(run, _tok(["org_admin"])) == 404
+    assert _status(run, _third_party_session()) == 404
     assert rows == []  # refused: nothing was reached
-    state["allows"] = True
     assert run(_tok(["org_admin"]))[0].released
     ((event, kw),) = rows
     assert event == "namespace.restricted_access"
@@ -212,7 +238,8 @@ def test_a_collection_is_answered_like_a_missing_namespace(env: Any) -> None:
 def test_a_row_restricted_after_the_snapshot_is_answered_like_a_missing_one(env: Any) -> None:
     run, _ = env
     fresh = dict(_ROW, classification="restricted")
-    assert _status(run, _tok(["org_admin"]), row=fresh) == 404
+    assert _status(run, _third_party_session(), row=fresh) == 404
+    assert run(_tok(["org_admin"]), row=fresh)[0].released
 
 
 def test_auth_off_releases_as_local(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,7 +276,7 @@ def test_the_cutoff_is_waited_out_after_the_claim_is_let_go(env: Any, monkeypatc
     async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
         return ["triage"]
 
-    async def forget(org: str, ns: str, by: str, *, ch: Any) -> list[str]:
+    async def forget(org: str, ns: str, *, ch: Any) -> list[str]:
         return ["triage"]
 
     async def end_tokens(subject: str, **k: Any) -> datetime:
@@ -285,7 +312,7 @@ def test_a_release_whose_bot_cutoff_fails_keeps_what_a_retry_needs(env: Any, mon
     async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
         return [] if forgotten else ["triage"]
 
-    async def forget(org: str, ns: str, by: str, *, ch: Any) -> list[str]:
+    async def forget(org: str, ns: str, *, ch: Any) -> list[str]:
         forgotten.append(ns)
         return ["triage"]
 
@@ -337,7 +364,7 @@ def test_the_bots_cutoff_is_taken_after_the_row_insert_returns(
     async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
         return ["triage"]
 
-    async def forget(org: str, ns: str, by: str, *, ch: Any) -> list[str]:
+    async def forget(org: str, ns: str, *, ch: Any) -> list[str]:
         events.append(("forget", clock[0]))
         return ["triage"]
 
@@ -405,3 +432,71 @@ def test_a_release_failing_before_its_row_is_rewritten_warns_of_nothing(
     with caplog.at_level("WARNING"), pytest.raises(RuntimeError):
         asyncio.run(_release(ch))
     assert "loom.namespaces" not in ch.inserts and "claim_release" not in caplog.text
+
+
+def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sender slower than the wait answers 503 PUBLICATION_PENDING, which tells the caller
+    # not to repeat the call: the bots' cutoffs and the forgotten links ran first.
+    from server.auth import machines, namespace_rows, sso_links
+    from server.core import grant_cache, pg_lease, pg_mirrors, pg_registry
+
+    steps: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[Any]:
+        yield SimpleNamespace(conn=None)
+
+    async def fetch(conn: Any, org: str, namespace: str, **k: Any) -> dict[str, Any]:
+        return dict(_ROW)
+
+    async def put(
+        w: Any, rows: list[Any], *, grants: bool = False, keep_date: bool = False
+    ) -> dict[str, list[int]]:
+        assert not keep_date  # a release is a writer's change, dated by the clock
+        steps.append(("put", grants))
+        return {"acme": [7]}
+
+    async def naming(org: str, ns: str, *, ch: Any) -> list[str]:
+        return ["triage"]
+
+    async def end_tokens(subject: str, **k: Any) -> datetime:
+        steps.append(("end_tokens", subject))
+        return datetime.now(UTC)
+
+    async def forget_links(org: str, namespace: str, by: str, *, ch: Any = None) -> None:
+        steps.append("forget_links")
+
+    async def forget_bots(org: str, namespace: str, *, ch: Any = None) -> list[str]:
+        steps.append("forget_bots")
+        return []
+
+    async def landed(org: str, seqs: list[int]) -> None:
+        steps.append(("landed", org, seqs))
+        raise pg_lease.PublicationPending()
+
+    async def live_grants(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            {"subject": "alice", "role": "admin", "granted_by": "alice", **_UNENDED}
+        ]  # from the head
+
+    monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True, fetch_rows=live_grants))
+    monkeypatch.setattr(namespace_rows, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(grant_cache, "writing", writing)
+    monkeypatch.setattr(pg_registry, "fetch", fetch)
+    monkeypatch.setattr(pg_registry, "put", put)
+    monkeypatch.setattr(machines, "naming", naming)
+    monkeypatch.setattr(account_admin, "end_tokens", end_tokens)
+    monkeypatch.setattr(sso_links, "forget_account", forget_links)
+    monkeypatch.setattr(machines, "forget_namespace", forget_bots)
+    monkeypatch.setattr(pg_mirrors, "landed", landed)
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(_release(_CH(_ROW)))
+    assert steps == [
+        ("put", True),
+        ("end_tokens", machines.subject("triage")),
+        "forget_links",
+        "forget_bots",
+        ("landed", "acme", [7]),
+    ]

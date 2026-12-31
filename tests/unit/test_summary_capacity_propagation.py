@@ -9,11 +9,13 @@ from typing import Any
 import pytest
 
 from server.core.errors import VectorInputTooLargeError
+from server.knowledge.app.source_access import ReadPlan
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.ask import pool, retrieval_legs
 from server.memory.app.loom_search import fanout, repo_decisions
 from server.memory.app.loom_search.answer_first import Lead
 from server.memory.app.search import consistency, fallbacks
+from tests.unit._search_plan import NO_DEADLINE, search_plan
 
 
 def _input(**changes: Any) -> MemorySearchInput:
@@ -84,7 +86,11 @@ async def test_question_widening_preserves_typed_refusal(
         search_input=_input(),
         question="question",
         ranked=[],
-        settings=SimpleNamespace(memory_ask_entity_follow_max=2, memory_ask_entity_follow_top_k=6),
+        settings=SimpleNamespace(
+            memory_ask_entity_follow_max=2,
+            memory_ask_entity_follow_top_k=6,
+        ),
+        held_out=True,
     )
     if isinstance(failure, VectorInputTooLargeError):
         with pytest.raises(VectorInputTooLargeError) as raised:
@@ -190,7 +196,7 @@ async def test_repository_search_preserves_typed_refusal(
             await repo_decisions.search_repo_decisions(_input(), "repository")
         assert raised.value is failure
     else:
-        assert await repo_decisions.search_repo_decisions(_input(), "repository") is None
+        assert await repo_decisions.search_repo_decisions(_input(), "repository") == "dropped"
 
 
 async def test_section_gather_preserves_typed_refusal(
@@ -204,7 +210,7 @@ async def test_section_gather_preserves_typed_refusal(
         raise failure
 
     async def prepare(*_args: Any) -> Any:
-        return None, SimpleNamespace(marked=False)
+        return None, ReadPlan("org")
 
     async def unavailable(*_args: Any) -> Any:
         raise RuntimeError("ordinary unavailable section")
@@ -212,37 +218,34 @@ async def test_section_gather_preserves_typed_refusal(
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
-    monkeypatch.setattr(fanout, "_prepare_knowledge", prepare)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", prepare)
     monkeypatch.setattr(fanout, "_run_knowledge", unavailable)
     monkeypatch.setattr(fanout, "search_profile", _nothing)
     monkeypatch.setattr(fanout, "_conversation_leg", unavailable)
     monkeypatch.setattr(fanout, "tracker_leg", _nothing)
     monkeypatch.setattr(fanout, "answer_first", lambda *_a, **_k: Lead())
-    kwargs = dict(
+    plan = await search_plan(
         org="org",
         namespace="home",
-        agent="a",
         query="question",
         top_k=3,
-        tags=[],
-        kinds_first=[],
         namespace_scope="this",
-        recipe="",
-        bodies="excerpt",
-        page="",
-        explain=False,
-        repo_namespace="",
-        tracker_plan=None,
+        narrowed=False,
     )
     if isinstance(failure, VectorInputTooLargeError):
         with pytest.raises(VectorInputTooLargeError) as raised:
-            await fanout.search_sections(**kwargs)
+            await fanout.search_sections(plan, NO_DEADLINE)
         assert raised.value is failure
     else:
-        result = await fanout.search_sections(**kwargs)
+        result, coverage = await fanout.search_sections(plan, NO_DEADLINE)
         assert result["memory"]["results"] == []
         assert result["memory"]["error"] == "RuntimeError"
         assert result["knowledge"]["results"] == []
+        # the knowledge leg's own failure, not a stub the section could not read
+        assert result["knowledge"]["error"] == "RuntimeError"
+        legs = {leg.leg: leg for leg in coverage.legs}
+        assert legs["memory"].state == legs["knowledge"].state == "unavailable"
+        assert legs["memory"].reason == "INTERNAL_ERROR"
 
 
 async def test_repository_base_failure_joins_its_owned_sibling(

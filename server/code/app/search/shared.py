@@ -6,11 +6,46 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from server.code.domain import deadline as code_deadline
+from server.code.domain.units import CodeUnit, budget_units, remaining_token_budget
+
+if TYPE_CHECKING:
+    from server.code.app.search.state import CodeSearchResult
+    from server.code.store.index import CodeRepo
+
+
+async def fill_page(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    result: CodeSearchResult,
+    ranked: list[CodeUnit],
+    *,
+    top_k: int,
+    bodies: str,
+    token_budget: int,
+    section_tokens: int = 0,
+) -> None:
+    """Select what the caller will see before tracking ranks, attributing picks or tracing."""
+    if bodies in ("preview", "paths"):
+        from server.code.app.search.preview import serve_preview
+
+        if result.path_prefix:
+            ranked = [unit for unit in ranked if unit.path.startswith(result.path_prefix)]
+        await serve_preview(
+            repo, org, ns, result, ranked[:top_k], token_budget, paths_only=bodies == "paths"
+        )
+        return
+    result.units, result.tokens_returned = budget_units(
+        ranked[result.page_offset : top_k],
+        remaining_token_budget(token_budget, section_tokens),
+        bodies=bodies,
+    )
+    result.tokens_returned += section_tokens
 
 
 def _scope_of(inp: Any) -> Any:
@@ -50,7 +85,9 @@ def page_plan(inp: Any) -> PagePlan:
     token_budget = (
         inp.token_budget if inp.token_budget is not None else _settings.code_search_token_budget
     )
-    annotate = bool(inp.annotate and _settings.code_risk_annotations)
+    annotate = bool(
+        inp.bodies not in ("preview", "paths") and inp.annotate and _settings.code_risk_annotations
+    )
     reserve = code_risk.reserve_for(inp.top_k) if annotate else 0
     # Result heads take priority when a finite budget cannot fund annotations too.
     if annotate and token_budget and token_budget < reserve + 200:
@@ -64,33 +101,33 @@ def page_plan(inp: Any) -> PagePlan:
     )
 
 
-# A pool row is an async insert that becomes readable 0.2-0.4 s after it is issued (measured
-# on three replicas), and it is issued after the response that carries the cursor. A caller
-# that pages straight back almost always arrives before the row, so it gets up to three
-# short waits and re-reads before the re-search fallback: at most ~1 s, still cheaper than
-# the fallback, and it serves the exact page.
+# A caller paging immediately can outrun the async insert. Check near its first
+# flush and keep later chances for a lagging replica before repeating the search.
 _SETTLE_WINDOW_S = 3.0
-_SETTLE_WAIT_S = 0.35
-_SETTLE_POLLS = 3
+_SETTLE_OFFSETS_S = (0.225, 0.350, 0.700, 1.050)
 
 
 async def _read_pool_settling(
     org: str, ns: str, key: str, fields: dict[str, Any]
 ) -> dict[str, Any] | None:
-
     from server.code.app import search_cursor as paging
 
     row = await paging.get_pool(org, ns, key)
-    polls = 0
-    while (
-        row is None
-        and polls < _SETTLE_POLLS
-        and time.time() - int(fields.get("t", 0)) < _SETTLE_WINDOW_S
-    ):
-        polls += 1
-        await asyncio.sleep(_SETTLE_WAIT_S)
+    if row is not None:
+        return row
+    start = time.monotonic()
+    issued = int(fields.get("t", 0))
+    for offset in _SETTLE_OFFSETS_S:
+        if time.time() - issued >= _SETTLE_WINDOW_S:
+            break
+        wait = start + offset - time.monotonic()
+        if wait <= 0:
+            continue  # A slow read already consumed this slot.
+        await asyncio.sleep(wait)
         row = await paging.get_pool(org, ns, key)
-    return row
+        if row is not None:
+            return row
+    return None
 
 
 def _partial_fields(budget: code_deadline.Budget | None) -> dict[str, Any]:

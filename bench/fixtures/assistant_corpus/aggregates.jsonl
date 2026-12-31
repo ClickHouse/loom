@@ -1,0 +1,20 @@
+{"id": "aggregate-01", "question": "How many documents mention a failed deploy?", "cut_set": false}
+{"id": "aggregate-02", "question": "How many documents were created last month?", "cut_set": false}
+{"id": "aggregate-03", "question": "How many tickets mention a timeout, by month?", "cut_set": false}
+{"id": "aggregate-04", "question": "Which source holds the most documents?", "cut_set": false}
+{"id": "aggregate-05", "question": "How many documents mention a rollback?", "cut_set": false}
+{"id": "aggregate-06", "question": "How many documents does each source hold?", "cut_set": false}
+{"id": "aggregate-07", "question": "How many documents mention both a database and a migration?", "cut_set": false}
+{"id": "aggregate-08", "question": "How many documents were modified this week?", "cut_set": false}
+{"id": "aggregate-09", "question": "How many documents mention an outage, by source?", "cut_set": false}
+{"id": "aggregate-10", "question": "How many documents mention a password reset?", "cut_set": false}
+{"id": "aggregate-11", "question": "How many documents carry each tag?", "cut_set": false}
+{"id": "aggregate-12", "question": "How many documents mention a customer refund?", "cut_set": false}
+{"id": "aggregate-13", "question": "How many documents mention a security review, by month?", "cut_set": false}
+{"id": "aggregate-14", "question": "How many documents mention an on-call handover?", "cut_set": false}
+{"id": "aggregate-15", "question": "How many documents mention a release, by year?", "cut_set": false}
+{"id": "aggregate-16", "question": "How many documents contain the word \"the\"?", "cut_set": true}
+{"id": "aggregate-17", "question": "How many documents contain the word \"and\"?", "cut_set": true}
+{"id": "aggregate-18", "question": "How many documents contain the word \"is\"?", "cut_set": true}
+{"id": "aggregate-19", "question": "How many documents contain the word \"to\", by source?", "cut_set": true}
+{"id": "aggregate-20", "question": "How many documents contain the word \"of\", by month?", "cut_set": true}

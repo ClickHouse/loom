@@ -8,9 +8,15 @@ vi.mock("../../api", async (importOriginal) => ({
   getLatestSkill: vi.fn(),
   checkSkill: vi.fn(),
   saveSkill: vi.fn(),
+  getNamespace: vi.fn(),
+  decideSkill: vi.fn(),
 }));
 import {
   ApiError,
+  getNamespace,
+  decideSkill,
+  type NamespaceInfo,
+  type MyNamespaceEntry,
   checkSkill,
   getLatestSkill,
   getSkill,
@@ -89,6 +95,7 @@ const SAVED: SkillSaveResponse = {
 };
 
 const TEAM = { org: "dev", namespace: "team" };
+const FILL_IN = "Fill in name and description. The text is checked as you type.";
 const field = () => screen.getByLabelText("SKILL.md") as HTMLTextAreaElement;
 const saveButton = () => screen.getByRole("button", { name: "Send for review" });
 const type = (text: string) => fireEvent.change(field(), { target: { value: text } });
@@ -112,6 +119,70 @@ describe("The skill editor", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it("keeps a writer in the review queue even when they administer the header namespace", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["writer"], is_service_account: false },
+      myNamespaces: [
+        { namespace: "team", role: "writer" },
+        { namespace: "ns", role: "admin" },
+      ] as MyNamespaceEntry[],
+    });
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    await live();
+    expect(screen.queryByRole("button", { name: "Publish" })).toBeNull();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(saveSkill).toHaveBeenCalledTimes(1));
+    expect(decideSkill).not.toHaveBeenCalled();
+  });
+
+  it.each(["off", "independent"])("uses the skill namespace's %s review rule for an admin", async (policy) => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["writer"], is_service_account: false },
+      myNamespaces: [
+        { namespace: "team", role: "admin" },
+        { namespace: "ns", role: "writer" },
+      ] as MyNamespaceEntry[],
+    });
+    vi.mocked(getNamespace).mockResolvedValue({ namespace: "team", review_policy: policy } as NamespaceInfo);
+    vi.mocked(saveSkill).mockResolvedValue({ ...SAVED, self_publish: policy === "off" });
+    vi.mocked(decideSkill).mockResolvedValue({
+      revision: 3,
+      state: "published",
+      revision_state: "published",
+      published_revision: 3,
+      operations: [],
+      self_published: true,
+    });
+    const close = vi.fn();
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={close} />
+        <ConfirmViewport />
+      </>,
+    );
+    const editor = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    if (policy === "independent") {
+      expect(await within(editor).findByText(/another administrator/i)).toBeVisible();
+      expect(within(editor).queryByRole("button", { name: "Publish" })).toBeNull();
+      return;
+    }
+    const publish = await within(editor).findByRole("button", { name: "Publish" });
+    expect(within(editor).getByRole("button", { name: "Save draft" })).toBeVisible();
+    await waitFor(() => expect(publish).not.toHaveAttribute("aria-disabled", "true"));
+    await userEvent.click(publish);
+    const confirmation = await screen.findByRole("dialog", { name: /Publish deploy-notes in team/ });
+    expect(saveSkill).not.toHaveBeenCalled();
+    await userEvent.click(within(confirmation).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(true));
+    expect(decideSkill).toHaveBeenCalledWith(TEAM, "deploy-notes", {
+      decision: "publish",
+      revision: 3,
+      approvedSha256: ACCEPTED.content_sha256,
+    });
   });
 
   // Fails if the editor opens anything but the latest revision, if the save's expected
@@ -612,6 +683,23 @@ describe("The skill editor", () => {
     expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, [{ path: "SKILL.md", text: TEXT }], 0]);
   });
 
+  // Fails if a new skill's untouched starter text is checked and its refusals shown before
+  // anything is typed, if Save gives another reason then, or if a typed text is not checked.
+  it("asks for the name and the description before it checks a new skill", async () => {
+    render(<SkillEditor namespace="team" name={null} onClose={vi.fn()} />);
+    const dialog = await screen.findByRole("dialog", { name: "New skill" });
+    expect(within(dialog).getByText(FILL_IN, { selector: "p" })).toBeVisible();
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton()).toHaveAccessibleDescription(FILL_IN);
+    expect(within(dialog).queryByText("Blocks saving")).toBeNull();
+    expect(within(dialog).queryByText("Checking the text")).toBeNull();
+    expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
+    type(TEXT);
+    await live();
+    expect(vi.mocked(checkSkill)).toHaveBeenCalledTimes(1);
+    expect(within(dialog).queryAllByText(FILL_IN)).toEqual([]);
+  });
+
   // Fails if a save the server refuses closes the editor, reads as saved, hides the
   // server's reason or drops the text.
   it("keeps the text and shows the reason when the server refuses a save", async () => {
@@ -835,7 +923,8 @@ describe("The skill editor", () => {
     await waitFor(() => expect(field().value).toBe(TEXT));
     await live();
     await userEvent.click(saveButton());
-    expect(await screen.findByText("Saved revision 3 of deploy-notes as a draft")).toBeInTheDocument();
+    expect(await screen.findByText("Saved revision 3 of deploy-notes as a draft, not served yet.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open draft" })).toBeEnabled();
     expect(screen.queryByText(/did not record its evidence/)).toBeNull();
   });
 

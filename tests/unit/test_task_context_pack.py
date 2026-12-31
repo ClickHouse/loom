@@ -5,6 +5,10 @@ descriptions."""
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
+import subprocess
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -120,6 +124,44 @@ def test_a_pasted_issue_is_titled_by_its_first_line() -> None:
     assert tp.task_title("#3246: a long task is refused") == "#3246: a long task is refused"
     head = tp.render(_ISSUE, [], [], [], [], [], [], 0).splitlines()[0]
     assert head == "# Task briefing: Query.change_aliases raises an AssertionError"
+
+
+def test_the_plugin_reads_the_files_a_briefing_gives_lines_of() -> None:
+    """The coding-agent plugins name those of them that differ in the checkout."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    text = tp.render(
+        "change the page",
+        [
+            {"path": "app/(web)/page.tsx", "start_line": 3, "end_line": 9, "symbol": "Page"},
+            {"path": "my app/run.py", "start_line": 1, "end_line": 4},
+        ],
+        [{"path": "docs/page.md"}],
+        [{"path": "app/style.css", "prs": 3, "of": 4, "anchor": "app/(web)/page.tsx"}],
+        [_pr(7, "feat: a page", ["app/old.ts"])],
+        ["tests/page.test.ts"],
+        [
+            {"to": "Page", "from": "Router::open", "path": "app/(web)/router.ts", "line": 12},
+            {"to": "Page", "from": "run", "path": "my app/run.py", "line": 2},
+        ],
+        0,
+    )
+    lib = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/lib"
+    script = (
+        f"import({json.dumps((lib / 'code-answer.mjs').as_uri())}).then((m) => console.log("
+        "JSON.stringify(m.briefingPaths(JSON.parse(require('fs').readFileSync(0, 'utf8'))))))"
+    )
+    answer = json.dumps({"source": "task", "context": text})
+    read = subprocess.run(
+        [node, "-e", script],
+        input=answer,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    assert json.loads(read.stdout) == ["app/(web)/page.tsx", "my app/run.py", "app/(web)/router.ts"]
 
 
 def test_a_long_task_is_matched_by_its_title_or_not_at_all() -> None:
@@ -341,8 +383,11 @@ def test_context_pack_searches_a_whole_pasted_issue(monkeypatch: pytest.MonkeyPa
     assert len(CodeContextPackInput(task="x" * (QUERY_MAX_CHARS + 1)).task) == QUERY_MAX_CHARS
 
 
-def test_context_pack_task_with_no_hits_falls_back_to_the_map(
+@pytest.mark.parametrize(("task", "searches"), [("zzz", 1), ("Where does this project start?", 0)])
+def test_context_pack_returns_the_map_for_empty_search_or_repository_question(
     monkeypatch: pytest.MonkeyPatch,
+    task: str,
+    searches: int,
 ) -> None:
     from server.code.api.models_context import CodeContextPackInput
     from server.code.app import context as hc
@@ -350,7 +395,10 @@ def test_context_pack_task_with_no_hits_falls_back_to_the_map(
 
     _code_settings(monkeypatch)
 
+    seen: list[str] = []
+
     async def search(inp):
+        seen.append(inp.query)
         return _Found([])
 
     async def render_map(repo, org, ns, prefix, budget):
@@ -363,8 +411,9 @@ def test_context_pack_task_with_no_hits_falls_back_to_the_map(
     monkeypatch.setattr(hc, "_render_map", render_map)
     monkeypatch.setattr(hc, "_with_repo_docs", docs)
     monkeypatch.setattr(hc, "schedule_code_trace", lambda **k: None)
-    out = asyncio.run(hc.handle_code_context_pack(CodeContextPackInput(task="zzz")))
-    assert out.source == "orientation" and out.context == "# Repo map"
+    out = asyncio.run(hc.handle_code_context_pack(CodeContextPackInput(task=task)))
+    assert seen == [task] * searches
+    assert out.source == "orientation" and out.context == "Indexed commit abc123\n# Repo map"
 
 
 # ------------------------------------------------------------ the map
@@ -476,7 +525,7 @@ def test_enclosing_resolves_a_document_line_to_its_section(monkeypatch: pytest.M
     async def go():
         with (
             patch.object(h, "CodeRepo", return_value=fake),
-            patch.object(h, "index_as_of", new=as_of),
+            patch("server.code.app.common.index_as_of", new=as_of),
         ):
             return await h.handle_code_enclosing(
                 CodeEnclosingInput(

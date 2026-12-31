@@ -11,9 +11,11 @@ send, whatever a pass in flight writes after it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import governance_journal
 from server.core.ch import own_write_reads
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
@@ -35,6 +37,8 @@ WEBHOOK_COLS: tuple[str, ...] = (
     "url",
     "secret_ref",
     "events",
+    "required_tag",
+    "tagged_events",
     "created_at",
     "is_deleted",
     "version",
@@ -56,6 +60,10 @@ OUTBOX_COLS: tuple[str, ...] = (
     "request_id",
     "erasure_id",
     "occurred_at",
+    # A source's state notice: the source's id and its two states; '' on a memory event.
+    "source_id",
+    "source_state",
+    "previous_state",
 )
 
 ATTEMPT_COLS: tuple[str, ...] = (
@@ -306,6 +314,24 @@ async def mark_dead(
         )
 
 
+async def ended_events(
+    event_ids: Sequence[str], *, since: datetime, ch: _CHClient | None = None
+) -> dict[str, tuple[str, str]]:
+    """{event id: (status, last_error)} of the events among `event_ids` whose newest
+    attempt since `since` is `delivered` or `dead`; an event still open, or with no
+    attempt, is absent."""
+    if not event_ids:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT event_id, status, last_error FROM ("
+        + _latest_attempts("SELECT arrayJoin({ids:Array(String)})")
+        + ") WHERE status IN ('delivered', 'dead')",
+        params={"since": since, "ids": list(event_ids)},
+    )
+    return {str(r["event_id"]): (str(r["status"]), str(r["last_error"])) for r in rows}
+
+
 async def keys_with_history(
     keys: list[tuple[str, ...]], *, ch: _CHClient | None = None
 ) -> set[tuple[str, ...]]:
@@ -353,14 +379,18 @@ async def namespace_deliveries(
         outer = "WHERE status = {status:String}"
         params["status"] = status
     scope = " AND ".join(where)
-    cols = "event_id, webhook_id, event_type, memory_key, memory_id, memory_version, occurred_at"
+    cols = (
+        "event_id, webhook_id, event_type, memory_key, memory_id, memory_version, "
+        "source_id, source_state, previous_state, occurred_at"
+    )
     return await ch.query_all(
         f"""
         SELECT * FROM (
             SELECT o.event_id AS event_id, o.webhook_id AS webhook_id,
                    o.event_type AS event_type, o.memory_key AS memory_key,
                    o.memory_id AS memory_id, o.memory_version AS memory_version,
-                   o.occurred_at AS occurred_at,
+                   o.source_id AS source_id, o.source_state AS source_state,
+                   o.previous_state AS previous_state, o.occurred_at AS occurred_at,
                    if(ifNull(a.event_id, '') = '' OR a.status = 'leased', 'pending', a.status)
                        AS status,
                    ifNull(a.attempts, 0) AS attempts,
@@ -381,3 +411,77 @@ async def namespace_deliveries(
         """,
         params=params,
     )
+
+
+# The outbox's sort key, the order of the first boot's copy under the Postgres authority.
+KEY = ("org", "namespace", "webhook_id", "occurred_at", "event_id")
+
+
+async def carried_events(
+    ch: _CHClient, after: Sequence[str] | None, limit: int, *, since: datetime
+) -> list[dict[str, Any]]:
+    """Up to `limit` outbox rows since `since` past the key `after`, in the outbox's key
+    order, each with its newest attempt (`status` "" when it has none): a page of the copy
+    the first boot under the Postgres authority makes (`webhook_boot`). Two statements:
+    the page, then the newest attempt of its events."""
+    where = ""
+    params: dict[str, Any] = {"since": since, "lim": int(limit)}
+    if after is not None:
+        # The plain bound is what the key analysis uses; the tuple orders within it.
+        where = (
+            "AND org >= {k0:String} AND (org, namespace, webhook_id, occurred_at, event_id)"
+            " > ({k0:String}, {k1:String}, {k2:String}, {k3:DateTime64(3)}, {k4:String})"
+        )
+        params.update({f"k{n}": value for n, value in enumerate(after)})
+    rows = await ch.query_all(
+        f"SELECT {', '.join(OUTBOX_COLS)} FROM {OUTBOX} "
+        f"WHERE occurred_at >= {{since:DateTime64(3)}} {where} "
+        f"ORDER BY {', '.join(KEY)} LIMIT {{lim:UInt32}}",
+        params=params,
+    )
+    if not rows:
+        return []
+    tried = await ch.query_all(
+        "SELECT event_id, argMax(status, version) AS status, "
+        "argMax(attempts, version) AS attempts, "
+        "argMax(next_attempt_at, version) AS next_attempt_at, "
+        "argMax(last_status, version) AS last_status, "
+        f"argMax(last_error, version) AS last_error FROM {ATTEMPTS} "
+        "WHERE recorded_at >= {since:DateTime64(3)} AND event_id IN {ids:Array(String)} "
+        "GROUP BY event_id",
+        params={"since": since, "ids": sorted({str(r["event_id"]) for r in rows})},
+    )
+    untried = {
+        "status": "",
+        "attempts": 0,
+        "next_attempt_at": None,
+        "last_status": 0,
+        "last_error": "",
+    }
+    state = {str(t["event_id"]): t for t in tried}
+    return [{**r, **{k: state.get(str(r["event_id"]), untried)[k] for k in untried}} for r in rows]
+
+
+def carried_key(row: dict[str, Any]) -> list[str]:
+    """A copied row's key (`KEY`) as text, in the spelling the read binds."""
+    at = row["occurred_at"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return [
+        str(row["org"]),
+        str(row["namespace"]),
+        str(row["webhook_id"]),
+        at,
+        str(row["event_id"]),
+    ]
+
+
+async def clear_outbox(ch: _CHClient) -> None:
+    """Submit the delete of every outbox and attempt row, not waited for: under the
+    Postgres authority no path reads either table once the first boot copied the events
+    not delivered."""
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            "ALTER TABLE loom.memory_webhook_outbox DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )
+        await ch.execute(
+            "ALTER TABLE loom.memory_webhook_attempts DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )

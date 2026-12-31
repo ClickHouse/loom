@@ -244,6 +244,13 @@ async def _linked_scan(
     return out
 
 
+def rows_scope(org: str, tracker_ns: str, rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """The trackers whose PRs `rows` hold, read under the caller's grant: the bound one's,
+    and each linked tracker's whose rows `_linked_scan` kept (it names it on the row)."""
+    linked = {str(r["tracker_namespace"]) for r in rows if r.get("tracker_namespace")}
+    return [(org, tracker_ns), *((org, t) for t in sorted(linked))]
+
+
 async def _code_history_rows(
     org: str, ns: str, plan: ScanPlan, *, limit: int
 ) -> list[dict[str, Any]]:
@@ -271,7 +278,7 @@ async def _code_history_rows(
         return []
     cfg = repo_for_namespace(org, ns)
     repo = cfg.repo if cfg else ""
-    remote, forge = (cfg.git_remote, cfg.forge) if cfg else ("", "")
+    remote, source = (cfg.git_remote, cfg.pr_source) if cfg else ("", "")
     wanted = set(paths)
     out: list[dict[str, Any]] = []
     for r in found:
@@ -286,7 +293,7 @@ async def _code_history_rows(
                 "merged_at": r.get("merged_at"),
                 "matched_paths": matched,
                 "affected_file_paths": files,
-                "url": pr_web_url(repo, n, git_remote=remote, forge=forge),
+                "url": pr_web_url(repo, n, git_remote=remote, pr_source=source),
                 "additions": int(r.get("additions") or 0),
                 "deletions": int(r.get("deletions") or 0),
             }

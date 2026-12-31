@@ -1,12 +1,13 @@
-"""audit.list pages across a rolling upgrade, on live ClickHouse: one write's
-several audit rows (one millisecond, one request id) are never split by a page,
-and a cursor this build writes pages the same on the previous build.
+"""audit.list pages on live ClickHouse: one write's several audit rows (one
+millisecond, one request id) are never split by a page, and across a rolling upgrade
+each build refuses the other's cursor, so a client starts the listing again.
 
 Skips cleanly when LOOM_CH_HOST is unset.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from datetime import datetime, timedelta
@@ -63,6 +64,35 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> Any:
     await c.disconnect()
 
 
+@pytest.mark.asyncio
+async def test_resolver_pages_exclude_other_memories_before_the_limit(org: str) -> None:
+    from server.core.ch import get_client
+
+    await get_client().insert(
+        "loom.audit_log",
+        [
+            {
+                "ts": T0 + timedelta(seconds=i),
+                "event_type": "memory.conflict_resolver",
+                "org": org,
+                "namespace": "ns",
+                "actor": "itest",
+                "subject": json.dumps({"memory_id": mid}),
+                "request_id": mid,
+                "row_hash": mid * 64,
+            }
+            for i, mid in enumerate("abc")
+        ],
+    )
+    ask = AuditListInput(org=org, namespace="ns", limit=1, resolver_memory_ids=["a", "b"])
+    first = await h.handle_audit_list(ask)
+    assert [r.request_id for r in first.rows] == ["b"]
+    assert first.next_cursor
+    second = await h.handle_audit_list(ask.model_copy(update={"cursor": first.next_cursor}))
+    assert [r.request_id for r in second.rows] == ["a"]
+    assert not second.next_cursor
+
+
 async def this_build(org: str, cursor: str | None) -> tuple[list[str], str | None]:
     out = await h.handle_audit_list(AuditListInput(org=org, namespace="ns", limit=2, cursor=cursor))
     return [r.row_hash[0] for r in out.rows], out.next_cursor
@@ -90,10 +120,10 @@ async def previous_build(org: str, cursor: str | None) -> tuple[list[str], str |
     return [bytes(r["row_hash"]).decode()[0] for r in page], nxt
 
 
-async def walk(org: str, builds: list[Any]) -> list[str]:
+async def walk(org: str) -> list[str]:
     seen, cursor = [], None
-    for i in range(10):
-        page, cursor = await builds[i % len(builds)](org, cursor)
+    for _ in range(10):
+        page, cursor = await this_build(org, cursor)
         seen += page
         if cursor is None:
             return seen
@@ -102,14 +132,23 @@ async def walk(org: str, builds: list[Any]) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_pages_of_this_build_return_every_row_once(org: str) -> None:
-    assert await walk(org, [this_build]) == list("cbadef")
+    assert await walk(org) == list("cbadef")
 
 
 @pytest.mark.asyncio
-async def test_pages_alternating_with_the_previous_build_return_every_row_once(
-    org: str,
-) -> None:
-    assert await walk(org, [this_build, previous_build]) == list("cbadef")
+async def test_each_build_refuses_the_others_cursor(org: str) -> None:
+    """This build seals its cursor, which the previous build cannot read, and refuses the
+    previous build's, whose position any client can write."""
+    from server.core.errors import ValidationError
+
+    _, sealed = await this_build(org, None)
+    assert sealed is not None
+    with pytest.raises(ValidationError):
+        await previous_build(org, sealed)
+    _, plain = await previous_build(org, None)
+    assert plain is not None
+    with pytest.raises(ValidationError):
+        await this_build(org, plain)
 
 
 @pytest.mark.asyncio

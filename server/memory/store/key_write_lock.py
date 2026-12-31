@@ -4,9 +4,10 @@ The check runs before the insert (for a set, before the embed too), so two write
 both pass it. Writers of one key are serialized per process. Under the ClickHouse authority
 they are serialized across processes by a lease (`server.core.leases`), and a Keeper that
 fails refuses the write (503) rather than lock this process alone. Under the Postgres
-authority they take no lease: each commits only over the head it read, which the commit
+authority ordinary writes take no lease. Each commits only over the head it read, which the commit
 locks, so a writer on another replica that moved the head sends it back (rolling-upgrades
-rule 151). `lease` holds a lock of any name across hosts for as long as a job runs.
+rule 151). A conflict review spanning commits uses a separate decision lease under
+Postgres. `lease` holds a lock of any name across hosts for as long as a job runs.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from server.core import leases, pg
+from server.core import leases, naming, pg
 from server.core.errors import PreconditionFailedError
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.repo_base import _CHClient
@@ -27,8 +28,18 @@ from server.observability import degradations, provider_health
 def lock_name(
     org: str, namespace: str, agent: str, user_id: str, session_id: str, memory_key: str
 ) -> str:
-    ident = "\x1f".join((org, namespace, agent, user_id, session_id, memory_key))
+    """The lock of a key, one for its target and the target's derived shadow: a key has
+    one current version across both names, so their writers serialize on one name."""
+    target = naming.target_of(namespace)
+    ident = "\x1f".join((org, target, agent, user_id, session_id, memory_key))
     return "memory_key/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
+
+
+def record_lock_name(org: str, namespace: str, schema_name: str, memory_key: str) -> str:
+    """The lock of a record key, one for its target and the target's derived shadow, as
+    `lock_name` is for a memory key."""
+    ident = "\x1f".join((org, naming.target_of(namespace), schema_name, memory_key))
+    return "memory_record/" + hashlib.sha256(ident.encode()).hexdigest()[:40]
 
 
 class KeyBusy(PreconditionFailedError):
@@ -75,13 +86,39 @@ class KeyWriteLocks:
         memory_key: str,
         *,
         wait_s: float | None = None,
+        for_review: bool = False,
     ) -> AsyncIterator[None]:
         """Hold the key's lock while the body runs, waiting `wait_s` for it (the instance's
         wait by default). KeyBusy when another holder keeps it past the wait. Under the
-        Postgres authority it takes no lease: the commit holds the write to its head."""
+        Postgres authority a single commit holds the write to its head. When a decision
+        spans writes, hold a renewed lease in either store through the entire decision."""
         name = lock_name(org, namespace, agent, user_id, session_id, memory_key)
+        async with self.hold_name(name, wait_s=wait_s, for_review=for_review):
+            yield
+
+    @asynccontextmanager
+    async def hold_name(
+        self, name: str, *, wait_s: float | None = None, for_review: bool = False
+    ) -> AsyncIterator[None]:
+        """`hold` for a lock named `name` (`lock_name`, `record_lock_name`)."""
         until = time.monotonic() + (self._wait_s if wait_s is None else wait_s)
         async with self._process_lock(name, until):
+            if for_review:
+                # A Postgres head lock protects a single commit. A review
+                # also writes an exception after the commit.
+                guard = "conflict_review/" + name if pg.enabled() else name
+                lease = await self._key_lease(guard, until)
+                try:
+                    async with lease.renewed():
+                        yield
+                except LeaseLost as exc:
+                    if exc.args != (guard,):
+                        raise
+                    raise leases.LeaseUnavailable(
+                        "Review lock lost. Check the decision before retrying.",
+                        operation="memory_key_lock",
+                    ) from exc
+                return
             if pg.enabled():
                 yield
                 return
@@ -128,7 +165,7 @@ class KeyWriteLocks:
             lease = await self.take(name, wait_s=wait_s)
         except LeaseBusy:
             raise KeyBusy() from None
-        except PreconditionFailedError:
+        except (PreconditionFailedError, leases.PostgresLeaseUnavailable):
             raise
         except Exception as e:
             degradations.note("memory_key_lock", "keeper_unavailable", e)
@@ -207,4 +244,5 @@ __all__ = [
     "key_lock_for",
     "key_write_locks",
     "lock_name",
+    "record_lock_name",
 ]

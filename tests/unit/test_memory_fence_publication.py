@@ -57,15 +57,28 @@ async def test_contended_value_write_publishes_no_embedding(
     with pytest.raises(FenceUnavailableError):
         if operation == "set":
             await set_commit._insert_row_and_vector(
-                SimpleNamespace(memory_row=memory, embedder=SimpleNamespace(dim=4)), ch, embedding
+                SimpleNamespace(
+                    memory_row=memory, head=None, existing=None, embedder=SimpleNamespace(dim=4)
+                ),
+                ch,
+                embedding,
             )
         elif operation == "set_high":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, inserted=False), ch, high=True
+                SimpleNamespace(memory_row=memory, head=None, existing=None, inserted=False),
+                ch,
+                high=True,
             )
         elif operation == "bulk_high":
             await bulk_set._land_batch(
-                ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+                ch,
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[],
+                    existing_rows={source.memory_key: source},
+                ),
+                None,
+                {},
             )
         elif operation in ("update", "update_retire", "update_high"):
             await update._land_inserted(
@@ -79,7 +92,12 @@ async def test_contended_value_write_publishes_no_embedding(
             )
         else:
             await bulk_set._insert_batch(
-                SimpleNamespace(memory_rows=[memory], embedding_rows=[embedding]), ch
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[embedding],
+                    existing_rows={source.memory_key: source},
+                ),
+                ch,
             )
     assert inserted == {}, "a refused write must never be searchable"
     retire.assert_not_awaited()
@@ -190,11 +208,16 @@ async def test_high_write_cancelled_during_holder_release_still_fences_search(
     ch = CH()
     call = (
         set_commit._land_plain_row(
-            SimpleNamespace(memory_row=memory, existing=source), ch, high=True
+            SimpleNamespace(memory_row=memory, head=source, existing=source), ch, high=True
         )
         if operation == "set"
         else bulk_set._land_batch(
-            ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+            ch,
+            SimpleNamespace(
+                memory_rows=[memory], embedding_rows=[], existing_rows={source.memory_key: source}
+            ),
+            None,
+            {},
         )
     )
     task = asyncio.create_task(call)
@@ -234,11 +257,20 @@ async def test_cancelled_high_send_fences_and_preserves_the_cancellation(monkeyp
     with pytest.raises(asyncio.CancelledError) as caught:
         if operation == "set":
             await set_commit._land_plain_row(
-                SimpleNamespace(memory_row=memory, inserted=False), ch, high=True
+                SimpleNamespace(memory_row=memory, head=None, existing=None, inserted=False),
+                ch,
+                high=True,
             )
         else:
             await bulk_set._land_batch(
-                ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+                ch,
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[],
+                    existing_rows={memory["memory_key"]: _row()},
+                ),
+                None,
+                {},
             )
     assert caught.value is original
     fence.assert_awaited_once_with([(identity_key(memory), memory["version"])], ch=ch)
@@ -456,10 +488,11 @@ async def test_unacknowledged_restore_leaves_its_mirror_for_retry(monkeypatch):
     committed.assert_not_called()
     announced.assert_not_awaited()
     assert mirror_calls == []
-    retry = await restore._restore_live(request, restored, ch=ch)
+    head = _hydrate(restored)
+    retry = await restore._restore_live(request, head, ch=ch)
     assert retry.restored and retry.from_status == "tombstoned"
     assert mirror_calls == [True]
-    assert not (await restore._restore_live(request, restored, ch=ch)).restored
+    assert not (await restore._restore_live(request, head, ch=ch)).restored
 
 
 @pytest.mark.asyncio
@@ -549,7 +582,14 @@ async def test_bulk_embedding_failure_still_announces_acknowledged_memory(monkey
     monkeypatch.setattr(bulk_set, "_bulk_announce", announced)
     with pytest.raises(failure) as caught:
         await bulk_set._land_batch(
-            CH(), SimpleNamespace(memory_rows=[memory], embedding_rows=[]), None, {}
+            CH(),
+            SimpleNamespace(
+                memory_rows=[memory],
+                embedding_rows=[],
+                existing_rows={memory["memory_key"]: _row()},
+            ),
+            None,
+            {},
         )
     assert caught.value is original
     assert inserted == [memory]
@@ -591,7 +631,9 @@ async def test_bulk_followup_finishes_under_repeated_cancellation(monkeypatch, c
         bulk_set._land_batch(
             CH(),
             SimpleNamespace(
-                memory_rows=[store.build_memory_version_row(_row())], embedding_rows=[]
+                memory_rows=[store.build_memory_version_row(_row())],
+                embedding_rows=[],
+                existing_rows={_row().memory_key: _row()},
             ),
             None,
             {},
@@ -638,7 +680,6 @@ async def test_high_fence_finishes_all_stores_under_repeated_cancellation(
         finally:
             await high_fence.fence_high([(identity_key(_row()), _row().version)])
 
-    monkeypatch.setattr(high_fence, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(store, "fence_vectors", vectors)
     monkeypatch.setattr(high_fence, "tombstone_chunks_of", chunks)
     monkeypatch.setattr(high_fence, "recheck_live_vectors", recheck)
@@ -653,26 +694,49 @@ async def test_high_fence_finishes_all_stores_under_repeated_cancellation(
     assert completed == ["vectors", "chunks", "recheck"]
 
 
-def _publishing(monkeypatch, *, refused: BaseException | None = None) -> list[str]:
-    """A publication's Postgres side that answers, or refuses at its policy check; the
-    names of the leases left to expire."""
-    from contextlib import asynccontextmanager
+async def test_high_fence_retires_the_served_label_s_vectors_without_the_embedder_s_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fence embeds nothing: it retires the vectors under the served model's label,
+    read without building its embedder, so `loom sensitivity-sweep` fences a high memory
+    where building the embedder refuses for a missing key."""
+    from server.embedding import embedder
+    from server.memory.app import high_fence
+    from server.settings import settings
 
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    fenced: list[str] = []
+
+    async def vectors(_items: Any, *, model: str, ch: Any = None) -> None:
+        fenced.append(model)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(store, "fence_vectors", vectors)
+    monkeypatch.setattr(high_fence, "tombstone_chunks_of", nothing)
+    monkeypatch.setattr(high_fence, "recheck_live_vectors", nothing)
+    await high_fence.fence_high([(identity_key(_row()), _row().version)])
+    assert fenced == ["text-embedding-3-large"]
+
+
+def _publishing(monkeypatch, *, refused: BaseException | None = None) -> list[str]:
+    """A publication under ClickHouse alone, where it takes the refusal fence, whose policy
+    check answers or refuses; the names of the leases left to expire."""
     from server.core import leases, pg
     from server.memory.store import refusals
-
-    @asynccontextmanager
-    async def transaction():
-        yield object()
 
     async def check(*_args, **_kw):
         if refused is not None:
             raise refused
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(refusals, "lock_postgres", AsyncMock())
-    monkeypatch.setattr(refusals, "check_postgres", check)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(refusals, "check_clickhouse", check)
     expired: list[str] = []
     let_expire = leases.Lease.let_expire
 
@@ -701,10 +765,10 @@ def _late_send() -> BaseException:
     "failure", [_late_send, _pre_send_refusal, lambda: TimeoutError("outcome unknown")]
 )
 async def test_an_insert_that_fails_inside_the_publication_leaves_its_fences_to_expire(
-    lease_row_table, monkeypatch, failure
+    memory_insert_keeper, monkeypatch, failure
 ):
     """Whatever the insert raised, its send may have started: its stripe of each scope
-    stays held, as a row of `loom.leases`, until its TTL, and none is released."""
+    stays held, as a Keeper key, until its TTL, and none is released."""
     from server.memory.store import refusals
 
     expired = _publishing(monkeypatch)
@@ -713,14 +777,14 @@ async def test_an_insert_that_fails_inside_the_publication_leaves_its_fences_to_
     with pytest.raises(type(error)):
         async with refusals.publication(object(), rows):
             raise error
-    assert sorted(expired) == sorted(lease_row_table.rows)
+    assert sorted(expired) == sorted(memory_insert_keeper.keys)
     assert [len(set(expired) & set(g.slots)) for g in refusals.fence_slots(rows)] == [1, 1, 1]
     assert len(expired) == 3
 
 
 @pytest.mark.asyncio
 async def test_a_policy_refusal_before_the_send_releases_its_fences(
-    lease_row_table, memory_insert_keeper, monkeypatch
+    memory_insert_keeper, monkeypatch
 ):
     from server.core.errors import ValidationError
     from server.memory.store import refusals
@@ -730,6 +794,6 @@ async def test_a_policy_refusal_before_the_send_releases_its_fences(
     with pytest.raises(ValidationError):
         async with refusals.publication(object(), rows):
             pytest.fail("a refused publication reached its insert")
-    assert expired == [] and lease_row_table.rows == {}
-    assert "held" in lease_row_table.sent  # they were taken
-    assert memory_insert_keeper.sql == []
+    assert expired == [] and memory_insert_keeper.keys == {}
+    taken = [sql for sql in memory_insert_keeper.sql if sql.startswith("INSERT INTO")]
+    assert taken  # they were taken

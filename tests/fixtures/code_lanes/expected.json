@@ -95,7 +95,7 @@
   "proto/acme/v1/instances.proto | uses_type | enum": 1,
   "proto/acme/v1/instances.proto | uses_type | struct": 4,
   "python/app/repository.py | calls | model": 2,
-  "python/imports/app/forms.py | calls | function": 3,
+  "python/imports/app/forms.py | calls | function": 2,
   "python/imports/app/forms.py | includes | file": 3,
   "python/imports/app/main.py | calls | class": 1,
   "python/imports/app/main.py | calls | function": 7,
@@ -162,6 +162,7 @@
   "scala/billing/src/main/scala/com/acme/billing/Billing.scala | calls | function": 1,
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala | calls | class": 2,
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala | calls | function": 1,
+  "scala/billing/src/main/scala/com/acme/billing/Folio.scala | includes | file": 1,
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala | inherits | interface": 1,
   "scala/billing/src/test/scala/com/acme/billing/FolioSpec.scala | calls | function": 1,
   "shell/bats-core/test/cat-formatter.bats | includes | file": 1,
@@ -1834,7 +1835,9 @@
   },
   "scala/billing/src/main/scala/com/acme/billing/Folio.scala": {
    "facets": {},
-   "includes": [],
+   "includes": [
+    "scala/billing/src/main/java/com/acme/billing/legacy/Daybook.java"
+   ],
    "lang": "scala",
    "symbols": {
     "class": 3,
@@ -2651,7 +2654,7 @@
   "go/sqlc/authors/postgresql/query.sql.go": 4,
   "java/src/main/java/com/acme/repo/CachedRepository.java": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java": 6,
-  "java/src/main/java/com/acme/web/UserRoutes.java": 5,
+  "java/src/main/java/com/acme/web/UserRoutes.java": 6,
   "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": 1,
   "python/app/repository.py": 6,
   "python/imports/app/main.py": 4,

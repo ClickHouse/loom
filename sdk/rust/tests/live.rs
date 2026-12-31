@@ -4,6 +4,9 @@ use clickhouse_loom::{
 };
 use serde_json::json;
 
+#[path = "live_protection/mod.rs"]
+mod live_protection;
+
 #[tokio::test]
 #[ignore = "requires the authenticated integration server and disposable tenant tokens"]
 async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_single_finish() {
@@ -13,9 +16,10 @@ async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_sing
     let admin_token = std::env::var("LOOM_RUST_LIVE_ADMIN_TOKEN").unwrap();
     let writer_token = std::env::var("LOOM_RUST_LIVE_WRITER_TOKEN").unwrap();
     let other_token = std::env::var("LOOM_RUST_LIVE_OTHER_TOKEN").unwrap();
+    let admin_subject = std::env::var("LOOM_RUST_LIVE_ADMIN_SUBJECT").unwrap();
     let admin = client(&base_url, &org, "rust-live", &admin_token);
     admin
-        .namespace_register(NamespaceRegisterInput::new("sdk@example.test"))
+        .namespace_register(NamespaceRegisterInput::new(admin_subject))
         .await
         .unwrap();
     let root = client(&base_url, &org, "rust-live", &writer_token);
@@ -32,7 +36,7 @@ async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_sing
     let value = format!("The task {key} uses a single recorded preference.");
     let saved = task
         .client()
-        .memory_set(MemorySetInput::new(&key, value.clone()))
+        .memory_set(MemorySetInput::new(&key, value.clone()).labels(Vec::<String>::new()))
         .await
         .unwrap();
     assert!(!saved.noop);
@@ -61,7 +65,7 @@ async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_sing
         row.memories_used.as_ref().unwrap(),
         std::slice::from_ref(&key)
     );
-    assert!(before.memories_written.contains(&key));
+    assert!(row.memories_written.as_ref().unwrap().contains(&key));
     let reliance = root
         .run_reliance(RunRelianceInput::new().run_id(task.id()))
         .await
@@ -113,6 +117,8 @@ fn client(base_url: &str, org: &str, namespace: &str, token: &str) -> Client {
         .api_key(token)
         .user_id("reader")
         .session_id("conversation")
+        .session_protection(live_protection::LiveStore::default())
+        .declare_session_protection(true)
         .build()
         .unwrap()
 }
@@ -126,11 +132,10 @@ async fn authenticated_memory_and_namespace_contracts() {
     let admin_token = std::env::var("LOOM_RUST_LIVE_ADMIN_TOKEN").unwrap();
     let writer_token = std::env::var("LOOM_RUST_LIVE_WRITER_TOKEN").unwrap();
     let other_token = std::env::var("LOOM_RUST_LIVE_OTHER_TOKEN").unwrap();
+    let admin_subject = std::env::var("LOOM_RUST_LIVE_ADMIN_SUBJECT").unwrap();
     let admin = client(&base_url, &org, "rust-live", &admin_token);
     admin
-        .namespace_register(
-            NamespaceRegisterInput::new("sdk@example.test").description("SDK contracts"),
-        )
+        .namespace_register(NamespaceRegisterInput::new(admin_subject).description("SDK contracts"))
         .await
         .unwrap();
     let writer = client(&base_url, &org, "rust-live", &writer_token);
@@ -148,7 +153,9 @@ async fn authenticated_memory_and_namespace_contracts() {
             SetRequest::new("legacy", value.clone())
                 .memory_type("semantic")
                 .tags(["orchid"])
-                .confidence(0.75),
+                .confidence(0.75)
+                .labels(Vec::<String>::new())
+                .wait_for_verdict(true), // the search below reads it
         )
         .await
         .unwrap();

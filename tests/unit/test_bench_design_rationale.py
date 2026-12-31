@@ -29,7 +29,8 @@ from bench.design_rationale.llm import (
 from bench.design_rationale.loom import EXTRACT_TIMEOUT_S, PRE_EDIT_BUDGET, Loom
 from bench.design_rationale.taskset import Document, TaskSetError, load, parse_key, parse_sample
 from server.knowledge.app.writes import chunk_text
-from server.memory.app.decision_extract import _windows
+from server.llm import traits
+from server.memory.app.decision_extract import source_windows
 from server.memory.app.for_file import render_block
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.corpus_synthesis import CorpusChunk
@@ -37,6 +38,13 @@ from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "bench" / "design_rationale" / "example"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_traits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model call here can teach its model a reserve, which lives in the process's
+    learned traits: each test has its own."""
+    monkeypatch.setattr(traits, "_TRAITS", {})
 
 
 # ---------------------------------------------------------------- task set
@@ -412,6 +420,56 @@ def test_the_ledger_refuses_a_call_that_could_cross_the_cap(tmp_path):
         Model("unlisted-model", complete, ledger)("answer", "s", "u", 1)
 
 
+def test_the_ledger_prices_a_long_context_call_at_its_tier_rate(tmp_path):
+    """300,000 in and 1,000 out on gpt-5.4 bill $5 and $22.50 per M past 272K input
+    tokens, so a $1 cap refuses the call the $2.50 and $15 base rates would admit."""
+    assert cost_usd("gpt-5.4", 300_000, 1000) == pytest.approx(1.5225)
+    with pytest.raises(CapReached):
+        Ledger(tmp_path / "ledger.jsonl", max_usd=1.0).check("gpt-5.4", 300_000, 1000)
+
+
+def test_calls_under_the_long_context_threshold_bill_base_rates_however_many_add_up(tmp_path):
+    """The long-context tier applies per request: a plan stage or an extraction estimate
+    of gpt-6-luna calls, each under 272K input tokens, bills $0.10 in and $0.50 out per M
+    though the calls add up past 272K, where one call would bill $0.20 and $0.75."""
+
+    def at_base(tin: int, tout: int) -> float:
+        return tin / 1e6 * 0.10 + tout / 1e6 * 0.50
+
+    cfg = run.Config(
+        out=Path("."),
+        arms=[1],
+        k=50,
+        reader="gpt-6-luna",
+        judges=["gpt-6-luna"],
+        judge_orders=2,
+        judge_repeats=1,
+    )
+    for u in run.plan(load(EXAMPLE), cfg)["usage"].values():
+        if not u["calls"]:
+            continue
+        assert u["in"] > 272_000
+        assert u["usd_at_caps"] == pytest.approx(at_base(u["in"], u["out_at_caps"]), abs=1e-4)
+        assert u["usd_typical"] == pytest.approx(at_base(u["in"], u["out_typical"]), abs=1e-4)
+    body = "\n\n".join(f"Paragraph {i} " + "word " * 60 for i in range(600))
+    calls = run.extraction_calls(Document("long", "u", "Long", f"# Title\n\n{body}"), 6000)
+    tin, tout = sum(t for t, _ in calls), sum(t for _, t in calls)
+    assert max(t for t, _ in calls) < 272_000 < tin
+    ledger = Ledger(tmp_path / "ledger.jsonl", max_usd=1.0)
+    ledger.charge_estimate("extract", "gpt-6-luna", calls)
+    assert ledger.spent() == pytest.approx(at_base(tin, tout))
+    assert cost_usd("gpt-6-luna", tin, tout) > ledger.spent()
+    assert ledger.rows()[0] | {"t": 0} == {
+        "t": 0,
+        "stage": "extract",
+        "model": "gpt-6-luna",
+        "in": tin,
+        "out": tout,
+        "usd": ledger.spent(),
+        "estimated": True,
+    }
+
+
 async def test_every_provider_request_is_checked_and_recorded(tmp_path):
     ledger = Ledger(tmp_path / "ledger.jsonl", max_usd=0.01)
     client = ProviderComplete("gpt-4o-mini", ledger)
@@ -427,6 +485,37 @@ async def test_every_provider_request_is_checked_and_recorded(tmp_path):
     raised = httpx.Request("POST", "https://x/v1", json={"max_completion_tokens": 100_000})
     with pytest.raises(CapReached):
         await client._before(raised)
+
+
+def test_a_provider_call_returns_the_tokens_of_every_billed_reply(tmp_path, monkeypatch):
+    """A reply cut inside its reasoning and its re-send are two billed requests: the call
+    returns both requests' tokens, and the ledger holds a row for each."""
+    replies = [
+        {
+            "choices": [{"message": {"content": "<think>weigh the"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 8},
+        },
+        {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 41, "completion_tokens": 5},
+        },
+    ]
+    real = httpx.AsyncClient
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=replies.pop(0))
+
+    monkeypatch.setattr(
+        llm.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    ledger = Ledger(tmp_path / "ledger.jsonl", max_usd=0.01)
+    client = ProviderComplete("gpt-4o-mini", ledger)
+    client.stage = "judge"
+    assert client("s", "u", 8) == Reply("ok", 81, 13)
+    assert [(r["in"], r["out"]) for r in ledger.rows()] == [(40, 8), (41, 5)]
 
 
 def test_a_task_filter_naming_no_task_is_refused(tmp_path, capsys):
@@ -498,25 +587,25 @@ def test_the_extraction_estimate_covers_every_window_the_extractor_reads():
     doc = Document("long", "u", "Long", f"# Title\n\n{body}\n\n## Tail\n\n" + "end " * 300)
     for window_chars in (500, 1000, 2900, 6000):
         chunks = [CorpusChunk("u", c.idx, c.text, c.section_path) for c in chunk_text(doc.content)]
-        read = len(_windows(chunks, set(), window_chars))
-        calls, tin, tout = run.extraction_estimate(doc, window_chars)
+        read = len(source_windows(chunks, set(), window_chars))
+        calls = run.extraction_calls(doc, window_chars)
         # Per window: two reads (a window read again) and one support check.
-        assert calls == 3 * read, window_chars
+        assert len(calls) == 3 * read, window_chars
         cap = llm_max_tokens("decision_extract")
-        assert tout == read * (2 * cap + llm_max_tokens("decision_support"))
+        assert sum(out for _, out in calls) == read * (2 * cap + llm_max_tokens("decision_support"))
         # Each window's text as sent, its [document]/[section] lines included, three times,
         # and the claims the check reads, up to the read's output cap.
-        sent = sum(len(dx.user_prompt(w, doc.title)) for w in _windows(chunks, set(), window_chars))
-        assert tin >= 3 * sent // CHARS_PER_TOKEN_WORST + read * cap
+        sent = sum(
+            len(dx.user_prompt(w, doc.title)) for w in source_windows(chunks, set(), window_chars)
+        )
+        assert sum(tin for tin, _ in calls) >= 3 * sent // CHARS_PER_TOKEN_WORST + read * cap
     # A re-run over a revision lists the known decisions: a longer prompt per call.
     ts = load(EXAMPLE)
     first = ts.documents["upload-retries"]
-    revised_calls, revised_in, _ = run.extraction_estimate(
-        dataclasses.replace(first, revision_of="x"), 6000
-    )
-    first_calls, first_in, _ = run.extraction_estimate(first, 6000)
+    revised = run.extraction_calls(dataclasses.replace(first, revision_of="x"), 6000)
+    plain = run.extraction_calls(first, 6000)
     # A re-run checks the stored decisions once more where a check finds one gone.
-    assert revised_calls == first_calls + first_calls // 3
+    assert len(revised) == len(plain) + len(plain) // 3
     known = settings.memory_decision_extract_known_max
     # The longest rows decision.record accepts (category 120, scenario 2000 characters),
     # as the prompt lists them.
@@ -525,9 +614,10 @@ def test_the_extraction_estimate_covers_every_window_the_extractor_reads():
     listed = len(dx.system_prompt(3, [longest] * known)) - len(dx.system_prompt(3))
     # Each read carries the whole list, each check every stored statement.
     stored = known * run.STORED_STATEMENT_MAX_CHARS
-    windows = first_calls // 3
+    windows = len(plain) // 3
     reads = checks = 2 * windows
-    assert revised_in - first_in >= (listed * reads + stored * checks) // CHARS_PER_TOKEN_WORST
+    added = sum(tin for tin, _ in revised) - sum(tin for tin, _ in plain)
+    assert added >= (listed * reads + stored * checks) // CHARS_PER_TOKEN_WORST
 
 
 # ---------------------------------------------------------------- end to end
@@ -811,7 +901,7 @@ def test_a_run_stopped_by_the_cap_resumes_without_spending_again(tmp_path, capsy
     # Room for the extraction estimates and a few answers, not for the whole run.
     probe = Ledger(tmp_path / "probe.jsonl", 100.0)
     for d in ts.documents.values():
-        probe.record("extract", "gpt-4o-mini", *run.extraction_estimate(d, 6000)[1:])
+        probe.charge_estimate("extract", "gpt-4o-mini", run.extraction_calls(d, 6000))
     tight = probe.spent() + 0.01
     cfg = _config(out, max_usd=tight)
     ledger = Ledger(out / "ledger.jsonl", tight)
@@ -852,8 +942,8 @@ def test_a_cap_below_the_first_extraction_stops_the_setup_and_the_resume_finishe
     out = tmp_path / "run"
     out.mkdir()
     loom = FakeLoom()
-    estimate = run.extraction_estimate(ts.documents["thumbnail-cache"], 6000)
-    cap = cost_usd("gpt-4o-mini", estimate[1], estimate[2]) / 2
+    calls = run.extraction_calls(ts.documents["thumbnail-cache"], 6000)
+    cap = sum(cost_usd("gpt-4o-mini", tin, tout) for tin, tout in calls) / 2
     cfg = _config(out, max_usd=cap)
     ledger = Ledger(out / "ledger.jsonl", cap)
     model = _fake_model(ledger)
@@ -985,6 +1075,7 @@ def test_a_supersession_verdict_needs_current_stated():
 
 def test_a_cap_stop_exits_1_and_a_fallback_model_refuses_arm_4(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.runner, "run", lambda *a, **k: False)
+    monkeypatch.setattr("bench.design_rationale.loom.auth_on", lambda base_url: False)
     base = ["run", str(EXAMPLE), "--out", str(tmp_path), "--base-url", "http://loom.test"]
     assert main([*base, "--arms", "0", "--offline"]) == 1
     monkeypatch.setattr(cli, "server_extract_model", lambda: ("openai", "gpt-4o-mini", "gpt-4o"))
@@ -1294,7 +1385,8 @@ def test_a_resume_with_another_extraction_model_is_refused(tmp_path):
 def test_the_pre_edit_bound_covers_a_block_at_its_margin():
     # Decisions filling the whole-row ceiling to within a few characters (each line is
     # its 28-character head, the value and a newline), six past it (the left-out line
-    # prints), and facts past the budget (the "… more" line prints).
+    # prints), and facts past the budget (the "… more" line prints). Every row is written
+    # in Loom: a row that stores no class prints fenced as copied text, a longer line.
     whole = settings.memory_for_file_whole_tokens
     decisions = [
         {
@@ -1303,6 +1395,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "d" * 1170,
             "tags": ["decision"],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(5)
     ]
@@ -1316,6 +1409,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "x" * 7000,
             "tags": ["decision"],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(6)
     ]
@@ -1326,6 +1420,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "f" * 300,
             "tags": [],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(40)
     ]

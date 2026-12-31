@@ -31,6 +31,10 @@ describe("failureSummary", () => {
   it("reads a disk failure as low disk space, which also fits a stop at the reserve", () => {
     expect(kindWord("disk")).toBe("low disk space");
   });
+
+  it("names a refused shipment", () => {
+    expect(kindWord("shipment")).toBe("shipped index refused");
+  });
 });
 
 describe("unavailableTiers", () => {
@@ -53,5 +57,19 @@ describe("the JVM tier", () => {
     expect(unavailableTiers([note])).toEqual([note]);
     expect(failingTiers([note])).toEqual([]);
     expect(kindWord(note.kind)).toBe("no build root built");
+  });
+
+  it("notes a tree some build roots left out, never as failing", () => {
+    const note = row({ tier: "jvm", state: "unavailable", kind: "jvm_partly_built" });
+    expect(unavailableTiers([note])).toEqual([note]);
+    expect(failingTiers([note])).toEqual([]);
+    expect(kindWord(note.kind)).toBe("some sources not built");
+  });
+
+  it("says a failed build and a dependency it could not download in words", () => {
+    expect(failureSummary(row({ tier: "jvm", kind: "jvm_build" }))).toBe("4 failed passes (JVM build failed)");
+    expect(failureSummary(row({ tier: "jvm", kind: "jvm_dependency" }))).toBe(
+      "4 failed passes (JVM dependency unavailable)",
+    );
   });
 });

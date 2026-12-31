@@ -1,4 +1,5 @@
-"""Embed-text construction: `json.dumps(value)[:budget] + " (#memory_key)"`.
+"""Embed-text construction: `json.dumps(value)[:budget] + " (#memory_key)"`, each
+non-ASCII character as itself (`tests/unit/test_memory_excerpt_unicode.py`).
 
 The embedding VECTOR comes from the serialized value, clipped at
 EXCERPT_LIMIT, with the key suffix. The stored content_excerpt is the same

@@ -222,6 +222,7 @@ def _located(mid: str, key: str, **over: Any) -> dict[str, Any]:
     return {
         "memory_key": key,
         "mid": mid,
+        "namespace": "n",
         "version": 1,
         "content_sha256": "ab" * 32,
         "agent": "a",
@@ -246,7 +247,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Runs the handler over located `rows` at `_NOW`: every key passed twice, the usage
     counters as `usage` answers them (an exception fails that read), the ids in
     `visible` in the caller's scope, and every peer a row names live, so an accept flags
-    it."""
+    it; `_OUT_OF_SCOPE`'s row is another user's."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
@@ -263,8 +264,11 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def _peer_heads(_org: str, _ns: str, rows: list[Any], **_k: Any) -> dict[str, Any]:
         named = {str(i) for r in rows for i in r.get("conflict_with") or []}
-        live = {"status": "active", "tags": [], "user_id": "u", "session_id": ""}
-        return {i: SimpleNamespace(memory_id=i, **live) for i in named}
+        live = {"status": "active", "tags": [], "session_id": ""}
+        return {
+            i: SimpleNamespace(memory_id=i, user_id="v" if i == _OUT_OF_SCOPE else "u", **live)
+            for i in named
+        }
 
     monkeypatch.setattr(capture_review, "peer_heads", _peer_heads)
 
@@ -338,7 +342,7 @@ async def test_unread_usage_is_not_zero_usage(
 
     # A harm report read from the counters blocks; a use ends the wait.
     mid = _ROWS[0]["mid"]
-    out = await listing(_ROWS[:1], usage=[{"mid": mid, "used": 3, "harm": 1}])
+    out = await listing(_ROWS[:1], usage=[{"namespace": "n", "mid": mid, "used": 3, "harm": 1}])
     [row] = out.proposals
     assert (row.ready, row.advice) == ("accept", "")
     assert [r.code for r in row.advice_reasons] == ["policy_ready", "harm_reported"]

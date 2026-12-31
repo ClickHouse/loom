@@ -234,6 +234,33 @@ async def test_a_pin_holds_the_keys_lock(monkeypatch: pytest.MonkeyPatch) -> Non
     assert seen == [1]
 
 
+@pytest.mark.parametrize("filed", ["while read", "before read"])
+async def test_a_kept_row_filed_under_its_person_holds_both_keys_locks(
+    monkeypatch: pytest.MonkeyPatch, filed: str
+) -> None:
+    """A conditional write is checked against the key its request named and, kept for a
+    person, lands under that person's key: settled so while it reads the key, it runs
+    again holding the person's key's lock too; filed under the person by its own reads
+    before, it holds both from the start. Each is let go once the write is done."""
+    locks = _locks(FakeKeeper(), monkeypatch)
+    person = "p@example.com"
+    seen: list[tuple[int, str]] = []
+
+    async def phases(input: Any) -> str:
+        seen.append((len(locks), input._locked_person))
+        if filed == "while read" and input._locked_person != person:
+            raise write_mod._FiledUnderPerson(person)
+        return "written"
+
+    monkeypatch.setattr(write_mod, "_memory_set_phases", phases)
+    body = _set_input("x", "v1")
+    if filed == "before read":
+        body._asked_user, body.user_id = body.user_id, person
+    assert await write_mod._handle_memory_set(body) == "written"
+    assert seen == ([(1, ""), (2, person)] if filed == "while read" else [(2, "")])
+    assert len(locks) == 0
+
+
 async def test_conditional_update_rereads_the_head_under_the_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -244,6 +271,7 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
 
     async def get_by_id(memory_id: str, **kw: Any) -> Any:
         held_during_read.append(len(locks))
+        assert kw["at_key"] == _IDENT[2:]
         return head
 
     async def write_revision(
@@ -255,6 +283,7 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
         pipeline: bool = False,
         files: Any = None,
         owed_ok: bool = False,
+        relabel: Any = None,
     ) -> str:
         written.append(existing)
         return "ok"
@@ -283,9 +312,16 @@ def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> Memory
     )
 
 
-def _row(*, version: int) -> Any:
-    return SimpleNamespace(
+def _row(*, version: int) -> memory_repo.MemoryRow:
+    return memory_repo.MemoryRow(
         memory_id=_ROW_ID,
+        org="org",
+        memory_type="semantic",
+        value="current",
+        confidence=1.0,
+        pinned=False,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        expires_at=None,
         namespace="ns",
         agent="agent",
         user_id="-",
@@ -309,6 +345,20 @@ async def test_a_held_lease_is_busy_and_the_body_errors_are_its_own(
         async with locks.lease("other-job"):
             raise PreconditionFailedError("the body's own")
     assert "other-job" not in ch.keys  # released
+
+
+@pytest.mark.parametrize("own", [True, False])
+async def test_a_review_reports_the_lost_lease_for_its_own_key(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    ch = FakeKeeper()
+    locks = _locks(ch, monkeypatch)
+    name = kl.lock_name(*_IDENT)
+    with pytest.raises(BackendUnavailableError if own else kl.LeaseLost):
+        async with locks.hold(*_IDENT, for_review=True):
+            assert name in ch.keys
+            raise kl.LeaseLost(name if own else "another-key")
+    assert name not in ch.keys and len(locks) == 0
 
 
 async def test_a_hold_cancelled_after_its_insert_landed_releases_the_key(
@@ -384,10 +434,15 @@ async def test_a_busy_key_names_what_to_retry(
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 @pytest.mark.parametrize(
-    ("if_match_sha256", "pinned"), [("v1", False), ("absent", False), ("", True)]
+    ("if_match_sha256", "pinned", "decision"),
+    [("v1", False, False), ("absent", False, False), ("", True, False), ("", False, True)],
 )
-async def test_a_conditional_set_or_pin_takes_the_lease_under_clickhouse_alone(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool, if_match_sha256: str, pinned: bool
+async def test_a_conditional_set_pin_or_decision_takes_the_lease_under_clickhouse_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    if_match_sha256: str,
+    pinned: bool,
+    decision: bool,
 ) -> None:
     """Under Postgres the commit refuses a head that moved since the read, so the write
     holds this process's lock alone and sends Keeper nothing (rolling-upgrades rule 151)."""
@@ -402,6 +457,8 @@ async def test_a_conditional_set_or_pin_takes_the_lease_under_clickhouse_alone(
 
     monkeypatch.setattr(write_mod, "_memory_set_phases", phases)
     held = _set_input("x", if_match_sha256, pinned=pinned)
+    if decision:
+        held.memory_type = "decision"
     assert await write_mod._handle_memory_set(held) == "written"
     assert seen == [1]
     assert bool(ch.sql) is not postgres
@@ -507,7 +564,7 @@ async def test_under_postgres_a_delete_copies_a_row_back_only_over_its_own_tombs
     head = SimpleNamespace(version=head_version, tombstoned_at="then" if head_gone else None)
     over: list[list[Any]] = []
 
-    async def get_by_key(*args: Any, **kw: Any) -> Any:
+    async def get_by_key_for_write(*args: Any, **kw: Any) -> Any:
         return head
 
     async def insert_over(rows: Any, read: list[Any], **kw: Any) -> None:
@@ -517,7 +574,7 @@ async def test_under_postgres_a_delete_copies_a_row_back_only_over_its_own_tombs
         raise AssertionError("a copy committed with no head check")
 
     monkeypatch.setattr(memory_repo, "build_memory_version_row", lambda r, **kw: dict(kw))
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key_for_write)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert_over)
     monkeypatch.setattr(handlers, "insert_memory_versions", unchecked)
     monkeypatch.setattr(handlers, "get_client", lambda: None)

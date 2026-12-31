@@ -1,0 +1,4 @@
+{
+  "op": "knowledge.source.sync_now",
+  "answer": { "name": "acme-issues", "enabled": true, "starts_after": "" }
+}

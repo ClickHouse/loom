@@ -9,7 +9,8 @@ from typing import Any
 
 from server.core.repo_base import _CHClient
 from server.tracker.domain.columns import COLUMNS_READ
-from server.tracker.domain.contract import concrete_type, uuid5_sql
+from server.tracker.domain.contract import concrete_type
+from server.tracker.domain.item_ids import FAMILY_OF_TABLE, item_id_sql
 
 IDENTITY = {
     "org": "String",
@@ -67,8 +68,19 @@ DOCUMENT_COLUMNS = {
     "visibility_checked_at": "DateTime('UTC')",
     "deleted": "UInt8",
 }
-# The two ignore lists of the record: one row per label or login, retired by `deleted`.
+# The ignore lists of the record: one row per label, login or comment login, retired by
+# `deleted`.
 FILTER_COLUMNS = {**IDENTITY, "kind": "String", "value": "String", "deleted": "UInt8"}
+# The knowledge table source whose retention a repository of the record follows: one row
+# per repository, cleared by `deleted`.
+RETENTION_COLUMNS = {
+    **IDENTITY,
+    "repository": "String",
+    "source_namespace": "String",
+    "source_name": "String",
+    "source_id": "UUID",
+    "deleted": "UInt8",
+}
 TABLES = (
     "feed_owner",
     "feed_repositories",
@@ -78,6 +90,7 @@ TABLES = (
     "feed_providers",
     "feed_documents",
     "feed_filters",
+    "feed_retention",
 )
 VIEWS = ("github_issues", "github_prs", "edges", "documents")
 
@@ -126,12 +139,16 @@ def item_columns(table: str) -> dict[str, str]:
 
 
 def item_view(table: str) -> str:
+    """The definer view of an item table. Its `id` follows the item's stable upstream id,
+    else its `source_id`, so a visibility change or a move keeps it; a row stored before
+    the record held `upstream_id` reads `''` there until its next fetch."""
     if table not in {"github_issues", "github_prs"}:
         raise ValueError("unknown feed view")
     raw = "feed_issues" if table == "github_issues" else "feed_prs"
-    kind = "github_issue" if table == "github_issues" else "github_pr"
     private = "greatest(r.is_private, i.is_private, ifNull(c.is_private, 0))"
-    ident = uuid5_sql(f"concat('{kind}', if(({private}) != 0, '_private', ''), ':', i.source_id)")
+    ident = item_id_sql(
+        FAMILY_OF_TABLE[table], "if(i.upstream_id != '', i.upstream_id, i.source_id)"
+    )
     columns = []
     for column in COLUMNS_READ[table]:
         expression = f"i.`{column}`"
@@ -144,7 +161,8 @@ def item_view(table: str) -> str:
         elif column == "updated_at":
             expression = "greatest(i.version, ifNull(c.published_at, i.version))"
         columns.append(f"{expression} AS `{column}`")
-    return f"""CREATE VIEW IF NOT EXISTS {table} DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+    # replaced, so an older record's view takes the current id
+    return f"""CREATE OR REPLACE VIEW {table} DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT {", ".join(columns)}
 FROM {raw} AS i FINAL
 INNER JOIN feed_repositories AS r FINAL ON i.org = r.org AND i.repository = r.repository
@@ -189,6 +207,10 @@ def statements() -> list[str]:
         create_table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
         create_table("feed_documents", DOCUMENT_COLUMNS, "org, repository, number"),
         create_table("feed_filters", FILTER_COLUMNS, "org, kind, value"),
+        create_table("feed_retention", RETENTION_COLUMNS, "org, repository"),
+        # an older record's item tables gain the column before the views read it
+        "ALTER TABLE feed_issues ADD COLUMN IF NOT EXISTS `upstream_id` String DEFAULT ''",
+        "ALTER TABLE feed_prs ADD COLUMN IF NOT EXISTS `upstream_id` String DEFAULT ''",
         item_view("github_issues"),
         item_view("github_prs"),
         """CREATE VIEW IF NOT EXISTS edges DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -204,6 +226,13 @@ async def clock(ch: _CHClient) -> datetime:
     if not row:
         raise ValueError("record clock is unavailable")
     return datetime.fromtimestamp(int(row["ms"]) / 1000, UTC)
+
+
+async def server_version(ch: _CHClient) -> str:
+    row = await ch.query_one("SELECT version() AS version")
+    if not row:
+        raise ValueError("record server version is unavailable")
+    return str(row["version"])
 
 
 async def database_uuid(ch: _CHClient) -> str:
@@ -406,18 +435,20 @@ async def document_sources(
     return issues, comments
 
 
-async def _document_version(ch: _CHClient, org: str) -> int:
-    """The next document version in milliseconds: the later of the record clock and one
-    millisecond beyond every stored document of the organization."""
+async def _next_version(ch: _CHClient, table: str, org: str) -> int:
+    """The next version of the organization's rows of `table` in milliseconds: the later
+    of the record clock and one millisecond beyond every stored row of it."""
+    if table not in {"feed_documents", "feed_filters", "feed_retention"}:
+        raise ValueError("unknown feed table")
     clock_row = await ch.query_one(
-        """SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms,
+        f"""SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms,
        toUnixTimestamp64Milli(max(version)) AS prior_ms
-FROM feed_documents WHERE org = {org:String}
+FROM {table} WHERE org = {{org:String}}
 LIMIT 1 SETTINGS select_sequential_consistency = 1""",
         {"org": org},
     )
     if not clock_row:
-        raise ValueError("document publication clock is unavailable")
+        raise ValueError(f"{table} publication clock is unavailable")
     return max(int(clock_row["now_ms"]), int(clock_row["prior_ms"]) + 1)
 
 
@@ -427,7 +458,7 @@ async def put_documents(
     """Publish composed documents under the record writer's lease."""
     if not rows:
         return
-    published_ms = await _document_version(ch, identity["org"])
+    published_ms = await _next_version(ch, "feed_documents", identity["org"])
     version = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=published_ms)
     await ch.insert(
         "feed_documents",
@@ -480,7 +511,7 @@ async def mark_documents_private(ch: _CHClient, org: str, repo: str, observed: d
                 "repo": repo,
                 "numbers": numbers,
                 "observed": int(observed.timestamp()),
-                "version": await _document_version(ch, org),
+                "version": await _next_version(ch, "feed_documents", org),
             },
         )
         if len(numbers) < MARK_BATCH:
@@ -516,12 +547,13 @@ async def document_count(ch: _CHClient, org: str, repo: str) -> int:
     return int(row["documents"]) if row else 0
 
 
-# not a setting: the values the two ignore lists hold together; one read takes them all.
+# not a setting: the values the ignore lists hold together; one read takes them all.
 MAX_FILTERS = 1000
 
 
 async def filters(ch: _CHClient, org: str) -> list[dict[str, Any]]:
-    """The `kind` and `value` of every label and login on the ignore lists."""
+    """The `kind` and `value` of every label, login and comment login on the ignore
+    lists."""
     # PREWHERE names a sort key column only, which every version of a row shares, so it
     # is exact before the merge; `deleted` is read from the merged row.
     return await ch.query_all(
@@ -535,16 +567,7 @@ async def filters(ch: _CHClient, org: str) -> list[dict[str, Any]]:
 async def put_filters(ch: _CHClient, rows: list[dict[str, Any]]) -> None:
     """Write list rows under the record writer's lease, each above its key's stored
     version, so a value taken off a list and put back reads as the last write."""
-    clock_row = await ch.query_one(
-        """SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms,
-       toUnixTimestamp64Milli(max(version)) AS prior_ms
-FROM feed_filters WHERE org = {org:String}
-LIMIT 1 SETTINGS select_sequential_consistency = 1""",
-        {"org": rows[0]["org"]},
-    )
-    if not clock_row:
-        raise ValueError("filter publication clock is unavailable")
-    published_ms = max(int(clock_row["now_ms"]), int(clock_row["prior_ms"]) + 1)
+    published_ms = await _next_version(ch, "feed_filters", rows[0]["org"])
     version = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=published_ms)
     await ch.insert(
         "feed_filters",
@@ -576,3 +599,237 @@ async def hidden_counts(
         )
         by_login = {str(row["value"]): int(row["issues"]) for row in rows}
     return by_label, by_login
+
+
+async def hidden_comment_counts(ch: _CHClient, org: str, logins: Sequence[str]) -> dict[str, int]:
+    """For each of `logins`, how many stored issue comments it wrote: the comments the
+    comment list hides. A pull request's conversation comments are in no document and are
+    not counted. The read names no body."""
+    if not logins:
+        return {}
+    # PREWHERE names sort key columns only, which every version of a row shares, so it is
+    # exact before the merge; `author` is read from the merged row, which a retraction
+    # empties.
+    rows = await ch.query_all(
+        "SELECT author AS value, count() AS comments FROM feed_comments FINAL "
+        "PREWHERE org = {org:String} AND review = 0 "
+        "WHERE author IN {values:Array(String)} AND (repository, item_number) IN "
+        "(SELECT repository, number FROM feed_issues WHERE org = {org:String}) "
+        "GROUP BY value LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        {"org": org, "values": list(logins), "limit": len(logins)},
+    )
+    return {str(row["value"]): int(row["comments"]) for row in rows}
+
+
+async def retention_binding(ch: _CHClient, org: str, repo: str) -> dict[str, Any] | None:
+    """The knowledge source whose retention the repository follows, or None."""
+    # PREWHERE names the sort key, which every version of a row shares, so it is exact
+    # before the merge; `deleted` is read from the merged row.
+    return await ch.query_one(
+        "SELECT source_namespace, source_name, toString(source_id) AS source_id "
+        "FROM feed_retention FINAL PREWHERE org = {org:String} AND repository = {repo:String} "
+        "WHERE deleted = 0 LIMIT 1 SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo},
+    )
+
+
+async def put_retention(ch: _CHClient, row: dict[str, Any]) -> None:
+    """Write the binding under the record writer's lease, above its stored version, so a
+    binding cleared and set again reads as the last write."""
+    published_ms = await _next_version(ch, "feed_retention", row["org"])
+    version = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=published_ms)
+    await ch.insert(
+        "feed_retention", [{key: row[key] for key in RETENTION_COLUMNS} | {"version": version}]
+    )
+
+
+# The rows each provider stream writes (`_github_fetch`, the Linear fetch): a table and,
+# for a comment table, the `review` value of its rows.
+STREAM_ROWS: dict[str, tuple[tuple[str, int | None], ...]] = {
+    "items": (("feed_issues", None), ("feed_prs", None)),
+    "comments": (("feed_comments", 0),),
+    "review_comments": (("feed_comments", 1),),
+}
+_STORED_STREAMS = (
+    "SELECT DISTINCT stream FROM (\n"
+    + "\nUNION ALL\n".join(
+        f"SELECT '{stream}' AS stream FROM {table} "
+        "WHERE org = {org:String} AND repository = {repo:String}"
+        + ("" if review is None else f" AND review = {review}")
+        + " LIMIT 1"
+        for stream, rows in STREAM_ROWS.items()
+        for table, review in rows
+    )
+    + "\n) SETTINGS select_sequential_consistency = 1"
+)
+
+
+async def stored_streams(ch: _CHClient, org: str, repo: str) -> frozenset[str]:
+    """The streams of `STREAM_ROWS` whose rows the repository holds a version of. It
+    merges nothing and stops at the first row of each."""
+    rows = await ch.query_all(_STORED_STREAMS, {"org": org, "repo": repo})
+    return frozenset(str(row["stream"]) for row in rows)
+
+
+async def has_rows(ch: _CHClient, org: str, repo: str, before: datetime) -> bool:
+    """Whether the repository holds a version of an item, change request or comment row
+    last updated before `before`. It merges nothing and stops at the first row it finds
+    in each table. Every row of an item past a cut-off is older than it, so with no row
+    before the cut-off no item is past it and the merging read of `expired_items` can be
+    skipped. One older row of any item makes the answer true, such as a kept issue's
+    early comment, a held item's row or a version no merge has dropped yet, so only a
+    repository none of whose rows, comments included, is that old is spared the
+    listing."""
+    row = await ch.query_one(
+        """SELECT count() AS found FROM (
+    SELECT 1 FROM feed_issues WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {before:DateTime64(3, 'UTC')} LIMIT 1
+    UNION ALL
+    SELECT 1 FROM feed_prs WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {before:DateTime64(3, 'UTC')} LIMIT 1
+    UNION ALL
+    SELECT 1 FROM feed_comments WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {before:DateTime64(3, 'UTC')} LIMIT 1
+)
+SETTINGS select_sequential_consistency = 1""",
+        {"org": org, "repo": repo, "before": before},
+    )
+    return bool(row and int(row["found"]))
+
+
+async def expired_items(
+    ch: _CHClient,
+    org: str,
+    repo: str,
+    cutoff: datetime,
+    after: tuple[datetime, int],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Up to `limit` items of the repository last updated before `cutoff`, as `number`,
+    `is_pr` and `updated_at`, oldest first after `after`, the `(updated_at, number)` of
+    the last one read. An item's time is the latest of its row's and its comments', never
+    earlier than its document's, which leaves out ignored comments; a number whose
+    comments alone are stored is an item too. The read names no body."""
+    # `updated_at` is outside the sort keys: each table's rows of the repository are read,
+    # their key columns and `updated_at` alone. A repository numbers its issues and change
+    # requests in one sequence, so a number names one item and its comments.
+    return await ch.query_all(
+        """SELECT number, max(pr) AS is_pr, max(changed) AS updated_at FROM (
+    SELECT number, toUInt8(0) AS pr, updated_at AS changed FROM feed_issues FINAL
+    PREWHERE org = {org:String} AND repository = {repo:String}
+    UNION ALL
+    SELECT number, toUInt8(1) AS pr, updated_at AS changed FROM feed_prs FINAL
+    PREWHERE org = {org:String} AND repository = {repo:String}
+    UNION ALL
+    SELECT item_number AS number, toUInt8(0) AS pr, updated_at AS changed
+    FROM feed_comments FINAL PREWHERE org = {org:String} AND repository = {repo:String}
+)
+GROUP BY number
+HAVING updated_at < {cutoff:DateTime64(3, 'UTC')}
+    AND (updated_at, number) > ({at:DateTime64(3, 'UTC')}, {number:UInt64})
+ORDER BY updated_at, number LIMIT {limit:UInt64}
+SETTINGS select_sequential_consistency = 1""",
+        {
+            "org": org,
+            "repo": repo,
+            "cutoff": cutoff,
+            "at": after[0],
+            "number": after[1],
+            "limit": limit,
+        },
+    )
+
+
+async def document_items(
+    ch: _CHClient, org: str, repo: str, numbers: Sequence[int]
+) -> dict[int, tuple[str, bool]]:
+    """The stored `item_id` of each of `numbers` that has a document, and whether that
+    document is deleted. The read names no body."""
+    if not numbers:
+        return {}
+    # PREWHERE names sort key columns only, which every version of a row shares, so it
+    # is exact before the merge.
+    rows = await ch.query_all(
+        "SELECT number, item_id, deleted FROM feed_documents FINAL "
+        "PREWHERE org = {org:String} AND repository = {repo:String} "
+        "AND number IN {numbers:Array(UInt64)} LIMIT {limit:UInt64} "
+        "SETTINGS select_sequential_consistency = 1",
+        {"org": org, "repo": repo, "numbers": list(numbers), "limit": len(numbers)},
+    )
+    return {int(row["number"]): (str(row["item_id"]), bool(row["deleted"])) for row in rows}
+
+
+# The hash a deleted document carries: that of its empty text.
+_EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+
+
+async def tombstone_documents(ch: _CHClient, org: str, repo: str, numbers: Sequence[int]) -> None:
+    """Write the documents of `numbers` that are not deleted again as tombstones, under
+    the record writer's lease: `deleted = 1` with no title, body, link or label of the
+    issue, and `repository:<repo>` as the one label, the label a retracted issue's row
+    keeps. The new version moves `changed_at`, so a reader that lists by it takes each
+    for a document that is gone."""
+    if not numbers:
+        return
+    values = {
+        "title": "'' AS title",
+        "body": "'' AS body",
+        "link": "'' AS link",
+        "labels": "[concat('repository:', repository)] AS labels",
+        "content_sha256": "{empty:String} AS content_sha256",
+        "comments_omitted": "0 AS comments_omitted",
+        "deleted": "1 AS deleted",
+    }
+    columns = ", ".join(f"`{column}`" for column in DOCUMENT_COLUMNS)
+    selected = ", ".join(values.get(column, f"`{column}`") for column in DOCUMENT_COLUMNS)
+    # The filter sits in the inner query: an outer one would read the written value.
+    await ch.execute(
+        f"INSERT INTO feed_documents ({columns}, version) "
+        f"SELECT {selected}, fromUnixTimestamp64Milli({{version:Int64}}, 'UTC') FROM ("
+        "SELECT * FROM feed_documents FINAL "
+        "PREWHERE org = {org:String} AND repository = {repo:String} "
+        "AND number IN {numbers:Array(UInt64)} WHERE deleted = 0 "
+        "SETTINGS select_sequential_consistency = 1)",
+        {
+            "org": org,
+            "repo": repo,
+            "numbers": list(numbers),
+            "empty": _EMPTY_SHA256,
+            "version": await _next_version(ch, "feed_documents", org),
+        },
+    )
+
+
+async def delete_items(
+    ch: _CHClient, org: str, repo: str, issues: Sequence[int], prs: Sequence[int]
+) -> None:
+    """Delete, under the record writer's lease, the rows of the issues `issues` and the
+    change requests `prs`, every comment on them, and every version of the issues'
+    documents but the tombstone (`deleted = 1`): until a merge drops them, those versions
+    hold text that a plain read of the table returns. The items go last: a run cut before
+    them leaves rows the next run lists again, never a comment no item names."""
+    params: dict[str, Any] = {"org": org, "repo": repo}
+    if issues:
+        await ch.execute(
+            "DELETE FROM feed_documents WHERE org = {org:String} AND repository = {repo:String} "
+            "AND number IN {numbers:Array(UInt64)} AND deleted = 0",
+            params | {"numbers": list(issues)},
+        )
+    if issues or prs:
+        await ch.execute(
+            "DELETE FROM feed_comments WHERE org = {org:String} AND repository = {repo:String} "
+            "AND item_number IN {numbers:Array(UInt64)}",
+            params | {"numbers": [*issues, *prs]},
+        )
+    if issues:
+        await ch.execute(
+            "DELETE FROM feed_issues WHERE org = {org:String} AND repository = {repo:String} "
+            "AND number IN {numbers:Array(UInt64)}",
+            params | {"numbers": list(issues)},
+        )
+    if prs:
+        await ch.execute(
+            "DELETE FROM feed_prs WHERE org = {org:String} AND repository = {repo:String} "
+            "AND number IN {numbers:Array(UInt64)}",
+            params | {"numbers": list(prs)},
+        )

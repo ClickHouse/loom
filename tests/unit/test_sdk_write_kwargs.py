@@ -40,6 +40,33 @@ def agent() -> Agent:
     return a
 
 
+async def test_get_by_id_requests_review_text_only_for_the_editor(agent: Agent) -> None:
+    t: Any = agent.transport
+    await agent.memory.get_by_id("m1")
+    assert "include_review_text" not in t.last("/v1/memory.get_by_id")
+    await agent.memory.get_by_id("m1", include_review_text=True)
+    assert t.last("/v1/memory.get_by_id") == {
+        "org": "o",
+        "memory_id": "m1",
+        "include_review_text": True,
+    }
+
+
+async def test_dedup_resolve_sends_only_the_supplied_pair_revision(agent: Agent) -> None:
+    t: Any = agent.transport
+    await agent.memory.dedup_resolve("a", "b", decision="keep_both", confirm_canonical_key="rule")
+    assert "if_match_pair" not in t.last("/v1/memory.dedup_resolve")
+    await agent.memory.dedup_resolve(
+        "a", "b", decision="keep_both", confirm_canonical_key="rule", if_match_pair="f" * 64
+    )
+    sent = t.last("/v1/memory.dedup_resolve")
+    assert (sent["canonical_id"], sent["duplicate_id"], sent["if_match_pair"]) == (
+        "a",
+        "b",
+        "f" * 64,
+    )
+
+
 async def test_set_declares_source_class(agent: Agent) -> None:
     t: Any = agent.transport
     await agent.memory.set("k", "v", source_class="external")

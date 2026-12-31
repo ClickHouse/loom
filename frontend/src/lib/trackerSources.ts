@@ -1,6 +1,7 @@
-import type { WhoAmI } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { joinState, joinsThroughCreator, type JoinPolicy, type JoinState } from "./joinActions";
-import { wieldedRoles } from "./role";
+import { roleOnRow } from "./namespaceUpdate";
+import { tokenRolesUnread, wieldedRoles } from "./role";
 
 /**
  * tracker sources on the Repositories page.
@@ -38,15 +39,101 @@ export interface TrackerSourceNamespace {
    *  also at most its own grant, and none without one; `authz.delegated_role`).
    *  Absent from a server that predates it, which reads as `member_role`. */
   held_role?: TrackerMemberRole;
+  /** A private namespace serves nothing until it declares an audience. */
+  audience_declared?: boolean;
+  /** The declared audience, sent only to an admin of the namespace. */
+  audience?: TrackerAudience;
+}
+
+/** Which private rows a private namespace reads: the containers (the part of a record's
+ *  id before `#`, such as `Org/repo`) and the values of the private tables' audience column. */
+export interface TrackerAudience {
+  containers: string[];
+  values: string[];
+}
+
+/** One private namespace's audience, checked against the source (`AudienceCheck`). */
+export interface TrackerAudienceCheck {
+  namespace: string;
+  declared: boolean;
+  ok: boolean;
+  problem: string;
+  containers: number;
+  values: number;
+  /** table → what admits its rows: containers, values, both, the configured container, or not covered. */
+  tables: Record<string, string>;
+  /** Declared containers no row carries: named for an admin of the namespace only. */
+  unmatched_containers: string[];
+  unmatched_count: number;
+  notes: string[];
 }
 
 export interface TrackerContract {
-  /** null = no verdict yet ("unchecked"). */
+  /** null = no verdict: "unchecked", or the reason nothing is read from the source. */
   ok: boolean | null;
   summary: string;
   checked_at: string;
   optional_present: string[];
   features: Record<string, unknown>;
+  /** The answer templates the source provides: null while unchecked, absent from a
+   *  server a release behind. */
+  readiness?: ContractReadiness | null;
+}
+
+/** How many of a source's answer templates are ready, and each one it does not provide
+ *  with the inputs it lacks. */
+export interface ContractReadiness {
+  ready: number;
+  not_provided: { template: string; missing: string[] }[];
+}
+
+/** One answer template's readiness on a source (`TemplateReadiness`,
+ *  server/tracker/api/models.py). The three lacking fields are absent when unchecked. */
+export interface TemplateReadiness {
+  template: string;
+  access: "public" | "restricted";
+  status: "ready" | "not_provided" | "unchecked";
+  /** The deciding inputs (`table`, `table.column`, a setting) the source lacks. */
+  not_provided?: string[];
+  /** Part of the answer → the inputs it lacks: the answer leaves the part out. */
+  parts_not_provided?: Record<string, string[]>;
+  /** Step parameter → the inputs it would need. */
+  when_not_provided?: Record<string, string[]>;
+  inputs: string[];
+}
+
+/** A template, or a part of a ready one, the source does not provide (`part` "" for the
+ *  whole template), and the inputs it needs. */
+export interface NotProvidedRow {
+  template: string;
+  part: string;
+  missing: string[];
+}
+
+/** Each template the source does not provide, then each part of a ready one. */
+export function notProvidedRows(rows: readonly TemplateReadiness[]): NotProvidedRow[] {
+  return rows.flatMap((r): NotProvidedRow[] => {
+    if (r.status === "not_provided") return [{ template: r.template, part: "", missing: r.not_provided ?? [] }];
+    if (r.status !== "ready") return [];
+    return Object.entries(r.parts_not_provided ?? {}).map(([part, missing]) => ({
+      template: r.template,
+      part,
+      missing,
+    }));
+  });
+}
+
+/** "18 ready · 4 not provided". */
+export function templatesLine(ready: number, notProvided: number): string {
+  return `${ready} ready · ${notProvided} not provided`;
+}
+
+/** What the sample of each table held, "github_issues zero, github_prs real"; "" when not
+ *  sampled. */
+export function samplesLine(samples: Record<string, string> | undefined): string {
+  return Object.entries(samples ?? {})
+    .map(([table, verdict]) => `${table} ${verdict}`)
+    .join(", ");
 }
 
 export interface TrackerFreshness {
@@ -69,6 +156,42 @@ export interface TrackerFeed {
  *  registry a team wrote to. */
 export type TrackerSourceOrigin = "config" | "registry";
 
+/** What a tracker reads: an external database, or the documents Loom holds. */
+export type TrackerStore = "external" | "loom";
+
+/** What a tracker on Loom's store reads (`StoreSpec`, server/tracker/domain/store_loom.py).
+ *  Only `read_namespaces` is required; the server fills every other field, so the client
+ *  keeps no default of its own. */
+export interface TrackerStoreSpec {
+  read_namespaces: string[];
+  /** Per family (issue, change): the source kind and the address template its items live at. */
+  kinds?: Record<string, { kind: string; address: string }> | null;
+  /** Item column → the facet field that holds it. */
+  columns?: Record<string, string> | null;
+  /** Edge type → the link relation that holds it. */
+  relations?: Record<string, string> | null;
+  /** Derived tables by contract name. */
+  tables?: Record<string, unknown>;
+}
+
+/** The fields of a store spec past `read_namespaces`, which the dialogs' Advanced section edits. */
+export const STORE_SPEC_ADVANCED = ["kinds", "columns", "relations", "tables"] as const;
+export type StoreSpecAdvancedField = (typeof STORE_SPEC_ADVANCED)[number];
+
+/** A tracker on Loom's store, counted in the read namespaces the caller reads (`StoreHealth`). */
+export interface TrackerStoreHealth {
+  /** Items of each family: issue and change. */
+  items: Record<string, number>;
+  /** Items whose id follows their address until a sync records their host id. */
+  ids_follow_addresses: number;
+  /** Per mapped item column, the share of items that hold it, 0 to 1. */
+  columns: Record<string, number>;
+  /** Per mapped edge type, the links served. */
+  links: Record<string, number>;
+  /** Read namespaces the caller cannot read; never named. */
+  unreadable_namespaces: number;
+}
+
 export interface TrackerSource {
   name: string;
   host: string;
@@ -84,12 +207,18 @@ export interface TrackerSource {
    *  answer in time or has only restricted namespaces. */
   freshness: TrackerFreshness | Record<string, never>;
   namespaces: TrackerSourceNamespace[];
-  /** Read through a mapping of the team's own tables, or loom's views. */
-  mode?: "mapping" | "views";
+  /** Read through a mapping of the team's own tables, loom's views, or Loom's store. */
+  mode?: "mapping" | "views" | "loom";
   mapping?: SourceMapping | null;
   /** Absent: the server is a release behind or could not read it. `null`: no run was
    *  reported. */
   feed?: TrackerFeed | null;
+  /** Absent from a server that predates it, which reads as `external`. On `loom`, `host`
+   *  and `database` are those of the external database the tracker keeps for switching
+   *  back ("" when it keeps none). */
+  store?: TrackerStore;
+  /** On `loom`, sent only to an admin of every namespace of the tracker. */
+  store_spec?: TrackerStoreSpec;
 }
 
 export interface TrackerSourceListResponse {
@@ -199,8 +328,146 @@ export function operatorOwned(source: Pick<TrackerSource, "origin">): boolean {
   return source.origin !== "registry";
 }
 
-/** Whether the caller may see the source's admin verbs, Edit mapping, Rotate and Retire
- *  (a request the token cannot make is never offered): a registry source the caller
+/** Whether the tracker reads Loom's store. */
+export function onLoom(s: Pick<TrackerSource, "store">): boolean {
+  return s.store === "loom";
+}
+
+/** What the tracker reads, in the words of its row: "Loom's store · reads team, docs" (or
+ *  "Loom's store" when the caller is not shown the spec), else how its database is read. */
+export function storeLine(s: Pick<TrackerSource, "store" | "store_spec" | "mode">): string {
+  if (onLoom(s)) {
+    const read = s.store_spec?.read_namespaces ?? [];
+    return read.length ? `Loom's store · reads ${read.join(", ")}` : "Loom's store";
+  }
+  return s.mode === "mapping" ? "your tables, mapped" : "Loom's views";
+}
+
+/** On a tracker on Loom's store that keeps an external database, what it keeps; "" otherwise. */
+export function keptLine(s: Pick<TrackerSource, "store" | "host" | "database">): string {
+  return onLoom(s) && s.host ? `keeps ${s.database || "its database"} on ${s.host} for switching back` : "";
+}
+
+/** The fields the Trackers list's item preview shows, each as `tracker.item` returns it. */
+export const TRACKER_PREVIEW_FIELDS = ["number", "kind", "state", "title", "author", "opened_at", "url"] as const;
+
+/** What a store's health check counted, one line each: item counts, the items whose ids
+ *  follow their address (only when some do), each column's share, each relation's links,
+ *  and how many read namespaces the caller cannot read (never which). */
+export function healthLines(h: TrackerStoreHealth): string[] {
+  const out = [`Items: ${h.items.issue ?? 0} issues, ${h.items.change ?? 0} change requests`];
+  if (h.ids_follow_addresses > 0)
+    out.push(
+      `${h.ids_follow_addresses} items have no stable id yet; their ids follow their addresses until the next sync`,
+    );
+  for (const [column, share] of Object.entries(h.columns).sort(([a], [b]) => a.localeCompare(b)))
+    out.push(`${column}: ${Math.round(share * 100)}% of items`);
+  for (const [relation, n] of Object.entries(h.links).sort(([a], [b]) => a.localeCompare(b)))
+    out.push(`${relation}: ${n} ${n === 1 ? "link" : "links"}`);
+  if (h.unreadable_namespaces > 0)
+    out.push(
+      `${h.unreadable_namespaces} read ${h.unreadable_namespaces === 1 ? "namespace is" : "namespaces are"} outside your access`,
+    );
+  return out;
+}
+
+/** The store's name in a sentence. */
+export function storeWord(store: TrackerStore): string {
+  return store === "loom" ? "Loom's store" : "its external database";
+}
+
+/** The sentence a switch's Check shows when items' ids follow their address. */
+export function idsFollowWarning(n: number): string {
+  return `${n} items have no stable id yet; their ids would change after a move. Wait for the source's next sync, or switch anyway.`;
+}
+
+/** What a switch that landed means. */
+export function switchedLine(name: string, store: TrackerStore): string {
+  return `Every tracker op of ${name} answers from ${storeWord(store)} on the next request.`;
+}
+
+/** Why a tracker added on Loom's store cannot switch to an external database. */
+export const NO_EXTERNAL_TO_SWITCH =
+  "This tracker was added on Loom's store and keeps no external database. Add another tracker to read one.";
+
+/** The Advanced fields the person edited, parsed: an emptied one is not sent, and one that
+ *  is not JSON is a problem to fix before a Check. */
+export function advancedSpecFields(edited: Partial<Record<StoreSpecAdvancedField, string>>): {
+  value: Partial<Record<StoreSpecAdvancedField, unknown>>;
+  problems: string[];
+} {
+  const value: Partial<Record<StoreSpecAdvancedField, unknown>> = {};
+  const problems: string[] = [];
+  for (const field of STORE_SPEC_ADVANCED) {
+    const text = edited[field]?.trim();
+    if (!text) continue;
+    try {
+      value[field] = JSON.parse(text);
+    } catch {
+      problems.push(`Advanced: ${field} is not JSON.`);
+    }
+  }
+  return { value, problems };
+}
+
+/** An Advanced field as the dialogs show it before it is edited: the filled spec's value, or
+ *  "" until a Check answers. */
+export function advancedText(filled: TrackerStoreSpec | null | undefined, field: StoreSpecAdvancedField): string {
+  const v = filled?.[field];
+  return v === undefined || v === null ? "" : JSON.stringify(v, null, 2);
+}
+
+/** The namespaces of `org` a tracker on Loom's store may read, as the dialogs offer them:
+ *  those the caller administers by the role the server's gate gives its token there
+ *  (`roleOnRow`, a repository's own for a row of kind `code`), every one while list_mine did
+ *  not read the token's roles (`tokenRolesUnread`, and the server decides), never a pending
+ *  or a tracker namespace, and those it reads now. */
+export function readNamespaceChoices(
+  whoami: WhoAmI | null,
+  mine: MyNamespaceEntry[] | null,
+  read: readonly string[],
+  org: string,
+): string[] {
+  const rows = mine ?? [];
+  const unread = !!whoami && tokenRolesUnread(whoami, rows);
+  const admin = rows
+    .filter(
+      (n) =>
+        n.status !== "pending" &&
+        n.kind !== "qa" &&
+        n.kind !== "tracker" &&
+        (unread || roleOnRow(whoami, rows, n, org) === "admin"),
+    )
+    .map((n) => n.namespace);
+  return [...new Set([...read, ...admin])].sort((a, b) => a.localeCompare(b));
+}
+
+/** The Advanced fields of the spec a tracker keeps (`kept`, its stored spec) that the person
+ *  has not edited: sent as they are, so a switch never resets an earlier spec to the
+ *  server's defaults. A field the person emptied is not among them, and the server fills it. */
+export function keptSpecFields(
+  kept: TrackerStoreSpec | null | undefined,
+  edited: Partial<Record<StoreSpecAdvancedField, string>>,
+): Partial<Record<StoreSpecAdvancedField, unknown>> {
+  const out: Partial<Record<StoreSpecAdvancedField, unknown>> = {};
+  for (const field of STORE_SPEC_ADVANCED) {
+    const value = kept?.[field];
+    if (edited[field] === undefined && value !== undefined && value !== null) out[field] = value;
+  }
+  return out;
+}
+
+/** A store spec to send: the read namespaces, and only the Advanced fields given (those the
+ *  person edited, and those the tracker keeps), so the server fills every other one. */
+export function storeSpecBody(
+  readNamespaces: readonly string[],
+  edited: Partial<Record<StoreSpecAdvancedField, unknown>>,
+): Record<string, unknown> {
+  return { read_namespaces: [...readNamespaces], ...edited };
+}
+
+/** Whether the caller may see the source's admin verbs, Edit mapping, Rotate, Store… and
+ *  Retire (a request the token cannot make is never offered): a registry source the caller
  *  maintains, once the deployment's tracker listing reports self-service on. Which of them
  *  it may use is `trackerVerbs`. */
 export function canAdminister(source: Pick<TrackerSource, "namespaces" | "origin">, opsPresent: boolean): boolean {
@@ -211,14 +478,17 @@ export function canAdminister(source: Pick<TrackerSource, "namespaces" | "origin
 export type TrackerToken = Pick<WhoAmI, "org" | "roles" | "wielded_roles"> | null;
 
 export interface TrackerVerbs {
-  /** `tracker.source.set_mapping`, `rotate` and `remove`: each changes what every
-   *  namespace of the source reads, so each needs admin on all of them. */
+  /** `tracker.source.set_mapping` (Edit mapping and Store…), `rotate` and `remove`: each
+   *  changes what every namespace of the source reads, so each needs admin on all of them. */
   manage: boolean;
   /** Why they are not offered, in words; "" when they are. */
   reason: string;
+  /** The private namespaces whose audience the caller may set (`tracker.source.set_audience`
+   *  needs admin of that namespace only). */
+  audience: string[];
 }
 
-const ADMIN_ROLES = new Set(["admin", "org_admin", "platform_admin"]);
+const ADMIN_ROLES = new Set(["admin", "org_admin"]);
 
 /** The tracker source verbs the caller may use, by the rule `server/tracker/app/sources.py`
  *  (`_authority`) applies: admin on every namespace of the source. A public namespace
@@ -236,7 +506,10 @@ export function trackerVerbs(
   const administers = (n: TrackerSourceNamespace) =>
     heldRole(n) === "admin" && (n.classification !== "restricted" || adminToken);
   const manage = source.namespaces.length > 0 && source.namespaces.every(administers);
-  if (manage) return { manage, reason: "" };
+  const audience = source.namespaces
+    .filter((n) => n.classification === "restricted" && administers(n))
+    .map((n) => n.namespace);
+  if (manage) return { manage, reason: "", audience };
   // The token is the reason only when the session administers every namespace.
   const blockedPrivate =
     !adminToken &&
@@ -244,6 +517,7 @@ export function trackerVerbs(
     source.namespaces.some((n) => n.classification === "restricted");
   return {
     manage,
+    audience,
     reason: blockedPrivate
       ? "A private namespace of this tracker needs an admin-role token of this org; this session's token is not one."
       : "You do not administer every namespace of this tracker.",
@@ -259,8 +533,8 @@ export function trackerVerbs(
 export interface TrackerContractReport {
   ok: boolean | null;
   summary: string;
-  /** Views (loom's tables exposed directly) or a mapping. */
-  mode?: "views" | "mapping";
+  /** Views (loom's tables exposed directly), a mapping, or Loom's store. */
+  mode?: "views" | "mapping" | "loom";
   /** What the tracker's data lets loom answer. */
   capabilities?: Record<string, boolean>;
   mapping_defaulted?: Record<string, string[]>;
@@ -271,9 +545,18 @@ export interface TrackerContractReport {
   type_mismatches?: Record<string, Record<string, [string, string]>>;
   optional_present?: string[];
   optional_incomplete?: Record<string, string[]>;
+  /** A hidden catalogue: the optional table the credential was refused (not read) and
+   *  those the check could not describe (unknown, read as written). */
+  refused?: string[];
+  undescribed?: string[];
   features?: Record<string, boolean>;
+  /** Feature → table → what a sample of its rows held: real, zero, empty, no_rows, or
+   *  "unsampled: <error>". A feature is advertised only where one table holds real data. */
+  feature_samples?: Record<string, Record<string, string>>;
   aliased?: Record<string, Record<string, string>>;
   defaulted?: Record<string, Record<string, string>>;
+  /** Snapshot table → how the reads count it: each key once, from its latest row. */
+  current?: Record<string, string>;
 }
 
 export interface TrackerSourceForm {
@@ -288,13 +571,22 @@ export interface TrackerSourceForm {
   repos: string[];
   restricted: boolean;
   join_policy: "open" | "approval";
+  /** A private namespace's audience, one entry per line, as typed. */
+  audience_containers: string;
+  audience_values: string;
 }
 
 export interface TrackerSourceAddResult {
   name: string;
   host: string;
   database: string;
-  namespaces: { namespace: string; repos: string[]; classification: TrackerClassification; join_policy: JoinPolicy }[];
+  namespaces: {
+    namespace: string;
+    repos: string[];
+    classification: TrackerClassification;
+    join_policy: JoinPolicy;
+    audience?: TrackerAudience;
+  }[];
   contract: TrackerContractReport;
   roles: string[];
   my_role: string;
@@ -302,6 +594,24 @@ export interface TrackerSourceAddResult {
   written?: boolean;
   /** table → a CREATE OR REPLACE VIEW draft for each required table the schema fails on. */
   view_templates?: Record<string, string>;
+  /** One per private namespace the add names; a dry run leaves the containers unchecked. */
+  audiences?: TrackerAudienceCheck[];
+  store?: TrackerStore;
+  /** On `loom`, the spec stored (on a dry run, that would be), every field filled. */
+  store_spec?: TrackerStoreSpec | null;
+}
+
+/** What `tracker.source.set_mapping` answers a store switch, or its dry run. */
+export interface TrackerStoreSwitchResult {
+  name: string;
+  contract: TrackerContractReport;
+  dry_run: boolean;
+  written: boolean;
+  store: TrackerStore;
+  /** On `loom`, the spec stored (on a dry run, that would be), every field filled. */
+  store_spec?: TrackerStoreSpec | null;
+  /** On a switch to `loom`, the items whose id follows their address; null otherwise. */
+  ids_follow_addresses?: number | null;
 }
 
 export interface TrackerSourceCheckResult {
@@ -310,12 +620,75 @@ export interface TrackerSourceCheckResult {
   reachable: boolean;
   contract: TrackerContractReport;
   view_templates?: Record<string, string>;
+  /** One per private namespace of the source; absent from a server that predates them. */
+  audiences?: TrackerAudienceCheck[];
+  /** Absent from a server a release behind. */
+  readiness?: TemplateReadiness[];
+  /** What item ids follow: `upstream_id` keeps an item's id across a move. */
+  id_basis?: "upstream_id" | "source_id" | "";
+  id_note?: string;
+  /** For an admin of one of the source's namespaces; null for anyone else. */
+  dangling_edges?: TrackerDanglingEdges | null;
+  /** Absent from a server that predates it, which reads as `external`. */
+  store?: TrackerStore;
+  /** On `loom`, what it holds under the caller's reach; null when it could not be read. */
+  health?: TrackerStoreHealth | null;
+}
+
+/** The edges of a sample with an end that matches no item row, by the end's kind. */
+export interface TrackerDanglingEdges {
+  sampled: number;
+  dangling: number;
+  by_reason: Record<string, number>;
+  /** Why the sample was not read, or "". */
+  note: string;
+}
+
+/** What a source's item ids follow, as a sentence; null when the check did not say. */
+export function idBasisLine(r: Pick<TrackerSourceCheckResult, "id_basis" | "id_note">): string | null {
+  if (r.id_note) return r.id_note;
+  return r.id_basis ? `ids follow ${r.id_basis}` : null;
+}
+
+/** The dangling edges of the sample: the count and its reasons, or why it is unchecked. */
+export function danglingLine(d: TrackerDanglingEdges): string {
+  if (d.note) return `dangling edges: ${d.note}`;
+  const reasons = Object.entries(d.by_reason)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, n]) => `${reason} ${n}`)
+    .join(", ");
+  return `dangling edges: ${d.dangling} of ${d.sampled} sampled${reasons ? ` (${reasons})` : ""}`;
+}
+
+export interface TrackerAudienceResult {
+  name: string;
+  namespace: string;
+  audience: TrackerAudience | null;
+  check: TrackerAudienceCheck;
+  dry_run: boolean;
+  written: boolean;
+}
+
+/** The entries of a one-per-line text area: trimmed, each once, the empty lines dropped. */
+export function entriesOf(text: string): string[] {
+  return [...new Set(text.split("\n").map((l) => l.trim()))].filter(Boolean);
+}
+
+/** The audience two text areas declare; null when both are empty, which declares none. */
+export function audienceOf(containers: string, values: string): TrackerAudience | null {
+  const a = { containers: entriesOf(containers), values: entriesOf(values) };
+  return a.containers.length || a.values.length ? a : null;
 }
 
 /** The server's rules (`server/tracker/app/sources.py`), said before the round trip. */
 const NAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const NS_RE = /^(?:tracker|qa)-[a-z0-9][a-z0-9-]{1,62}$/;
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPO_RE = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+
+/** The `repos` entries the server accepts. It refuses a whole list for one entry it does not. */
+export function acceptedRepos(repos: string[]): string[] {
+  return repos.filter((r) => REPO_RE.test(r));
+}
 
 /** `tracker-<name>`, the namespace a source's form proposes (`_` is not a namespace character). */
 export function defaultNamespaceFor(name: string): string {
@@ -327,18 +700,27 @@ export function defaultNamespaceFor(name: string): string {
   return slug ? `tracker-${slug}` : "";
 }
 
-/** What keeps the form from a Check, one sentence per field; [] = ready. */
-export function sourceFormProblems(f: TrackerSourceForm): string[] {
+/** What keeps the form from a Check, one sentence per field; [] = ready. A tracker on
+ *  Loom's store has no endpoint or credential, and reads at least one namespace. */
+export function sourceFormProblems(
+  f: TrackerSourceForm,
+  store: TrackerStore = "external",
+  readNamespaces: readonly string[] = [],
+): string[] {
   const out: string[] = [];
   if (!NAME_RE.test(f.name.trim())) out.push("Name: 2–32 lower-case letters, digits, - or _, starting with a letter.");
-  if (!f.host.trim()) out.push("Host is required.");
-  if (!Number.isInteger(f.port) || f.port < 1 || f.port > 65535) out.push("Port must be 1–65535.");
-  if (!f.database.trim()) out.push("Database is required — the one holding the views.");
-  if (!f.user.trim()) out.push("A read-only user is required.");
-  if (!f.password) out.push("Password is required.");
+  if (store === "loom") {
+    if (readNamespaces.length === 0) out.push("Choose at least one namespace to read.");
+  } else {
+    if (!f.host.trim()) out.push("Host is required.");
+    if (!Number.isInteger(f.port) || f.port < 1 || f.port > 65535) out.push("Port must be 1–65535.");
+    if (!f.database.trim()) out.push("Database is required — the one holding the views.");
+    if (!f.user.trim()) out.push("A read-only user is required.");
+    if (!f.password) out.push("Password is required.");
+  }
   if (!NS_RE.test(f.namespace.trim())) out.push("Namespace: tracker-<team>, lower-case letters, digits and -.");
   const bad = f.repos.find((r) => !REPO_RE.test(r));
-  if (bad) out.push(`Repositories are Org/repo, not “${bad}”.`);
+  if (bad) out.push(`Repositories are Org/repo, each part at most 100 characters, not “${bad}”.`);
   if (f.repos.length === 0) out.push("Name at least one repository: a tracker reads only the repositories it lists.");
   return out;
 }
@@ -367,10 +749,24 @@ export function sourceAddBody(
         repos: f.repos,
         restricted: f.restricted,
         join_policy: f.restricted ? null : f.join_policy,
+        // A private namespace without one is added, and serves nothing until one is declared
+        ...(f.restricted ? { audience: audienceOf(f.audience_containers, f.audience_values) } : {}),
       },
     ],
     dry_run: dryRun,
   };
+}
+
+/** The body of an add on Loom's store, for its Check (dry run) and its Add: the form's name
+ *  and namespace with `store_spec`, and no endpoint or credential. */
+export function loomAddBody(
+  org: string,
+  f: TrackerSourceForm,
+  storeSpec: Record<string, unknown>,
+  dryRun: boolean,
+): Record<string, unknown> {
+  const { namespaces } = sourceAddBody(org, f, dryRun);
+  return { org, name: f.name.trim(), store: "loom", store_spec: storeSpec, namespaces, dry_run: dryRun };
 }
 
 /** A fingerprint of everything the Check read: Register stays off until the
@@ -379,7 +775,7 @@ export function formFingerprint(f: TrackerSourceForm): string {
   return JSON.stringify({ ...f, repos: [...f.repos].sort() });
 }
 
-export type ContractTableState = "ok" | "aliased" | "missing" | "incomplete" | "absent";
+export type ContractTableState = "ok" | "aliased" | "missing" | "incomplete" | "absent" | "refused" | "unknown";
 
 export interface ContractTableRow {
   table: string;
@@ -392,15 +788,21 @@ export interface ContractTableRow {
 const LOGICAL_TABLES = ["github_issues", "github_prs", "edges"] as const;
 
 /** The report, table by table: the required three always, then the optional
- *  tables the source holds (complete or not). */
+ *  tables the source holds (complete or not), refuses the credential, or the check
+ *  could not describe. A present table's columns the source spells another way or
+ *  lacks (read as a default) make it `aliased`, and a present snapshot table says how
+ *  the reads count its rows. */
 export function contractRows(r: TrackerContractReport): ContractTableRow[] {
   const rows: ContractTableRow[] = [];
   const joined = (m?: Record<string, string>) => (m ? Object.keys(m).join(", ") : "");
+  const readAs = (table: string): string[] => {
+    const aliased = joined(r.aliased?.[table]);
+    const defaulted = joined(r.defaulted?.[table]);
+    return [aliased && `read another way: ${aliased}`, defaulted && `not provided: ${defaulted}`].filter(Boolean);
+  };
   for (const table of LOGICAL_TABLES) {
     const missingCols = r.missing_columns?.[table] ?? [];
     const mism = r.type_mismatches?.[table] ?? {};
-    const aliased = joined(r.aliased?.[table]);
-    const defaulted = joined(r.defaulted?.[table]);
     if ((r.missing_tables ?? []).includes(table)) {
       rows.push({ table, required: true, state: "missing", detail: "no such table or view in the database" });
     } else if (missingCols.length || Object.keys(mism).length) {
@@ -410,9 +812,7 @@ export function contractRows(r: TrackerContractReport): ContractTableRow[] {
       ].filter(Boolean);
       rows.push({ table, required: true, state: "incomplete", detail: parts.join("; ") });
     } else {
-      const parts = [aliased && `read another way: ${aliased}`, defaulted && `not provided: ${defaulted}`].filter(
-        Boolean,
-      );
+      const parts = readAs(table);
       rows.push({
         table,
         required: true,
@@ -421,10 +821,20 @@ export function contractRows(r: TrackerContractReport): ContractTableRow[] {
       });
     }
   }
-  for (const table of r.optional_present ?? [])
-    rows.push({ table, required: false, state: "ok", detail: "optional, present" });
+  for (const table of r.optional_present ?? []) {
+    const read = readAs(table);
+    const counted = r.current?.[table];
+    const parts = ["optional, present", ...read, ...(counted ? [`counted: ${counted}`] : [])];
+    rows.push({ table, required: false, state: read.length ? "aliased" : "ok", detail: parts.join("; ") });
+  }
   for (const [table, what] of Object.entries(r.optional_incomplete ?? {})) {
     rows.push({ table, required: false, state: "incomplete", detail: `optional, not read: ${what.join("; ")}` });
+  }
+  for (const table of r.refused ?? []) {
+    rows.push({ table, required: false, state: "refused", detail: "optional, not read: access refused to this user" });
+  }
+  for (const table of r.undescribed ?? []) {
+    rows.push({ table, required: false, state: "unknown", detail: "optional, not described: reads that need it run" });
   }
   return rows;
 }
@@ -491,10 +901,22 @@ export interface TrackerStatus {
   detail: string;
 }
 
-/** A tracker's state in the words the Trackers list and the card use. */
+/** The contract summary of a source whose check has not answered yet: the server's word
+ *  (`CONTRACT_UNCHECKED` in server/tracker/app/sources.py). */
+export const CONTRACT_UNCHECKED = "unchecked";
+
+const SETTING_UP: TrackerStatus = {
+  tone: "muted",
+  label: "setting up",
+  detail: "Its namespaces are being registered; this takes up to a minute.",
+};
+
+/** A tracker's state in the words the Trackers list and the card use. One on Loom's store
+ *  has no credential, breaker or feed: its spec is the one thing that can fail. */
 export function trackerStatus(
-  s: Pick<TrackerSource, "configured" | "contract" | "breaker" | "namespaces">,
+  s: Pick<TrackerSource, "configured" | "contract" | "breaker" | "namespaces" | "store">,
 ): TrackerStatus {
+  if (onLoom(s)) return loomStatus(s);
   if (!s.configured || s.breaker.state === "unconfigured") {
     return {
       tone: "muted",
@@ -503,17 +925,22 @@ export function trackerStatus(
     };
   }
   if (s.namespaces.length > 0 && s.namespaces.every((n) => n.registered === false)) {
-    return {
-      tone: "muted",
-      label: "setting up",
-      detail: "Its namespaces are being registered; this takes up to a minute.",
-    };
+    return SETTING_UP;
   }
   if (s.contract.ok === false) {
     return {
       tone: "danger",
       label: "schema failing",
       detail: `Reads are paused until the views match: ${s.contract.summary || "a table or column is missing"}.`,
+    };
+  }
+  // No verdict, with the reason the server gives for making no check (a stored password
+  // that no longer opens); `CONTRACT_UNCHECKED` is a check that has not answered yet.
+  if (s.contract.ok === null && s.contract.summary && s.contract.summary !== CONTRACT_UNCHECKED) {
+    return {
+      tone: "danger",
+      label: "credential refused",
+      detail: `No new sign-in is made to it: ${s.contract.summary}.`,
     };
   }
   if (s.breaker.state === "OPEN") {
@@ -528,6 +955,20 @@ export function trackerStatus(
   if (s.contract.ok === null)
     return { tone: "muted", label: "not checked", detail: "Not checked yet — Check runs the schema check now." };
   return { tone: "ok", label: "ready", detail: "Read live; every table and column Loom needs is there." };
+}
+
+function loomStatus(s: Pick<TrackerSource, "configured" | "contract" | "namespaces">): TrackerStatus {
+  if (!s.configured || s.contract.ok === false) {
+    return {
+      tone: "danger",
+      label: "store spec failing",
+      detail: `Reads are paused until the store spec is fixed: ${s.contract.summary || "it does not parse"}. Store… sends a new one.`,
+    };
+  }
+  if (s.namespaces.length > 0 && s.namespaces.every((n) => n.registered === false)) {
+    return SETTING_UP;
+  }
+  return { tone: "ok", label: "ready", detail: "Read from Loom's store, within each reader's own access." };
 }
 
 export interface ParsedEndpoint {
@@ -585,6 +1026,8 @@ export interface TrackerContractCatalogue {
   database: string;
   tables: ContractTable[];
   templates: Record<string, string>;
+  /** Each answer template's inputs; with a `source`, its readiness there. */
+  readiness?: TemplateReadiness[];
 }
 
 /** One `.sql` file: the header that says what to do, then the views asked for. */
@@ -593,7 +1036,8 @@ export function templatesFile(cat: TrackerContractCatalogue, tables: readonly st
     `-- Views Loom reads, in ${cat.database}. Replace <your_table> with the table each record lives in,`,
     "-- map every column marked MUST map, keep a default only where you have no data, then run this",
     "-- in your ClickHouse and choose Check in Loom.",
-    "-- Keep DEFINER (Loom's user reads the views, not your tables) and loom_uuid5 (the ids Loom computes).",
+    "-- Keep DEFINER (Loom's user reads the views, not your tables) and the loom_item_id and loom_uuid5",
+    "-- functions (the ids Loom computes).",
     "",
   ].join("\n");
   // The read-only user, as the last statement
@@ -729,7 +1173,7 @@ export const ROLE_FIELDS: Record<LogicalTable, FieldSpec[]> = {
   edges: [
     { key: "from_ref", label: "From", hint: "the change's 'Org/repo#number'", core: true, kind: "ref" },
     { key: "to_ref", label: "To", hint: "the item's 'Org/repo#number'", core: true, kind: "ref" },
-    { key: "rel_type", label: "Relation", hint: "fixes / duplicate_of / related_to …", core: true, kind: "type" },
+    { key: "rel_type", label: "Relation", hint: "fixes / duplicate_of / references …", core: true, kind: "type" },
     { key: "from_type", label: "From kind", hint: "github_pr / github_issue …", core: true, kind: "type" },
     { key: "to_type", label: "To kind", hint: "", core: true, kind: "type" },
     { key: "created_at", label: "When", hint: "" },

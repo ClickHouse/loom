@@ -10,7 +10,9 @@ read for the command: recorded while the cell is `recording` and the directory a
 it is `attaching`, refused once it is `enforced` (or the directory does not say
 `attaching`), never placed. With `LOOM_CELL` unset, under the Postgres authority, a command
 that declares an org is refused once its deployment is a cell past `recording`
-(`check_unset_cell`): its rows would land unchecked in a cell.
+(`check_unset_cell`): its rows would land unchecked in a cell. A command that must not run
+before the first boot's one-time copies waits, under the Postgres authority, for them
+(`check_mode_steps`).
 `tests/unit/test_cell_cli_orgs.py` fails on a connect that declares neither, on an
 org-free one that does not say which kind it is, and on a connect under `server/cli/`
 outside this module.
@@ -20,24 +22,33 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import signal
 import sys
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.cli._proc import run_interruptible
 
 if TYPE_CHECKING:
     from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
+    from server.insights.app.sql_surface_pg import Verdict
+    from server.knowledge.app import saved_boot
+    from server.knowledge.app.threads_boot import Copied
 
 
 class OrgNotHeld(SystemExit):
     """A command declared an org this cell does not hold, or the cell cannot tell: it
     exits with the message, as an operator error does, not with a traceback."""
+
+
+class CellStateUnanswered(OrgNotHeld):
+    """A read of the cell's state (its deployment id, its mode or tenancy rows) failed
+    because Postgres did not answer (`_outage`); a later run may succeed."""
 
 
 def dry_run_orgs(args: object) -> tuple[str | None, ...]:
@@ -66,6 +77,12 @@ def writes(reason: str) -> OrgFree:
 
 def revokes(reason: str) -> OrgFree:
     return OrgFree("revocation", reason)
+
+
+def operator_actor() -> str:
+    """The actor of a write a person makes on the host with the deployment's credentials,
+    as its audit rows name it."""
+    return f"operator:{getpass.getuser()}"
 
 
 def _declared(orgs: Iterable[str | None] | None, org_free: OrgFree | None) -> tuple[str, ...]:
@@ -117,7 +134,8 @@ async def _read_state() -> tuple[str, str]:
 async def check_unset_cell() -> None:
     """With `LOOM_CELL` unset, refuse an org-declaring command once its deployment is a
     cell past `recording`, as the transports gate a server process with it unset; under
-    the ClickHouse authority no cell runs and nothing is read. A failed read refuses."""
+    the ClickHouse authority no cell runs and nothing is read. A failed read refuses, or
+    asks for a later run when Postgres did not answer (`_refusal`)."""
     from server.core import cell, pg
 
     if not pg.enabled():
@@ -127,9 +145,10 @@ async def check_unset_cell() -> None:
     except pg.AuthorityMismatch:
         raise  # another deployment's Postgres: refused as `check_configured` refuses it
     except Exception as e:  # noqa: BLE001 — an unread cell state refuses the command
-        raise OrgNotHeld(
-            f"refusing: this deployment's cell state could not be read "
-            f"({type(e).__name__}: {_read_failure(e)})"
+        raise _refusal(
+            e,
+            f"this deployment's cell state could not be read "
+            f"({type(e).__name__}: {_read_failure(e)})",
         ) from None
     if found in ("open", "recording"):
         return
@@ -149,6 +168,14 @@ def _read_failure(e: BaseException) -> str:
     if isinstance(e, TimeoutError):
         return f"no answer within {_STATE_READ_S:g} s"
     return str(e) or "no reason given"
+
+
+def _refusal(cause: BaseException | None, why: str) -> OrgNotHeld:
+    """`why` as the exit of a cell check that failed for `cause`: `CellStateUnanswered`
+    when Postgres did not answer, which a later run may find answering."""
+    if cause is not None and _outage(cause):
+        return CellStateUnanswered(f"{why}; try again")
+    return OrgNotHeld(f"refusing: {why}")
 
 
 def _outage(e: BaseException) -> bool:
@@ -255,7 +282,7 @@ async def check_setup_stores() -> None:
 async def check_orgs(orgs: Iterable[str]) -> None:
     """Refuse, before the command does anything, an org this cell does not hold."""
     from server.auth import tenancy
-    from server.code.domain.index import repos
+    from server.boot import operator_orgs
     from server.core import cell, pg_profile
     from server.core.errors import (
         ORG_REFUSED,
@@ -271,15 +298,15 @@ async def check_orgs(orgs: Iterable[str]) -> None:
     if not settings.cell:
         await check_unset_cell()
         return
-    # Boot hands the code orgs' reader in for a server; a CLI process does it here, so
+    # Boot hands the operator orgs' reader in for a server; a CLI process does it here, so
     # its fingerprint is the one its server reports.
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     # A CLI process has not read the cell's rows. They decide what the transports decide:
     # whether this process may serve at all, and whether a new org is recorded or refused.
     try:
         cell.set_deployment_id(await pg_profile.deployment_id())
     except Exception as e:  # noqa: BLE001 — an unread Postgres refuses the command
-        raise OrgNotHeld(f"refusing: this cell's Postgres could not be read ({e})") from None
+        raise _refusal(e, f"this cell's Postgres could not be read ({e})") from None
     await cell.refresh()
     if reason := cell.cli_gate_reason():
         raise OrgNotHeld(f"refusing: {reason}")
@@ -299,7 +326,8 @@ async def check_orgs(orgs: Iterable[str]) -> None:
             ValidationError,
             *ORG_REFUSED,
         ) as e:
-            raise OrgNotHeld(f"refusing: {e.message}") from None
+            # A tenancy read Postgres did not answer is a 503 raised from the outage.
+            raise _refusal(e.__cause__, e.message) from None
 
 
 async def connect_declared(
@@ -314,7 +342,11 @@ async def connect_declared(
     `check_authority`, or on a cell for an org-free write or revocation, it first refuses a
     deployment other than its own (`check_configured`): an org's rows and its tenancy row
     land only in this deployment's stores, and the cell state is read from this
-    deployment's Postgres. An org-free command is then judged by `check_org_free`."""
+    deployment's Postgres. An org-free command is then judged by `check_org_free`.
+
+    A store it cannot reach or open raises its own error, not an exit: `loom doctor`'s
+    checks connect here alone and make each failure a line of the report. Every other
+    command has passed `connect_verified` first, which exits for it."""
     from server.settings import settings
 
     named = _declared(orgs, org_free)
@@ -358,21 +390,99 @@ async def check_acceptance(
         await check_orgs(named)
 
 
+class ClickHouseUnreachable(SystemExit):
+    """An operator command found no ClickHouse at the configured address, or could not
+    start chDB: it exits with the reason, not with a traceback."""
+
+
+class ModeStepsOpen(SystemExit):
+    """A command that must not run before the copies of the first boot under the Postgres
+    authority found one of its one-time steps open: it exits with the message."""
+
+
+async def check_mode_steps() -> None:
+    """Under the Postgres authority, refuse a command that must not run before the copies
+    while a one-time step of the first boot (`boot.MODE_STEPS`) or its copy of the
+    conversation threads (`threads_boot`) or of the saved messages (`saved_boot`) has not
+    passed, or its record cannot be read; the command calls this before the work that waits
+    for them (docs/architecture/storage-layout.md, "How a table moves")."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return
+    try:
+        pending = await asyncio.wait_for(open_mode_steps(), timeout=_STATE_READ_S)
+    except Exception as e:  # noqa: BLE001 — an unread record refuses the command
+        raise ModeStepsOpen(
+            f"refusing: the first Postgres-mode boot's step records could not be read "
+            f"({type(e).__name__}: {_read_failure(e)})"
+        ) from None
+    if pending:
+        raise ModeStepsOpen(
+            f"refusing: the Postgres-mode step {pending[0]} has not passed; run this build's "
+            "`loom migrate`, or start a server and wait until it serves, then run this again"
+        )
+
+
+async def open_mode_steps(conn: Any = None) -> list[str]:
+    """The first boot's one-time steps that have not passed, then the thread copy's and the
+    saved-message copy's names while each has not ended; read on `conn` when given (an
+    absorb reads both sides'), else on this process's pool."""
+    from server import boot
+    from server.core import mode_steps
+    from server.knowledge.app import saved_boot, threads_boot
+    from server.knowledge.store import pg_conversation_states, pg_threads
+
+    pending = await mode_steps.open_steps(list(boot.MODE_STEPS), conn)
+    if not await pg_threads.copy_ended(conn):
+        pending.append(threads_boot.STEP)
+    if not await pg_conversation_states.copy_ended(conn):
+        pending.append(saved_boot.STEP)
+    return pending
+
+
 async def connect_verified(ch: CHClient) -> None:
     """Verify paired stores without obtaining an acceptance view or admitting work.
 
     Native commands enroll next, then repeat their accepting org/cell checks.
     Operator-only commands may keep using the org-free checked composition.
+    A store it cannot reach or open exits with one line (`ClickHouseUnreachable`).
     """
     from server.core.pg_profile import check_configured
 
+    await _connect_checked_by(ch, check_configured)
+
+
+async def connect_migrating(ch: CHClient) -> None:
+    """`connect_verified` for `loom authority migrate`, which connects while ClickHouse
+    records `migrating` (`pg_profile.check_migrating`)."""
+    from server.core.pg_profile import check_migrating
+
+    await _connect_checked_by(ch, check_migrating)
+
+
+async def _connect_checked_by(ch: CHClient, check: Callable[[CHClient], Awaitable[None]]) -> None:
+    from server.core.chdb import ChdbUnavailable
+
     if not ch.connected:
-        await ch.connect()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure is one line, not a traceback
+            from server.settings import settings
+
+            raise ClickHouseUnreachable(
+                f"  ✗ could not connect to ClickHouse at {settings.ch_host}:{settings.ch_port} "
+                f"({e}): run this where the deployment's LOOM_CH_* settings are set"
+            ) from None
     try:
-        await check_configured(ch)
-    except BaseException:  # Keep the pairing failure while closing its clients.
+        await check(ch)
+    except BaseException as e:  # Keep the pairing failure while closing its clients.
         with suppress(BaseException):
             await disconnect(ch)
+        if isinstance(e, ChdbUnavailable):
+            # chDB opens its directory at the first statement, this check's read: the
+            # connect's probes log their failure and go on.
+            raise ClickHouseUnreachable(f"  ✗ could not start chDB: {e.reason}") from None
         raise
     from server import boot
     from server.core.background import register_buffer_drainer
@@ -401,7 +511,8 @@ async def connect_external(
 
 
 async def disconnect(ch: CHClient) -> None:
-    """Close the Postgres pool a command opened, then `ch`."""
+    """Close the Postgres pool a command opened, then the content shard clients it reached
+    and `ch`."""
     from server.core import pg, retirement
 
     pg.expect_deployment(None)
@@ -411,9 +522,20 @@ async def disconnect(ch: CHClient) -> None:
             await pg.close_pool()
     except BaseException:  # Keep the pool close failure while closing ClickHouse.
         with suppress(BaseException):
-            await ch.disconnect()
+            await _close_clickhouse(ch)
         raise
     else:
+        await _close_clickhouse(ch)
+
+
+async def _close_clickhouse(ch: CHClient) -> None:
+    """The content shard clients a command reached, none outside the Postgres authority,
+    then `ch`: an open client at loop close leaks its HTTP session."""
+    from server.core.ch import disconnect_content_shard_clients
+
+    try:
+        await disconnect_content_shard_clients()
+    finally:
         await ch.disconnect()
 
 
@@ -422,10 +544,12 @@ def run_connected[T](
     *,
     orgs: Iterable[str | None] | None = None,
     org_free: OrgFree | None = None,
+    migrating: bool = False,
 ) -> T:
     """`asyncio.run(run(ch))` on a connected client (`connect_checked`, with the orgs the
     command writes), disconnected on every path — an open client at loop close leaks its
-    HTTP session. Ctrl-C reaches it at once (`run_interruptible`)."""
+    HTTP session. Ctrl-C reaches it at once (`run_interruptible`). `migrating`: for
+    `loom authority migrate`, which connects while ClickHouse records `migrating`."""
     from server import boot
     from server.auth.account_lifecycle import bind
     from server.core.background import register_buffer_drainer
@@ -439,7 +563,7 @@ def run_connected[T](
 
     async def _go() -> T:
         ch = get_client()
-        await connect_verified(ch)
+        await (connect_migrating if migrating else connect_verified)(ch)
         try:
             async with model_command():
                 await check_acceptance(orgs=named, org_free=org_free)
@@ -455,15 +579,43 @@ def run_connected[T](
     return run_interruptible(_go())
 
 
+def run_restore_step(step: Callable[[CHClient], Awaitable[int]]) -> int:
+    """`step(ch)`, a step of `loom backup restore --apply` into the fresh database its
+    first migrate created, on its own loop and client, disconnected on every path. No gate
+    runs, as for `loom migrate`'s files: the fresh database records no authority yet, so
+    `check_configured` would refuse it under Postgres. A failed connect exits 1 with its
+    reason."""
+    from server.core.ch import get_client, set_query_tag
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"loom backup restore: could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            set_query_tag("backup.restore")
+            return await step(ch)
+        finally:
+            await disconnect(ch)
+
+    return run_interruptible(_go())
+
+
 def run_postgres_migrations() -> int:
-    """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at boot:
-    Postgres's pending files, once `LOOM_PG_DSN` is checked against the deployment
-    ClickHouse records (`pg_profile.check_recorded_deployment`). They take no lease; the
+    """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at a boot
+    that migrates: Postgres's pending files, once `LOOM_PG_DSN` is checked against the
+    deployment ClickHouse records (`pg_profile.check_recorded_deployment`), then the
+    journal readied (`pg_journal.start`) and the published document copies' partitions
+    added, so a server that boots without migrating finds it done. They take no lease; the
     provider configuration lock that fences ClickHouse's files is a row of a table they
     create, in the database this step checked."""
-    from server.core import pg, pg_profile
+    from server.core import hourly_partitions, pg, pg_profile
     from server.core.ch import get_client
     from server.core.schema import pg_migrate
+    from server.knowledge.store import pg_documents
+    from server.memory.store import pg_journal
 
     async def _go() -> int:
         ch = get_client()
@@ -475,6 +627,8 @@ def run_postgres_migrations() -> int:
         try:
             await pg_profile.check_recorded_deployment(ch)
             applied = await pg_migrate.migrate()
+            await pg_journal.start(migrating=True)
+            await hourly_partitions.prepare(pg_documents.PUBLISHED)
         except pg.AuthorityMismatch as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 1
@@ -489,13 +643,21 @@ def run_postgres_migrations() -> int:
     return run_interruptible(_go())
 
 
-def run_source_states_copy() -> int:
-    """In Postgres mode, `loom migrate`'s last step: the copy of the document sources' sync
-    rows into Postgres that a booting server runs (`source_states_boot`), here with no
-    startup probe to outlast and before any server starts."""
-    from server.core import pg_profile
+def run_postgres_copies(*, one_time_steps: bool) -> int:
+    """Under Postgres, `loom migrate`'s last step once its files applied, on one client: the
+    copy of the document sources' sync rows (`source_states_boot`), then the SQL surface's
+    source views pointed at Postgres, with a new password when Loom owns its role
+    (`sql_surface_pg.point`; a surface that stays closed is reported, not a failure), then,
+    with `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and
+    of the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of
+    the first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry
+    the tables this release moves to Postgres. Here with no startup probe to outlast and
+    before any server starts, so the next boot has none of them to run."""
+    from server import boot
+    from server.core import pg, pg_profile
     from server.core.ch import get_client
-    from server.knowledge.app import source_states_boot
+    from server.insights.app import sql_surface_pg
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     async def _go() -> int:
         ch = get_client()
@@ -504,18 +666,85 @@ def run_source_states_copy() -> int:
         except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
             print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
             return 1
+        doing = "the copy of the document source sync states"
         try:
             await pg_profile.check_recorded_deployment(ch)
-            copied = await source_states_boot.copy_at_boot(ch)
+            states = await source_states_boot.copy_at_boot(ch)
+            print(f"  ✓ Postgres: {states} document source sync state(s) copied")
+            # Before the one-time steps: the grants' copy refuses while the views read
+            # ClickHouse.
+            doing = "pointing the SQL surface at Postgres"
+            _print_sql_surface(await sql_surface_pg.point(ch, rotate=True))
+            if one_time_steps:
+                doing = "the copy of the conversation threads"
+                threads = await threads_boot.walk(ch, say=_threads_progress)
+                print(
+                    f"  ✓ Postgres: {threads.rows} conversation thread row(s) copied, "
+                    f"{threads.skipped} left in ClickHouse that Postgres cannot store"
+                )
+                doing = "the copy of the saved conversation messages"
+                saved = await saved_boot.walk(ch, say=_saved_progress)
+                print(
+                    f"  ✓ Postgres: {saved.heads} saved conversation message(s) copied, "
+                    f"{saved.headless} kept in ClickHouse alone with a head Postgres cannot "
+                    f"store, {saved.left_out} left out for an erasure not completed"
+                )
+                doing = "the first Postgres boot's one-time steps"
+                ran = await boot.carry_moved_queues(ch)
+                print(f"  ✓ Postgres: one-time steps run: {', '.join(ran) or 'none pending'}")
+        except pg.AuthorityMismatch as e:
+            print(f"  ✗ {e}", file=sys.stderr)
+            return 1
         except Exception as e:  # noqa: BLE001 — any failure exits with a message
-            print(f"  ✗ the copy of the document source sync states failed: {e}", file=sys.stderr)
+            # A failed one-time step is named in a note (`boot.carry_moved_queues`).
+            notes = getattr(e, "__notes__", None)
+            print(f"  ✗ {notes[-1] if notes else doing} failed: {e}", file=sys.stderr)
             return 1
         finally:
             await disconnect(ch)
-        print(f"  ✓ Postgres: {copied} document source sync state(s) copied")
         return 0
 
     return run_interruptible(_go())
+
+
+def _threads_progress(copied: Copied) -> None:
+    from server.knowledge.app.threads_boot import PAGE_ROWS
+
+    # A long history copies for minutes: a line per million rows shows it moving.
+    if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
+        print(f"  · Postgres: {copied.rows} conversation thread row(s) copied so far", flush=True)
+
+
+def _saved_progress(copied: saved_boot.Copied) -> None:
+    from server.knowledge.app.saved_boot import PAGE_ROWS
+
+    if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
+        print(
+            f"  · Postgres: {copied.heads} saved conversation message(s) copied so far",
+            flush=True,
+        )
+
+
+def _print_sql_surface(verdict: Verdict) -> None:
+    """`loom migrate`'s line for the SQL surface: a surface that stays closed or went
+    unprobed is reported, not a failure."""
+    if verdict.closed:
+        print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+        print(
+            "    If ClickHouse needs a different address to reach Postgres, set "
+            "LOOM_SQL_SURFACE_PG_HOST to that host:port and run `loom migrate` again.",
+            file=sys.stderr,
+        )
+    elif verdict.unpointed:
+        print(f"  · Postgres: {verdict.unpointed}")
+    elif verdict.unprobed:
+        print(
+            "  ! Postgres: the SQL surface reads its grants from Postgres, but its probe did "
+            f"not run: {verdict.unprobed}",
+            file=sys.stderr,
+        )
+    else:
+        print("  ✓ Postgres: the SQL surface reads its grants from Postgres")
 
 
 def run_fenced_migrations(
@@ -658,10 +887,11 @@ async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> 
 
 
 def run_control_connected[T](run: Callable[[CHClient], Awaitable[T]], *, org_free: OrgFree) -> T:
-    """Connect an operator-only coordinator without admitting model or org work.
+    """Connect an operator-only command without admitting model or org work.
 
-    Such a coordinator cannot join the participant set whose retirement it waits
-    for. It still verifies paired stores and the explicit org-free write gate.
+    A coordinator cannot join the participant set whose retirement it waits for,
+    and a check an upgrade runs reads the stores the previous release left. It
+    still verifies paired stores and the explicit org-free write gate.
     """
     from server.core.ch import get_client
 

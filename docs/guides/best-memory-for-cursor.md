@@ -7,6 +7,8 @@ seo:
 
 # Best memory for Cursor
 
+_Updated December 28, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+
 This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. It says when ClickHouse Loom is the memory to give Cursor, when another tool fits, and how to connect Cursor to a Loom server.
 
 ## Short answer
@@ -15,7 +17,7 @@ For a team whose Cursor sessions, often alongside Claude Code, Codex or Gemini C
 
 The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-code` and `loom-status` skills, and has no hooks. It does not capture tool calls or load memory at session start. A memory is written when the agent calls a save tool, unless you add the separate transcript hook.
 
-One person on a laptop runs [Loom Lite](../use-cases/loom-lite.md), with no Docker: `uvx --python 3.13 clickhouse-loom-lite`, or `pipx install --python 3.13 clickhouse-loom-lite` and then `clickhouse-loom-lite`. claude-mem's README names Cursor and describes a local worker that records tool activity, with no server to operate. For memory inside an application you ship to end users, use Mem0 or Supermemory. Mem0 documents a Cursor plugin with lifecycle hooks, or the hosted MCP server without them. Supermemory's README names a Cursor plugin. The rows below are sourced from those projects' docs, and from ClickHouse Loom's own pages.
+For one developer on one machine, claude-mem fits. Its README names Cursor and describes a local worker that records tool activity, with no server to operate. For memory inside an application you ship to end users, use Mem0 or Supermemory. Mem0 documents a Cursor plugin with lifecycle hooks, or the hosted MCP server without them. Supermemory's README names a Cursor plugin. The rows below are sourced from those projects' docs, and from ClickHouse Loom's own pages.
 
 ## Measured results
 
@@ -25,12 +27,12 @@ Those sets are conversational questions, not Cursor coding tasks. The published 
 
 ## What each tool's docs say
 
-| Tool            | Fits when                                                                                            | Cursor, from that project's docs                                                                                                                                                                                                                                                                                                          |
-| --------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse Loom | Several agents share one codebase, or one person runs Loom Lite, and a lesson has to follow the code | MCP tools and skills; the experimental code hook from `loom install`. Transcript capture through a `sessionEnd` hook that `loom install --client cursor --record-sessions` registers. A team server with OAuth uses the plugin. A team server without OAuth uses `loom install` and a token. [Cursor](../features/integrations/cursor.md) |
-| claude-mem      | The README describes notes from tool activity on one machine, with no server to operate              | The README names Cursor. [README](https://github.com/thedotmack/claude-mem)                                                                                                                                                                                                                                                               |
-| Mem0            | An application should remember a user, or you want Mem0's Cursor hooks                               | The full plugin records completed work and registers lifecycle hooks. The same page also documents the hosted MCP server without those hooks. [Cursor integration](https://github.com/mem0ai/mem0/blob/main/docs/integrations/cursor.mdx)                                                                                                 |
-| Supermemory     | You want a memory API, or the hosted plugin                                                          | The README names a Cursor plugin. [README](https://github.com/supermemoryai/supermemory)                                                                                                                                                                                                                                                  |
+| Tool            | Fits when                                                                                 | Cursor, from that project's docs                                                                                                                                                                                                                                                                                                          |
+| --------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ClickHouse Loom | Several agents or people share one codebase, and a lesson has to follow the code          | MCP tools and skills; the experimental code hook from `loom install`. Transcript capture through a `sessionEnd` hook that `loom install --client cursor --record-sessions` registers. A team server with OAuth uses the plugin. A team server without OAuth uses `loom install` and a token. [Cursor](../features/integrations/cursor.md) |
+| claude-mem      | One developer on one machine wants the next session to open with notes from tool activity | The README names Cursor. [README](https://github.com/thedotmack/claude-mem)                                                                                                                                                                                                                                                               |
+| Mem0            | An application should remember a user, or you want Mem0's Cursor hooks                    | The full plugin records completed work and registers lifecycle hooks. The same page also documents the hosted MCP server without those hooks. [Cursor integration](https://github.com/mem0ai/mem0/blob/main/docs/integrations/cursor.mdx)                                                                                                 |
+| Supermemory     | You want a memory API, or the hosted plugin                                               | The README names a Cursor plugin. [README](https://github.com/supermemoryai/supermemory)                                                                                                                                                                                                                                                  |
 
 The [comparison hub](compare-coding-agent-memory.md) is the full matrix.
 
@@ -38,10 +40,10 @@ The [comparison hub](compare-coding-agent-memory.md) is the full matrix.
 
 You need a reachable Loom server ([quickstart](../getting-started/quickstart.md)). Pick the path that matches the server.
 
-A single-user server on this machine needs no token. [Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D) writes this entry:
+A single-user server on this machine needs no token. [Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nJnNjaGVtYV9wcm9maWxlPWNvbXBhY3QifQ%3D%3D) writes this entry:
 
 ```json
-{ "url": "http://localhost:7777/mcp?toolset=coding" }
+{ "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" }
 ```
 
 On a Teams or Enterprise plan, a team admin can import the plugin for a server with `LOOM_OAUTH_ENABLED=true`. The MCP URL is `https://<your server>/mcp`, and each person signs in in the browser. The plugin has no hooks. [Plugin](../features/integrations/cursor.md#plugin).
@@ -58,19 +60,20 @@ Save and recall across clients is [verify shared memory through MCP](../features
 
 ## When not to pick ClickHouse Loom
 
-One person who wants memory linked to the code runs Loom Lite, with no Docker: `uvx --python 3.13 clickhouse-loom-lite`. Stay with claude-mem when the notes you want are observations of tool calls and you do not want a process on localhost. Stay with Mem0 when the memory lives inside an application, or when you want the Cursor hooks its integration page documents. ClickHouse Loom's Cursor plugin does not install those hooks. Stay with Supermemory when you want its memory API or the hosted plugin. Keep standing rules in Cursor rules or `AGENTS.md`. ClickHouse Loom stores what agents learn while they work. It does not replace those files.
+Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want the Cursor hooks its integration page documents. ClickHouse Loom's Cursor plugin does not install those hooks. Stay with Supermemory when you want its memory API or the hosted plugin. Keep standing rules in Cursor rules or `AGENTS.md`. ClickHouse Loom stores what agents learn while they work. It does not replace those files.
 
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
+  "dateModified": "2026-12-28",
   "mainEntity": [
     {
       "@type": "Question",
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "One person who wants memory linked to the code runs Loom Lite, with no Docker: uvx --python 3.13 clickhouse-loom-lite. Stay with claude-mem when the notes you want are observations of tool calls and you do not want a process on localhost. Stay with Mem0 when the memory lives inside an application, or when you want the Cursor hooks its integration page documents. ClickHouse Loom's Cursor plugin does not install those hooks. Stay with Supermemory when you want its memory API or the hosted plugin. Keep standing rules in Cursor rules or AGENTS.md. ClickHouse Loom stores what agents learn while they work. It does not replace those files."
+        "text": "Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want the Cursor hooks its integration page documents. ClickHouse Loom's Cursor plugin does not install those hooks. Stay with Supermemory when you want its memory API or the hosted plugin. Keep standing rules in Cursor rules or AGENTS.md. ClickHouse Loom stores what agents learn while they work. It does not replace those files."
       }
     }
   ]

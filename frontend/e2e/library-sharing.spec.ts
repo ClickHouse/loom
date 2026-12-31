@@ -24,7 +24,7 @@ const entry = (namespace: string, parent: string, role: string, title: string, p
 });
 const COLLECTIONS = [
   entry("col-me-e2e", "", "admin", "", true),
-  entry("col-eng", "", "admin", "Engineering"),
+  { ...entry("col-eng", "", "admin", "Engineering"), in_sessions: false },
   entry("col-runbooks", "col-eng", "admin", "Runbooks"),
   entry("col-legal", "", "viewer", "Legal"),
 ];
@@ -50,7 +50,7 @@ async function open(
     }
     await route.fulfill({ json: { rows } });
   });
-  await page.goto(`/library?collection=${collection}`);
+  await page.goto(`/documents?collection=${collection}`);
 }
 
 const header = (page: Page) => page.getByRole("group", { name: "Who can see it" });
@@ -59,7 +59,7 @@ const button = (page: Page, name: string) => page.getByRole("main").getByRole("b
 test("Share opens the members dialog in place, and closing it leaves the person in the Library", async ({ page }) => {
   await open(page, "col-runbooks");
   await expect(header(page)).toHaveText(
-    "You, group eng, sam@example.com and 1 more · 2 people here · Inherited from Engineering",
+    "You, group eng, sam@example.com and 1 more · 2 people granted here · Inherited from Engineering",
   );
   expect(await violations(page)).toEqual([]);
   await button(page, "Share").click();
@@ -120,6 +120,25 @@ test("a failed read says so, and Retry reads again", async ({ page }) => {
   await expect(header(page).getByRole("alert")).toContainText("Couldn't read who can see it");
   await header(page).getByRole("button", { name: "Retry" }).click();
   await expect(header(page)).toContainText("You, group eng and dev@example.com");
+});
+
+test.describe("a collection outside the reader's sessions", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const width of [320, 360, 375, 430]) {
+    test(`keeps the audience readable beside Share at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 });
+      await open(page, "col-eng");
+      await expect(header(page)).toContainText("You, group eng and dev@example.com");
+      await expect(page.getByText("Not in your sessions.", { exact: true })).toBeVisible();
+      const audience = await boxOf(header(page));
+      const share = await boxOf(button(page, "Share"));
+      expect(audience.width).toBeGreaterThanOrEqual(160);
+      expect(audience.height).toBeLessThanOrEqual(126);
+      expect(share.x).toBeGreaterThanOrEqual(audience.x + audience.width);
+      expect(share.x + share.width).toBeLessThanOrEqual(width);
+      await expect(page.locator("main [data-doc-row]").first()).toBeInViewport();
+    });
+  }
 });
 
 test.describe("375 px", () => {

@@ -187,7 +187,12 @@ describe("ApplyReview", () => {
   it("previews the selected rows, one call a writer", async () => {
     open();
     expect(screen.getByRole("dialog", { name: "Delete 4 memories" })).toBeInTheDocument();
-    expect(screen.getByText("Deleted memories can be restored for 14 days from Recently deleted.")).toBeVisible();
+    // Fails when the review promises a restore: a delete refuses the text it removes.
+    expect(
+      screen.getByText(
+        "Deleting memories refuses their text for good: they cannot be restored, and a later memory for the same user in this namespace that contains one of these texts is not saved. To correct a wrong value, edit it instead.",
+      ),
+    ).toBeVisible();
     await preview();
     const stated = { org: "acme", namespace: "team", action: "delete", reason: "stale notes", dry_run: true };
     expect(sent()).toEqual([
@@ -635,7 +640,7 @@ describe("ApplyReview, a label, a lock or a lowered confidence", () => {
     const offered = within(screen.getByRole("radiogroup", { name: "Change" })).getAllByRole("radio");
     expect(offered.map((radio) => radio.getAttribute("aria-label"))).toEqual(["Label", "Lock", "Lower confidence"]);
     expect(choice("Change", "Label")).toBeChecked();
-    expect(screen.queryByText(/^Deleted memories can be restored/)).toBeNull();
+    expect(screen.queryByText(/^Deleting memories refuses their text/)).toBeNull();
     expect(screen.queryByLabelText("Expire in")).toBeNull();
     expect(await axeViolations(document.body)).toEqual([]);
 
@@ -946,7 +951,9 @@ describe("ApplyReview, a label, a lock or a lowered confidence", () => {
     await choose("Mode", "Replace all");
     reason("quarter close");
     await userEvent.click(previewButton());
-    expect(await screen.findByRole("alert", {}, WAIT)).toHaveTextContent("Input validation failed");
+    expect(await screen.findByRole("alert", {}, WAIT)).toHaveTextContent(
+      "Not accepted: label.tags.0: String should have at most 64 characters.",
+    );
     expect(screen.getByLabelText(TAGS)).toHaveValue("q3, stale");
     expect(choice("Mode", "Replace all")).toBeChecked();
     expect(screen.getByLabelText("Reason")).toHaveValue("quarter close");

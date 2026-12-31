@@ -208,7 +208,7 @@ async def test_count_only_lists_no_page(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(memory_repo, "namespace_version", nsv)
     mq.reset_list_counts_cache()
     out = await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="*", count_only=True)
+        MemoryListInput(org="o", namespace="n", agent="*", count_only=True), None
     )
     assert out.entries == [] and out.total == 7 and out.today == 2
     assert out.namespace_version == "1234" and out.truncated is False
@@ -241,7 +241,7 @@ async def test_the_list_waits_for_the_namespaces_memory_rows(
         admitted.append((org, namespaces, kw.get("owed")))
         return False
 
-    async def _listed(input: Any) -> Any:
+    async def _listed(input: Any, decision_filter: Any, *, code_states: bool) -> Any:
         read.append("today")
         return mq.MemoryListOutput(entries=[], truncated=False)
 
@@ -395,7 +395,7 @@ async def test_history_and_a_get_by_id_replay_wait_for_the_namespaces_memory_row
 async def test_history_reads_sequentially_when_the_barrier_says_so(
     monkeypatch: pytest.MonkeyPatch, behind: bool
 ) -> None:
-    """A delivery owed or a fresh write stamp at the barrier means a write landed moments
+    """A delivery owed or an unconfirmed marker at the barrier means a write landed moments
     ago: history then reads with sequential consistency, so a lagging replica does not
     miss it."""
     import server.memory.store as memory_repo

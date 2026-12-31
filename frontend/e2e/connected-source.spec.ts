@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, installApi, isRecord, MIN_TARGET_PX } from "./fixtures";
+import { arrowTo, boxOf, installApi, isRecord, MIN_TARGET_PX, settled } from "./fixtures";
 import { violations } from "./axe";
 
 const DESTINATION = "col-research";
@@ -228,8 +228,7 @@ function heldSourceRow() {
 
 const DECK_URIS = ["https://docs.example.com/d/roadmap", "https://docs.example.com/d/pricing"];
 const HANDBOOK_PREFIX = "source-doc:11111111-2222-4333-8444-000000000005:";
-const ONLY_ITS_MANAGER =
-  "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+const ONLY_ITS_MANAGER = "Only sa:host-control, who assigned this source, or an org admin can change what it excludes.";
 
 /** Signs the page in as an administrator of the Research collection, which holds two
  *  sources that keep an exclusion list: `decks`, added with a shared credential, and
@@ -407,20 +406,17 @@ async function tabTo(page: Page, target: Locator) {
   await expect(target).toBeFocused();
 }
 
-/** Presses an arrow key in a radio group and holds it until `radio` is checked: the group
- *  checks the radio it moves the focus to only while the key is down. */
-async function arrowTo(page: Page, key: string, radio: Locator) {
-  await page.keyboard.down(key);
-  await expect(radio).toBeChecked();
-  await page.keyboard.up(key);
-}
-
-/** A section of a dialog, by its heading. */
+/** A section of a dialog, by its heading: the innermost, since a source's details hold
+ *  their blocks in sections of their own. */
 function sectionOf(page: Page, dialog: Locator, heading: string) {
-  return dialog.locator("section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
+  return dialog
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: heading, exact: true }) })
+    .filter({ hasNot: page.locator("section") });
 }
 
 async function checkLayout(page: Page, dialog: Locator, width: number) {
+  await settled(dialog);
   expect(await violations(page)).toEqual([]);
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -530,11 +526,12 @@ for (const width of [1400, 375]) {
       page,
     }, testInfo) => {
       const state = await installConnectedSource(page);
-      await page.goto(`/library?collection=${DESTINATION}`);
+      await page.goto(`/documents?collection=${DESTINATION}`);
       const sources = page.getByRole("button", { name: "Sources", exact: true });
       await sources.focus();
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeFocused();
+      // The toggle keeps the focus, so a second press closes the panel it opened.
+      await expect(sources).toBeFocused();
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");
@@ -546,7 +543,7 @@ for (const width of [1400, 375]) {
       await expect(name).toBeFocused();
       // The destination is the place the dialog opened from, with who can see it under it.
       await expect(dialog.getByLabel("Destination", { exact: true })).toContainText("Research");
-      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No one is named on it");
+      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No members listed");
       await expect(dialog.getByRole("radio", { name: "My connected account", exact: true })).toBeChecked();
       await expect(dialog.getByText(`Using ${SUBJECT}.`, { exact: true })).toBeVisible();
       // A writer is not the collection's admin: the shared credential stays listed, unavailable.
@@ -634,7 +631,7 @@ for (const width of [1400, 375]) {
 
     test("the subject that assigned a source reads a held retirement and accepts the loss", async ({ page }) => {
       const state = await installHeldSource(page);
-      await page.goto(`/library?collection=${DESTINATION}`);
+      await page.goto(`/documents?collection=${DESTINATION}`);
       // The closed section's toggle already says a source holds a retirement.
       await page.getByRole("button", { name: "Sources (1): 1 holds a retirement", exact: true }).click();
       const rows = page.getByRole("list", { name: "Document sources" });
@@ -676,7 +673,7 @@ for (const width of [1400, 375]) {
 
     test("an administrator excludes a document of a source by keyboard", async ({ page }) => {
       const state = await installExcludingSources(page);
-      await page.goto(`/library?collection=${DESTINATION}`);
+      await page.goto(`/documents?collection=${DESTINATION}`);
       await page.getByRole("button", { name: "Sources (2)", exact: true }).click();
       const rows = page.getByRole("list", { name: "Document sources" });
       await expect(rows).toContainText("1 excluded");
@@ -725,7 +722,7 @@ for (const width of [1400, 375]) {
 
     test("an assigned source's details show what it reads and lead to its documents", async ({ page }) => {
       const state = await installExcludingSources(page);
-      await page.goto(`/library?collection=${DESTINATION}`);
+      await page.goto(`/documents?collection=${DESTINATION}`);
       await page.getByRole("button", { name: "Sources (2)", exact: true }).click();
       const rows = page.getByRole("list", { name: "Document sources" });
       await rows.getByRole("button", { name: "handbook", exact: true }).click();
@@ -743,7 +740,7 @@ for (const width of [1400, 375]) {
       await expect(value("Address prefix")).toHaveText(HANDBOOK_PREFIX);
       await expect(value("Last sync")).toContainText("Synced");
       await expect(sectionOf(page, dialog, "Documents")).toContainText(
-        "This source's documents are listed in the Library.",
+        "This source's documents are listed in Documents.",
       );
 
       // The administrator did not assign the source: the button stays, with who can use it.
@@ -758,7 +755,7 @@ for (const width of [1400, 375]) {
       await tabTo(page, dialog.getByRole("button", { name: "Show its documents", exact: true }));
       await page.keyboard.press("Enter");
       await expect(dialog).toHaveCount(0);
-      const search = page.getByLabel("Search library", { exact: true });
+      const search = page.getByLabel("Search documents", { exact: true });
       await expect(search).toBeFocused();
       await expect(search).toHaveValue("tag:source:handbook");
       expect(state.excludeBodies).toEqual([]);
@@ -766,11 +763,12 @@ for (const width of [1400, 375]) {
 
     test("an administrator assigns a source to a worker subject by keyboard", async ({ page }) => {
       const state = await installAssigning(page);
-      await page.goto(`/library?collection=${DESTINATION}`);
+      await page.goto(`/documents?collection=${DESTINATION}`);
       const sources = page.getByRole("button", { name: "Sources", exact: true });
       await sources.focus();
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeFocused();
+      // The toggle keeps the focus, so a second press closes the panel it opened.
+      await expect(sources).toBeFocused();
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");
@@ -814,6 +812,13 @@ for (const width of [1400, 375]) {
       );
       await tabTo(page, field("Items"));
       await page.keyboard.type("space-1");
+      // Every reader of the collection reads the copies: the provider's permissions are declared.
+      await tabTo(page, dialog.getByRole("radio", { name: "Some items are only for some people", exact: true }));
+      await arrowTo(
+        page,
+        "ArrowDown",
+        dialog.getByRole("radio", { name: "Every item is meant for the whole namespace", exact: true }),
+      );
       const since = dialog.getByRole("checkbox", { name: "Changed since", exact: true });
       await tabTo(page, since);
       await page.keyboard.press("Space");
@@ -845,6 +850,7 @@ for (const width of [1400, 375]) {
         items: [{ id: "space-1" }],
         max_documents: 2000,
         paused: false,
+        upstream_rights: "none",
       });
       expect(state.assigns).toEqual([]);
 

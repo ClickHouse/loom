@@ -1,0 +1,5 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- enforces read-only, grants-only and strict acting-for bots (BOT_FLAGS_MIGRATION in
+-- server/auth/bot_flags.py). bots.create and `loom bot create` set those flags only once
+-- every live process runs this version (machines.fleet_at): an older build would refuse
+-- the bot with 503, or, before the release that added the columns, serve it unflagged.

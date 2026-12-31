@@ -118,6 +118,10 @@ describe("a Recently deleted row", () => {
     expect(deletedLine(row({ deleted_reason: "moved", deleted_by: "ana" }))).toBe(
       "Moved to another namespace on Dec 3, 2026 by ana",
     );
+    // A move records its writer as an actor; the row names the person as a delete does.
+    expect(deletedLine(row({ deleted_reason: "moved", deleted_by: "human:ana" }))).toBe(
+      "Moved to another namespace on Dec 3, 2026 by ana",
+    );
     expect(deletedLine(row({ deleted_reason: "excluded", deleted_source: "board-calls" }))).toBe(
       "Excluded from board-calls on Dec 3, 2026",
     );
@@ -169,6 +173,71 @@ describe("a Recently deleted row", () => {
       kind: "let-in",
       source: "board-calls",
     });
+  });
+
+  it("offers a moved document no Restore, which would leave it in both places", () => {
+    expect(deletedAction(row({ deleted_reason: "moved", decisions_retired: 2 }))).toEqual({
+      kind: "disabled",
+      reason:
+        "A move took it to another place: move it back from there, or, if it was deleted there, restore it from that place's Recently deleted.",
+      letIn: false,
+    });
+    expect(deletedLine(row({ deleted_reason: "moved", decisions_retired: 2 }))).not.toMatch(/decisions/);
+  });
+
+  it("names the place a move took it to, in words, as the one it is restored from", () => {
+    const moved = row({ deleted_reason: "moved", moved_to: "col-q3" });
+    const nameOf = (ns: string) => (ns === "col-q3" ? "Roadmap" : ns);
+    expect(deletedLine(moved, nameOf)).toMatch(/^Moved to Roadmap/);
+    expect(deletedAction(moved, nameOf)).toEqual({
+      kind: "disabled",
+      reason:
+        "A move took it to Roadmap: move it back from there, or, if it was deleted there, restore it from Roadmap's Recently deleted.",
+      letIn: false,
+    });
+  });
+});
+
+describe("a Recently deleted row past its source's retention", () => {
+  const past = (over: Partial<KnowledgeEntry> = {}) =>
+    row({
+      deleted_reason: "source_retired",
+      deleted_source: "board-calls",
+      tags: ["topic:q4", "source:weekly", "source:board-calls"],
+      past_retention: true,
+      retention_days: 30,
+      decisions_retired: 4,
+      decisions_restorable: 4,
+      decisions_restorable_until: "2026-12-17T14:12:00Z",
+      ...over,
+    });
+  const REASON =
+    "Past board-calls's 30-day retention: restoring it would delete it for good at the next retention pass";
+
+  // Fails when the line offers decisions back, or names a source the server did not judge.
+  it("says retention has passed in place of the decisions", () => {
+    expect(deletedLine(past())).toBe(`Deleted Dec 3, 2026 · source retired: board-calls was removed · ${REASON}`);
+    expect(deletedLine(past())).not.toMatch(/come back/);
+  });
+
+  // Fails when Restore or Let back in stays available on a copy the next pass would delete.
+  it("keeps the button unavailable with its reason", () => {
+    expect(deletedAction(past())).toEqual({ kind: "disabled", reason: REASON, letIn: false });
+    expect(deletedAction(past({ deleted_reason: "excluded" }))).toEqual({
+      kind: "disabled",
+      reason: REASON,
+      letIn: true,
+    });
+    expect(deletedAction(past({ past_retention: false })).kind).toBe("restore");
+  });
+
+  // Fails when a decision offers to restore a document whose restore would be deleted.
+  it("maps none of its decisions", () => {
+    const got = documentsOfDecisions([
+      past({ decisions_restorable_ids: ["m1"] }),
+      row({ decisions_restorable_ids: ["m2"] }),
+    ]);
+    expect([...got.keys()]).toEqual(["m2"]);
   });
 });
 

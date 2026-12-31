@@ -6,11 +6,14 @@ records no recall usage even when the call asks for it, while the same search ov
 does; namespace.audit counts the assistant's calls as inspector calls, not as the
 namespace's own reads; and the assistant's MCP session opens no run. With a viewer's
 token and ten conflicts waiting, `loom_namespace_worklist` answers the totals alone when it
-names no kind and lists five conflicts with the total when it names that kind.
+names no kind and lists five conflicts with the total when it names that kind. A 200 KB
+document read through `loom_fetch` with the reply budget an answer sends comes back cut
+within the answer's bound, and the call its `cut.next` names reads on.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -64,7 +67,7 @@ async def test_the_assistant_reads_without_writing_or_recording_usage(
 
         tools = {t["name"] for t in (await _rpc(c, token, "tools/list", {}))["tools"]}
         assert "loom_memory_search" in tools and "loom_namespace_audit" in tools
-        assert not {"loom_memory_set", "loom_op", "loom_search"} & tools
+        assert not {"loom_memory_set", "loom_op"} & tools and "loom_search" in tools
 
         refused = await _rpc(
             c,
@@ -226,6 +229,67 @@ async def test_the_assistant_reads_without_writing_or_recording_usage(
 
 
 @pytest.mark.asyncio
+async def test_an_assistant_tools_reads_are_receipted_under_its_answer(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """An assistant tool call runs its op, which leaves its own read receipts: a search
+    sent with an answer's `X-Loom-Run-Id` on a `loom-assistant` token leaves a receipt
+    of the row it served, named `memory.search` and filed under that answer's id."""
+    from server.auth.jwt import mint_token
+
+    ns, answer = f"as-{uuid.uuid4().hex[:6]}", f"answer-{uuid.uuid4().hex[:12]}"
+    writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
+    # As the assistant mints it: an answer's token carries the asker's session promise.
+    token = mint_token(
+        "assistant",
+        ORG,
+        [ns],
+        ["viewer"],
+        ttl_seconds=600,
+        consumer="loom-assistant",
+        session_protection=True,
+    )
+    ident = {"org": ORG, "namespace": ns, "agent": "writer"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        r = await c.post(
+            "/v1/memory.set",
+            json={**ident, "memory_key": "deploy/window", "value": "Tuesdays"},
+            headers={"Authorization": f"Bearer {writer}"},
+        )
+        assert r.status_code == 200, r.text[:400]
+
+        async def _hit() -> Any:
+            body = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "loom_memory_search",
+                    "arguments": {"namespace": ns, "query": "Tuesdays"},
+                },
+            }
+            headers = {**_headers(token), "X-Loom-Run-Id": answer}
+            r = await c.post("/mcp?toolset=assistant", json=body, headers=headers)
+            assert r.status_code == 200, r.text[:400]
+            hits = r.json()["result"]["structuredContent"].get("results") or []
+            return any(h["memory_key"] == "deploy/window" for h in hits)
+
+        await eventually(_hit, description="the assistant's search serves the row")
+
+    async def _receipts() -> list[tuple[Any, ...]]:
+        return list(
+            ch_client.query(
+                "SELECT operation, kind, item_key, consumer FROM loom.read_receipts"
+                " WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run:String}",
+                parameters={"org": ORG, "ns": ns, "run": answer},
+            ).result_rows
+        )
+
+    rows = await eventually(_receipts, description="the search's receipt lands")
+    assert set(rows) == {("memory.search", "memory", "deploy/window", "loom-assistant")}
+
+
+@pytest.mark.asyncio
 async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
@@ -279,21 +343,48 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             "conflict": 10,
             "definition_dispute": 0,
             "user_contradicted": 0,
+            "misleading_memory": 0,
             "evidence_changed": 0,
             "upstream_changed": 0,
+            "stale_section": 0,
             "stale_verification": 0,
             "review": 0,
+            "discussion_decision": 0,
+            "decision_owner_inactive": 0,
+            "decision_owner_unadmitted": 0,
             "proposal": 0,
-            "stale_section": 0,
+            "link_suggestion": 0,
+            "change_request": 0,
+            "learning": 0,
+            "question": 0,
+            "labelled_output": 0,
+            "publication_requested": 0,
+            "publication_declined": 0,
+            "label_item_gone": 0,
+            "names_replaced": 0,
         }
         # A viewer is told which kinds its role does not list, with no count of them.
         assert [(n["kind"], n["cause"]) for n in totals["not_listed"]] == [
+            ("entity_suggestion", "role"),
+            ("stale_term", "role"),
             ("report", "role"),
+            ("answer_report", "role"),
+            ("decision_orphaned", "role"),
+            ("duplicate", "role"),
             ("curator_draft", "role"),
+            ("live_operation", "role"),
             ("skill_draft", "role"),
             ("document_draft", "role"),
             ("suite_draft", "role"),
+            ("extractor_audit_due", "role"),
+            ("channel_pending_notice", "role"),
+            ("channel_proposed", "role"),
+            ("observed_waiting", "role"),
+            ("accountable_person_needed", "role"),
+            ("acknowledgement_due", "role"),
+            ("declaration_due", "role"),
             ("correction", "role"),
+            ("kept_person_inactive", "role"),
         ]
 
         # Two kinds in one call are refused before the handler.
@@ -309,7 +400,15 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         # The kinds that are not memory rows are counted and, unnamed, list no entry.
         assert out["entries"] == []
         assert kinds["definition_dispute"]["total"] == 0
-        withheld = {"report", "curator_draft", "skill_draft", "suite_draft", "correction"}
+        withheld = {
+            "report",
+            "curator_draft",
+            "skill_draft",
+            "suite_draft",
+            "channel_pending_notice",
+            "channel_proposed",
+            "correction",
+        }
         assert not withheld & set(kinds)
         assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (10, True)
         assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (0, False)
@@ -325,3 +424,46 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         )
         assert r.status_code == 200, r.text[:400]
         assert len(r.json()["items"]) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_long_document_is_read_a_page_at_a_time_within_the_bound(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when a 200 KB document read with the budget an answer sends (the tool result
+    bound less the headroom the transport adds) comes back over the bound or uncut, or
+    when the call its `cut.next` names does not read on."""
+    from server.assistant.app.tools import RESULT_HEADROOM_CHARS
+    from server.settings import Settings
+
+    bound = Settings.model_fields["assistant_max_tool_result_chars"].default
+    ns, uri = f"as-{uuid.uuid4().hex[:6]}", "kb://acme/handbook.md"
+    writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
+    viewer = mint_test_token(org=ORG, namespaces=[ns], roles=["viewer"], subject="assistant")
+    paragraph = "Each team keeps its runbook beside the service it runs. "
+    content = "\n\n".join(f"## Part {n}\n\n{paragraph * 30}" for n in range(120))
+    assert len(content) >= 200_000
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        r = await c.post(
+            "/v1/knowledge.upsert",
+            json={"org": ORG, "namespace": ns, "source_uri": uri, "content": content},
+            headers={"Authorization": f"Bearer {writer}"},
+        )
+        assert r.status_code == 200, r.text[:400]
+
+        async def fetch(arguments: dict[str, Any]) -> dict[str, Any]:
+            got = await _rpc(
+                c, viewer, "tools/call", {"name": "loom_fetch", "arguments": arguments}
+            )
+            assert got.get("isError") is not True, got
+            out: dict[str, Any] = got["structuredContent"]
+            assert len(json.dumps(out, ensure_ascii=False)) <= bound
+            return out
+
+        first = await fetch({"source_uri": uri, "reply_chars": bound - RESULT_HEADROOM_CHARS})
+        assert first["found"] is True and first["complete"] is False, first.get("cut")
+        follow = first["cut"]["next"]
+        assert follow["tool"] == "loom_fetch"
+        second = await fetch(follow["arguments"])
+        assert second["found"] is True and second["content"]
+        assert second["content"] != first["content"]

@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
-from server.auth.authz import may_act_in_org, row_in_scope, scope_refusal
+from server.auth.authz import may_act_in_org, row_in_scope
 from server.auth.context import current_auth
 from server.code.api.models_repo_groups import (
     CodeRepoGroupDeleteInput,
@@ -53,7 +53,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.observability.audit import digest
+from server.core.listed_names import quoted_name
 from server.operations.base import Role
 
 
@@ -62,7 +62,7 @@ def _acting_org(org: str) -> str:
     org = groups.org_of(org)
     auth = current_auth()
     if auth is not None and not may_act_in_org(auth, org):
-        raise AuthInsufficientError(f"principal cannot act in org {org!r}")
+        raise AuthInsufficientError(f"principal cannot act in org {quoted_name(org)}")
     return org
 
 
@@ -75,7 +75,8 @@ async def _claim(org: str) -> AsyncIterator[None]:
     async with leases.holding(f"code.repo_group/{org}", ttl_s=30, wait_s=5.0) as held:
         if not held:
             raise OverloadedError(
-                f"another repository group edit in org {org!r} is in progress; retry shortly"
+                f"another repository group edit in org {quoted_name(org)} is in progress; "
+                "retry shortly"
             )
         yield
 
@@ -118,9 +119,7 @@ async def _require_admin(
     gates = await listing_gates(current_auth(), org, refused)
     named = [m for m in refused if gates.get(m) is not None or m in typed]
     hidden = len(refused) - len(named)
-    err = await scope_refusal(
-        refusal_text(op, "maintain", name, named, hidden), Role.ADMIN, org, *refused
-    )
+    err = AuthInsufficientError(refusal_text(op, "maintain", name, named, hidden))
     err.extra.update(repo_group=name, not_maintained=named, hidden_members=hidden)
     raise err
 
@@ -268,8 +267,9 @@ async def handle_code_repo_group_delete(
 
 def group_audit_subject(input: Any, response: Any) -> dict[str, Any]:
     """A set's or a delete's audit row: the group, its members, what changed and the
-    version written. The description is recorded as a digest, never as text. A reader
-    gets only the members `code.repos` lists to it named (`groups.listed_members`)."""
+    version written. The description is recorded as its length, never as text or a hash,
+    which would confirm a guess of a short one. A reader gets only the members
+    `code.repos` lists to it named (`audit_names.listed_namespaces`)."""
     group = response.get("group") or {}
     description = getattr(input, "description", "")
     return {
@@ -281,7 +281,7 @@ def group_audit_subject(input: Any, response: Any) -> dict[str, Any]:
         "created": bool(response.get("created", False)),
         "deleted": bool(response.get("deleted", False)),
         "version": int(group.get("version") or 0),
-        **({"description": digest(description)} if description else {}),
+        **({"description": {"chars": len(description)}} if description else {}),
     }
 
 

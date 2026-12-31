@@ -1,0 +1,8 @@
+{
+  "op": "erasure.suppressions_remove",
+  "answer": {
+    "removed": true,
+    "returns": "acme-chat stores the thread again at its next sync.",
+    "address": "https://acme.slack.com/archives/C0123DSGN/p1733050000000200"
+  }
+}

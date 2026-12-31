@@ -10,22 +10,34 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import hashlib
 import json
 import logging
 import time
 import uuid
-from collections.abc import Iterator, Sequence
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from server.core.ch import write_limit_s
+from server.core.ch import class_timeout_s, mutate_org, statement_timeout, write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.errors import BackendUnavailableError
+from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
-from server.erasure.store.predicates import NS_EQ, NS_IN
+from server.erasure.store.predicates import (
+    MIRROR_NS_EQ,
+    MIRROR_NS_IN,
+    NS_EQ,
+    NS_IN,
+    READ_NS_HAS,
+    READ_NS_HAS_ANY,
+    SHADOW_CLUSTERS_EQ,
+    SHADOW_CLUSTERS_IN,
+    WINDOW_NS_HAS,
+    WINDOW_NS_HAS_ANY,
+)
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
 
@@ -68,6 +80,14 @@ class MutationFailed(RuntimeError):
 
 class MutationStillRunning(TimeoutError):
     """The saga's mutation was still running when the wait budget ran out."""
+
+
+class MutationsAhead(BackendUnavailableError):
+    """A step's rows still wait for mutations on their table once the step's wait for them
+    ran out: its own, or another writer's, behind which it sends none of its own. The
+    attempt counts, as for a mutation of the saga's own that outlasts its wait
+    (`MutationStillRunning`): one that keeps failing, or traffic that never leaves the
+    table idle, ends the saga abandoned for a person to see."""
 
 
 # The saga whose steps are running, for the mutation tag. With the saga id in
@@ -132,18 +152,71 @@ def recorded() -> datetime:
     return (_RECORDED.get() or _now_naive().replace(tzinfo=UTC)).replace(microsecond=0)
 
 
+def recorded_before() -> datetime:
+    """The end of the second `recorded()` names: a Postgres count of the rows stamped up to
+    that second takes those before it."""
+    return recorded() + timedelta(seconds=1)
+
+
 def recorded_at() -> datetime:
     """`recorded()` as naive UTC, as a `DateTime` column compares."""
     return to_naive_utc(recorded())
 
 
+# When the completed erasure a reconcile runs again completed. An erasure covers what its
+# user wrote by its completion: a step that would rewrite what the same user wrote in a
+# later second leaves it. A saga names none.
+_COMPLETED: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
+    "loom_erasure_completed", default=None
+)
+
+
+@contextlib.contextmanager
+def completed_scope(at: datetime) -> Iterator[None]:
+    """Inside the block, `completed()` is the second of `at`: when the erasure a replay
+    runs again completed, as its ledger row holds it."""
+    token = _COMPLETED.set(as_aware_utc(at).replace(microsecond=0))
+    try:
+        yield
+    finally:
+        _COMPLETED.reset(token)
+
+
+def completed() -> datetime | None:
+    """The second the erasure a replay runs again completed in; None in a saga, whose
+    steps bound nothing by it."""
+    return _COMPLETED.get()
+
+
+def count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
+    """The deadline one table's count runs under. Few sort keys order a user's rows, so a
+    user-scope count can read every row the org has in a table, and `loom.read_receipts`
+    has one for each item a read served: it takes the DDL class's deadline, as a step's
+    delete does, where the read deadline would fail the census of a large org. With
+    `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands. A
+    namespace's or a session's count keeps the read deadline: it reads the granules of
+    its key range."""
+    if scope_type in ("namespace", "session"):
+        return contextlib.nullcontext()
+    return statement_timeout(class_timeout_s("ddl"))
+
+
 # The document tables an erasure's document steps change, by how a legal hold's filter
 # names their rows (server/erasure/domain/held_scope.py). Every census table with a
-# `source_uri` column is here or in DOC_FILTER_EXEMPT (tests/unit/test_doc_filter_coverage.py).
+# `source_uri` or `owner_uri` column is here or in DOC_FILTER_EXEMPT
+# (tests/unit/test_doc_filter_coverage.py).
 DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
+    # The document index's graph tables, each holding copies of `chunks` rows.
     "loom.chunk_vectors": "doc",
+    "loom.chunk_vectors_2": "doc",
+    "loom.chunk_vectors_3": "doc",
+    "loom.chunk_vectors_4": "doc",
+    # The staging table a build of that index fills: the same copies, and a held
+    # document's rows the build refilled after the drop are no residue there either.
+    "loom.chunk_vectors_staging": "doc",
+    "loom.chunk_ivf": "doc",
     "loom.document_parses": "doc",
     "loom.document_anchors": "doc",
     "loom.document_open_marks": "doc",
@@ -155,9 +228,22 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.document_link_targets": "doc",
     "loom.datasets": "doc",
     "loom.dataset_rows": "doc",
+    "loom.knowledge_held_items": "doc",
     "loom.discussion_turns": "doc",
     # An agent's proposed edit of a document: a held document keeps its drafts too.
     "loom.document_drafts": "doc",
+    # A link, end or alias row belongs to the item that asserts it: a held owner keeps its
+    # rows, and links other items hold to it stay theirs.
+    "loom.item_links": "owner_doc",
+    "loom.item_link_ends": "owner_doc",
+    "loom.address_aliases": "owner_doc",
+    "loom.address_alias_owners": "owner_doc",
+    # A link's target check goes with the link: a held owner keeps it.
+    "loom.link_target_checks": "owner_doc",
+    # An item's facet values and the record of what was derived from it.
+    "loom.document_facets": "doc",
+    "loom.document_facet_items": "doc",
+    "loom.item_derivations": "doc",
     "loom.chunk_terms": "version",
     "loom.document_blobs": "blob",
     "loom.blob_uploads": "blob",
@@ -165,11 +251,34 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.knowledge_ingestions": "pending",
     "loom.knowledge_ingest_cancels": "pending",
 }
-# Census tables with a `source_uri` column the hold filter does not apply to, and why.
+# Census tables with a `source_uri` or `owner_uri` column the hold filter does not apply
+# to, and why.
 DOC_FILTER_EXEMPT: dict[str, str] = {
     "loom.decision_sources": (
         "lineage of memory rows, which holds never cover; a decision mined from a held "
         "document follows the cascade's rules"
+    ),
+    "loom.decision_proposals": (
+        "versions of memory rows awaiting review, which holds never cover, as their lineage edges"
+    ),
+    "loom.link_audit_labels": (
+        "audit samples of a source's reference extractor: a sample is no document a hold "
+        "keeps, it names its item's addresses and a span of its text, not the text"
+    ),
+    "loom.label_item_sets": (
+        "a label's references to the items its rows were derived from, keyed by mirror, "
+        "not by namespace: no document a hold keeps, and a row whose label lost an item "
+        "reads for nobody"
+    ),
+    "loom.decision_strata": (
+        "a decision sample's task and item rows: no document a hold keeps, they name an "
+        "item's address and revision, and a label's spans and dates, never its text; a "
+        "privacy removal deletes them by item namespace and address"
+    ),
+    "loom.decision_mining": (
+        "the mining worker's state of a document: no document a hold keeps, it names an "
+        "address, a revision, where its mining stands and decision keys to compare, never "
+        "its text; the worker deletes the row of a document it reads as removed"
     ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
@@ -215,13 +324,26 @@ def mutation_tag(
     `mutation`/`where` or in the values bound to them (its slices); two steps may submit
     the same statement, and the step keeps their tags apart. Without a saga in context
     the tag is unique per call."""
-    saga = _SAGA_ID.get()
-    if not saga:
+    prefix = _saga_tags()
+    if not prefix:
         return f"erasure:{uuid.uuid4().hex}"
     bound = json.dumps(params or {}, sort_keys=True, default=str)
     statement = f"{_STEP.get()}\n{table}\n{mutation}\n{where}\n{bound}"
-    digest = hashlib.sha1(statement.encode()).hexdigest()[:12]
-    return f"erasure:{saga}:{digest}"
+    return f"{prefix}{sha256_text(statement)}"
+
+
+def step_tag() -> str:
+    """The tag a statement the running saga's step sends outside `run_mutation` carries,
+    the same on every run of the step, which `find_pending_mutation` and
+    `wait_for_saga_mutations` find ("" outside a saga)."""
+    prefix = _saga_tags()
+    return f"{prefix}{sha256_text(_STEP.get())}" if prefix else ""
+
+
+def _saga_tags() -> str:
+    """What the tag of every mutation of the running saga begins with ("" outside one)."""
+    saga = _SAGA_ID.get()
+    return f"erasure:{saga}:" if saga else ""
 
 
 def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
@@ -268,6 +390,23 @@ async def find_pending_mutation(
     ch = ch or _default_client()
     rows = await ch.query_all(_mutation_sql(pending_only=True), params=_mutation_params(table, tag))
     return cast("MutationRow", dict(rows[0])) if rows else None
+
+
+async def wait_for_saga_mutations(
+    table: str, *, ch: _CHClient | None = None, wait_s: float | None = None
+) -> None:
+    """Wait until the running saga has no command pending on `table`, under whichever
+    step name it was sent; nothing outside a saga or with none pending. For a step whose
+    runs name their commands apart, before a run sends its first: no run finds another's
+    command by its own tag, so this is how a run waits on the command of the run before
+    it, as `_submit_and_wait` does for a tag both runs share. One that keeps failing
+    fails the run with its reason (MutationFailed), and one that is slow is not sent
+    again behind itself. Every poll reads the pending commands alone: the saga's tags
+    also match the commands it finished on the table, and a finished one created in
+    the pending command's second may be the newest listed."""
+    tags = _saga_tags()
+    if tags:
+        await wait_for_mutation(table, tags, ch=ch, wait_s=wait_s, pending_only=True)
 
 
 async def _submit_and_wait(
@@ -332,16 +471,18 @@ async def run_mutation(
 async def submit_mutation(
     table: str,
     *,
+    orgs: Collection[str] | None,
     mutation: str,
     where: str,
     params: dict[str, Any],
     tag: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """`ALTER TABLE {table} {mutation} WHERE {where}` carrying `tag`, submitted and not
-    waited for: the caller looks for it by tag at its next pass
-    (`find_pending_mutation`, `latest_mutation`)."""
-    await (ch or _default_client()).execute(
+    """`ALTER TABLE {table} {mutation} WHERE {where}` of the rows of `orgs` (None: any
+    org) carrying `tag`, submitted through `mutate_org` and not waited for: the caller looks
+    for it by tag at its next pass (`find_pending_mutation`, `latest_mutation`)."""
+    await mutate_org(
+        orgs,
         f"""
         ALTER TABLE {table}
         {mutation}
@@ -350,6 +491,7 @@ async def submit_mutation(
         SETTINGS mutations_sync = 0
         """,
         params={**params, _MUTATION_TAG_PARAM: tag},
+        client=ch or _default_client(),
     )
 
 
@@ -370,31 +512,59 @@ async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = 
 # included) at once, and their bytes stay in the part until a merge rewrites it or the
 # compaction pass (`erasure_reclaim`) applies the mask. The tables here are wide, hold
 # large rows (a vector, a document, a message, an offloaded blob), or are narrow but large
-# (`read_receipts` and `memory_exposures`, where one reader's rows sit in every monthly
-# part, and `chunk_terms`). Every other table keeps the mutation: its rewrite is cheap, and
-# the bytes leave when it finishes.
+# (both `read_receipts` stores, `memory_exposures` and `run_reads`, where one reader's
+# rows sit in every monthly part, and `chunk_terms`). Every other table keeps the
+# mutation: its rewrite is cheap, and the bytes leave when it finishes.
 # No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
+        "loom.read_receipts_private",
+        # A namespace's or a citer's credits sit in every monthly part, as receipts do.
+        "loom.citation_credits",
         "loom.memory_exposures",
+        "loom.run_reads",
         "loom.memory_embeddings",
         "loom.memory_chunks",
         "loom.code_answers",
         "loom.entity_vectors",
+        "loom.knowledge_catalog_index",  # each line's vector; no projection
         "loom.chunks",
         "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
+        # a namespace's term statistics sit in every part of the table
+        "loom.content_term_stats",
+        # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
+        # each part one user's rows sit in.
+        "loom.chunk_ivf",
+        # The coded copies of memory's `ivf` scopes, for the same reason.
+        "loom.memory_ivf",
+        "loom.memory_chunk_ivf",
+        # Every generation of a namespace's centroids: a rewrite would rewrite the
+        # centroids of every namespace whose generations share the part.
+        "loom.vector_centroids",
+        # An access mirror's sets, one row a distinct access list; no projection.
+        "loom.vector_access_sets",
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.code_paths_parts",  # rows of up to 4 MiB of a shipped index's body
         "loom.session_summaries",
         "loom.entity_summaries",
         "loom.memory_evidence",
         # A session saga's turns: one session's rows sit in a few parts of a wide table.
         "loom.conversations",
         "loom.conversation_embeddings",
+        "loom.conversation_states",
         "loom.embedding_cache",
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
+        "loom.speaker_suppressions",  # a namespace's entries, a few KB each
+        # The older versions of a membership row that named an erased user, beside the
+        # rewrite that left them out: a few rows among every source's memberships.
+        "loom.knowledge_group_members",
+        # The older registry versions that named an erased accountable person: a few rows
+        # among the org's, and the table has no projection.
+        "loom.knowledge_sources",
+        "loom.speaker_outside_rows",  # keys and hashes, a namespace's few
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.code_hook_events",
@@ -421,7 +591,35 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_drafts",
         # Wide rows (quotes of document text), no projection.
         "loom.decision_sources",
+        "loom.decision_proposals",
         "loom.erasure_hold_waits",  # a wait row goes by whole key
+        # Copies of a code namespace's declaration heads and member lines: every version
+        # goes at once, and the table has no projection.
+        "loom.ontology_code_refs",
+        # Links, their target checks, aliases, facet values, derivation records and audit
+        # samples: unpartitioned, so a namespace's rows sit in every part and a mutation
+        # would rewrite them all; the user steps and the privacy purge delete them
+        # lightweight too. No projection, for good.
+        "loom.item_links",
+        "loom.item_link_ends",
+        "loom.link_target_checks",
+        "loom.address_aliases",
+        "loom.address_alias_owners",
+        "loom.document_facets",
+        "loom.document_facet_items",
+        "loom.item_derivations",
+        "loom.link_audit_labels",
+        "loom.live_handles",  # wide rows of upstream rows, no projection
+        # Answer records and labels: one user's rows sit in every monthly part, and the
+        # table has no projection.
+        "loom.answer_feedback",
+        # A presenter's listings and the presenter sets that name a person: one person's
+        # rows sit among every presenter's of each source, and neither has a projection.
+        "loom.knowledge_presenter_listing",
+        "loom.knowledge_presenter_sets",
+        # Decision stratum tasks and their labels: one user's rows sit in every task's
+        # part, and the table has no projection.
+        "loom.decision_strata",
     }
 )
 
@@ -453,6 +651,17 @@ async def run_lightweight_delete(
     )
 
 
+async def delete_counted(ch: _CHClient, table: str, where: str, params: dict[str, Any]) -> int:
+    """Count the rows of `table` matching `where`, then delete them with a lightweight
+    delete when there are any: a step that deletes by whole key, whose keys it read first.
+    The rows counted."""
+    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params)
+    n = int((row or {}).get("n") or 0)
+    if n:
+        await run_lightweight_delete(table, where=where, params=params, ch=ch)
+    return n
+
+
 async def run_keeper_delete(
     table: str, *, where: str, params: dict[str, Any], ch: _CHClient | None = None
 ) -> None:
@@ -464,14 +673,25 @@ async def run_keeper_delete(
     )
 
 
+def mutation_poll_s(elapsed: float) -> float:
+    """The wait before the next read of `system.mutations`, `elapsed` seconds into a wait
+    for a mutation: `_MUTATION_POLL_S`, then `_MUTATION_POLL_SLOW_S` past
+    `_MUTATION_POLL_SLOW_AFTER_S`."""
+    return _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
+
+
 async def wait_for_mutation(
     table: str,
     tag: str,
     *,
     ch: _CHClient | None = None,
     wait_s: float | None = None,
+    pending_only: bool = False,
 ) -> MutationRow | None:
-    """Poll system.mutations until the command carrying `tag` is done."""
+    """Poll system.mutations until the command carrying `tag` is done. With
+    `pending_only` every poll reads the pending commands alone, and the wait ends at the
+    first that lists none, the first poll too: for a tag several commands carry (a
+    saga's prefix), where the newest command listed may be a finished one."""
     ch = ch or _default_client()
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
@@ -483,11 +703,13 @@ async def wait_for_mutation(
     last_reason = ""
     while True:
         rows = await ch.query_all(
-            _mutation_sql(pending_only=False), params=_mutation_params(table, tag)
+            _mutation_sql(pending_only=pending_only), params=_mutation_params(table, tag)
         )
         row = rows[0] if rows else None
         elapsed = time.monotonic() - started
         if row is None:
+            if pending_only:  # none was pending, or the last one is done
+                return None
             if seen or elapsed >= _MUTATION_FIRST_SEEN_GRACE_S:
                 if not seen:
                     log.warning(
@@ -499,6 +721,13 @@ async def wait_for_mutation(
                     )
                 return None
         else:
+            if pending_only and not seen:
+                log.info(
+                    "erasure: mutation %s on %s is still pending (parts_to_do=%s); waiting for it",
+                    row.get("mutation_id"),
+                    table,
+                    row.get("parts_to_do"),
+                )
             seen = True
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))
@@ -537,19 +766,31 @@ async def wait_for_mutation(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
                 f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
-        await asyncio.sleep(
-            _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
-        )
+        await asyncio.sleep(mutation_poll_s(elapsed))
 
 
 def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
-    column name too (`memory_namespace`)."""
-    return where.replace(NS_EQ, NS_IN)
+    column name too (`memory_namespace`), and the same for a label item's `mirror` and a
+    shadow's clusters (`SHADOW_CLUSTERS_EQ`); `has(namespaces_read, {ns:String})` →
+    `hasAny(namespaces_read, {ns:Array(String)})`, and the same for a precedent's
+    `window_namespaces`."""
+    return (
+        where.replace(SHADOW_CLUSTERS_EQ, SHADOW_CLUSTERS_IN)
+        .replace(NS_EQ, NS_IN)
+        .replace(MIRROR_NS_EQ, MIRROR_NS_IN)
+        .replace(READ_NS_HAS, READ_NS_HAS_ANY)
+        .replace(WINDOW_NS_HAS, WINDOW_NS_HAS_ANY)
+    )
 
 
 def namespaces_of(namespace: str | Sequence[str]) -> list[str]:
     return [namespace] if isinstance(namespace, str) else [str(x) for x in namespace]
+
+
+# Run between a step's count and its mutation, when the count is above zero, with the
+# mutation's WHERE and parameters as the statement runs them.
+BeforeMutation = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 async def count_then_mutate(
@@ -561,6 +802,7 @@ async def count_then_mutate(
     params: dict[str, Any],
     final: bool = True,
     set_now_param: str = "now",
+    before_mutation: BeforeMutation | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Generic erasure step: count, then ALTER UPDATE/DELETE.
@@ -569,7 +811,8 @@ async def count_then_mutate(
     `UPDATE tombstoned_at = {now:DateTime}` or `DELETE`. Adds `now` to
     params automatically if `set_now_param` is referenced. Returns row count.
     A `DELETE` of a table in `LIGHTWEIGHT_PURGE_TABLES` is a lightweight delete. Both
-    WHEREs carry the legal-hold filter of the block (`doc_filter_sql`).
+    WHEREs carry the legal-hold filter of the block (`doc_filter_sql`). With rows to
+    change, `before_mutation` runs first, and an error it raises stops the step.
     """
     ch = ch or _default_client()
     # A list of namespaces in `ns`: the same predicate, once, over every
@@ -595,6 +838,8 @@ async def count_then_mutate(
     n = int(row["n"]) if row else 0
     if n == 0:
         return 0
+    if before_mutation is not None:
+        await before_mutation(mutation_where, params)
     if mutation == "DELETE" and table in LIGHTWEIGHT_PURGE_TABLES:
         await run_lightweight_delete(table, where=mutation_where, params=params, ch=ch)
     else:
@@ -614,11 +859,15 @@ async def tombstone_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
+    final: bool = True,
 ) -> int:
     """Stamp `tombstoned_at` on the scope's live rows of a version table. An erasure
     deletes every row it reaches; a user erasure stamps the user's `loom.memory` rows
     first so no read serves them while its later steps still find the user's keys in
-    them, and `memory.retire` deletes them."""
+    them, and `memory.retire` deletes them. A row step of a user erasure stamps the rows
+    its stamp names, among those it deletes, before it reads their keys, with
+    `final=False`: its count is of the stored rows the stamp would change, as
+    `delete_scoped` counts its own, and it only decides whether the stamp is sent."""
     where = f"org = {{org:String}} AND tombstoned_at IS NULL AND {scope_where}"
     return await count_then_mutate(
         table,
@@ -626,6 +875,7 @@ async def tombstone_scoped(
         mutation="UPDATE tombstoned_at = {now:DateTime}",
         mutation_where=where,
         params={"org": org, **params},
+        final=final,
         ch=ch,
     )
 
@@ -650,9 +900,11 @@ async def delete_scoped(
     params: dict[str, Any],
     ch: _CHClient | None,
     tombstoned_by: datetime | None = None,
+    before_delete: BeforeMutation | None = None,
 ) -> int:
     """Delete every row of the scope, a tombstoned one too: counted without FINAL, as
-    the census counts them. With `tombstoned_by`, only the rows tombstoned by then."""
+    the census counts them. With `tombstoned_by`, only the rows tombstoned by then;
+    `before_delete` runs between the count and the delete (`count_then_mutate`)."""
     where = f"org = {{org:String}} AND {scope_where}"
     if tombstoned_by is not None:
         where += f" AND {TOMBSTONED_BY}"
@@ -664,5 +916,6 @@ async def delete_scoped(
         mutation_where=where,
         params={"org": org, **params},
         final=False,
+        before_mutation=before_delete,
         ch=ch,
     )

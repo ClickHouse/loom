@@ -51,6 +51,9 @@ class _Site:
     """A reader class: it serves the pages its profile names, whose text the test edits
     between turns. A page's revision is its text's length and first word."""
 
+    budgeted = True
+    absence_retires = True
+
     def __init__(self, profile: Profile) -> None:
         self.pages: dict[str, str] = dict(profile.config["pages"])
 
@@ -120,7 +123,9 @@ async def test_a_service_workers_documents_reach_a_shared_namespace(
         return built[-1]
 
     backend = ServiceBackend([profile], {"pages": pages})
-    administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    administrator = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
     made = _post(
         base,
         administrator,
@@ -130,6 +135,7 @@ async def test_a_service_workers_documents_reach_a_shared_namespace(
             "namespace": DOCS,
             "name": NAME,
             "worker_subject": SERVICE,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "docs",
             "generation": 1,
@@ -176,6 +182,7 @@ async def test_a_service_workers_documents_reach_a_shared_namespace(
         )
         assert hit["synced_from"] == {
             "name": NAME,
+            "kind": "pages",
             "document_id": "harbour",
             "synced_at": sync["verified_at"],
             "uploaded_by": SERVICE,
@@ -247,7 +254,9 @@ async def test_a_listing_that_loses_half_its_items_retires_nothing_until_accepte
         return built[-1]
 
     backend = ServiceBackend([profile], {"pages": reader})
-    registrant = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    registrant = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
     source = {"org": org, "namespace": DOCS, "name": NAME}
     made = _post(
         base,
@@ -256,6 +265,7 @@ async def test_a_listing_that_loses_half_its_items_retires_nothing_until_accepte
         {
             **source,
             "worker_subject": SERVICE,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "docs",
             "generation": 1,
@@ -446,7 +456,9 @@ async def test_a_static_site_is_imported_edited_and_retired(
         [profile],
         {"sitemap": partial(SitemapSite, transport=carried, resolve=resolve, sleep=wait)},
     )
-    administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    administrator = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
     made = _post(
         base,
         administrator,
@@ -456,6 +468,7 @@ async def test_a_static_site_is_imported_edited_and_retired(
             "namespace": DOCS,
             "name": NAME,
             "worker_subject": SERVICE,
+            "upstream_rights": "none",
             "reader": "sitemap",
             "ref": "docs",
             "generation": 1,
@@ -505,6 +518,7 @@ async def test_a_static_site_is_imported_edited_and_retired(
         )
         assert hit["synced_from"] == {
             "name": NAME,
+            "kind": "sitemap",
             "document_id": "/guide/quillfen.html",
             "synced_at": sync["verified_at"],
             "uploaded_by": SERVICE,
@@ -602,8 +616,10 @@ class _Records:
         repository: str = REPOSITORY,
         private: int = 0,
         deleted: int = 0,
+        **columns: Any,
     ) -> None:
-        """Write a version of record `number`, changed `minute` minutes into the day."""
+        """Write a version of record `number`, changed `minute` minutes into the day, with
+        the value of each further column the table was given in `columns`."""
         row = [
             f"{repository}#{number}",
             repository,
@@ -617,11 +633,12 @@ class _Records:
             private,
             deleted,
             "2099-01-01 00:00:00.000",
+            *columns.values(),
         ]
         self.client.insert(
             "records",
             [row],
-            column_names=_RECORD_COLUMNS,
+            column_names=[*_RECORD_COLUMNS, *columns],
             database=self.database,
             settings={"async_insert": 0},
         )
@@ -629,6 +646,9 @@ class _Records:
     def profile(self) -> dict[str, Any]:
         return {
             "reader": "table",
+            "contract": 1,
+            "access": "namespace",
+            "deletion_mode": "snapshot",
             "origin": self.origin,
             "database": self.database,
             "table": "records",
@@ -681,7 +701,9 @@ async def test_a_table_of_records_is_imported_edited_and_retired(
         records.write(1, "The otherhull pump is elsewhere.", minute=32, repository="acme/gadgets")
         profile = parse_profile(json.dumps(records.profile()).encode())
         backend = ServiceBackend([profile])
-        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        administrator = mint_test_token(
+            org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+        )
         made = _post(
             base,
             administrator,
@@ -691,6 +713,7 @@ async def test_a_table_of_records_is_imported_edited_and_retired(
                 "namespace": DOCS,
                 "name": NAME,
                 "worker_subject": SERVICE,
+                "upstream_rights": "none",
                 "reader": "table",
                 "ref": "records",
                 "generation": 1,
@@ -743,6 +766,7 @@ async def test_a_table_of_records_is_imported_edited_and_retired(
             )
             assert hit["synced_from"] == {
                 "name": NAME,
+                "kind": "table",
                 "document_id": first,
                 "synced_at": sync["verified_at"],
                 "uploaded_by": SERVICE,

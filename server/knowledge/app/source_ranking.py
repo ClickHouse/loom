@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.datetimes import parse_iso_dt
-from server.knowledge.app.search import ChunkHit, _provenance, _structure, fuse_rrf
+from server.knowledge.app.search import ChunkHit, _provenance, _structure, fuse_rrf, one_leg
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.search_order import newest_first
 from server.knowledge.store.source_candidates import Leg
+
+if TYPE_CHECKING:
+    from server.knowledge.app.search_legs import Fusion
 
 
 @dataclass(frozen=True)
@@ -33,9 +36,11 @@ def _key(hit: ChunkHit) -> tuple[str, str, int, int, int]:
     return hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version, hit.revision
 
 
-def _mirror_hit(item: Hydrated, leg: Leg) -> ChunkHit:
+def _mirror_hit(item: Hydrated, leg: Leg, matched: tuple[str, ...]) -> ChunkHit:
     candidate, row = item.admitted.candidate, item.row
     distance, lexical = float(candidate["distance"]), float(candidate["lexical"])
+    # The rewrite leg's statement measures each copy from the query too.
+    measured = candidate.get("query_distance")
     return ChunkHit(
         namespace=candidate["namespace"],
         source_uri=candidate["source_uri"],
@@ -50,6 +55,8 @@ def _mirror_hit(item: Hydrated, leg: Leg) -> ChunkHit:
         keys_matched=tuple(candidate["matched"]),
         ingested_at=row.get("ingested_at"),
         dated_at=parse_iso_dt(candidate.get("dated_at")),
+        matched=matched,
+        query_distance=None if measured is None else float(measured),
         **_structure(row),
         **_provenance(row),
     )
@@ -86,9 +93,12 @@ def rank(
     legs: tuple[Leg, ...],
     fallback: list[ChunkHit],
     top_k: int,
-    lexical_weight: float = 1.0,
+    fusion: Fusion,
+    recent_match: tuple[str, ...] = (),
 ) -> list[RankedHit]:
-    """Fuse storage identities, then select complete copies before the public limit."""
+    """Fuse storage identities by `fusion` (`search_legs.read_fusion`), then select
+    complete copies before the public limit. `recent_match` is what matched each copy the
+    `recent` leg found (`search.recent_match`), as its ordinary hits carry it."""
     shadows = ordinary_families({leg: ordinary.get(leg, []) for leg in legs})
     pools = {leg: list(ordinary.get(leg, [])) for leg in legs}
     proofs = {}
@@ -98,7 +108,7 @@ def rank(
             family = (admitted.namespace, admitted.candidate["source_uri"].rsplit("#", 1)[0])
             if family in shadows:
                 continue
-            hit = _mirror_hit(item, leg)
+            hit = _mirror_hit(item, leg, recent_match if leg == "recent" else ())
             proofs[_key(hit)] = admitted
             pools[leg].append(hit)
     if not proofs:
@@ -110,16 +120,11 @@ def rank(
         for leg, pool in pools.items()
     }
     if len(legs) == 1:
-        ranked = pools[legs[0]]
+        ranked = one_leg(legs[0], pools[legs[0]])
     else:
+        weights, k = fusion
         # An early fused limit could be consumed by different copies of one chunk.
-        ranked = fuse_rrf(
-            pools.get("semantic", []),
-            pools.get("lexical", []),
-            keyed=pools.get("keys", []),
-            top_k=sum(map(len, pools.values())),
-            w_lex=lexical_weight,
-        )
+        ranked = fuse_rrf(pools, top_k=sum(map(len, pools.values())), weights=weights, k=k)
     out, seen = [], set()
     for hit in ranked:
         proof = proofs.get(_key(hit))

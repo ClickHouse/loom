@@ -18,12 +18,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
-from server.code.app import anchor_follow, anchor_reads
+from server.code.app import anchor_follow, anchor_reads, anchor_since
 from server.code.domain import anchor_rows
-from server.code.domain.anchor import NO_BASELINE, Definition, Shape
+from server.code.domain.anchor import NO_BASELINE, Definition, Link, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
+from server.core import leases
+from server.core.ch_params import FIELD_BYTES
+from server.core.errors import IdentityIncompleteError
+from server.core.leases import LeaseBusy
 from server.erasure.store import steps_memory
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters, read_filters_bound, row_in_read_scope
+from server.memory.api.models_kinds import kind_state
 from server.memory.app import (
     code_link_pass,
     code_link_policy,
@@ -31,10 +39,15 @@ from server.memory.app import (
     code_link_recheck,
     code_link_rehash,
     code_links,
+    code_state,
 )
 from server.memory.app.code_link_recheck import MEMORY_LINKS
 from server.memory.domain import code_change
+from server.observability import degradations
 from server.settings import settings
+from tests.unit.claims_fake import FakeLockTable
+from tests.unit.principals import acting_as, principal
+from tests.unit.test_event_refs_store import _Recording as _Statements
 
 # the policy's own texts and judge, which the `world` fixture stubs
 _TEXTS, _JUDGE = code_link_policy._texts, code_link_policy._judge
@@ -48,9 +61,13 @@ _REAL_GREP_LINES = code_links.code.grep_lines
 
 @pytest.fixture(autouse=True)
 def _no_remembered_anchors():
-    anchor_follow._anchors.clear()  # tests reuse the commit names c0, c1, …
+    # tests reuse the commit names c0, c1, …
+    remembered = (anchor_follow._anchors, anchor_since._plain)
+    for cache in remembered:
+        cache.clear()
     yield
-    anchor_follow._anchors.clear()
+    for cache in remembered:
+        cache.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -115,6 +132,7 @@ def _row(mid: str, **kw: Any) -> dict[str, Any]:
         "user_id": "-",
         "session_id": "-",
         "memory_key": mid,
+        "memory_type": "semantic",
         "status": "active",
         "tombstoned_at": None,
         "tags": [],
@@ -150,6 +168,10 @@ def world(monkeypatch):
         return [
             _full(
                 {
+                    **{
+                        k: (rows[m] if m in rows else _row(m))[k]
+                        for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
+                    },
                     "memory_id": m,
                     "code_namespace": "code-a",
                     "state": s,
@@ -530,6 +552,134 @@ def _checked_long_ago(monkeypatch) -> datetime:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("restored", [True, False])
+@pytest.mark.parametrize("during", [False, True])
+async def test_ambiguous_policy_rechecks_the_holder_around_judgement(
+    world, monkeypatch, restored, during
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    calls = 0
+
+    async def heads(org, selected):
+        nonlocal calls
+        calls += 1
+        if calls <= 1 + int(during):
+            return [world.rows["m"]]
+        other = _row("m", agent="other")
+        return [world.rows["m"], other] if restored else [other]
+
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    result = await _apply()
+    assert not result.errors
+    assert world.judged == (["m"] if during else [])
+    assert not _cleared(world)
+    assert not result.suggested
+    assert not any(r["suggestion"] for r in world.cleared)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("judged", [True, False])
+async def test_ambiguous_policy_rechecks_the_holder_without_a_suggestion(
+    world, monkeypatch, replace, judged
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+
+    async def no_result(*args):
+        if replace:
+            world.rows["m"] = _row("m", agent="other")
+        return None
+
+    async def unsure(claim, link, texts, head, budget, *, writer=""):
+        budget.judgements -= 1
+        return await no_result()
+
+    if judged:
+        monkeypatch.setattr(code_link_policy, "_judge", unsure)
+    else:
+        monkeypatch.setattr(code_link_policy, "_texts", no_result)
+    result = await _apply()
+    assert not result.errors
+    assert not result.suggested
+    assert _cleared(world) == ([] if replace else ["m"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["holder", "writer"])
+async def test_an_ambiguous_policy_page_leaves_the_next_memory_a_turn(
+    world, monkeypatch, other
+) -> None:
+    then = _checked_long_ago(monkeypatch)
+    ids = [f"m{i:03d}" for i in range(105)]
+    for mid in ids:
+        world.rows[mid] = _row(mid)
+        world.states[mid] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    reads = code_links.store.for_memories
+
+    async def policy_due(org, cns, version, *, limit):
+        checks = {r["memory_id"]: r["checked_at"] for r in world.cleared}
+        return sorted(ids, key=lambda mid: checks.get(mid, then))[:limit]
+
+    async def for_memories(org, selected):
+        rows = await reads(org, selected)
+        link = next(r for r in rows if r["memory_id"] != ids[-1])
+        return rows + [
+            link | {"code_namespace": "code-b"},
+            link | {"fingerprint_version": "old"},
+            link | {"policy_due": 0, "qualified_name": "done"},
+        ]
+
+    async def heads(org, selected):
+        answer = []
+        for mid in selected:
+            if mid == ids[-1] or other == "holder":
+                answer.append(world.rows[mid])
+            if mid != ids[-1]:
+                answer.append(_row(mid, agent="other"))
+        return answer
+
+    monkeypatch.setattr(code_links.store, "policy_due", policy_due)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    assert not (await _apply(budget=1)).errors
+    assert world.judged == []
+    first = world.cleared.copy()
+    assert not (await _apply(budget=1)).errors
+    assert world.judged == [ids[-1]]
+    assert _cleared(world) == [ids[-1]]
+    assert [a["memory_id"] for a in first] == ids[:-1]
+    assert all(a["checked_at"] > then and a["policy_due"] == 1 for a in first)
+    assert all(
+        a["code_namespace"] == "code-a" and a["fingerprint_version"] == fingerprint_version()
+        for a in first
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removed_first", [True, False])
+async def test_ambiguous_policy_can_resume_after_one_copy_is_removed(
+    world, monkeypatch, removed_first
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    deleted = _row("m", agent="gone", tombstoned_at="2026-01-01")
+
+    async def heads(org, selected):
+        both = [deleted, world.rows["m"]]
+        return both if removed_first else both[::-1]
+
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    assert not (await _apply()).errors
+    assert world.judged == ["m"] and _cleared(world) == ["m"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_judgement_stays_due_behind_the_rest(world, monkeypatch) -> None:
     async def judge(claim, link, texts, head, budget, *, writer=""):
         budget.judgements -= 1
@@ -548,6 +698,65 @@ async def test_a_failed_judgement_stays_due_behind_the_rest(world, monkeypatch) 
     rows = {r["qualified_name"]: r for r in world.cleared}
     assert rows["a.f0"]["policy_due"] == 1 and rows["a.f0"]["checked_at"] > then
     assert (rows["a.f1"]["policy_due"], rows["a.f1"]["checked_at"]) == (0, then)
+
+
+@pytest.mark.asyncio
+async def test_a_judgement_refused_under_none_stays_due_with_no_backoff(world, monkeypatch) -> None:
+    """LOOM_LLM_PROVIDER=none applied mid-pass refuses a judgement's client: no failure,
+    the link stays due with no backoff stamp, as a held call's. Fails when the refusal is
+    counted as a failed judgement."""
+    from server.core.errors import LLMDisabledError
+
+    async def judge(claim, link, texts, head, budget, *, writer=""):
+        budget.judgements -= 1
+        if link["qualified_name"] == "a.f0":
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return None
+
+    monkeypatch.setattr(code_link_policy, "_judge", judge)
+    then = _checked_long_ago(monkeypatch)
+    world.rows["a"] = _row("a")
+    world.states["a"] = ["changed", "changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    result = await _apply()
+    assert result.errors == []
+    rows = {r["qualified_name"]: r for r in world.cleared}
+    assert (rows["a.f0"]["policy_due"], rows["a.f0"]["checked_at"]) == (1, then)
+    assert (rows["a.f1"]["policy_due"], rows["a.f1"]["checked_at"]) == (0, then)
+
+
+@pytest.mark.asyncio
+async def test_the_links_after_none_applies_mid_pass_are_neither_read_nor_judged(
+    world, monkeypatch
+) -> None:
+    """Once LOOM_LLM_PROVIDER=none applies at one judgement, the memory's later changed
+    links are not read or judged, and spend no judgement of the budget: they stay due,
+    with no stamp. Fails without the loop's check, which reads and judges the next link,
+    or with the check after the read."""
+    from server.core.errors import LLMDisabledError
+    from server.settings import settings
+
+    judged: list[str] = []
+    read: list[str] = []
+
+    async def texts(files, claim, link, head):
+        read.append(link["qualified_name"])
+        return code_link_policy._Texts("old", "new", Definition("a.py", "a.f", "f"))
+
+    async def judge(claim, link, texts, head, budget, *, writer=""):
+        judged.append(link["qualified_name"])
+        budget.judgements -= 1
+        monkeypatch.setattr(settings, "llm_provider", "none")
+        raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+
+    monkeypatch.setattr(code_link_policy, "_judge", judge)
+    monkeypatch.setattr(code_link_policy, "_texts", texts)
+    _checked_long_ago(monkeypatch)
+    world.rows["a"] = _row("a")
+    world.states["a"] = ["changed", "changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    result = await _apply()
+    assert (result.errors, read, judged, world.cleared) == ([], ["a.f0"], ["a.f0"], [])
 
 
 @pytest.mark.asyncio
@@ -1072,36 +1281,6 @@ async def test_an_empty_queue_moves_the_cursor_to_the_reads_cutoff(monkeypatch) 
     assert await code_links.link_queued(old, 100, code_link_pass.PassResult(), refused=[]) == cutoff
 
 
-@pytest.mark.asyncio
-async def test_links_name_only_repositories_the_caller_may_read(monkeypatch) -> None:
-    rows = [
-        _full(
-            {
-                "memory_id": "m",
-                "code_namespace": cns,
-                "path": f"{cns}.py",
-                "qualified_name": "f",
-                "state": "fresh",
-                "inputs_hash": _inputs(_row("m")),
-            }
-        )
-        for cns in ("code-open", "code-secret")
-    ]
-
-    async def for_memories(org, ids):
-        return rows
-
-    async def readable(org, nss):
-        return nss - {"code-secret"}
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    links = await code_link_reads.links_of("o", _row("m"))
-    assert [x.code_namespace for x in links] == ["code-open"]
-
-
 def test_a_memory_naming_more_than_the_cap_is_marked_incomplete() -> None:
     from server.code.domain.anchor import Definition, Mention
 
@@ -1204,11 +1383,17 @@ def _search(**kw: Any) -> Any:
 
 @pytest.fixture
 def served(monkeypatch):
+    """The link store's reads behind a hit's code state, answered from `heads`, `links`
+    and `policy`. The heads read keeps to the read scope it is handed, as its statement
+    does; `scopes` holds the scope of each heads read and `link_reads` each links read."""
     heads: list[dict[str, Any]] = []
     links: dict[str, list[dict[str, Any]]] = {}
     policy: dict[str, str] = {}
+    scopes: list[ReadFilters] = []
+    link_reads: list[Any] = []
 
     async def live_links(org, idents):
+        link_reads.append(idents)
         made = {h["mid"]: _inputs(h) for h in heads}
         return [
             _full({"inputs_hash": made[h["mid"]], **a, **{c: h[c] for c in IDENT}})
@@ -1217,8 +1402,14 @@ def served(monkeypatch):
             for a in links.get(h["mid"], [])
         ]
 
-    async def served_heads(org, keys):
-        return [h for h in heads if (h["namespace"], h["memory_key"]) in set(keys)]
+    async def served_heads(org, idents, *, scope):
+        scopes.append(scope)
+        return [
+            h
+            for h in heads
+            if tuple(h[c] for c in IDENT) in set(idents)
+            and row_in_read_scope(scope, h["user_id"], h["session_id"])
+        ]
 
     async def policies(org, nss):
         return {ns: policy[ns] for ns in nss if ns in policy}
@@ -1232,7 +1423,9 @@ def served(monkeypatch):
     monkeypatch.setattr(code_links.store, "code_change_policies", policies)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
     monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    return SimpleNamespace(heads=heads, links=links, policy=policy)
+    return SimpleNamespace(
+        heads=heads, links=links, policy=policy, scopes=scopes, link_reads=link_reads
+    )
 
 
 IDENT = ("namespace", "agent", "user_id", "session_id", "memory_key")
@@ -1255,6 +1448,58 @@ async def test_a_hit_is_the_stored_memory_its_leg_read(served) -> None:
     unknown = [_hit("k", who=None), _hit("k", who=("a", "cy", "s3"))]
     await code_link_reads.annotate_hits(_search(), unknown)
     assert [h.code_state for h in unknown] == ["", ""]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["pinned", "own_session", "namespace"])
+async def test_a_hits_heads_are_read_inside_the_requests_scope(served, kind: str) -> None:
+    """The heads behind a hit's code state are read under the request's read scope, by
+    the annotation and by the heads read alike: for a token pinned to a user, a request
+    bound to one session and a token that reads the whole namespace. The hit's state and
+    links are the same under each."""
+    served.heads += [
+        _row("mine", memory_key="k", user_id="u1", session_id="s1"),
+        _row("theirs", memory_key="k", user_id="u2", session_id="s1"),
+    ]
+    served.links.update(mine=[_link("mine", "changed")], theirs=[_link("theirs", "fresh")])
+    auth = {
+        "pinned": principal(read_user_id="u1"),
+        "own_session": principal(read_scope="own_session"),
+        "namespace": principal(),
+    }[kind]
+    # a token alone resolves no session: the transport binds the one the request names
+    session = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    bound = read_filters_bound(auth, session) if kind == "own_session" else contextlib.nullcontext()
+    who = ("a", "u1", "s1")
+    hits = [_hit("k", who=who)]
+    with acting_as(auth), bound:
+        scope = request_scope()
+        await code_link_reads.annotate_hits(_search(), hits)
+        (memory,) = await code_link_reads.hit_memories(_search(), [_hit("k", who=who)])
+
+    assert scope.narrowed is (kind != "namespace")
+    assert served.scopes == [scope, scope]
+    assert [(h.code_state, [a["memory_id"] for a in h._code_links]) for h in hits] == [
+        ("changed", ["mine"])
+    ]
+    assert memory is not None and memory["mid"] == "mine"
+    assert [(a["memory_id"], a["state"]) for a in memory["links"]] == [("mine", "changed")]
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_scope_reads_no_link(served) -> None:
+    """A token whose `own_session` scope names no session: the annotation and the heads
+    read each raise the scope's refusal before a link or a head is read, and the
+    annotation notes no unread links."""
+    served.heads.append(_row("m", memory_key="k"))
+    served.links["m"] = [_link("m", "changed")]
+    degradations.begin()
+    with acting_as(principal(read_scope="own_session")):
+        for read in (code_link_reads.annotate_hits, code_link_reads.hit_memories):
+            with pytest.raises(IdentityIncompleteError):
+                await read(_search(), [_hit("k")])
+    assert served.link_reads == [] and served.scopes == []
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio
@@ -1551,6 +1796,16 @@ async def test_a_startup_pack_reads_no_link_where_no_repository_is_indexed(
     monkeypatch.setattr(code_links.code, "code_namespaces", list)
     served.heads.append(_row("m"))
     lines = await _startup_lines(monkeypatch, served, recent=["m"])
+    assert len(lines) == 1 and "memory:agent-a/m " in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_startup_hint_too_long_for_the_section_leaves_the_lines_after_it(
+    served, monkeypatch
+) -> None:
+    monkeypatch.setattr(code_links.code, "code_namespaces", list)
+    served.heads += [_row("hint:aa", value="note " * 1000), _row("m")]
+    lines = await _startup_lines(monkeypatch, served, recent=["hint:aa", "m"])
     assert len(lines) == 1 and "memory:agent-a/m " in lines[0]
 
 
@@ -2130,7 +2385,7 @@ async def test_stale_links_read_only_repositories_the_caller_may_read(monkeypatc
     monkeypatch.setattr(code_links.store, "stale_of_served", stale_of_served)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
     monkeypatch.setattr(code_link_reads, "configured_repos", lambda: cfgs)
-    monkeypatch.setattr(code_link_reads, "repo_tag", lambda r: f"repo:{r}")
+    monkeypatch.setattr(code_link_reads, "entry_tag", lambda remote, repo: f"repo:{remote or repo}")
     monkeypatch.setattr(
         code_link_reads.code, "trunk_namespace", lambda org, ns: "" if ns == "ns" else ns
     )
@@ -2175,27 +2430,6 @@ async def test_stale_links_read_served_heads_and_only_the_columns_they_need() ->
     assert "ORDER BY l.checked_at DESC" in ch.sql and ch.params["lim"] == 1  # the count rides it
     await store.stale_of_served("o", "ns", ["missing"], ch=ch, **kw)
     assert "mks:" not in ch.sql
-
-
-@pytest.mark.asyncio
-async def test_a_memory_get_reads_no_links_where_no_repository_is_configured(monkeypatch) -> None:
-    async def for_memories(org, ids):
-        raise AssertionError("no link is read")
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: [])
-    assert await code_link_reads.links_of("o", _row("m")) == []
-
-
-@pytest.mark.asyncio
-async def test_a_memory_get_reads_no_links_of_a_memory_naming_no_repository(monkeypatch) -> None:
-    async def for_memories(org, ids):
-        raise AssertionError("no link is read")
-
-    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
-    monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "")
-    assert await code_link_reads.links_of("o", _row("m")) == []
 
 
 @pytest.mark.asyncio
@@ -2602,6 +2836,46 @@ async def test_live_links_are_read_by_identity_through_the_key_index() -> None:
     assert "FINAL WHERE tombstoned_at IS NULL" in sql
 
 
+# 500 identities whose keys are 211 characters long: more than one parameter carries
+_LONG_IDENTS = [("n", "a", "-", "-", f"{n:03d}" + "k" * 208) for n in range(500)]
+
+
+@pytest.mark.asyncio
+async def test_a_long_identity_list_of_links_is_read_in_slices_that_each_fit() -> None:
+    """The links of a list longer than one parameter carries are read by one statement
+    text a slice at a time, the identities and the keys of each slice inside the bound on
+    a parameter, the keys those of the slice's own identities, and every identity read
+    once."""
+    recorded = _Statements()
+    assert await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded) == []
+    sent = [params for _, params in recorded.reads]
+    assert len(sent) > 1
+    assert len({sql for sql, _ in recorded.reads}) == 1
+    for params in sent:
+        sizes = {name: len(format_bind_value(params[name]).encode()) for name in ("ids", "mks")}
+        assert max(sizes.values()) <= FIELD_BYTES, sizes
+        assert params["mks"] == sorted({i[4] for i in params["ids"]})
+    assert [i for params in sent for i in params["ids"]] == _LONG_IDENTS
+
+
+@pytest.mark.asyncio
+async def test_a_failing_slice_fails_the_read_of_the_links() -> None:
+    """The second slice's statement fails: the read raises that error and answers no
+    links, so the first slice's are never taken for those of the whole list."""
+
+    class _SecondFails(_Statements):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            await super().query_all(sql, params)
+            if len(self.reads) == 2:
+                raise LookupError("the second slice")
+            return []
+
+    recorded = _SecondFails()
+    with pytest.raises(LookupError):
+        await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded)
+    assert len(recorded.reads) == 2
+
+
 def test_links_off_never_hide_a_memory(monkeypatch) -> None:
     from server.settings import settings
 
@@ -2747,6 +3021,158 @@ async def test_a_cut_head_the_mirror_lost_is_dropped_not_followed(monkeypatch) -
     )
     # what that pass wrote is in no diff: every link is read again, as after a force-push
     assert state["read"] == [None] and state["checked"] == "h3"
+
+
+_PARKED_HISTORY = {
+    "c0": {"a.py": "def fa(n):\n    return n\n", "b.py": "def fb(n):\n    return n\n"},
+    "c1": {
+        "a.py": "def fa(n):\n    return n\n",
+        "b.py": "def fb(n):\n    return n\n",
+        "c.py": "def fc(n):\n    return n\n",
+        "d.py": "def fd(n):\n    return n\n",
+    },
+    "c2": {
+        "a.py": "def fa(n):\n    return n + 1\n",
+        "b.py": "def fb(n):\n    return n\n",
+        "c.py": "def fc(n):\n    return n + 1\n",
+        "d.py": "def fd(n):\n    return n\n",
+    },
+}
+
+
+def _linked(mid: str, path: str, commit: str) -> dict[str, Any]:
+    """A fresh link from memory `mid` to the one definition of `path` at `commit`."""
+    (d,) = _file(path, _PARKED_HISTORY[commit][path]).defs
+    return _full(
+        {
+            "org": "o",
+            "code_namespace": "code-a",
+            "memory_id": mid,
+            "path": path,
+            "qualified_name": d.qualified_name,
+            "body_hash": d.body_hash,
+            "checked_hash": d.body_hash,
+            "start_line": d.start_line,
+            "end_line": d.end_line,
+            "state": "fresh",
+            "checked_commit": commit,
+            "anchored_commit": commit,
+            "anchored_path": path,
+            "anchored_hash": d.body_hash,
+            "anchored_name": d.qualified_name,
+            "version": 1,
+            "covered": 1,
+        }
+    )
+
+
+def _read_at_c2(path: str, commit: str, state: str) -> Link:
+    """The link `_linked(_, path, commit)` becomes in `state` once read at c2, every field:
+    the body it was anchored on kept, its lines and checked prints those of c2."""
+    (was,) = _file(path, _PARKED_HISTORY[commit][path]).defs
+    (now,) = _file(path, _PARKED_HISTORY["c2"][path]).defs
+    return Link(
+        path,
+        now.qualified_name,
+        was.body_hash,
+        state,
+        changed_since="c2" if state == "changed" else "",
+        start_line=now.start_line,
+        end_line=now.end_line,
+        checked_hash=now.body_hash,
+        checked_sig_hash=now.sig_hash,
+        checked_doc_blind_hash=now.doc_blind_hash,
+        checked_own_hash=now.own_hash,
+        checked_member_prints=now.member_prints,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_with_no_deadline_writes_its_parked_and_followed_links_in_order(
+    monkeypatch,
+) -> None:
+    """The memory-link recheck passes no `until`: the retry of the parked paths a.py and
+    b.py (checked at c0) rechecks both, then the follow of c1..c2 rechecks c.py and d.py,
+    one write each in path order, the edited links changed at c2; nothing is left parked
+    and c2 is recorded checked."""
+    rows = [
+        _linked("ma", "a.py", "c0"),
+        _linked("mb", "b.py", "c0"),
+        _linked("mc", "c.py", "c1"),
+        _linked("md", "d.py", "c1"),
+    ]
+    diffs = {("c0", "c2"): {"a.py": "a.py"}, ("c1", "c2"): {"c.py": "c.py", "d.py": "d.py"}}
+    cursors = {"unparsed/o/code-a": json.dumps(["a.py", "b.py"])}
+    checked = ["c1"]
+    written: list[list[tuple[str, Link | None]]] = []
+
+    async def parsed(org, cns, commit, path, *, named=""):
+        text = _PARKED_HISTORY[commit].get(path)
+        return None if text is None else _file(path, text)
+
+    async def kept_paths(org, cns, base, head):
+        return diffs[base, head]
+
+    async def for_code(org, cns, *, paths=None, **kw):
+        return [a for a in rows if a["path"] in (paths or ())]
+
+    async def get(name, *, namespace):
+        return cursors.get(name, "")
+
+    async def put(name, value, *, namespace):
+        cursors[name] = value
+
+    async def indexed_head(org, cns):
+        return "c2"
+
+    async def checked_head(org, cns, *, mark):
+        return checked[-1]
+
+    async def set_checked_head(org, cns, at, *, mark):
+        checked.append(at)
+
+    async def uncovered(org, cns, head, *, after, limit):
+        return [], None
+
+    async def write_moves(moves, head):
+        written.append([(m.row["memory_id"], m.link) for m in moves])
+
+    async def passed(moves_or_org, *a, **k):
+        return a[0] if a else []
+
+    async def nothing(*a, **k):
+        return []
+
+    for module, name in (
+        (code_link_recheck, "_recheck_pending"),
+        (code_link_rehash, "refingerprint"),
+        (code_link_policy, "apply_policies"),
+        (code_links.code, "commits_after"),
+        (code_links.store, "lost"),
+    ):
+        monkeypatch.setattr(module, name, nothing)
+    for name, fn in (
+        ("parsed", parsed),
+        ("kept_paths", kept_paths),
+        ("link_cursor", get),
+        ("set_link_cursor", put),
+        ("indexed_head", indexed_head),
+        ("checked_head", checked_head),
+        ("set_checked_head", set_checked_head),
+    ):
+        monkeypatch.setattr(code_links.code, name, fn)
+    _stub_reads(monkeypatch, for_code)
+    monkeypatch.setattr(code_links.store, "uncovered", uncovered)
+    monkeypatch.setattr(code_link_recheck, "_current_moves", passed)
+    monkeypatch.setattr(code_link_recheck, "_write_moves", write_moves)
+    result = code_link_pass.PassResult()
+    await code_link_recheck._recheck_repository("o", "code-a", code_link_pass.Budget(0), result)
+    assert written == [
+        [("ma", _read_at_c2("a.py", "c0", "changed")), ("mb", _read_at_c2("b.py", "c0", "fresh"))],
+        [("mc", _read_at_c2("c.py", "c1", "changed")), ("md", _read_at_c2("d.py", "c1", "fresh"))],
+    ]
+    assert (cursors["unparsed/o/code-a"], cursors["recheck/o/code-a"]) == ("[]", "")
+    assert checked == ["c1", "c2"] and result.rechecked == 4 and result.errors == []
 
 
 @pytest.mark.asyncio
@@ -3150,8 +3576,8 @@ _TWO_CLOSE = (
             "fresh",
             [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")],
         ),
-        # deleted beside an added export list, its name nowhere else: unsure, not removed
-        (_EXPORTS, {}, "fresh", [("unresolved", "pkg/a.py", "pkg.a::fetch_rows")]),
+        # deleted beside an added export list, its name nowhere else: removed
+        (_EXPORTS, {}, "fresh", [("missing", "pkg/a.py", "pkg.a::fetch_rows")]),
         # its name is new in another module over an unrelated text: unsure
         (
             _EXPORTS,
@@ -4042,7 +4468,7 @@ async def test_a_file_link_leaves_a_name_with_the_link_made_for_it(monkeypatch) 
     # with no link made for the name, the one in the memory's file is linked
     files, row = _file_link_world(monkeypatch, memory, commits, index=index)
     (move,) = await anchor_follow._recheck(MEMORY_LINKS, "o", "code-a", [row], changed, "c2", files)
-    assert move.link.qualified_name == "a::helper"
+    assert move.link.qualified_name == "/a.py::helper"
 
 
 async def _moves_written(monkeypatch, moves, revise=()) -> list[dict[str, Any]]:
@@ -4962,15 +5388,17 @@ async def test_a_remembered_anchor_counts_only_in_the_history_it_came_from(monke
     kept = _ROWS.replace("append(i)", "append(i + 1)")
     gone_at_c2 = {("c0", "pkg/a.py"): _ROWS, ("c1", "pkg/a.py"): _ROWS, ("c2", "pkg/a.py"): ""}
     first = files_over(gone_at_c2, {"c0", "c1", "c2"})
-    assert await anchor_follow._last_in_place(first, link, "c0", "c2", "fetch_rows") == "c1"
+    removed = anchor_since.Found("c2", "c1", "pkg/a.py")
+    assert await anchor_follow._last_in_place(first, link, "c0", "c2", "fetch_rows") == removed
 
-    # the same history again: the remembered answer, without reading git
-    async def unread(*args):
-        raise AssertionError("read again")
+    # the same history again: the remembered answer, once nothing since put the name back
+    async def edits_since(base, head, path, name):
+        assert base == "c2", "the whole range read again"
+        return []
 
     again = files_over(gone_at_c2, {"c0", "c1", "c2"})
-    monkeypatch.setattr(again, "edits_of", unread)
-    assert await anchor_follow._last_in_place(again, link, "c0", "c2", "fetch_rows") == "c1"
+    monkeypatch.setattr(again, "edits_of", edits_since)
+    assert await anchor_follow._last_in_place(again, link, "c0", "c2", "fetch_rows") == removed
     # a force-push kept c1 but replaced c2: c3 edits the code, c4 removes it
     rewritten = {
         ("c0", "pkg/a.py"): _ROWS,
@@ -4979,7 +5407,9 @@ async def test_a_remembered_anchor_counts_only_in_the_history_it_came_from(monke
         ("c4", "pkg/a.py"): "",
     }
     second = files_over(rewritten, {"c0", "c1", "c3", "c4"})
-    assert await anchor_follow._last_in_place(second, link, "c0", "c4", "fetch_rows") == "c3"
+    assert await anchor_follow._last_in_place(
+        second, link, "c0", "c4", "fetch_rows"
+    ) == anchor_since.Found("c4", "c3", "pkg/a.py")
 
 
 @pytest.mark.asyncio
@@ -5351,6 +5781,78 @@ async def test_a_linking_failure_still_rechecks_every_repository(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("write_timeout_s", "ttl_s"), [(60.0, 180), (120.0, 360)])
+async def test_an_erasure_takes_the_queue_lease_of_a_killed_process_once_its_ttl_ended(
+    monkeypatch, write_timeout_s: float, ttl_s: int
+) -> None:
+    table = FakeLockTable(clock=lambda: 0.0)
+    monkeypatch.setattr(leases, "_client", lambda ch: table)
+    monkeypatch.setattr(settings, "ch_timeout_write_s", write_timeout_s)
+    async with code_links.queue_lease() as killed:
+        held = dict(table.keys["code_links/queue"])
+    table.keys["code_links/queue"] = held  # as a killed holder leaves it: never released
+    table.advance(ttl_s - 1)
+    with pytest.raises(LeaseBusy):
+        async with code_links.queue_lease(wait_s=0):
+            pass
+    table.advance(2)
+    async with code_links.queue_lease(wait_s=0) as erasure:
+        assert table.holder("code_links/queue") == erasure.holder != killed.holder
+
+
+@pytest.mark.asyncio
+async def test_a_linking_pass_writes_no_cursor_once_it_lost_the_queue_lease(monkeypatch) -> None:
+    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.store.index import base
+
+    inserted: list[Any] = []
+
+    class Store:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            inserted.append(rows)
+
+    async def version(*_: Any) -> int:
+        return 1
+
+    table = FakeLockTable()
+    monkeypatch.setattr(leases, "_client", lambda ch: table)
+    monkeypatch.setattr(base, "_default_client", Store)
+    monkeypatch.setattr(base, "next_version", version)
+    async with code_links.queue_lease() as lease:
+        await code_links.code.set_link_cursor("backfill", "{}", namespace="n")
+        lease.lost = True  # as a holder paused past half its TTL finds it
+        with pytest.raises(EntryLockLost):
+            await code_links.code.set_link_cursor("backfill", "{}", namespace="n")
+    assert len(inserted) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["user", "namespace"])
+async def test_an_erasure_sends_no_statement_once_it_lost_the_queue_lease(
+    monkeypatch, scope: str
+) -> None:
+    from server.code.app.index import entry_lock
+    from server.core import ch
+    from server.erasure.app import saga_steps
+
+    monkeypatch.setattr(leases, "_client", lambda _ch: FakeLockTable())
+
+    async def delete(*_: Any) -> int:
+        lease = entry_lock._current.get()
+        assert lease is not None
+        lease.lost = True
+        await ch.get_client().execute("DELETE FROM loom.memory_code_links WHERE org = 'o'")
+        return 1
+
+    monkeypatch.setattr(saga_steps.memory_steps, f"delete_code_links_by_{scope}", delete)
+    step = saga_steps._step_delete_code_links_by_user
+    if scope == "namespace":
+        step = saga_steps._step_delete_code_links_by_ns
+    with pytest.raises(entry_lock.EntryLockLost):
+        await step("o", "u")
+
+
+@pytest.mark.asyncio
 async def test_an_empty_registry_snapshot_neither_links_nor_restarts_the_backfill(
     monkeypatch,
 ) -> None:
@@ -5477,9 +5979,10 @@ async def test_a_move_of_a_memory_gone_since_it_was_read_is_dropped(monkeypatch,
     inputs = code_link_reads.inputs_now("o", head)
     row = _full({"memory_id": "m1", "code_namespace": "code-a", "inputs_hash": inputs})
     move = anchor_rows.Move(row, anchor_reads.link_of(row))
-    assert await code_link_recheck._current_moves("o", [move]) == []
+    unhashed = anchor_rows.Move(row | {"inputs_hash": ""}, move.link)
+    assert await code_link_recheck._current_moves("o", [move, unhashed]) == []
     head = _row("m1")
-    assert await code_link_recheck._current_moves("o", [move]) == [move]
+    assert await code_link_recheck._current_moves("o", [move, unhashed]) == [move]
 
 
 @pytest.mark.asyncio
@@ -6925,9 +7428,11 @@ async def test_a_close_namesake_the_changed_files_kept_leaves_the_link_unresolve
 
 
 @pytest.mark.asyncio
-async def test_the_recheck_reports_the_ranges_it_did_not_search(monkeypatch) -> None:
+async def test_the_recheck_reports_the_ranges_and_changes_it_did_not_read_whole(
+    monkeypatch,
+) -> None:
     files = code_link_pass.repo_reads("o", "code-a")
-    files.wide_ranges = 2
+    files.wide_ranges, files.since_walks, files.since_capped = 2, 3, 1
 
     async def nothing(*a, **k):
         return None
@@ -6947,7 +7452,8 @@ async def test_the_recheck_reports_the_ranges_it_did_not_search(monkeypatch) -> 
     await code_link_recheck._recheck_repository(
         "o", "code-a", code_link_pass.Budget(judgements=0), result
     )
-    assert result.as_dict()["wide_ranges"] == 2
+    counted = result.as_dict()
+    assert [counted[k] for k in ("wide_ranges", "since_walks", "since_capped")] == [2, 3, 1]
 
 
 # ---- a memory whose code moved is served with where the code is now -----------------
@@ -7139,9 +7645,11 @@ async def test_memory_get_serves_a_links_lines_and_what_it_was_written_as(monkey
 
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
     monkeypatch.setattr(code_links.code, "code_namespaces", lambda: ["code-a"])
-    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
-    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda org, ns, tags: "code-a")
-    gone, moved = await code_link_reads.links_of("o", head)
+    monkeypatch.setattr(code_state, "readable_namespaces", readable)
+    monkeypatch.setattr(code_state, "code_namespace_for", lambda org, ns, tags: "code-a")
+    row = head | {"memory_id": head["mid"], "content_sha256": head["sha"]}
+    (state,) = (await code_state.page_states("o", [row], within_s=None)).values()
+    gone, moved = (code_link_reads.served_link(a) for a in state.links)
     assert (moved.path, moved.symbol, moved.start_line, moved.end_line) == (
         "src/reader.py",
         "reader::load_rows",
@@ -7223,6 +7731,33 @@ def test_a_marked_hit_moves_down_within_the_served_results() -> None:
     assert moved.rank_score > out[4].rank_score
     assert moved.score_components == {"code_changed_places": -3.0, "rank_score": moved.rank_score}
     # a sort by score keeps the order, as context.pack's evidence sort does
+    assert sorted(out, key=lambda h: -h.rank_score) == out
+
+
+def test_a_not_current_hit_ranks_below_an_equal_current_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a refuted hypothesis or a set-aside row is served above a current row of
+    equal relevance, or left out: it moves down as a row whose code changed does, under
+    the same setting, read from the state its head read set."""
+    from server.memory.app.search.output import mark_not_current, move_stale
+
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", 3)
+    hits = _ranked("hyp:x", "hyp:open", "exp:y", "b", "c")
+    for hit in hits:
+        hit.rank_score = 0.5
+    states = {
+        "hyp:x": ("hypothesis", ("kind-status:refuted", "kind-status-by:writer")),
+        "hyp:open": ("hypothesis", ("kind-status:open",)),
+        "exp:y": ("experiment", ("set-aside:priority", "set-aside-on:2026-12-14")),
+    }
+    for hit in hits:
+        hit.kind_state = kind_state(*states.get(hit.memory_key, ("semantic", ())))
+    mark_not_current(hits, None)
+    assert [h._kind_ranked_down for h in hits] == [True, False, True, False, False]
+    out = move_stale(hits, _search())
+    assert [h.memory_key for h in out] == ["hyp:open", "b", "c", "hyp:x", "exp:y"]
+    assert [h.score_components.get("not_current_places") for h in out[3:]] == [-3.0, -2.0]
     assert sorted(out, key=lambda h: -h.rank_score) == out
 
 
@@ -7674,6 +8209,46 @@ async def test_a_link_dropped_while_the_catch_up_rechecked_it_stays_dropped(monk
     await code_link_recheck._write_covered("o", [kept, dropped], "h1")  # type: ignore[arg-type]
     assert [r["memory_id"] for r in written] == [kept["memory_id"]]
     assert written[0]["covered"] == 1 and written[0]["version"] == 6
+
+
+@pytest.mark.asyncio
+async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) -> None:
+    """A full recheck (a force-push) covers every link it finds unchanged. A lost one keeps
+    its `checked_at`, which `store.lost` counts its search days from: restamped, every
+    link lost for a year would be searched for in other files again for 30 days."""
+    lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
+    missing, unresolved, fresh = links = [
+        _full(
+            {
+                "memory_id": mid,
+                "state": state,
+                "checked_commit": "h0",
+                "checked_at": lost_at,
+                "version": 5,
+            }
+        )
+        for mid, state in (("m", "missing"), ("u", "unresolved"), ("f", "fresh"))
+    ]
+    written: list[dict[str, Any]] = []
+
+    async def for_memories(org, ids):
+        return links
+
+    async def insert(rows):
+        written.extend(rows)
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "insert", insert)
+    monkeypatch.setattr(code_link_recheck, "naive_utc_now", lambda: now)
+    await code_link_recheck._write_covered("o", links, "h1")  # type: ignore[arg-type]
+    covered = {"covered": 1, "version": 6}
+    # a mark with no stored time keeps the check it reads as
+    marked = covered | {"changed_at": lost_at}
+    assert written == [
+        missing | marked,
+        unresolved | marked,
+        fresh | covered | {"checked_commit": "h1", "checked_at": now},
+    ]
 
 
 @pytest.mark.asyncio

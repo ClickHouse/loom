@@ -23,6 +23,7 @@ _FRAMEWORK_NAMES = (
     "n8n",
     "LangGraph",
     "Strands Agents",
+    "Semantic Kernel",
 )
 _NAMES = {
     "docs/features/integrations/frameworks.md": _FRAMEWORK_NAMES,
@@ -97,10 +98,14 @@ _FIELDS = {
         "served",
         "empty",
         "restricted_required",
+        "not_provided",
         "tracker_unavailable",
         "planned",
         "cites",
         "rows",
+        "served",
+        "lacking",
+        "not_provided",
     ),
     ("docs/reference/operations/tracker.md", "verdict"): (
         "planned",

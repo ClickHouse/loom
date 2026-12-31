@@ -1,11 +1,13 @@
 """`entity.decide`: a namespace admin records that two stored names are the same entity
 (`same`), that they are not (`different`), that a name is not an entity (`not_entity`),
 or revokes such a decision. A dry run, the default, answers what the decision would
-change and writes nothing.
+change and writes nothing. Two entity addresses, and a revoke whose `decision_id` names a
+decision on them, are decided by `server.memory.app.entity_address_decide`.
 
 Every check runs on a strict identity read (`identity.resolve_stored(strict=True)`):
 each check passes on the empty view a degraded read leaves, so a failed or slow read
-answers 503 `identity_unavailable` and writes nothing. Then the preview: the clusters
+answers 503 `identity_unavailable` and writes nothing, as does a read of a namespace whose
+graph the caller reads none of (`graph_support.withheld`). Then the preview: the clusters
 before and after, and in the time left the fact counts, the values that stop being
 current, the type conflict and the rows a separation cannot reach; a count the slice
 ends before, whose read fails or passes its cap, answers null and is named in
@@ -45,8 +47,9 @@ from server.memory.api.models_entity import (
     NoLongerCurrent,
     PreviewCount,
 )
-from server.memory.app import graph_support, graph_write_marks
+from server.memory.app import entity_address_decide, graph_support, graph_write_marks
 from server.memory.app import identity as identity_app
+from server.memory.app.entity_decide_commit import DECIDE_INSERT_S, OP, audit_first, landed
 from server.memory.app.entity_resolution import entity_similarity, sharing_a_key
 from server.memory.app.entity_views import (
     by_id,
@@ -69,17 +72,14 @@ from server.memory.domain.graph_quality import identifier_mismatch, is_single_va
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.upstream import claim_text
 from server.memory.store import entity_identity as store
-from server.observability import audit, degradations
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-OP: Final = "entity.decide"
 # The preview counts' slice once the strict read is done: the other half of the op's budget.
 # not a setting: `latency_budget_multiplier` scales it with the op's budget
 PREVIEW_S: Final = 0.150
-# not a setting: a quarter of the read-your-writes window, so the rows land well inside it
-DECIDE_INSERT_S: Final = 5.0
 # not a setting: the values that stop being current a preview lists
 NO_LONGER_CURRENT_SHOWN: Final = 20
 # not a setting: the nearest stored names an unknown name is answered with
@@ -133,13 +133,8 @@ def _refuse_fields(input: EntityDecideInput, entity: str, other: str) -> None:
             reason="field_not_allowed",
             field="other",
         )
-    if kind in ("same", "different"):
-        if not other:
-            raise ValidationError(f"{kind} needs other", reason="field_missing", field="other")
-        if other == entity:
-            raise ValidationError(
-                "entity and other are one stored name", reason="field_invalid", field="other"
-            )
+    if kind in ("same", "different") and not other:
+        raise ValidationError(f"{kind} needs other", reason="field_missing", field="other")
 
 
 async def _checked[T](read: Awaitable[T]) -> T:
@@ -213,8 +208,21 @@ async def _strict_identity(
 
 
 async def handle_entity_decide(input: EntityDecideInput) -> EntityDecideOutput:
+    if entity_address_decide.addressed(input):
+        _refuse_fields(input, input.entity.strip(), input.other.strip())
+        return await entity_address_decide.decide_on_addresses(input)
     entity, other = stored_name(input.entity, "entity"), stored_name(input.other, "other")
     _refuse_fields(input, entity, other)
+    if input.decision in ("same", "different") and other == entity:
+        raise ValidationError(
+            "entity and other are one stored name", reason="field_invalid", field="other"
+        )
+    if input.decision == "revoke" and input.decision_id is not None:
+        # The two id spaces never meet, and the name branch answers 404 for an address
+        # decision: look in the pairs first.
+        made = await entity_address_decide.by_decision_id(input)
+        if made is not None:
+            return await entity_address_decide.revoke_address_decision(input, made)
     ch = get_client()
     if input.decision == "revoke":
         return await _revoke(input, entity, other, ch)
@@ -483,29 +491,15 @@ async def _commit(
     """The audit row, the identity key, the graph mark, then the rows: each fatal, so a
     decision a read on another replica could miss is never answered."""
     org, ns = input.org, input.namespace
-    try:
-        await audit.emit_strict(
-            OP,
-            org=org,
-            namespace=ns,
-            actor=label_actor(),
-            subject={**audit.input_subject(input), "decision_id": made_id},
-        )
-    except Exception as e:  # a decision must not land without its record
-        raise BackendUnavailableError(
-            "the decision could not be recorded; nothing was decided, retry", operation=OP
-        ) from e
-    try:
+    await audit_first(input, decision_id=made_id)
+
+    async def write() -> None:
         await namespace_write_marks.land_identity_key(org, ns, ch=ch)
         await graph_write_marks.record_write_now(org, ns)
         with statement_timeout(DECIDE_INSERT_S):
             await store.insert_decision_rows(ch, rows)
-    except Exception as e:  # a retry writes the same decision: its id is deterministic
-        raise BackendUnavailableError(
-            "the decision may not be recorded; retry, which writes the same decision",
-            operation=OP,
-            outcome_unknown=True,
-        ) from e
+
+    await landed(write)
 
 
 async def _preview(
@@ -650,7 +644,7 @@ async def _type_conflict(
     """Each entity type of the two clusters a decision joins and the names of it, when
     both have a type and they differ; None otherwise. Raises when the read fails, so the
     count is named incomplete rather than read as types that agree."""
-    types = await read_cluster_types(ch, input, names, identity)
+    types = await read_cluster_types(ch, input.org, input.namespace, names, identity)
     if len(types) < len(names) or len(set(types.values())) < 2:
         return None
     out: dict[str, list[str]] = {}

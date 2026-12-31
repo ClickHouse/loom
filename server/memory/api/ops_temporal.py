@@ -29,13 +29,17 @@ from server.memory.app.curation import (
     handle_memory_history,
     handle_memory_outline,
     handle_memory_timeline,
+    history_resume,
 )
 from server.memory.app.ops import (
     handle_memory_outcome,
     handle_memory_outcome_run,
 )
+from server.memory.app.read_receipts import history_items, records_receipts, timeline_items
 from server.memory.app.recall import handle_memory_recall
+from server.memory.domain.read_receipts import RECEIPT_COVERAGE_MIGRATION
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import TEXT_FIELDS, ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -78,10 +82,24 @@ memory_history = Operation(
     maturity="experimental",
     input_model=MemoryHistoryInput,
     output_model=MemoryHistoryOutput,
-    handler=handle_memory_history,
+    handler=records_receipts(history_items, required_from=RECEIPT_COVERAGE_MIGRATION)(
+        handle_memory_history
+    ),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Past its budget the oldest rows are cut first, then a decision's newest versions:
+    # only the first page lists the versions, and a version too long alone is clipped in
+    # its statement. The continuation, and `next_cursor`, read on below the last row kept,
+    # or read the rows from the newest when the cut kept none. `limit` narrows the rows.
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("decision_versions", "rows"),
+        narrow=("limit",),
+        resume=history_resume,
+        clip=(*TEXT_FIELDS, "statement"),
+        resume_field=("next_cursor", "cursor"),
+    ),
 )
 
 memory_changes = Operation(
@@ -111,7 +129,9 @@ memory_timeline = Operation(
     maturity="experimental",
     input_model=MemoryTimelineInput,
     output_model=MemoryTimelineOutput,
-    handler=handle_memory_timeline,
+    handler=records_receipts(timeline_items, required_from=RECEIPT_COVERAGE_MIGRATION)(
+        handle_memory_timeline
+    ),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

@@ -1,16 +1,44 @@
 # Provider reconfiguration
 
 Loom stores dashboard model configuration as encrypted, versioned rows in
-`loom.provider_configuration`. A configuration has one committed predecessor;
-stale saves are rejected. Dashboard overrides take precedence over the server's
-startup environment. Resetting to the environment restores that startup snapshot,
-not a newly edited dotenv file.
+`loom.provider_configuration`, a Postgres table under the Postgres authority. A
+configuration has one committed predecessor; stale saves are rejected. Dashboard overrides
+take precedence over the server's startup environment. Resetting to the environment restores
+that startup snapshot, not a newly edited dotenv file.
+
+Omitting `llm` from `POST /v1/admin/models` saves the embedder and keeps the LLM at
+each process's startup settings. Applying the row restores those settings even if a
+prior dashboard save selected another LLM. The connection check skips the inherited
+LLM. Its local API root follows live changes to `LOOM_LOCAL_LLM_BASE_URL`.
+Status reports `llm_source` separately from the configuration's `source`.
+An explicit `local` LLM stores its model and API root. The probe uses that root on
+its own client. Save and load both check the proposed root against the deployment's
+allowed hosts and inference gateway.
+
+Every process refreshes the rows every 3 s. Under the Postgres authority a write applies
+only above the stored row's version and bumps the `providers` generation in its transaction,
+and a refresh reads that one row and reads the configurations again only when it moved; the
+rows it holds are applied and coordinated every pass all the same ([cache
+generations](storage-layout.md#cache-generations)). The first boot under that authority, or
+a `loom migrate` before it that the migration fence admits, copies the ClickHouse rows once,
+in the one-time step `table_copied:provider_configuration`, and the ClickHouse table stays
+as it was.
 
 ## Activation and admission
 
 Key rotation and LLM-only changes can activate without rebuilding vectors.
 Changing an embedding provider, endpoint, model or dimensions creates a queued
 transition. It must not activate against vectors from the previous space.
+
+During a rolling upgrade, wait until every replica runs a build that clears
+`knowledge_catalog_index` before changing or resetting the embedder in **Models & keys**.
+A different replica can take each step. A replica that omits the catalogue can
+refuse the snapshot or publish while leaving vectors from the previous endpoint.
+Wait the same way across an upgrade that adds a table to the rebuild, as the one that
+adds the coded copy of document vectors (`chunk_ivf`) does: a replica refuses a rebuild
+whose table list is not its own, so a change one build started stops at the first step
+the other build takes.
+Let a pending change finish before rolling back any replica.
 
 The runtime closes its local model-work admission gate when it observes an
 unfinished transition, including a failed transition. Existing admitted work can
@@ -28,9 +56,25 @@ native data-plane CLI command enrolls in `loom._provider_participants` before
 loading committed settings or admitting work. A transition requires each existing
 participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
-loads either the pending closed gate or the committed replacement before serving.
+loads either the pending closed gate or the committed replacement before serving. A
+process acknowledges no transition, and runs none of its steps, while a live replica of
+any deployment runs a build before migration 520 (`instances.fleet_at_cached`): such a
+build's rebuild writes no retirement under its target's label
+([publication](#publication-primitives)), and a build before migration 441 also
+publishes the coded copy of document vectors empty, where this one reads every
+namespace's vectors. A transition saved during that rollout waits for its end. An
+acknowledgement recorded before such a replica started stands, so that replica can run
+the steps left: over the retirements the rebuild's snapshot step wrote once this build
+ran that step, and with none carried where that replica runs the snapshot step and the
+publication itself.
 
-Each participant writes its row every 10 s from a thread of its own, and every
+On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
+Only the current process can write to its engine. The transition and the health
+check therefore count only that process. It must have registered and acknowledged
+the same configuration ID. A registration copied from another directory or left
+by a stopped process stays in the ledger until certified retirement and pruning.
+
+On a shared server, each participant writes its row every 10 s from a thread of its own, and every
 ClickHouse client it opens names its id in the User-Agent. A participant counts as
 stopped only once it retired itself (a graceful shutdown), a later process on its
 host proved it gone, or an operator retired it. An expired heartbeat is no proof: a
@@ -42,12 +86,20 @@ prove that the exact PID exited or was reused. A changed namespace, a missing po
 object, another pod UID or a terminal API phase does not prove physical termination.
 `loom participant retire --participant <id>` performs that exact local verification
 and refuses when evidence is unavailable or any cross-replica query remains.
-The workers
-leader's `/v1/health` lists every participant a transition would wait on as
-`provider_participants_stale` (`heartbeat_expired` or `queries_running`).
-`system.processes` is read over `clusterAllReplicas(LOOM_CH_CLUSTER)`; a server
-without that cluster answers for itself, and any other failure of the read
-counts the participant as running.
+Every server process runs that check every 10 s, and every native data-plane command once
+its work has returned (for up to 7 s), on each row of its own kernel boot that it can judge
+([where a stopped participant can be retired](#where-a-stopped-participant-can-be-retired)),
+and retires each process it proves gone. From the proof's text alone it skips a row of
+another boot, and a row of another PID namespace, except a container's row seen from the
+host's initial PID namespace, which takes the census. So a server in a container spends next
+to nothing on the rows of commands run on its host. A server in a container cannot prove a
+process outside its PID namespace stopped: the row of a command killed before its shutdown
+is retired by a later command on the same host, and a command run there as root also retires
+the row of a killed container. The workers leader's `/v1/health` lists every participant a
+transition would wait on as `provider_participants_stale` (`heartbeat_expired` or
+`queries_running`). `system.processes` is read over `clusterAllReplicas(LOOM_CH_CLUSTER)`; a
+server without that cluster answers for itself, and any other failure of the read counts the
+participant as running.
 
 Permanent retirement uses a separate process gate that never reopens. The outer
 HTTP/WebSocket scope covers request-tail settlement; an inner scope covers actual
@@ -65,9 +117,9 @@ process's start), or under ClickHouse storage authority before the deployment ha
 recorded that authority (a boot with `LOOM_BOOT_MIGRATE` on records it). The process can
 supply neither itself, so it stops retrying once its writes have settled: a `loom`
 command logs one warning and exits with the status of its work, a server's shutdown logs
-the reason, and the row stays nonretired, so a transition waits for it. No command can
+the reason, and the row stays nonretired. A transition on a shared server waits for it. No command can
 retire a row written without a process identity, because nothing proves its process
-stopped, and Loom has no other recovery for that row. A deployment that will run a
+stopped, and Loom has no other recovery for that row. A shared deployment that will run a
 transition runs its servers and native commands only on Linux hosts with a readable
 `/proc` or on macOS. A command that returned, and whose writes or retirement then do not
 settle within `LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its
@@ -99,9 +151,16 @@ refresh.
 The first coordinator checkpoint freezes endpoint/model identity and valid
 configured prefix widths. Restarting does not adopt changed prefix settings.
 Rebuild clients use raw provider requests with explicit credentials, bypassing
-both process and shared serving caches. Sibling requests finish cancellation
-before a failed batch releases ownership. Activation clears process-cache vectors
-and the old probed width before rebuilding serving calibration.
+both process and shared serving caches. Each table keeps its purpose: `code_answers`
+and `query_nodes` are re-embedded as queries, every other table as documents, and each
+text is cut to the target's limit as its write path cuts it (a code row on the `code`
+path, a document chunk on `span`), so a text sized for the old embedder does not fail
+the batch; a search's stored query (`query_nodes`) is cut as a search cuts its query,
+to a local pin's query lane where the pin sets one. A node stores only the query as
+typed, not the dates, HyDE passage or respelling its search may have embedded with it,
+so the rebuild gives such a node the vector of the bare query. Sibling requests finish
+cancellation before a failed batch releases ownership. Activation clears process-cache
+vectors and the old probed width before rebuilding serving calibration.
 
 ### Where a stopped participant can be retired
 
@@ -113,16 +172,35 @@ for a participant that ran in a container, it takes a census of every process on
 on the recorded kernel boot, no process may be left in the container's recorded PID
 namespace or in one nested under it. A process never leaves its PID namespace and its
 children are born in it or below it, so the census proves that the whole run and its
-descendants exited, whether or not the container still exists. A paused container keeps
-its frozen processes in that namespace, so it still blocks. The retired row keeps the
-census result (`pidns-census-v1`, the boot, the namespace and the number of processes read)
-in `exit_evidence`, next to its unchanged certificate.
+descendants exited, whether or not the container still exists; where the namespace number
+was reused, it proves that the participant and every process on its clock exited (see the
+clock assumption below). A paused container keeps its frozen processes in that namespace,
+so it still blocks. The kernel gives a new namespace the lowest free inode number, so a
+container that replaces a removed one usually gets the removed one's PID namespace number.
+A number names one live namespace at a time, and a namespace's init starts no later than
+any process in it: when the init of the live namespace with the recorded number started
+after the recorded participant, the recorded namespace is gone and the census does not
+count the live one's processes. A process reads start times on its own clock, the boot
+time shifted by its time namespace's boottime offset, and the participant read its start
+on its own clock. So the init and every process left in or under the namespace, a live
+participant among them, must be on the command's clock (a container runtime may give each
+container its own time namespace on the host's clock). A process with no time namespace
+counts as exited only when it has one thread: a leader that exits before its threads
+loses its time namespace while they run on. An init the census cannot find or read, one
+that started in the participant's clock tick or earlier, and any process there on another
+clock keep the refusal. What stays assumed: a participant on a clock that no process left
+in or under its namespace shares has exited, along with every process on its clock. Such
+a clock takes a time namespace created inside the container, which needs `CAP_SYS_ADMIN`
+in the user namespace that owns it; Docker's default seccomp profile does not let a
+container create either namespace. The retired row keeps the census result
+(`pidns-census-v1`, the boot, the namespace and the number of processes read) in
+`exit_evidence`, next to its unchanged certificate.
 
 | The recorded context                                                                                                                      | Where the command can verify the process                                                                                             |
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | The PID namespace still exists: the container still runs, or a pod sandbox with `shareProcessNamespace` survived an app-container restart | from a process in that namespace, for example `docker compose exec loom loom participant retire --participant <id>`                  |
 | A Docker Compose container that was killed, removed or recreated, before the host reboots                                                 | from the host's initial PID namespace as root, with the Compose override in [docs/operations/replicas.md](../operations/replicas.md) |
-| A process on a host, outside any container, before the host reboots                                                                       | on that host                                                                                                                         |
+| A process on a host, outside any container, before the host reboots                                                                       | on that host; a later native command there does it once its work has returned                                                        |
 | The host rebooted                                                                                                                         | nowhere: the kernel boot differs                                                                                                     |
 
 The census needs a root process that can read every process's `/proc/<pid>/ns/pid`. Compose
@@ -145,12 +223,13 @@ identities, not a current lifecycle participant whose context was lost.
 
 ## Rebuild staging
 
-The rebuild inventory accounts for all known live vector columns. History vectors
-are preserved; caches and derived code prefixes have separate actions. The index
-table `chunk_vectors` has the `derive_index` action: its rows are copies of `chunks`
-vectors under a vector index of one width, so it gets no staging copy and no prepared
-table, and [publication](#publication-primitives) empties it. Unknown
-vector surfaces fail the preflight instead of being silently omitted.
+The rebuild inventory accounts for each live vector column. It preserves history
+vectors and treats caches and derived code prefixes separately. The `derive_index`
+tables (the document graph tables `chunk_vectors` and `chunk_vectors_2` to `_4`, and
+`memory_vectors`) hold copies under fixed-width indexes.
+The `refresh_catalog` table `knowledge_catalog_index` holds lines and vectors
+derived from catalogue cards. [Publication](#publication-primitives) empties all
+three without making staging copies. An unknown vector column fails preflight.
 
 The implemented staging primitives require an exclusive coordinator lease and
 drained writers:
@@ -180,6 +259,34 @@ drained writers:
   it is empty, without calling an embedding provider. This also invalidates old
   endpoint-specific entries when the model label is unchanged. The served cache
   remains untouched until its replacement is published.
+- The coded copy of document vectors (`chunk_ivf`) has the `derive_copy` action: its
+  rows are the vectors of `chunks`, where most of them are stored alone, so it carries
+  no live row. Its snapshot is created empty from the live table's columns (`EMPTY AS`),
+  and its target from the snapshot (`AS`); the cache's snapshot is created empty the
+  same way. The copy's own step, before the `chunks` step in `REBUILD_TABLES`, empties
+  its target, and each page of the `chunks` rebuild then writes the copy rows of the
+  vectors it embedded into it, in the fresh tier: the vector and the fields the rebuild
+  set from the page itself, every other column the chunk's own from the `chunks`
+  snapshot but those that place the row in a cluster and the partition key, which takes
+  the live table's default (`provider_copy_twin.write_copy_page`). A chunk with no vector
+  and a derived shadow's chunk take none. Once every live replica runs migration 441
+  (`chunk_writes.vectors_dropped`), the page stages its chunks without the vectors its
+  copy rows hold, each width kept, as a live write stores them
+  (`vector_copy.drops_vector`), so each chunk is staged once; an access mirror's and a
+  derived shadow's chunks keep theirs. The verification refuses until the copy's target
+  holds a row for each chunk of positive width the `chunks` target holds
+  (`verify_copy_twin`), so a rebuild whose pages a build before this one staged is
+  discarded and saved again, and the `chunks` verification accepts an empty vector
+  beside its width only where the copy holds it.
+  The table publication swaps in is prepared from the live table's definition with the
+  codec declared for the new width (`provider_prepared_ddl`), filled from that target.
+  Publication clears the namespaces' `generation`, `copy/documents`, `maintenance` and
+  `recentre` rows, so each clustered namespace is read whole until its `ivf` build
+  trains again ([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)),
+  and last counts the live chunk rows of the new model in the namespaces whose vectors
+  are in the copy, which every write copies first (`vector_copy_state.recount`), for at
+  most `RECOUNT_SECONDS`, since writers stay drained until the rebuild ends; the index
+  worker's daily count writes any row it left.
 - Tracker pages hydrate title/body text through the namespace's existing source
   gate and normal indexing recipe. Matching includes tenant, kind, item number,
   repository source ID and stored text digest. Tombstones need no source read.
@@ -293,17 +400,41 @@ nothing, so the transition can still be discarded. A publication already under
 way is not compared: its views follow the renamed backups, and the rebind's
 identity check guards the resume.
 
+After that check and before the first rename, publication writes every
+retirement of a document version again under the target's model label
+(`carry_retirements`, `server/knowledge/store/chunks.py`): one row of
+`loom.chunk_supersessions` for each retired version another label holds, at the
+earliest time any label retired it. The published chunk rows and coded copy rows
+all carry the target's label, and a read matches a retirement by the label of
+the rows it reads, so a version retired before the rebuild reads as retired
+after it. The rebuild's snapshot step writes the same rows first: no version is
+retired from the drain to publication, so a replica of a build before migration
+520 that starts after this build ran the snapshot step, and runs the steps left,
+publishes chunk rows whose retirements are under their label. The table replaces
+on its key: a resumed publication sends the insert again and leaves one row a
+version and label. A rebuild that fails or is discarded after its snapshot step
+leaves the retirement rows under the target's label. No read matches them while
+no chunk row carries that label; where chunk rows already carry it, a version
+another label retired reads as retired from the snapshot step on. Migration
+`520_chunk_retirements_under_chunk_labels.sql` writes, under each label the
+chunk rows hold, the retirements whose rows are under a label no chunk row
+holds. A label that a chunk row of any org holds is left out whole, and the
+migration writes only from rows the table holds: a retirement whose row the
+retired-version purge deleted is not written again.
+
 After the last replacement table is live and before the views are re-created,
-publication resets the `derive_index` surface
-(`server/insights/store/provider_index.py`). `chunk_vectors` is truncated when it holds
-rows; the statement carries `max_table_size_to_drop = 0`, so the server's table-size
-limit does not refuse it. Its index is dropped and declared again when the declared
-dimension or quantization differs from the active model's width
-([the index table](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)),
-and ClickHouse then refuses every insert of another width. Each statement is decided by
-what the table holds and declares, so a publication repeated after a lost response
-truncates nothing twice and leaves a declared index alone; at most it sends a
-`DROP INDEX IF EXISTS` that finds no index. No worker writes the table, so it stays empty afterwards.
+publication clears the derived indexes (`server/insights/store/provider_index.py`).
+It truncates each nonempty table with `max_table_size_to_drop = 0` so the server's
+table-size limit allows it. For each graph table it declares
+the [vector index](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)
+again if its dimension or quantization differs from the target. A repeated
+publication after a lost response leaves empty tables and matching indexes alone.
+
+A catalogue vector alone requires this step. An endpoint can change while the
+model name and width stay the same, in which case the catalogue refresh would
+reuse the stored vector. Clearing the refresh markers with the lines makes each
+namespace with sources due for refresh. Catalogue hits return as the governance
+worker embeds the cards again.
 
 These one-way renames leave a temporary gap at the live name. All readers and
 writers must remain drained until every table is published and verified. The
@@ -331,18 +462,21 @@ verification, replacement preparation, publication and cleanup to the durable
 step runner. It receives an explicit embedder, frozen policy and barrier callback;
 it does not create the coordinator lease or prove distributed quiescence itself.
 
-Boot migrations and `loom migrate` share the provider configuration fence once its
-table exists (`server.boot.migrations_fence`), and every way of running the files goes
-through one of them. Same-schema restarts skip migration DDL while a transition is
-pending; upgrades with pending migrations must wait for that transition to finish, a
-failed one included, so no migration writes rows into a table after its snapshot.
+Boot migrations and `loom migrate` share the provider configuration fence once its table
+exists (`server.boot.migrations_fence`), and every way of running the files goes through one
+of them. Under the Postgres authority, until the one-time copy has passed, the fence reads
+the ClickHouse rows and copies them only once it admits the files: a refused change stays in
+ClickHouse for the build that started it to settle, and `--discard-failed-model-change` then
+finds the failed change in Postgres. Same-schema restarts skip migration DDL while a
+transition is pending; upgrades with pending migrations must wait for that transition to
+finish, a failed one included, so no migration writes rows into a table after its snapshot.
 `loom migrate --discard-failed-model-change` lets a transition that failed before
-publication through and discards it once the files applied, under the same lock: its
-copies, which predate the files, are dropped and never published. It runs the CLI write
-gate ([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
-model-work gate and is skipped on a maintenance restart.
-Apply a changed retention environment after the rebuild by restarting again.
-MCP idle-run sweeps do not start new summarization work during maintenance.
+publication through and discards it once the files applied, under the same lock: its copies,
+which predate the files, are dropped and never published. It runs the CLI write gate
+([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
+model-work gate and is skipped on a maintenance restart. Apply a changed retention
+environment after the rebuild by restarting again. MCP idle-run sweeps do not start new
+summarization work during maintenance.
 
 ### Discarding a failed transition
 
@@ -399,8 +533,9 @@ Docker provider-change flow.
 
 `scripts/gates/docker_census_drill.py` covers a killed or replaced container:
 a paused container's participants, their heartbeats expired, still
-refuse `loom participant retire` from the host; after `docker kill` and a forced
-recreation the same command retires them, each row keeps its certificate with the
+refuse `loom participant retire` from the host; after `docker kill` of the still paused
+container and a forced recreation, whose container usually gets the old PID namespace
+number, the same command retires them, each row keeps its certificate with the
 census beside it in `exit_evidence`, and a provider change then completes. The
 retirement runs as root in the host's PID namespace without AppArmor, which on a CI
 runner could read the job's credentials, so CI's census-drill job

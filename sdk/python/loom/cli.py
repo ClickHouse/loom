@@ -1,15 +1,14 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | review | history | corrections | reports | worklist | holds |
-memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
-definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
-pr | catch-up | questions`:
+copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
+compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
+agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
+stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
+questions | parity | scip-upload`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
 
-  loom call grants.pending_for_me
-  loom call grants.approve namespace=support subject=bob@example.com decision=approve
   loom call memory.search query="deploy window" top_k=5 --namespace support
   loom call /v1/me/service_accounts
   loom call /v1/me/service_accounts.create --data '{"name": "ci", "namespaces": ["support"]}'
@@ -58,7 +57,21 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 `loom report`, without the `s`, prints a bug report about Loom itself.
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
-with `--kind` one kind's rows (`loom worklist --help`).
+with `--kind` one kind's rows, then how many join requests wait for you
+(`loom worklist --help`).
+
+`loom erasure speaker preview` lists where one person's words and items are across a
+namespace's sources and what an erasure would change, and changes nothing in the sources;
+`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure
+status` and `list` follow the erasures (`loom erasure --help`).
+
+`loom sources catalog` prints each source's catalogue card in a namespace, and with
+`--lint` the findings on its texts (`loom sources --help`).
+
+`loom live source add` connects a live source, reading its credential from a file,
+standard input or an environment variable, never an argument; `set-spec` and `approve`
+store and approve its spec by digest, `check`, `list`, `rotate` and `remove` follow and
+change it, and `loom live query` runs one of its named operations (`loom live --help`).
 
 `loom memory apply` previews one change over a set of memories, with the pinned and
 verified rows counted, saves the rows that would change as a plan file with `--out`, and
@@ -67,7 +80,8 @@ merges of one agent's near-duplicate memories to a file with `--out`, and merges
 clusters named with `--apply <file> --only <hash>` (`loom memory --help`).
 
 `loom namespace list` prints the namespaces you reach and whether each is in your
-sessions (`loom namespace --help`).
+sessions, `loom namespace requests` the join requests that wait for you, and
+`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).
 
 `loom instructions sync` renders one instruction file into the files other coding agents
 read, and with `--check` names each copy that drifted (`loom instructions --help`).
@@ -76,12 +90,15 @@ read, and with `--check` names each copy that drifted (`loom instructions --help
 creates a group or sets or changes its members, and `loom repo-group delete` deletes one
 (`loom repo-group --help`).
 
+`loom docs collections` lists readable collections and their namespaces.
+`loom docs sources` lists a namespace's document connections and sync status.
 `loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
-document or a range of its lines, and `loom docs grep` prints the lines that match a
-pattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since
-they were written, `loom docs confirm` records that one still holds, `loom docs enable`
-turns a repository's Markdown files into documents, and `loom docs check` checks stored
-documents, or a branch's Markdown files before they merge (`loom docs --help`).
+document or a range of its lines or characters, and `loom docs grep` prints the lines that
+match a pattern as `path:line:text`. `loom docs stale` lists the sections whose code
+changed since they were written, `loom docs confirm` records that one still holds,
+`loom docs enable` turns a repository's Markdown files into documents, and
+`loom docs check` checks stored documents, or a branch's Markdown files before they merge
+(`loom docs --help`).
 
 `loom agent-use` prints how coding agents used the code index, one line per repository,
 for every repository you can read, a repository group or one repository
@@ -91,12 +108,18 @@ for every repository you can read, a repository group or one repository
 page at a time, and with `--patch` the whole diff for `git apply`, made without the files
 the checkout changed (`loom rename-plan --help`).
 
+`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print
+where a name is defined, what calls it and what a file declares, from the code index of
+this checkout's repository or of the one `--namespace` names, one place a line
+(`loom lookup --help`).
+
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
 takes; `publish` prints what a suite file would change and with `--apply` publishes it,
 `loom suites retire` publishes a suite's cases with nothing covered, `loom suites
 drafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases
-went for one content and `loom suites submit` records a result set
+went for one content and `loom suites submit` records a result set; `loom suites
+decisions` draws, labels and reports on a deployment decision stratum
 (`loom suites --help`).
 
 `loom definitions disputes` prints the names whose definitions in a namespace differ,
@@ -124,6 +147,11 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
 `loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
 installed (`loom git-hook --help`).
+
+`loom session show` prints what one coding session cost and which memories it was served, your
+latest in this checkout's repository unless you name one, and `loom session list` lists your
+sessions (`loom session --help`).
+
 `loom runs` lists your active runs with their state, worktree, branch and checks, or with
 `--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`
 prints a namespace's runs, `loom runs grade` records whether a closed run's result held
@@ -151,6 +179,10 @@ read behind each; at your terminal it remembers where you got to (`loom catch-up
 and `loom questions dismiss` answer or close one by its id or the first characters of it
 (`loom questions --help`).
 
+`loom parity run` replays a baseline search system's recorded queries against the server
+under read-only tokens and writes a report of coverage, recall and identifier parity, with
+an exit code from its thresholds (`loom parity --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -171,16 +203,23 @@ or JSON are refused before any request (exit 2); a field this SDK does not know 
 in `--data`.
 
 A path starting with `/` is sent as given: GET without a body, POST with one. Its
-`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read
-from a file or checked.
+`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed or read
+from a file. A POST to `/v1/<op>` of an op the installed SDK knows is sent as
+`loom call <op>` sends it, but with the body as given and outside the ambient run
+LOOM_AUTO_RUN=1 binds: it carries the audience, and its answer is checked as below.
+Under an audience, `--audience` or LOOM_AUDIENCE, a POST to `/v1/<name>` of an op the
+installed SDK lacks is refused before any request (exit 2), since no answer of it can
+be checked against the audience; `--audience ''` calls it without one.
 
 A field the server served the call without is named on standard error after the
 answer: `not applied by the server: <field>`.
 
 `--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so
 the run lists what the call read; it adds nothing to the body and filters nothing.
-`--show-request-id` prints `request-id: <id>` on standard error after the answer:
-the id that names the call in the server's ledger and in a report about a search.
+`--show-request-id` prints `request-id: <id>` on standard error after the answer, and
+after the lines of a call that failed when the failure carries one: the id that names
+the call in the server's ledger, in a report about a search and in a report of the
+failure.
 
 A command declares session protection when its standard output is a terminal and it
 does not run as a workload agent, so the worker source operations answer a person at a
@@ -193,23 +232,29 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import difflib
 import json
 import math
-import os
 import sys
-from collections.abc import Sequence
-from typing import Any, NamedTuple, Protocol
+import typing
+from collections.abc import Mapping, Sequence
+from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 from loom import (
+    _checkout,
     _person_only,
     cli_agent_use,
+    cli_audit,
     cli_catch_up,
+    cli_compliance,
     cli_copy_rule,
     cli_corrections,
     cli_curator,
     cli_definitions,
     cli_docs,
+    cli_erasure,
+    cli_facts,
     cli_fields,
     cli_git_hook,
     cli_guardrails,
@@ -217,9 +262,13 @@ from loom import (
     cli_holds,
     cli_instructions,
     cli_learnings,
+    cli_live,
+    cli_lookup,
     cli_memory,
     cli_namespace,
+    cli_ontology,
     cli_output,
+    cli_parity,
     cli_pr_decisions,
     cli_proposals,
     cli_questions,
@@ -228,19 +277,28 @@ from loom import (
     cli_reports,
     cli_review,
     cli_runs,
+    cli_scip_upload,
+    cli_secrets,
+    cli_session,
     cli_skill,
+    cli_sources,
     cli_stewardship,
     cli_suites,
     cli_tasks,
     cli_why,
     cli_worklist,
     credentials,
+    ops,
 )
+from loom._not_applied import AUDIENCE_HEADER
+from loom.audience import configured_audience
 from loom.cli_declaration import agent_options, answer_hint, scope
+from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
-from loom.errors import BackendUnavailable
-from loom.ops import OPS
+from loom.errors import AuthInsufficient, BackendUnavailable, NotAppliedError
+from loom.ops import OPS, TOOLSET_MAX_CHARS
 from loom.run import run_header
+from loom.transport import HEADER_VALUE_RULE, is_header_value
 
 
 class _Family(Protocol):
@@ -249,7 +307,7 @@ class _Family(Protocol):
     def add_parser(self, sub: Any, /) -> None: ...
 
     def run(self, args: argparse.Namespace, base_url: str | None, /) -> int:
-        """Run the parsed command against `base_url`; the exit code."""
+        """Run the parsed command against `base_url` (None for `OWN_SERVER`); the exit code."""
         ...
 
 
@@ -266,6 +324,11 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("reports", cli_reports),
     ("worklist", cli_worklist),
     ("holds", cli_holds),
+    ("audit", cli_audit),
+    ("compliance", cli_compliance),
+    ("erasure", cli_erasure),
+    ("sources", cli_sources),
+    ("live", cli_live),
     ("memory", cli_memory),
     ("namespace", cli_namespace),
     ("instructions", cli_instructions),
@@ -273,19 +336,28 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
     ("rename-plan", cli_rename),
+    ("lookup", cli_lookup),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
+    ("ontology", cli_ontology),
+    ("facts", cli_facts),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
     ("git-hook", cli_git_hook),
+    ("session", cli_session),
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
     ("why", cli_why),
     ("pr", cli_pr_decisions),
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
+    ("parity", cli_parity),
+    ("scip-upload", cli_scip_upload),
 )
+# Families that read their server from their own flags and are handed none: a parity
+# replay goes only to a server it was named, so no stored session is read for it.
+OWN_SERVER = frozenset({"parity"})
 
 COMMANDS = (
     "login",
@@ -299,6 +371,8 @@ COMMANDS = (
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
+# The writes `loom call` names the checkout's branch on (`_branch_headers`).
+_KEPT_TO_A_BRANCH = frozenset({"/v1/memory.set", "/v1/memory.pin"})
 # The most `help.get` reads one `loom call <op> --help` sends.
 _REFERENCE_READS = 5
 
@@ -318,6 +392,13 @@ def _field(pair: str) -> tuple[str, Any]:
 def _run_id(value: str) -> str:
     if not run_header(value):
         raise argparse.ArgumentTypeError("a run id is printable ASCII and not blank")
+    return value
+
+
+def _header_value(value: str) -> str:
+    """A flag's value that goes as a header, refused here so the refusal names the flag."""
+    if not is_header_value(value):
+        raise argparse.ArgumentTypeError(HEADER_VALUE_RULE)
     return value
 
 
@@ -348,8 +429,25 @@ def _take_tokens(
     its tokens belong to (`set_defaults(tokens_op=...)`); anything else left over is a
     mistake. Sets `args.body` for `call` and `args.token_fields` for such a command.
     `loom call` with `--help` or `--list` sends no body: no token is typed and no file or
-    standard input is read."""
+    standard input is read. A command that reads a secret (`secret_fields`) refuses a
+    leftover that is no token of another field of its op, and prints none of them. A
+    `name=@-` token is refused when an option the command declares reads standard input
+    (`set_defaults(stdin_options=...)`, the dests of such options) was given `-`."""
     tokens_op = getattr(args, "tokens_op", None)
+    # Before anything else that prints a leftover argument: one may be a secret.
+    secret = getattr(args, "secret_fields", ())
+    if secret and extra:
+        # `add_secret_options` asks its command to declare the op.
+        op: str = args.tokens_op
+        fields = [*(f.field for f in cli_fields.forms(op)), *cli_fields.ANY_OP_KEYS]
+        # The op's help reads no org: the server options alone.
+        listing = cli_output.printed_command(
+            ["loom", "call", op, "--help"], cli_output.server_words(args)
+        )
+        if refused := cli_secrets.leftover_refusal(
+            args.command, op, extra, secret, fields, listing
+        ):
+            parser.exit(2, refused + "\n")
     takes = args.cmd == "call" or tokens_op is not None
     if extra and (not takes or any(x.startswith("-") for x in extra)):
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
@@ -359,31 +457,63 @@ def _take_tokens(
             asks = args.list or getattr(args, "help", None) is not None
             args.body = None if asks else _body(args)
         elif tokens_op is not None:
-            args.token_fields = cli_fields.build_body(tokens_op, extra)
+            readers = getattr(args, "stdin_options", ())
+            taken = any(getattr(args, dest, None) == "-" for dest in readers)
+            args.token_fields = cli_fields.build_body(tokens_op, extra, stdin_taken=taken)
     except cli_fields.UnknownField as e:
         # The route sends the body as given, with no org: the server options alone.
         route = ["loom", "call", f"/v1/{e.op}"]
-        parser.error(f"{e}: {cli_output.printed_command(route, cli_output.server_words(args))}")
+        _refuse(parser, f"{e}: {cli_output.printed_command(route, cli_output.server_words(args))}")
     except (cli_fields.FieldError, argparse.ArgumentTypeError) as e:
-        parser.error(str(e))
+        _refuse(parser, str(e))
     except (ValueError, OSError) as e:
-        parser.error(f"--data: {e}")
+        _refuse(parser, f"--data: {e}")
+
+
+def _refuse(parser: argparse.ArgumentParser, message: str) -> NoReturn:
+    """A refused field, as argparse words an error, without the usage of every command."""
+    parser.exit(2, f"{parser.prog}: error: {message}\n")
 
 
 def _server(args: argparse.Namespace) -> str | None:
-    """--server, else LOOM_BASE_URL, else the server `loom login` signed in
-    to. None with --profile: that profile's session names its own server. None for a
-    command that takes no --server: it calls none."""
+    """--server, else `credentials.call_server()`. None with --profile: that profile's session
+    names its own server. None for a command that takes no --server: it calls none."""
     if not hasattr(args, "server"):
         return None
     if args.profile:
         return str(args.server) if args.server else None
-    return (
-        args.server
-        or os.environ.get("LOOM_BASE_URL")
-        or credentials.signed_in_server()
-        or credentials.DEFAULT_SERVER
-    ).rstrip("/")
+    return str(args.server or credentials.call_server()).rstrip("/")
+
+
+def _takes_default_namespace(op: str) -> bool:
+    """Whether the token's default namespace fills `op`'s, as MCP fills it: an op that
+    takes a namespace, but no code op, whose namespace comes from the code plane, and no
+    tracker op, which names a tracker index."""
+    if op.startswith(("code.", "tracker.")):
+        return False
+    return "namespace" in typing.get_type_hints(getattr(ops, OPS[op].input))
+
+
+def _in_plane_org(op: str) -> bool:
+    """Whether `op` acts in its plane's org when the call names none: a code op, which MCP
+    leaves unfilled too (`mcp_identity.fills_caller_org`). A tracker op acts in the
+    caller's org, as other ops do."""
+    return op.startswith("code.")
+
+
+def _branch_headers(path: str, body: Mapping[str, Any]) -> dict[str, str]:
+    """The headers that name the checkout's repository and branch (`_checkout.work_line`) on a
+    save with `only_for=branch`; {} for any other call, a save whose own tags name either,
+    and a branch no header can carry: the server then decides."""
+    if path not in _KEPT_TO_A_BRANCH or body.get("only_for") != "branch":
+        return {}
+    tags = body.get("tags")
+    if isinstance(tags, list) and any(str(t).startswith(("branch:", "repo:")) for t in tags):
+        return {}
+    repo, branch = _checkout.work_line()
+    if not (repo and is_header_value(branch)):
+        return {}
+    return {"X-Loom-Repo": f"repo:{repo}", "X-Loom-Branch": branch}
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
@@ -398,34 +528,50 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
         "loom-cli",
         base_url=_server(args),
         profile=args.profile,
+        audience=args.audience,
         **agent_options(),
     )
     try:
         if not args.target.startswith("/"):
-            # The identity an op needs, from the token unless given.
-            claims = agent.transport.token_claims()
-            agent.org = args.org or (claims.org if claims else None) or "dev"
-            agent.namespace = args.namespace or (
-                claims.namespaces[0] if claims and claims.namespaces else "local"
+            # The identity an op needs, from the token unless given; the body's merges
+            # over it.
+            named = body or {}
+            await take_identity(
+                agent,
+                "loom call",
+                org=args.org or str(named.get("org") or ""),
+                namespace=args.namespace or "",
+                defaults="namespace" not in named and _takes_default_namespace(args.target),
+                plane=_in_plane_org(args.target),
             )
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
-            body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
+            tokenless = agent.transport.token_claims() is None
+            body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
-            if label:
-                # The transport's hook is what labels a call the SDK makes inside a run.
-                async def labelled(_path: str, _payload: dict[str, Any]) -> dict[str, str]:
-                    return label
+            ambient = agent.transport.before_post  # the ambient run's label, or None
 
-                agent.transport.before_post = labelled
+            # The transport's hook is what labels a call the SDK makes inside a run.
+            async def labelled(path: str, payload: dict[str, Any]) -> dict[str, str]:
+                run = label or (await ambient(path, payload) if ambient else {})
+                return {**run, **_branch_headers(path, payload)}
+
+            agent.transport.before_post = labelled
             if args.show_request_id:
                 answer = await agent.call_with_meta(args.target, body or {})
                 return answer.data, answer.request_id
             return await agent.call(args.target, body or {}), ""
-        method = args.method or ("POST" if body is not None else "GET")
+        method = _path_method(args)
         if op := _person_only.op_of_path(method, args.target):  # the op, by its route
             tokenless = agent.transport.token_claims() is None
             body = await _person_only.checked(agent, op, body, tokenless=tokenless)
+            if op in OPS:
+                # Sent as `loom call <op>` sends it, the body as given: the audience goes
+                # with it and an answer that does not show a field applied raises.
+                answer = await agent.transport.post_with_meta(
+                    f"/v1/{op}", body or {}, as_given=True
+                )
+                return answer.data, answer.request_id
         resp = await agent.transport.request(method, args.target, json=body)
         request_id = resp.headers.get("x-request-id", "")
         if "json" in resp.headers.get("content-type", ""):
@@ -450,10 +596,60 @@ async def _token(args: argparse.Namespace) -> Any:
             return await agent.account.revoke_token(args.name)
         entries, saves_to = _token_target(args.entries or ["*"], args.saves_to)
         return await agent.account.create_token(
-            entries, name=args.name, ttl_days=args.ttl_days, saves_to=saves_to
+            entries,
+            name=args.name,
+            ttl_days=args.ttl_days,
+            saves_to=saves_to,
+            toolset=args.toolset,
+            personal=args.personal,
+            live_accounts=False if args.no_live_accounts else None,
         )
     finally:
         await agent.close()
+
+
+# A minted token stands, and is shown once, whatever the server did with `--toolset` or
+# with a personal token's live accounts: what each field missing means for it.
+_TOKEN_THEN = {
+    "toolset": "add ?toolset=<name> to the MCP URL above",
+    "live_accounts": "it searches no connected account live; make another once the server "
+    "is upgraded",
+}
+
+
+def _token_then(fields: tuple[str, ...]) -> str:
+    """What a token minted without `fields` means, after the line that names them."""
+    made = f"the token was made without {'them' if len(fields) > 1 else 'it'}"
+    return "; ".join([made, *(_TOKEN_THEN[f] for f in fields)])
+
+
+def _run_token(args: argparse.Namespace) -> int:
+    """`loom token`: the answer as JSON. A token minted without `--toolset`, or a
+    `--personal` one without live accounts, is printed all the same, before the line that
+    says so; a `--personal` mint refused for how its caller signed in says which
+    credential it needs."""
+    try:
+        answer = asyncio.run(_token(args))
+    except NotAppliedError as e:
+        if e.answer is None:
+            raise
+        print(json.dumps(e.answer, indent=2, default=str))
+        sys.stdout.flush()
+        print(cli_output.not_applied_line(e.fields, _token_then(e.fields)), file=sys.stderr)
+        return 1
+    except AuthInsufficient as e:
+        if e.detail.get("reason") != "sign_in_required":
+            raise
+        cli_output.report(_typed(args), e, args)
+        # The sign-in at the run's `--server` and `--profile`, the session this mint reads.
+        print(
+            "loom token create: --personal needs a signed-in session, not a token from "
+            f"LOOM_API_KEY or a file; {cli_output.sign_in(args)}",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(answer, indent=2, default=str))
+    return 0
 
 
 async def _connect(args: argparse.Namespace) -> str:
@@ -523,28 +719,16 @@ shapes replaced by [redacted]; the server keeps that text in its search trace.
 
 
 async def _pointers(args: argparse.Namespace) -> str:
-    """`loom pointers`: the block for the prompt on standard input, or ""."""
-    from loom.agent import Agent
+    """`loom pointers`: the block for the prompt on standard input, or "", in the code
+    plane's org (`cli_default_namespace.code_agent`)."""
+    from loom.cli_default_namespace import code_agent
 
     prompt = sys.stdin.read()
-    agent = Agent(
-        args.org or "",
-        args.namespace,
-        "loom-cli",
-        base_url=_server(args),
-        profile=args.profile,
-        **agent_options(),
-    )
-    try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
-        return await agent.code.pointer_block(
+    async with code_agent(args, _server(args)) as agent:
+        block: str = await agent.code.pointer_block(
             prompt, namespace=args.namespace, top_k=args.top_k, checkout_prefix=args.checkout_prefix
         )
-    finally:
-        await agent.close()
+        return block
 
 
 def _pointers_parser(sub: Any) -> None:
@@ -555,7 +739,11 @@ def _pointers_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--namespace", required=True, help="the code namespace to search")
-    p.add_argument("--org", help="its org (default: the token's)")
+    p.add_argument(
+        "--org",
+        help="its org (default: the token's; for a * token, the server's code org; "
+        "with no token, dev)",
+    )
     p.add_argument("--top-k", type=int, default=3, choices=range(1, 6), help="most pointers listed")
     p.add_argument(
         "--checkout-prefix",
@@ -565,7 +753,7 @@ def _pointers_parser(sub: Any) -> None:
     )
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
@@ -581,7 +769,7 @@ def _connect_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
 
 
@@ -598,6 +786,15 @@ def _token_target(entries: list[Any], saves_to: str | None) -> tuple[Any, str | 
         first = [e for e, n in zip(entries, names, strict=True) if n == saves_to] or [saves_to]
         entries = [*first, *(e for e, n in zip(entries, names, strict=True) if n != saves_to)]
     return (entries if entries != ["*"] else "*"), None
+
+
+def _toolset_name(value: str) -> str:
+    """A `--toolset` value, sent as typed: the server answers whether it names a listing."""
+    if not value.strip() or len(value) > TOOLSET_MAX_CHARS:
+        raise argparse.ArgumentTypeError(
+            f"expected a toolset name of 1 to {TOOLSET_MAX_CHARS} characters, such as context"
+        )
+    return value
 
 
 def _role_entry(value: str) -> dict[str, str]:
@@ -618,9 +815,33 @@ namespace save (`saves_to`).
   loom token create --name ci --namespace-role support=writer --namespace docs
   loom token create --name nightly --namespace support --ttl-days 0   # never expires
   loom token create --name notes --namespace handbook --namespace mine --saves-to mine
+  loom token create --name reader --toolset context --namespace docs
+  loom token create --personal --toolset coding+context --namespace app --namespace app-notes
   loom token list
   loom token revoke --name ci
 """
+
+
+def _whoami_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "whoami",
+        help="show who the server verifies you as, with the credential a call sends",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--profile", help="credentials profile (default: the credential a call sends)")
+    p.add_argument("--server", help=credentials.SERVER_HELP)
+    p.add_argument(
+        "--on-behalf-of",
+        type=_header_value,
+        metavar="SUBJECT",
+        help=f"ask as a trusted caller acting for SUBJECT ({credentials.ON_BEHALF_OF_HEADER})",
+    )
+    p.add_argument(
+        "--audience",
+        type=_header_value,
+        metavar="PRINCIPAL",
+        help=f"ask for a content read answered for PRINCIPAL ({AUDIENCE_HEADER})",
+    )
 
 
 def _token_parser(sub: Any) -> None:
@@ -630,7 +851,7 @@ def _token_parser(sub: Any) -> None:
     )
     common.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p = sub.add_parser(
         "token",
@@ -674,6 +895,25 @@ def _token_parser(sub: Any) -> None:
     create.add_argument(
         "--ttl-days", type=int, default=None, help="days it lives (default 90; 0: never expires)"
     )
+    create.add_argument(
+        "--toolset",
+        metavar="NAME",
+        type=_toolset_name,
+        help="the MCP listing the printed setups mount, such as context, core+context or "
+        "coding+context (default: coding for coding agents, the server's for other clients); "
+        "a setup, never a grant",
+    )
+    create.add_argument(
+        "--personal",
+        action="store_true",
+        help="a My coding agent token that acts as you; needs the session `loom login` stores",
+    )
+    create.add_argument(
+        "--no-live-accounts",
+        action="store_true",
+        help="with --personal: the token never searches your connected accounts live as you "
+        "(default: it does)",
+    )
     actions.add_parser("list", parents=[common], help="the tokens you made")
     revoke = actions.add_parser("revoke", parents=[common], help="end a token now")
     revoke.add_argument("--name", required=True)
@@ -713,7 +953,7 @@ def _call_parser(sub: Any) -> None:
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=credentials.SERVER_HELP,
     )
     p.add_argument(
         "target",
@@ -727,7 +967,10 @@ def _call_parser(sub: Any) -> None:
     )
     p.add_argument("--data", help="a JSON body, @file, or - for stdin")
     p.add_argument("--org", help="org for an op (default: the token's)")
-    p.add_argument("--namespace", help="namespace for an op (default: the token's first)")
+    p.add_argument("--audience", help=cli_docs.AUDIENCE_HELP)
+    p.add_argument(
+        "--namespace", help="namespace for an op (default: your token's default namespace)"
+    )
     p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
     p.add_argument(
         "--run-id",
@@ -737,7 +980,7 @@ def _call_parser(sub: Any) -> None:
     p.add_argument(
         "--show-request-id",
         action="store_true",
-        help="after the answer, print `request-id: <id>` on standard error",
+        help="after the answer or a failure, print `request-id: <id>` on standard error",
     )
     p.add_argument(
         "--list",
@@ -755,7 +998,6 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
     for name, help_text in (
         ("login", "sign in on any browser with a one-time code"),
         ("logout", "end the session on the server and forget it here"),
-        ("whoami", "show who the stored session signs you in as"),
     ):
         p = sub.add_parser(
             name, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -771,6 +1013,7 @@ def build_parser(prog: str = "loom") -> argparse.ArgumentParser:
                 help=f"seconds to wait out the router's rate limit for --org "
                 f"(default {credentials.ORG_LOOKUP_WAIT_S:g})",
             )
+    _whoami_parser(sub)
     _call_parser(sub)
     _token_parser(sub)
     _connect_parser(sub)
@@ -840,14 +1083,22 @@ async def _read_reference(args: argparse.Namespace, op: str) -> _Reference:
         await agent.close()
 
 
+def contract_words(contract: int, maturity: str) -> str:
+    """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
+    it is 0, which pins no schema. The op reference's line ends with the same words
+    (`scripts/codegen/docs_reference.py`)."""
+    return f"contract {contract} ({maturity})" if contract >= 1 else maturity
+
+
 def _offline_help(op: str) -> str:
     """What the installed op table says of `op`: its name, its route with the role it
-    needs and its kind, then one line per field: the name, how its value is written, its
-    type, `required`, and the values it takes."""
+    needs, its kind and its contract, then one line per field: the name, how its value is
+    written, its type, `required`, and the values it takes."""
     spec = OPS[op]
     kind = "read" if spec.read_only else "idempotent" if spec.idempotent else "write"
     audited = ", audited" if spec.audit else ""
-    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited})"]
+    words = contract_words(spec.contract, spec.maturity)
+    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited}, {words})"]
     rows = [
         (
             form.field,
@@ -869,11 +1120,50 @@ def _offline_help(op: str) -> str:
     return "\n".join(out)
 
 
-def _unknown_operation(name: str, session: Sequence[str]) -> str:
+def _path_method(args: argparse.Namespace) -> str:
+    """The method a `loom call /path` sends: `--method`, else POST with a body and GET
+    without one."""
+    return str(args.method or ("POST" if args.body is not None else "GET"))
+
+
+def _audience(args: argparse.Namespace) -> str:
+    """The audience the run's calls carry: `--audience`, else LOOM_AUDIENCE; '' for
+    none."""
+    return configured_audience(getattr(args, "audience", None))
+
+
+def _unchecked_route_op(args: argparse.Namespace) -> str:
+    """The op a POST to `/v1/<name>` calls when the installed table lacks it, so no
+    answer of it can be checked; '' for any other target, a route with a further path
+    segment (`/v1/me/...`) among them."""
+    op = _person_only.op_of_path(_path_method(args), args.target)
+    return op if op and op not in OPS and "/" not in op else ""
+
+
+# Why an op the installed table lacks is not called by its route under an audience.
+_NOT_UNDER_AUDIENCE = "cannot be called by its route under an audience until the SDK knows it"
+
+
+def _unknown_operation(name: str, session: Sequence[str], *, audience: bool = False) -> str:
     """The refusal of a name the installed table lacks, with the command that lists the
-    server's operations and the route that calls the name. `session` is the run's
-    `--server` and `--profile`: neither command sends an org."""
+    server's operations and the route that calls the name, or, under an `audience`, why
+    the route does not. `session` is the run's `--server` and `--profile`: neither
+    command sends an org."""
     listing = cli_output.printed_command(["loom", "call", "--list"], session)
+    # A misspelled op: its route serves nothing, so the refusal names the op it meant.
+    # 0.9 takes a name one character off; two ops of one family score up to 0.89
+    # (`memory.create`, `memory.related`).
+    near = difflib.get_close_matches(name, OPS, n=1, cutoff=0.9)
+    if near:
+        return (
+            f"loom call: unknown operation {name!r}; did you mean {near[0]!r}? "
+            f"`{listing}` lists the server's operations"
+        )
+    if audience:
+        return (
+            f"loom call: unknown operation {name!r}: `{listing}` lists the server's "
+            f"operations; one this SDK lacks {_NOT_UNDER_AUDIENCE}"
+        )
     route = cli_output.printed_command(["loom", "call", f"/v1/{name}"], session)
     return (
         f"loom call: unknown operation {name!r}: `{listing}` lists the server's "
@@ -904,12 +1194,15 @@ def _op_help(args: argparse.Namespace) -> int:
             # `help.get` is an op call: it sends the org.
             read_on = cli_output.printed_command(words, cli_output.session_words(args))
             print(
-                f"loom call: the reference for {name} is longer than five reads; the rest "
-                f"starts at offset {reference.rest} ({read_on})",
+                f"loom {_typed(args)}: the reference for {name} is longer than five reads; "
+                f"the rest starts at offset {reference.rest} ({read_on})",
                 file=sys.stderr,
             )
         return 0
-    unread = f"loom call: the server's reference for {name} could not be read ({reference.why})"
+    unread = (
+        f"loom {_typed(args)}: the server's reference for {name} could not be read "
+        f"({reference.why})"
+    )
     if op in OPS:
         print(_offline_help(op))
         sys.stdout.flush()
@@ -918,7 +1211,8 @@ def _op_help(args: argparse.Namespace) -> int:
     if not reference.absent:
         # The server did not say whether it knows the name.
         print(unread, file=sys.stderr)
-    print(_unknown_operation(op, cli_output.server_words(args)), file=sys.stderr)
+    session = cli_output.server_words(args)
+    print(_unknown_operation(op, session, audience=bool(_audience(args))), file=sys.stderr)
     return 2
 
 
@@ -980,9 +1274,13 @@ def _list_ops(args: argparse.Namespace) -> int:
         )
         roles = {name: spec.role for name, spec in OPS.items()}
     names = sorted(name for name in roles if name.startswith(prefix))
+    under_audience = bool(_audience(args))
     for name in names:
         shown = cli_docs.line(name)
-        lacks = "" if name in OPS else f"  not in this SDK: call it as /v1/{shown}"
+        lacks = ""
+        if name not in OPS:
+            how = _NOT_UNDER_AUDIENCE if under_audience else f"call it as /v1/{shown}"
+            lacks = f"  not in this SDK: {how}"
         print(f"{shown:<40} {cli_docs.line(roles[name])}{lacks}".rstrip())
     if not names:
         notes.append(f"loom call: no operation starts with {prefix!r}")
@@ -995,19 +1293,21 @@ def _list_ops(args: argparse.Namespace) -> int:
 
 def run(args: argparse.Namespace) -> int:
     """Run one parsed command: prints the answer, returns the exit code. The command
-    runs inside its declaration scope, so every agent it builds declares or none does.
+    looks up its server and credential in a command's order (`credentials.command_order`),
+    and runs inside its declaration scope, so every agent it builds declares or none does.
     `loom call --list` runs outside it and declares nothing: the operation list is a JSON
     list, which a declaring command's capsule withholds, and it is public."""
-    if args.cmd == "call" and args.list:
-        return _run(args)
-    with scope():
-        return _run(args)
+    with credentials.command_order():
+        if args.cmd == "call" and args.list:
+            return _run(args)
+        with scope():
+            return _run(args)
 
 
 def _run(args: argparse.Namespace) -> int:
     try:
         if family := dict(FAMILIES).get(args.cmd):
-            return family.run(args, _server(args))
+            return family.run(args, None if args.cmd in OWN_SERVER else _server(args))
         if args.cmd == "login":
             credentials.login(
                 args.server,
@@ -1020,9 +1320,15 @@ def _run(args: argparse.Namespace) -> int:
             confirmed = credentials.logout(args.profile)
             print("Signed out." if confirmed else "Signed out here; the server did not confirm.")
         elif args.cmd == "whoami":
-            print(json.dumps(credentials.whoami(args.profile), indent=2))
+            answer = credentials.whoami(
+                args.profile,
+                args.server,
+                on_behalf_of=args.on_behalf_of or "",
+                audience=args.audience or "",
+            )
+            print(json.dumps(answer, indent=2))
         elif args.cmd == "token":
-            print(json.dumps(asyncio.run(_token(args)), indent=2, default=str))
+            return _run_token(args)
         elif args.cmd == "connect":
             url = asyncio.run(_connect(args))
             print(f"To connect {args.provider}, open:\n{url}")
@@ -1039,16 +1345,24 @@ def _run(args: argparse.Namespace) -> int:
     # A declared command's capsule withholds an answer it cannot observe.
     except cli_output.FAILURES as e:
         if args.cmd == "connect":
-            login = cli_output.printed_command(["loom", "login"], cli_output.login_words(args))
             print(
                 "loom connect: could not read your provider dashboard link. "
-                f"Check your server and sign-in with `{login}`.",
+                f"Check your server and sign-in: {cli_output.sign_in(args)}.",
                 file=sys.stderr,
             )
         else:
-            cli_output.report(args.cmd, e)
+            cli_output.report(_typed(args), e, args)
+            request_id = getattr(e, "request_id", "")
+            if request_id and getattr(args, "show_request_id", False):
+                # A failure is the call a report most needs to name.
+                print(f"request-id: {_escaped(request_id)}", file=sys.stderr)
         return 1
     return 0
+
+
+def _typed(args: argparse.Namespace) -> str:
+    """The command as its errors name it: `memory set` for the `call` it runs as."""
+    return str(getattr(args, "typed", None) or args.cmd)
 
 
 def _run_call(args: argparse.Namespace) -> int:
@@ -1061,8 +1375,18 @@ def _run_call(args: argparse.Namespace) -> int:
         listing = cli_output.printed_command(["loom", "call", "--list"], session)
         print(f"loom call: name an op or a /path (`{listing}` lists the ops)", file=sys.stderr)
         return 2
+    under_audience = bool(_audience(args))
     if not (target.startswith("/") or target in OPS):
-        print(_unknown_operation(target, session), file=sys.stderr)
+        print(_unknown_operation(target, session, audience=under_audience), file=sys.stderr)
+        return 2
+    if under_audience and (op := _unchecked_route_op(args)):
+        # An op this SDK lacks: no answer of it can be checked against the audience, and
+        # one sent without it would read for the caller alone.
+        print(
+            f"loom call: /v1/{op} is no op this SDK knows, so its answer cannot be checked "
+            "against the audience: upgrade the SDK, or call it with --audience ''",
+            file=sys.stderr,
+        )
         return 2
     result, request_id = asyncio.run(_call(args))
     if result is not None:
@@ -1072,7 +1396,7 @@ def _run_call(args: argparse.Namespace) -> int:
     if ignored := cli_output.ignored_line(result):
         print(ignored, file=sys.stderr)
     if args.show_request_id and request_id:
-        print(f"request-id: {request_id}", file=sys.stderr)
+        print(f"request-id: {_escaped(request_id)}", file=sys.stderr)
     if hint := answer_hint(target, result):
         print(hint, file=sys.stderr)
     return 0
@@ -1082,11 +1406,13 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Refuse, before the command runs, what the parser alone cannot."""
     if args.cmd == "login" and args.org == "":
         parser.error("--org needs an org")
-    if args.cmd == "login" and args.wait is not None:
-        if not args.org:
-            parser.error("--wait applies only with --org")
+    if args.cmd == "login" and args.wait is not None and not args.org:
+        parser.error("--wait applies only with --org")
+    if args.cmd in ("login", "scip-upload") and args.wait is not None:
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
+    if args.cmd == "token" and getattr(args, "no_live_accounts", False) and not args.personal:
+        parser.error("--no-live-accounts applies only with --personal")
     if args.cmd != "call":
         return
     if args.list and (args.fields or args.data is not None):
@@ -1095,10 +1421,21 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("--run-id labels an op call, not a /path")
 
 
+def parse(parser: argparse.ArgumentParser, words: list[str]) -> argparse.Namespace:
+    """The arguments a run given `words` reads, field tokens taken. A line the parser
+    refuses exits. `loom memory get|set|search` is `loom call memory.get|set|search`,
+    help included."""
+    called = cli_memory.as_call(words)
+    args, extra = parser.parse_known_args(called or words)
+    if called:
+        args.typed = " ".join(words[:2])  # what its errors name
+    _take_tokens(parser, args, extra)
+    return args
+
+
 def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     parser = build_parser(prog)
-    args, extra = parser.parse_known_args(argv)
-    _take_tokens(parser, args, extra)
+    args = parse(parser, list(sys.argv[1:] if argv is None else argv))
     text = getattr(args, "help", None)
     target = getattr(args, "target", None) or ""
     if text is not None and (not target or target.startswith("/") or args.list):

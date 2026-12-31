@@ -75,6 +75,9 @@ const MISSING_STATUS_PASSES = true;
 const opensPr = (words) =>
   path.basename(words[0] || "") === "gh" && words[1] === "pr" && (words[2] === "create" || words[2] === "new");
 
+/** Whether the words of a command part edit a pull request (`gh pr edit`). */
+const editsPr = (words) => path.basename(words[0] || "") === "gh" && words[1] === "pr" && words[2] === "edit";
+
 /** The head branch the words of a `gh pr create` name (`--head`, the last
  *  one as gh reads it), without the `owner:` of a fork's; "" for none, which
  *  opens the pull request from the checkout's branch, and, as cdTarget, for
@@ -118,8 +121,8 @@ function namedCommitters(part, call) {
  * it). Null for a call that failed (callFailed, MISSING_STATUS_PASSES),
  * another tool, or a command that did none of them. A git call after a `cd`
  * whose directory the shell would work out (cdTarget: `cd ~/x`, `cd "$DIR"`,
- * `cd -`) is not read. Read from the payload alone: it runs on every tool
- * call's host path.
+ * `cd -`), or after another directory move (`Set-Location`, `pushd`), is not
+ * read. Read from the payload alone: it runs on every tool call's host path.
  */
 export function codeSignalOf(event, payload) {
   if (!ranOk(event, payload)) return null;
@@ -139,22 +142,51 @@ export function codeSignalOf(event, payload) {
   return signal.commit || signal.push || signal.pr ? signal : null;
 }
 
+/** The `gh pr create` or `gh pr edit` the shell call of `payload` ran, the
+ *  last one of the command: `{kind: "create" | "edit", dir}`, with the
+ *  directory it ran in (placedParts). Null for a call that failed (ranOk),
+ *  another tool, or a command with neither. Read from the payload alone. */
+export function prCallOf(event, payload) {
+  if (!ranOk(event, payload)) return null;
+  let call = null;
+  for (const { words, dir } of placedParts(payload)) {
+    if (opensPr(words)) call = { kind: "create", dir };
+    else if (editsPr(words)) call = { kind: "edit", dir };
+  }
+  return call;
+}
+
+// Claude Code's PowerShell tool is its shell on Windows without Git Bash: git's and gh's
+// words, and a `cd` to a literal path, read there as in Bash.
+const SHELLS = new Set(["Bash", "PowerShell"]);
+// A program that moves the shell's directory, matched in any letter case, as PowerShell
+// matches command names. placedParts follows only a `cd` to a literal path: the others,
+// `Set-Location` with its aliases and its `cd..`, `cd\` and `cd~` functions, `pushd` and
+// `popd`, and PowerShell's drive functions (DRIVE), end its reading.
+const DIR_MOVE = /^(?:cd|cd\.\.|cd\\|cd~|chdir|sl|set-location|pushd|push-location|popd|pop-location)$/i;
+// PowerShell's drive functions (`D:`), read only in its calls: in Bash, a heredoc line such
+// as `A: yes` is a part of its own and names no program.
+const DRIVE = /^[a-z]:$/i;
+
 /** Whether `payload` is a shell call that did not fail (callFailed,
  *  MISSING_STATUS_PASSES). */
 const ranOk = (event, payload) =>
-  normalizeToolName(payload.tool_name || "") === "Bash" && callFailed(event, payload, MISSING_STATUS_PASSES) !== true;
+  SHELLS.has(normalizeToolName(payload.tool_name || "")) && callFailed(event, payload, MISSING_STATUS_PASSES) !== true;
 
 /** The parts of the shell call of `payload`, each `{part, words, dir}` with
  *  its program's words and the directory it runs in, as the command's `cd`
  *  parts and Codex's `workdir` place it; a part after a `cd` whose directory
- *  the shell would work out (cdTarget) is left out. */
+ *  the shell would work out (cdTarget), or after another move
+ *  (DIR_MOVE, DRIVE), is left out. */
 function* placedParts(payload) {
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
+  const drives = normalizeToolName(payload.tool_name || "") === "PowerShell";
   let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
   for (const { part } of listParts(commandText(input))) {
     const words = programWords(part);
-    if (words[0] === "cd") {
-      const to = dir === null ? null : cdTarget(words);
+    const program = words[0] || "";
+    if (DIR_MOVE.test(program) || (drives && DRIVE.test(program))) {
+      const to = dir === null || program !== "cd" ? null : cdTarget(words);
       dir = to === null ? null : path.resolve(dir, to);
     } else if (dir !== null) {
       yield { part, words, dir };

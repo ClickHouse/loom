@@ -53,18 +53,19 @@ def _entry(ns: str, **kw: Any) -> Any:
 
 def _repo(state: dict[tuple[str, str], str]) -> tuple[AsyncMock, list[int]]:
     written: list[int] = []
-    held: dict[tuple[str, date], set[int]] = {}
+    held: dict[tuple[str, date], set[tuple[int, datetime]]] = {}
 
     def insert(_table: str, rows: list[dict[str, Any]]) -> None:
         for r in rows:
             written.append(r["pr_number"])
-            held.setdefault((r["namespace"], r["merged_at"].date()), set()).add(r["pr_number"])
+            key = (r["namespace"], r["merged_at"].date())
+            held.setdefault(key, set()).add((r["pr_number"], r["merged_at"]))
 
     repo = AsyncMock()
     repo.get_state.side_effect = lambda org, ns, key: state.get((ns, key), "")
     repo.set_state.side_effect = lambda org, ns, key, value: state.__setitem__((ns, key), value)
     repo.insert_rows.side_effect = insert
-    repo.pr_numbers_merged_on.side_effect = lambda org, ns, day: set(held.get((ns, day), ()))
+    repo.prs_merged_on.side_effect = lambda org, ns, day: set(held.get((ns, day), ()))
     repo.gh_item_titles.return_value = {}
     return repo, written
 
@@ -83,7 +84,7 @@ def _merged(day: str, n: int) -> MergedPR:
 
 def _two_a_day(asked: list[tuple[str, str]]) -> Any:
     """A day window of two PRs per (repository, day), numbered on first sight, that
-    skips the numbers it is told to and paces as the walk asks."""
+    skips the PRs it is told to and paces as the walk asks."""
     numbers: dict[tuple[str, str], tuple[int, int]] = {}
 
     async def window(
@@ -94,7 +95,7 @@ def _two_a_day(asked: list[tuple[str, str]]) -> Any:
         asked.append((name, day))
         first = 1000 + 2 * len(numbers)
         for n in numbers.setdefault((name, day), (first, first + 1)):
-            if n not in skip:
+            if (n, _merged(day, n).merged_at) not in skip:
                 yield _merged(day, n)
 
     return window
@@ -189,6 +190,23 @@ async def test_each_walk_steps_trailer_counts_reach_the_pass() -> None:
         result = await _pass([_entry("code-a")], repo, _two_a_day([]))
     assert read == [2, 2, 1]
     assert (result.trailer_markers, result.trailers_ambiguous) == (5, 3)
+
+
+@pytest.mark.asyncio
+async def test_each_walk_steps_queue_counts_reach_the_pass() -> None:
+    """The descriptions each day queued for read-back, and those it held already, are the
+    pass's `pr_reads_queued` and `prs_unchanged`; the queue sees the day's PRs."""
+    repo, _ = _repo(_indexed("code-a"))
+    read: list[list[int]] = []
+
+    async def queue(cfg: Any, prs: list[Any]) -> Any:
+        read.append([pr.number for pr in prs])
+        return w.pr_decision_queue.Queued(queued=1, unchanged=len(prs) - 1)
+
+    with patch.object(w.pr_decision_queue, "enqueue_reads", queue):
+        result = await _pass([_entry("code-a")], repo, _two_a_day([]))
+    assert read == [[1000, 1001], [1002, 1003], [1004]]
+    assert (result.pr_reads_queued, result.prs_unchanged) == (3, 2)
 
 
 @pytest.mark.asyncio
@@ -307,7 +325,7 @@ async def test_a_github_error_inside_a_day_keeps_the_prs_read_before_it(
 
     async def window(_name: str, _token: str, day: str, *, skip: Any, **_: Any) -> Any:
         for n in (11, 12) if day == near_end else (21,):
-            if n in skip:
+            if (n, _merged(day, n).merged_at) in skip:
                 continue
             if n == 12 and not failed:
                 failed.append(n)
@@ -378,7 +396,7 @@ async def test_a_day_the_budget_cuts_is_finished_by_the_next_passes_then_the_nex
     async def window(name: str, _token: str, day: str, *, skip: Any, **_: Any) -> Any:
         reads.append((name, []))
         for n in (1, 2, 3) if name == "Org/code-a" else ():
-            if n not in skip:
+            if (n, _merged(day, n).merged_at) not in skip:
                 budget.over = True
                 reads[-1][1].append(n)
                 yield _merged(day, n)
@@ -451,18 +469,20 @@ async def test_a_day_window_read_skips_held_prs_and_paces_each_search_page(
 ) -> None:
     from server.clients import github
 
-    pages = {1: [{"number": n} for n in range(1, 101)], 2: [{"number": 101}]}
+    at = "2026-12-01T10:00:00Z"
+    items = [{"number": n, "pull_request": {"merged_at": at}} for n in range(1, 102)]
+    # another repository's PR 99 merged that day is not this one's
+    held = {(n, datetime(2026, 12, 1, 10)) for n in range(1, 99)} | {(99, datetime(2026, 12, 1, 9))}
+    pages = {1: items[:100], 2: items[100:]}
     pulled = _github(monkeypatch, lambda page: {"items": pages.get(page, [])})
     paced: list[int] = []
 
     async def pace() -> None:
         paced.append(len(pulled))
 
-    window = github.merged_prs_window(
-        "o/r", "tok", "2026-12-01", skip=set(range(1, 100)), pace=pace
-    )
-    assert [pr.number async for pr in window] == pulled == [100, 101]
-    assert paced == [0, 1]  # before each of the two search pages
+    window = github.merged_prs_window("o/r", "tok", "2026-12-01", skip=held, pace=pace)
+    assert [pr.number async for pr in window] == pulled == [99, 100, 101]
+    assert paced == [0, 2]  # before each of the two search pages
 
 
 @pytest.mark.asyncio
@@ -482,7 +502,9 @@ async def test_the_sync_answers_false_when_github_does_not_answer() -> None:
     repo, _ = _repo({})
     for exc in (RateLimited("rate limited until 1796210000"), GitHubError("GET /pulls -> 502")):
         with patch.object(w, "_merged_prs", AsyncMock(side_effect=exc)):
-            assert await w._sync_repo(_entry("code-a"), repo, w.CodePrHistoryResult()) is False
+            cfg = _entry("code-a")
+            result = w.CodePrHistoryResult()
+            assert await w._sync_repo(cfg, repo, result, w.KeepOut(cfg, w.WORKER_ACTOR)) is False
 
 
 @pytest.mark.asyncio
@@ -547,9 +569,10 @@ async def test_backfill_prs_runs_the_walk_to_its_end_or_to_a_rate_limit(
 
 
 @pytest.mark.asyncio
-async def test_backfill_prs_without_a_namespace_writes_under_the_entry_it_reads() -> None:
-    """With no --namespace and a scalar namespace no entry names, the command reads the
-    first configured entry: its PRs and cursor go under that entry's namespace."""
+async def test_backfill_prs_without_a_namespace_reads_no_other_entry() -> None:
+    """With no --namespace and a scalar namespace no entry names, the command exits
+    naming the namespace to pass: it reads no other entry, so no PR and no cursor is
+    written under either name."""
     from server.code.domain.index import repos as r
 
     state: dict[tuple[str, str], str] = {}
@@ -564,10 +587,11 @@ async def test_backfill_prs_without_a_namespace_writes_under_the_entry_it_reads(
         patch.object(r, "repo_for_namespace", return_value=None),
         patch.object(r, "page_namespaces", return_value=set()),
         patch.object(r, "configured_repos", return_value=[_entry("code-a")]),
+        patch.object(r, "config_errors_for", return_value=[]),
+        pytest.raises(SystemExit, match="pass --namespace code-a, or configure o/code-scalar"),
     ):
-        assert await _backfill_prs(args, repo, _two_a_day([])) == 0
-    assert set(namespaces) == {"code-a"}
-    assert {ns for ns, _key in state} == {"code-a"}
+        await _backfill_prs(args, repo, _two_a_day([]))
+    assert namespaces == [] and state == {}
 
 
 def _ledger_row(number: int, ns: str, merged_utc: str, tombstoned: bool = False) -> str:
@@ -594,4 +618,8 @@ async def test_the_ledger_names_the_prs_it_holds_for_a_utc_day_tombstoned_ones_t
             _ledger_row(5, "other", "2026-12-01 12:00:00"),
         )
     )
-    assert await repo.pr_numbers_merged_on("o", "n", date(2026, 12, 1)) == {1, 2, 4}
+    assert await repo.prs_merged_on("o", "n", date(2026, 12, 1)) == {
+        (1, datetime(2026, 12, 1, 0, 10)),
+        (2, datetime(2026, 12, 1, 23, 50)),
+        (4, datetime(2026, 12, 1, 12)),
+    }

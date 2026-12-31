@@ -53,6 +53,7 @@ def _run(chunks, *, symbols=None, repo_out=None, **kw):
         with (
             patch.object(grep, "CodeRepo", return_value=repo),
             patch.object(grep, "index_as_of", new=lambda *a, **k: _empty()),
+            patch("server.code.app.common.index_as_of", new=lambda *a, **k: _empty()),
         ):
             return await grep.handle_code_grep(CodeGrepInput(org="o", namespace="n", **kw))
 
@@ -422,6 +423,7 @@ def test_files_mode_trace_row_carries_the_matching_chunk_count(monkeypatch) -> N
         with (
             patch.object(grep, "CodeRepo", return_value=repo),
             patch.object(grep, "index_as_of", new=_empty),
+            patch("server.code.app.common.index_as_of", new=_empty),
         ):
             return await grep.handle_code_grep(
                 CodeGrepInput(org="o", namespace="n", pattern="insert_deduplicate", mode="files")
@@ -445,6 +447,7 @@ def test_files_mode_lists_paths_and_total() -> None:
         with (
             patch.object(grep, "CodeRepo", return_value=repo),
             patch.object(grep, "index_as_of", new=_empty),
+            patch("server.code.app.common.index_as_of", new=_empty),
         ):
             return await grep.handle_code_grep(
                 CodeGrepInput(

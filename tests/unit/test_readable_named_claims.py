@@ -1,8 +1,8 @@
-"""`readable_named_claims` lists exactly the named claims the whole gate lets a
-token read: it and `authz.check_authorized(VIEWER, ns)` agree for every kind of
-token here. And the default an unaddressed call lands in is one the gate lets it
-write, whenever it may write any of its claims. A platform admin's default and the
-names it is told leave platform reach out (`test_mcp_default_namespace.py`)."""
+"""`readable_named_claims` lists exactly the named claims the whole gate lets a token read:
+it and `authz.check_authorized(VIEWER, ns)` agree for every kind of token here. And the
+default an unaddressed call lands in is one the gate lets it write, whenever it may write
+any of its claims. An org admin's default and the names it is told leave its reach out
+(`test_mcp_default_namespace.py`)."""
 
 from __future__ import annotations
 
@@ -56,11 +56,15 @@ def _grants(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _restricted_set(org: str) -> frozenset[str]:
         return RESTRICTED
 
+    async def _restricted_in_head(org: str, namespace: str | None) -> frozenset[str]:
+        return RESTRICTED  # the same rows, read from the registry head under Postgres
+
     monkeypatch.setattr(grant_cache, "_read", _read)
     monkeypatch.setattr(authz, "grant_role_for", _grant_role_for)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting_creator)
     monkeypatch.setattr(delegation, "creator_account_active", _active)
     monkeypatch.setattr(nc, "restricted_set", _restricted_set)
+    monkeypatch.setattr(nc, "_restricted_in_head", _restricted_in_head)
 
 
 class _NoRows:
@@ -260,25 +264,43 @@ def test_a_flat_service_account_reads_its_claims_through_its_creator(
     assert set(calls) == {"sa:inherits"}
 
 
-def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) -> None:
-    """Platform authority reaches another org's `team`; the claim's `team` is a namespace
-    of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
-    takes it as the caller's. A grant held there under the admin's name counts, as it
-    does at the gate."""
+@pytest.mark.parametrize("postgres", [False, True])
+def test_a_platform_admins_claims_name_no_namespace_of_another_org(
+    monkeypatch, postgres: bool
+) -> None:
+    """A platform admin's sign-in reaches another org only by a platform grant there, and
+    the claim's `team` is a namespace of the admin's own org, so neither the gate, the named
+    claims nor an `all_mine` fan-out there takes it as the caller's. A platform grant held
+    there, under `platform:alice`, counts, as it does at the gate, and a grant of the member
+    of that org named alice does not: read on each request by a ClickHouse-only deployment,
+    from the grant map of the org asked for under Postgres."""
+    import server.core.grant_cache as grant_cache
     from server.auth import context
+    from server.core import pg
+
+    held = {"platform:alice": {"docs"}, "alice": {"members"}}
 
     async def _granted(org: str, subjects: list[str]) -> set[str]:
-        return {"docs"} if org == ORG else set()
+        assert not postgres, "the Postgres mode reads no grant of its own"
+        return {ns for s in subjects for ns in held.get(s, ())} if org == ORG else set()
+
+    async def _read(org: str, subject: str) -> grant_cache.GrantMap:
+        ranks = dict.fromkeys(held.get(subject, ()), 1) if org == ORG else {}
+        return grant_cache.GrantMap(ranks=ranks)
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject]
 
     monkeypatch.setattr(context, "_granted_namespaces", _granted)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
-    admin = _token("alice", ("team", "home"), org="other", roles=(Role.PLATFORM_ADMIN,))
-    assert asyncio.run(_gate_reads(admin, "team"))
+    admin = _token("alice", ("team", "home"), org="other", roles=(Role.WRITER, Role.PLATFORM_ADMIN))
+    assert not asyncio.run(_gate_reads(admin, "team"))
     assert asyncio.run(readable_named_claims(admin, ORG)) == []
     assert asyncio.run(readable_named_claims(admin, "other")) == ["team", "home"]
+    # The fixture's map holds alice's grants in every org; this one, only in ORG.
+    grant_cache.clear()
+    monkeypatch.setattr(grant_cache, "_read", _read)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     with acting_as(admin):
         assert asyncio.run(context.resolve_my_namespaces(ORG)) == ["docs"]
 
@@ -294,7 +316,7 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) 
 def test_a_role_only_platform_admin_reads_nothing_in_another_org(
     extra: dict[str, Any],
 ) -> None:
-    """A token holding `platform_admin` it does not wield counts it as writer: the org-wide
+    """A token holding `platform_admin` it does not wield counts it as nothing: the org-wide
     rollup reads none of another org, as the gate admits none of its namespaces by the
     names its claim shares with them."""
     from server.auth import context
@@ -374,9 +396,9 @@ def test_only_a_server_without_sign_in_takes_the_unscoped_org_filter() -> None:
     "admin",
     [
         _token("", ("*",), roles=(Role.ORG_ADMIN,)),
-        _token("", ("team",), roles=(Role.PLATFORM_ADMIN,)),
+        _token("", ("team",), roles=(Role.ORG_ADMIN,)),
     ],
-    ids=["org admin with a * claim", "platform admin"],
+    ids=["org admin with a * claim", "org admin's own token"],
 )
 def test_an_admin_context_without_a_subject_reads_the_org_by_its_role(admin: AuthInfo) -> None:
     """A bound context that reads the org whole by its role is answered

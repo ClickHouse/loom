@@ -13,7 +13,7 @@ that already state a rule to mark. The op writes nothing. The client applies the
 own copy of the file, and a person reviews it like any other change.
 
 A rule in the file reaches every agent and every person who opens the repository, with or
-without Loom. A memory reaches only the sessions that recall it. Once the default branch
+without Loom. A memory reaches only the sessions it is served to. Once the default branch
 holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 `X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
 The Claude Code and Codex plugins do both: [they edit the file and sync the default
@@ -42,11 +42,48 @@ when all of these hold:
 | The first 12 hex digits of its id name no other memory the plan reads                                  | `id_prefix_collision`                                    |
 | Not [out of date](#out-of-date-memories): no PR or issue it waits on merged or closed since            | `out_of_date`                                            |
 
-The plan ranks the rules by the days they were served in the last two weeks, then by
-reinforcement, then by recency, and adds at most `limit` of them (5 by default, 20 at most).
+The plan ranks the rules by how much they helped (reported use, citations and evidence, less
+harm; a pinned one by the count it was written with), then by recency, and adds at most
+`limit` of them (5 by default, 20 at most). Being served ranks no rule higher: `served_days`
+says on how many of the last 14 days a listed one was.
 `memory_ids` names memories to add whatever their rank and `limit`, by full id or by the
 first 12 hex digits of the id; a named memory that fails a check is listed in `refused` with
 its reason.
+
+Agents read an instruction file as trusted, so text copied from outside Loom becomes a rule
+only once a person writes it as their own. A memory that passes every check above but whose
+class is `imported` or `external`, or that was stored with no class, is left out: the plan
+lists it in `copied`, named or not, with its id, key, namespace, class and why, and counts it
+in `scanned.other`. Memories a migration or an import brought in, `loom import` included,
+arrive `imported`, so none of them becomes a rule until a person writes it again. A person
+who reviews one and writes it again with `memory.set` under their own token stores it as
+their own (`asserted`), and the next plan judges it as any other memory; `memory.update_by_id`
+keeps a memory's class.
+
+An instruction file reaches every reader of the repository, whom no item's list was checked
+for, so the plan never reads a memory whose label carries items only some readers may open,
+whoever calls. It names the repository's rules left out so in `restricted`, at most 20, with
+their id, key and namespace, only to a caller every item's list admits; it counts them
+nowhere, and a caller any item's list leaves out, a namespace token included, gets none. The
+rules are read first, key-only, so a plan for a repository with no such rule checks no
+item's list. The lists are checked as a count checks them, which reads no item and asks no
+source live: the answer is never marked `mirrored: true` for it, and an item past its
+source's recheck age admits no caller. A rule is judged by its current version, and one that
+carries a removal the caller does not hold is not named, as the caller's own reads leave it
+out. Nor is a key the plan finds live in a row it may add, or one it was named: a kept
+memory's disclosure copies it into the namespace and keeps the kept version as it was. The
+names are advisory: a read of those rules that passes
+`memory_instructions_locate_max_rows_to_read` names none and notes `restricted_too_broad`,
+and one that fails names none and notes `restricted_unread`, both only to a caller every
+item's list of one of the first 20 label sets with items, by namespace and set id, admits.
+
+A memory revised under a label that names other namespaces or carries items is stored in
+the namespace's derived shadow, and a line Loom wrote earlier from it follows that version:
+the plan judges the line by it when the caller reads it, and rewrites the line when it
+changed. A version whose label carries items is never read, so its line stays as the file
+holds it, for every caller, as does one the caller cannot read. A disclosure stores such a
+memory again without its items, under its namespaces' label alone, and the next plan of a
+caller who reads them rewrites the line as for any rule.
 
 ## The marker
 
@@ -60,7 +97,9 @@ The marker holds the first 12 hex digits of the memory's id and the first 8 of i
 hash. `memory.instructions_sync` reads the markers of the default branch and records which
 memories the repository's files carry (`memory.get` shows them as `instruction_refs`). A
 line keeps its marker when a person rewords it: the file wins on wording. To find where a
-rule came from, paste its marker into the search on the dashboard's Memories page.
+rule came from, paste its marker into the search on the dashboard's Memories page. To
+shorten the file, or to drop a line and still keep that link, follow
+[Trim a rules file](../../guides/prune-agents-md-without-losing-rules.md).
 
 Added lines go in a learned section at the end of the file, before a trailing Loom setup
 block. Where the file holds a
@@ -131,6 +170,8 @@ looks at that memory:
 | Now undecided                                                                          | remove, `no longer a decided rule`                |
 | No longer one line of text                                                             | remove, `no longer one line of text`              |
 | [Out of date](#out-of-date-memories)                                                   | remove, `out of date: PR #812 merged 2026-12-09`  |
+| Changed since the line was written, active, and its text copied from outside Loom      | leave the line, and list the memory in `copied`   |
+| Revised under a label that carries items, or one the caller cannot read                | leave the line                                    |
 | Changed since the line was written, and active (not waiting for review or in conflict) | rewrite, `that memory changed since it was added` |
 | Otherwise                                                                              | leave the line                                    |
 
@@ -143,7 +184,7 @@ the caller reads, is never touched.
 ## Out-of-date memories
 
 A memory that calls a PR or issue unfinished ("until #812 lands") is
-[out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) once the item
+[out of date](../../concepts/memory.md#memories-a-pr-or-issue-made-out-of-date) once the item
 merges or closes after the text was written. The plan never adds such a memory: a named one
 is refused `out_of_date` with the label as its `detail`, `out of date: PR #812 merged
 2026-12-09`. A line Loom wrote earlier for one is removed with the same label as its
@@ -203,7 +244,10 @@ Ask the agent to put Loom's rules for the repository into its instruction file. 
   stays in place; a file that holds a private key block is not edited;
 - writes the file only while it still holds the text the plan read, and commits nothing;
 - numbers each line it added, rewrote, removed or skipped, and warns with a `!` line about a
-  rule from your private namespace, which anyone who reads the repository will see.
+  rule from your private namespace, which anyone who reads the repository will see;
+- prints an `x Left out <key> (<id>): <reason>` line for each memory in `copied`, so you
+  can review it and write it again with `memory.set` to make it a rule, and one for each
+  rule in `restricted`, whose text the plan never reads.
 
 Then say, in the same session or a later one:
 
@@ -340,6 +384,8 @@ that user's memories alone.
 
 ## Related
 
+- [Trim a rules file](../../guides/prune-agents-md-without-losing-rules.md): audit a line
+  by its marker, and record a removal with `decline N` or `keep N`.
 - [Instruction-file refs](../../architecture/memory-architecture.md#instruction-file-refs):
   how the refs are stored, synced and used to hide memories.
 - [Agent instruction files](../integrations/agent-instructions.md): the Loom setup block.

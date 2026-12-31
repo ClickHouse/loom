@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import jwt as pyjwt
@@ -14,9 +15,19 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from server.auth import agents, attempts, issuer_keys, machines, oauth, revocation
+from server.auth import (
+    agents,
+    attempts,
+    bot_flags,
+    issuer_keys,
+    machines,
+    oauth,
+    pg_machines,
+    revocation,
+)
 from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
+from server.core.tenant_pool import TenantPool
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 
@@ -24,6 +35,7 @@ pytestmark = pytest.mark.filterwarnings("default")
 ENDPOINT = "http://testserver/oauth/token"
 CI = "https://ci.example"
 _ENSURE_NAMESPACE = agents.ensure_namespace  # the fixture stands in for it
+_JWKS_URI = machines._jwks_uri  # the fixture stands in for it
 
 
 def _key_source(monkeypatch: pytest.MonkeyPatch, pick: Any) -> None:
@@ -111,7 +123,7 @@ def bots(monkeypatch, auth_attempts) -> dict[str, Any]:
     async def emit(event_type: str, **kw: Any) -> str:
         return ""
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False
 
     active = {"triage", "docs", "deploys"}
@@ -219,18 +231,33 @@ def test_an_assertion_is_spent_once(bots) -> None:
     assert _with_key(c, assertion).status_code == 401
 
 
+# Each case builds its claims when it runs: an `exp` read at collection drifts from the
+# `iat` read when the case runs.
 @pytest.mark.parametrize(
-    "over",
+    ("over", "why"),
     [
-        {"aud": "https://elsewhere/oauth/token"},  # made for another server
-        {"exp": int(time.time()) + 3600},  # kept, not made for one request
-        {"sub": "admin"},
-        {"iss": "deploy", "sub": "deploy"},  # a bot with no key
+        # made for another server
+        (
+            lambda: {"aud": "https://elsewhere/oauth/token"},
+            "client assertion refused: Audience doesn't match",
+        ),
+        # kept, not made for one request
+        (
+            lambda: {"exp": int(time.time()) + 3600},
+            "the client assertion may live at most 5 minutes",
+        ),
+        (lambda: {"sub": "admin"}, "the assertion's sub must be the client"),
+        # a bot with no key
+        (lambda: {"iss": "deploy", "sub": "deploy"}, None),
     ],
+    ids=["aud", "exp", "sub", "no-key"],
 )
-def test_an_assertion_off_its_shape_is_refused(bots, over: dict[str, Any]) -> None:
-    r = _with_key(TestClient(oauth_app()), _assertion(bots["key"], **over), client_id="")
+def test_an_assertion_off_its_shape_is_refused(
+    bots, over: Callable[[], dict[str, Any]], why: str | None
+) -> None:
+    r = _with_key(TestClient(oauth_app()), _assertion(bots["key"], **over()), client_id="")
     assert r.status_code == 401 and r.json()["error"] == "invalid_client"
+    assert r.json().get("error_description") == why
 
 
 def test_only_the_bots_own_key_signs_for_it(bots) -> None:
@@ -363,9 +390,214 @@ async def test_a_saved_bot_writes_every_column(monkeypatch, platform_admin: bool
 
     monkeypatch.setattr(machines, "get_client", lambda: _CH())
     bot: machines.Machine = {
+        **_FLAGGED,
+        "ns_roles": [] if platform_admin else [("triage", "writer")],
+        "max_access_token_s": 86400,
+        "platform_admin": platform_admin,
+    }
+    await machines.save(bot, by="cli:root", active=True)
+    await machines.save(bot, by="cli:root", active=False)
+    assert [sorted(r) for r in rows] == [sorted(column_names("machine_identities"))] * 2
+    assert [r["version"] for r in rows] == [1, 2]  # what next_version answered
+    assert all(r["platform_admin"] == int(platform_admin) for r in rows)
+    assert all(r["max_access_token_s"] == 86400 for r in rows)
+    assert machines._machine(rows[-1])["platform_admin"] is platform_admin
+    assert machines._machine(rows[-1])["max_access_token_s"] == 86400
+    # Every flag column is written as the bot holds it.
+    assert {c: rows[-1][c] for c in bot_flags.COLUMNS} == {
+        c: _FLAGGED[c]  # type: ignore[literal-required]
+        for c in bot_flags.COLUMNS
+    }
+
+
+# A bot with every flag and attribute set, as `_machine` reads one.
+_FLAGGED: machines.Machine = {
+    "name": "triage",
+    "org": "acme",
+    "ns_roles": [("triage", "writer")],
+    "public_keys": "",
+    "issuer": "",
+    "audience": "",
+    "claims": {},
+    "agent_claim": "",
+    "jwks_uri": "",
+    "max_token_s": 3600,
+    "max_agents": 1000,
+    "max_access_token_s": 3600,
+    "platform_admin": False,
+    "read_only": True,
+    "grants_only": True,
+    "grants_only_max_role": "writer",
+    "acting_for": "strict",
+    "require_audience": True,
+    "companion_writer": "writer",
+    "declares_derivation": True,
+    "isolates_contexts": True,
+    "delegation": "consented",
+    "public_client": True,
+    "client_id_url": "https://bot.example.com/client.json",
+    "redirect_uris": ["https://bot.example.com/back"],
+    "reads_as": ["support"],
+    "audience_groups": ["group:ops"],
+}
+
+
+def _ch_row(m: machines.Machine) -> dict[str, Any]:
+    """`m` as ClickHouse stores it: UInt8 flags, arrays as tuples, and its bookkeeping."""
+    row: dict[str, Any] = {**m, "active": 1, "updated_by": "admin:ops", "version": 1}
+    row |= {
+        c: int(m[c])  # type: ignore[literal-required]
+        for c in (
+            "read_only",
+            "grants_only",
+            "require_audience",
+            "declares_derivation",
+            "isolates_contexts",
+        )
+    }
+    row |= {"public_client": int(m["public_client"]), "platform_admin": 0}
+    return row | {c: tuple(m[c]) for c in ("redirect_uris", "reads_as", "audience_groups")}  # type: ignore[literal-required]
+
+
+def test_a_row_without_the_flag_columns_reads_as_an_unflagged_bot() -> None:
+    """A row an older build wrote, or one from before the columns, is a bot with no flag."""
+    old = {k: v for k, v in _ch_row(_FLAGGED).items() if k not in bot_flags.COLUMNS}
+    m = machines._machine(old)
+    assert {c: m[c] for c in bot_flags.COLUMNS} == {  # type: ignore[literal-required]
+        "read_only": False,
+        "grants_only": False,
+        "require_audience": False,
+        "companion_writer": "",
+        "declares_derivation": False,
+        "isolates_contexts": False,
+        "public_client": False,
+        "grants_only_max_role": "",
+        "acting_for": "",
+        "delegation": "",
+        "client_id_url": "",
+        "redirect_uris": [],
+        "reads_as": [],
+        "audience_groups": [],
+    }
+
+
+def test_one_flagged_bot_reads_the_same_from_either_store() -> None:
+    """Fails when a flag read from one store's types (ClickHouse UInt8 and arrays, Postgres
+    boolean and text[]) differs from the other's, which would serve the bot wider."""
+    from_ch = machines._machine(_ch_row(_FLAGGED))
+    stored = pg_machines._columns({**_ch_row(_FLAGGED), "updated_at": "2026-01-01"})
+    assert all(type(stored[c]) is bool for c in bot_flags.BOOL_COLUMNS)
+    assert all(
+        type(stored[c]) is list and all(type(v) is str for v in stored[c])
+        for c in bot_flags.LIST_COLUMNS
+    )
+    from_pg = machines._machine({**stored, "ns_roles": [tuple(r) for r in stored["ns_roles"]]})
+    assert from_ch == from_pg == _FLAGGED
+
+
+def _selected(sql: str, row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as a store answers `sql`: the columns its SELECT list names, each by its
+    alias where it has one."""
+    listed = sql.split("SELECT", 1)[1].split(" FROM ", 1)[0]
+    names = {part.split()[-1] for part in listed.split(",")}
+    return {k: v for k, v in row.items() if k in names}
+
+
+def test_both_stores_list_every_flag_and_write_every_flag_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the listing `loom bot list` and `bots.list` read, from either store,
+    leaves a flag out, which would show a flagged bot as unflagged, or when the Postgres
+    writes and the upgrade's copy leave a flag column out."""
+    from tests.unit.schema_ddl import column_names
+
+    flags = set(bot_flags.COLUMNS)
+    assert len(flags) == 14 and flags <= set(column_names("machine_identities"))
+    assert flags <= set(pg_machines.COLUMNS)
+
+    class _CH:
+        async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            return [_selected(sql, _ch_row(_FLAGGED))]
+
+    async def fetch(sql: str, *_: Any) -> list[dict[str, Any]]:
+        return [_selected(sql, pg_machines._columns({**_ch_row(_FLAGGED), "updated_at": 0}))]
+
+    async def ready(_step: str) -> None:
+        return None
+
+    monkeypatch.setattr(machines, "get_client", lambda: _CH())
+    monkeypatch.setattr(pg_machines.pg, "fetch", fetch)
+    monkeypatch.setattr(pg_machines.mode_steps, "ready", ready)
+    for listing in (machines.listed, pg_machines.listed):
+        [row] = asyncio.run(listing())
+        assert bot_flags.from_row(row) == bot_flags.from_row(_FLAGGED), listing.__module__
+
+
+def test_a_release_and_a_disable_keep_the_flags_of_the_row(monkeypatch) -> None:
+    """Fails when a writer that reads the bot before it saves it drops a flag: a
+    release of one of its namespaces, and a disable."""
+    from contextlib import asynccontextmanager
+
+    from server.auth import consent, grant_claims
+    from server.identity.app import account_admin
+
+    saved: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"name": "triage"}]
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            if "SELECT *" in sql:  # the bot's row
+                return {**_ch_row(_FLAGGED), "ns_roles": [("triage", "writer"), ("docs", "viewer")]}
+            return {"v": len(saved) + 2}  # `next_version`'s read
+
+        async def insert(self, table: str, batch: list[dict[str, Any]]) -> None:
+            saved.extend(batch)
+
+    @asynccontextmanager
+    async def held(name: str) -> Any:
+        yield
+
+    async def ended(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(machines, "get_client", lambda: _CH())
+    monkeypatch.setattr(grant_claims, "bot_change", held)
+    monkeypatch.setattr(account_admin, "bot_change", held)
+    monkeypatch.setattr(account_admin, "end_tokens", ended)
+    monkeypatch.setattr(consent, "revoke_bot", ended)  # it reads as consenting people
+    monkeypatch.setattr(revocation, "wait_out", ended)
+    assert asyncio.run(machines.forget_namespace("acme", "docs", ch=_CH())) == ["triage"]
+    assert asyncio.run(account_admin.disable_bot("triage", by="ops"))
+    assert [(r["ns_roles"], r["active"]) for r in saved] == [
+        ([("triage", "writer")], 1),
+        ([("triage", "writer"), ("docs", "viewer")], 0),
+    ]
+    for row in saved:
+        assert {c: row[c] for c in bot_flags.COLUMNS} == {
+            c: _FLAGGED[c]  # type: ignore[literal-required]
+            for c in bot_flags.COLUMNS
+        }
+
+
+async def test_a_save_is_given_the_bots_state(monkeypatch) -> None:
+    """A save names the bot's state: one without it is refused before any statement."""
+    sent: list[str] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            sent.append(sql)
+            return {"v": 1}
+
+        async def insert(self, table: str, batch: list[dict[str, Any]]) -> None:
+            sent.append(table)
+
+    monkeypatch.setattr(machines, "get_client", lambda: _CH())
+    bot: machines.Machine = {
         "name": "triage",
         "org": "acme",
-        "ns_roles": [] if platform_admin else [("triage", "writer")],
+        "ns_roles": [("triage", "writer")],
         "public_keys": "",
         "issuer": "",
         "audience": "",
@@ -375,16 +607,13 @@ async def test_a_saved_bot_writes_every_column(monkeypatch, platform_admin: bool
         "max_token_s": 3600,
         "max_agents": 1000,
         "max_access_token_s": 86400,
-        "platform_admin": platform_admin,
+        "platform_admin": False,
     }
-    await machines.save(bot, by="cli:root")
+    with pytest.raises(TypeError, match="active"):
+        await machines.save(bot, by="cli:root")  # type: ignore[call-arg]
+    assert sent == []
     await machines.save(bot, by="cli:root", active=False)
-    assert [sorted(r) for r in rows] == [sorted(column_names("machine_identities"))] * 2
-    assert [r["version"] for r in rows] == [1, 2]  # what next_version answered
-    assert all(r["platform_admin"] == int(platform_admin) for r in rows)
-    assert all(r["max_access_token_s"] == 86400 for r in rows)
-    assert machines._machine(rows[-1])["platform_admin"] is platform_admin
-    assert machines._machine(rows[-1])["max_access_token_s"] == 86400
+    assert sent[-1] == "loom.machine_identities"  # the stand-in records what a save sends
 
 
 def test_a_bot_disabled_while_its_token_is_made_gets_a_dead_one(bots, monkeypatch) -> None:
@@ -398,7 +627,7 @@ def test_a_bot_disabled_while_its_token_is_made_gets_a_dead_one(bots, monkeypatc
         await asyncio.sleep(1.1)  # the request waits past the disable's cutoff
         return found
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False  # the check ran before the disable
 
     monkeypatch.setattr(revocation, "_loaded", True)
@@ -422,7 +651,9 @@ def test_two_clients_of_one_job_share_its_token_file(bots, monkeypatch, tmp_path
     monkeypatch.setattr(
         machine.httpx,
         "post",
-        lambda url, *, data, timeout: server.post(url.removeprefix("http://testserver"), data=data),
+        lambda url, *, data, headers, timeout: server.post(
+            url.removeprefix("http://testserver"), data=data, headers=headers
+        ),
     )
     (tmp_path / "oidc").write_text(_ci_token(bots))  # the platform wrote it once
     monkeypatch.setenv("LOOM_WORKLOAD_TOKEN_FILE", str(tmp_path / "oidc"))
@@ -485,7 +716,7 @@ def test_a_slow_revocation_lookup_does_not_stretch_a_token_past_its_proof(
 ) -> None:
     clock = [time.time()]
 
-    async def slow_lookup(subjects: list[str], *, issued_at: int) -> bool:
+    async def slow_lookup(subjects: list[str], *, issued_at: int, org: str) -> bool:
         clock[0] += 10
         return False
 
@@ -703,6 +934,41 @@ def test_a_trust_with_its_keys_address_skips_discovery(bots, monkeypatch) -> Non
     assert r.status_code == 200 and fetched == ["https://keys.example/jwks.json"]
 
 
+def test_a_discovery_redirect_to_another_host_is_not_followed_and_a_keys_address_asks_none(
+    bots, monkeypatch
+) -> None:
+    """Fails when a discovery document that answers a redirect to another host is read
+    there, or when a trust with its keys address sends a discovery request at all."""
+    import httpx
+
+    from server.clients import _http
+
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        if len(asked) == 1:
+            return httpx.Response(307, headers={"Location": "https://elsewhere.example/doc"})
+        # What the other host would answer: a document that names the trust's issuer.
+        doc = {"issuer": CI, "jwks_uri": "https://elsewhere.example/keys"}
+        return httpx.Response(200, json=doc)
+
+    shared = _http._build(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(_http, "_client", shared)
+    monkeypatch.setattr(machines, "_jwks_uri", _JWKS_URI)
+    monkeypatch.setattr(machines, "_discovered", {})
+    c = TestClient(oauth_app())
+    try:
+        r = _exchange(c, _ci_token(bots, agent_id="a1"), client_id="fleet")
+        assert r.json()["error"] == "temporarily_unavailable"
+        assert asked == [f"{CI}/.well-known/openid-configuration"]
+        bots["registered"]["fleet"]["jwks_uri"] = "https://keys.example/jwks.json"
+        r = _exchange(c, _ci_token(bots, agent_id="a1"), client_id="fleet")
+        assert r.status_code == 200 and len(asked) == 1
+    finally:
+        asyncio.run(shared.aclose())
+
+
 @pytest.mark.parametrize("raw", [False, True])
 def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, raw) -> None:
     """`/oauth/token` answers without a token: the keys' URL and the network error
@@ -723,17 +989,38 @@ def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, 
 
 def test_a_release_rewrites_each_bot_under_its_claim(monkeypatch) -> None:
     # A disable or replace landing between the read and the save must not be
-    # written back over (a disabled bot saved active again).
+    # written back over (a disabled bot saved active again): the row is read under
+    # the bot's claim, and the write carries the state and the writer it holds.
     from contextlib import asynccontextmanager
 
     from server.auth import grant_claims
 
     steps: list[str] = []
-    bot = {"name": "triage", "ns_roles": [("team-a", "writer"), ("team-b", "viewer")]}
+    bot = {  # the saved row of a disabled bot
+        "name": "triage",
+        "org": "acme",
+        "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
+        "public_keys": "",
+        "issuer": "",
+        "audience": "",
+        "claims": {},
+        "agent_claim": "",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 1000,
+        "max_access_token_s": 3600,
+        "active": 0,
+        "updated_by": "admin:ops",
+    }
 
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             return [{"name": "triage"}]
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert "active = 1" not in sql  # the disabled bot's row is read too
+            steps.append("read")
+            return dict(bot)
 
     @asynccontextmanager
     async def held(name: str) -> Any:
@@ -741,19 +1028,19 @@ def test_a_release_rewrites_each_bot_under_its_claim(monkeypatch) -> None:
         yield
         steps.append(f"release {name}")
 
-    async def get(name: str, **kw: Any) -> Any:
-        steps.append("read")
-        return dict(bot)
-
-    async def save(m: Any, **kw: Any) -> None:
-        steps.append(f"write {m['ns_roles']}")
+    async def save(m: Any, *, by: str, active: bool, ch: Any) -> None:
+        steps.append(f"write {m['ns_roles']} by {by} active {active}")
 
     monkeypatch.setattr(grant_claims, "bot_change", held)
-    monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(machines, "save", save)
-    names = asyncio.run(machines.forget_namespace("acme", "team-a", "root", ch=_CH()))
+    names = asyncio.run(machines.forget_namespace("acme", "team-a", ch=_CH()))
     assert names == ["triage"]
-    assert steps == ["hold triage", "read", "write [('team-b', 'viewer')]", "release triage"]
+    assert steps == [
+        "hold triage",
+        "read",
+        "write [('team-b', 'viewer')] by admin:ops active False",
+        "release triage",
+    ]
 
 
 def test_a_control_planes_per_agent_token_is_taken_as_issued(bots, monkeypatch) -> None:
@@ -840,6 +1127,16 @@ def test_an_exchange_naming_no_client_finds_its_trust_by_issuer_and_claims(
     bots["registered"]["fleet2"] = {**bots["registered"]["fleet"], "name": "fleet2"}
     r = exchange(_ci_token(bots, agent_id="a1"))
     assert r.status_code == 400 and "several trusts" in r.json()["error_description"]
+
+
+def test_a_trust_condition_ending_in_a_star_takes_any_value_under_its_prefix(bots) -> None:
+    """`deploy` trusts `ref: refs/heads/*` through `star_patterns.matches`, the matcher an
+    end-user issuer's required claims use; this module keeps no copy of it."""
+    assert not hasattr(machines, "matches")
+    c = TestClient(oauth_app())
+    assert _exchange(c, _ci_token(bots, ref="refs/heads/release/1")).status_code == 200
+    r = _exchange(c, _ci_token(bots, ref="refs/heads"))
+    assert r.status_code == 400 and "'ref' does not match" in r.json()["error_description"]
 
 
 def test_a_workload_token_living_longer_than_the_trust_allows_is_refused(bots) -> None:
@@ -975,11 +1272,28 @@ def test_an_agent_refused_at_its_own_limit_spends_none_of_the_trusts(bots, monke
 
 
 def test_an_exchange_this_process_is_too_busy_to_count_is_answered_busy(bots, monkeypatch) -> None:
-    monkeypatch.setattr(attempts, "_semaphore", lambda: asyncio.Semaphore(0))
+    full = TenantPool(lambda: 1)
+    assert full.take("org-b")
+    monkeypatch.setattr(attempts, "_slots", lambda: full)
     monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.01)
     r = _exchange(TestClient(oauth_app()), _ci_token(bots))
     assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
     assert r.headers["Retry-After"] == "5"
+
+
+def test_an_exchange_takes_its_check_slot_under_the_org_of_its_trust(bots, monkeypatch) -> None:
+    """Fails when the check slot of a workload token exchange counts under another key
+    than the org of the trust its token proved."""
+    held_at: list[dict[str, int]] = []
+    count = bots["attempts"].query_all
+
+    async def counted(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        held_at.append(dict(attempts._slots().held))
+        return await count(sql, params)
+
+    monkeypatch.setattr(bots["attempts"], "query_all", counted)
+    assert _exchange(TestClient(oauth_app()), _ci_token(bots)).status_code == 200
+    assert held_at and all(held == {"acme": 1} for held in held_at), held_at
 
 
 def test_exchanges_age_out_of_the_limit(bots, monkeypatch) -> None:
@@ -1028,7 +1342,7 @@ def test_overlapping_exchanges_refused_at_the_recount_spend_none_of_the_trusts(
 
         monkeypatch.setattr(auth_attempts, "query_all", held)
         try:
-            renewals = [oauth._admit_exchange("fleet", "a1") for _ in range(3)]
+            renewals = [oauth._admit_exchange("fleet", "a1", org="acme") for _ in range(3)]
             return await asyncio.gather(*renewals, return_exceptions=True)
         finally:
             monkeypatch.setattr(auth_attempts, "query_all", count)
@@ -1040,7 +1354,7 @@ def test_overlapping_exchanges_refused_at_the_recount_spend_none_of_the_trusts(
 
     def admitted(agent: str) -> bool:
         try:
-            asyncio.run(oauth._admit_exchange("fleet", agent))
+            asyncio.run(oauth._admit_exchange("fleet", agent, org="acme"))
         except oauth.OAuthError as e:
             assert e.status_code == 429
             return False
@@ -1069,7 +1383,7 @@ def test_a_release_that_fails_leaves_the_exchange_charged(auth_attempts, monkeyp
         nonlocal first
         if first:  # read before the other replica's row landed
             first = False
-            return []
+            return [{**row, "tallies": []} for row in await count(sql, params)]
         return await count(sql, params)
 
     async def no_release(table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
@@ -1080,13 +1394,13 @@ def test_a_release_that_fails_leaves_the_exchange_charged(auth_attempts, monkeyp
     monkeypatch.setattr(auth_attempts, "query_all", racing)
     monkeypatch.setattr(auth_attempts, "insert", no_release)
     with pytest.raises(BackendUnavailableError):  # refused at its recount, then unreleased
-        asyncio.run(oauth._admit_exchange("fleet", "a1"))
+        asyncio.run(oauth._admit_exchange("fleet", "a1", org="acme"))
     monkeypatch.setattr(auth_attempts, "insert", insert)
     # Once the other replica's row is out of the window, only this exchange's
     # unreleased row is left, and it still counts: a1's next one is refused.
     auth_attempts.now += 20
     with pytest.raises(oauth.OAuthError) as refused:
-        asyncio.run(oauth._admit_exchange("fleet", "a1"))
+        asyncio.run(oauth._admit_exchange("fleet", "a1", org="acme"))
     assert refused.value.status_code == 429
 
 
@@ -1312,7 +1626,7 @@ def test_a_revoked_platform_admin_bot_gets_nothing(bots, monkeypatch) -> None:
     """Disabling the bot cuts off `sa:cp`: its exchange is refused from then on."""
     _platform_admin_trust(bots)
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return "sa:cp" in subjects
 
     monkeypatch.setattr(revocation, "subjects_revoked", revoked)
@@ -1337,6 +1651,30 @@ def test_a_bot_without_the_flag_is_one_without_the_role(bots, monkeypatch) -> No
             saved.extend(batch)
 
     monkeypatch.setattr(machines, "get_client", lambda: _CH())
-    asyncio.run(machines.save(bots["registered"]["deploy"], by="op"))
+    asyncio.run(machines.save(bots["registered"]["deploy"], by="op", active=True))
     assert saved[0]["platform_admin"] == 0
     assert machines._machine({**saved[0], "platform_admin": None})["platform_admin"] is False
+
+
+@pytest.mark.parametrize("idempotent", [True, False])
+def test_a_rollout_refusal_names_retryable_only_for_a_caller_that_stored_nothing(
+    idempotent: bool,
+) -> None:
+    """Fails when the refusal of a caller that may have written carries a `retryable` key
+    (a null reads as "retry" in the body's step and in an SDK), when its body on an op that
+    is not idempotent says the call can be sent again, or when a caller that asks before it
+    writes anything does not say so. The bodies are built as HTTP builds them."""
+    from server.core.errors import LoomServerError, classified, handler_failure_detail
+
+    def body(e: LoomServerError) -> dict[str, Any]:
+        detail = handler_failure_detail(e.to_detail(), e.status_code, idempotent)
+        return classified(detail, e.status_code)
+
+    plain, before = machines.rollout_refusal(), machines.rollout_refusal(stored_nothing=True)
+    assert plain.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert before.extra == {**plain.extra, "retryable": True}
+    assert plain.message == before.message == machines.ROLLOUT_INCOMPLETE
+    step = "Retry after 30 seconds."
+    assert body(plain)["retryable"] is idempotent
+    assert body(plain).get("next_step") == (step if idempotent else None)
+    assert (body(before)["retryable"], body(before)["next_step"]) == (True, step)

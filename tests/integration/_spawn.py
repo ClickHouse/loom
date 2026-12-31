@@ -41,17 +41,21 @@ def loom_server(
     name: str,
     env: Mapping[str, str],
     *,
-    # Above the carry barrier's 30 s: a boot waits that long for a process (this
-    # suite's own) whose write was cut off before it acknowledged.
-    ready_timeout: float = 45.0,
+    # Past the carry barrier's 30 s and a boot after it: a boot waits until another
+    # process's acknowledgement of older column lists is that old
+    # (`rmt_carry._ACK_LIVE_S`), and one beside the Lite harness's process, through its
+    # endpoint, is slower.
+    ready_timeout: float = 90.0,
     log_level: str = "warning",
     port: int | None = None,
     tls_files: tuple[Path, Path] | None = None,
     router: bool = False,
+    processes: list[subprocess.Popen[bytes]] | None = None,
 ) -> Iterator[str]:
     """Run `server.main:app` with `env` layered over this process's
     environment; yield its base URL. `port` is kernel-assigned unless the
     caller must know it before the server starts (an OAuth issuer URL).
+    `processes` receives the server's process, for a test that signals it.
     Skips without an explicit ClickHouse target: the child reads LOOM_CH_*
     itself, past the in-process guard."""
     ch_target()
@@ -65,7 +69,14 @@ def loom_server(
     verify = ssl.create_default_context(cafile=str(tls_files[0])) if tls_files else True
     # No drain: a test server that kept serving past SIGTERM would outlast the
     # stop grace and be killed, ten seconds a test. A caller may still set one.
-    full_env = {**os.environ, "LOOM_SHUTDOWN_READY_DELAY_S": "0", **env}
+    full_env = {
+        **os.environ,
+        "LOOM_SHUTDOWN_READY_DELAY_S": "0",
+        # A server beside the content warehouses another test registered in the cell's
+        # Postgres refuses to start with no destination. Its workers alone write there.
+        "LOOM_CONTENT_BACKUP_DESTINATION": "http://127.0.0.1:9/backups/it",
+        **env,
+    }
     full_env["PYTHONPATH"] = os.pathsep.join(
         [str(ROOT), str(ROOT / "sdk" / "python"), os.environ.get("PYTHONPATH", "")]
     )
@@ -93,6 +104,8 @@ def loom_server(
             stdout=log_f,
             stderr=subprocess.STDOUT,
         )
+    if processes is not None:
+        processes.append(proc)
     try:
 
         def _up_or_exited() -> bool:

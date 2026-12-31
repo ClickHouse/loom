@@ -101,7 +101,8 @@ def test_get_sends_a_record_time_or_a_revision_and_returns_the_whole_answer() ->
     """Fails when `get` drops a time field, sends one a caller did not give, hands back
     None for a past-time answer that says what it covers, or returns today's document
     from a server that did not read the field."""
-    covered = {**FOUND, "as_recorded": "exact", "history_coverage": {"complete": True}}
+    past = {"clock": "record", "complete": True}
+    covered = {**FOUND, "as_recorded": "exact", "history_coverage": past}
     at = datetime(2024, 3, 1, 9, 0, tzinfo=timezone(timedelta(hours=2)))
     out, body = _call(covered, lambda a: a.knowledge.get("a.md", known_as_of=at))
     assert (body["known_as_of"], out) == ("2024-03-01T09:00:00+02:00", covered)
@@ -111,7 +112,11 @@ def test_get_sends_a_record_time_or_a_revision_and_returns_the_whole_answer() ->
     assert body["revision"] == 2 and "known_as_of" not in body
     _, plain = _call(FOUND, lambda a: a.knowledge.get("a.md"))
     assert not {"known_as_of", "revision"} & set(plain)
-    absent = {"found": False, "source_uri": "b.md", "history_coverage": {"complete": False}}
+    absent = {
+        "found": False,
+        "source_uri": "b.md",
+        "history_coverage": {"clock": "record", "complete": False},
+    }
     out, _ = _call(absent, lambda a: a.knowledge.get("b.md", revision=2))
     assert out == absent
     with pytest.raises(PastTimeNotAnswered) as raised:
@@ -128,3 +133,30 @@ def test_list_sends_tags_none_only_when_given() -> None:
     assert "tags_none" not in plain
     _, empty = _call({"rows": []}, lambda a: a.knowledge.list(tags_none=[]))
     assert "tags_none" not in empty
+
+
+def test_collection_and_source_discovery_keep_their_scope() -> None:
+    page = {"collections": [], "next_cursor": None}
+    result, body = _call(page, lambda a: a.knowledge.collections(cursor="more"))
+    assert result == page
+    identity = {"agent": "a", "user_id": "-", "session_id": "-", "run_id": "-"}
+    assert body == {
+        **identity,
+        "org": "o",
+        "namespace": "n",
+        "include_document_counts": True,
+        "cursor": "more",
+    }
+    result, body = _call({"sources": []}, lambda a: a.knowledge.sources(namespace="col-team"))
+    assert result == {"sources": []}
+    assert body == {**identity, "org": "o", "namespace": "col-team"}
+
+
+def test_reading_a_collection_does_not_retarget_the_agent() -> None:
+    async def read(agent: Agent) -> None:
+        await agent.knowledge.list(namespace="col-handbook")
+        assert agent.namespace == "n"
+
+    assert _call({"rows": []}, read)[1]["namespace"] == "col-handbook"
+    _, body = _call(FOUND, lambda a: a.knowledge.get("a.md", namespace="col-handbook"))
+    assert body["namespace"] == "col-handbook" and body["source_uri"] == "a.md"

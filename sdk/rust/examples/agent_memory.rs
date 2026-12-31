@@ -2,7 +2,7 @@
 mod common;
 
 use clickhouse_loom::{
-    CallOptions, Error, MemoryAskInput, MemorySetInput, ProbeRequest, SearchRequest,
+    CallOptions, Error, MemorySetInput, ProbeRequest, SearchRequest, ToolFormat,
 };
 use common::{require, Args, Result};
 use serde_json::{json, Value};
@@ -37,6 +37,11 @@ async fn run() -> Result<()> {
         .start_run("Choose a seat and meal from the user's travel preferences")
         .await?;
     let bound = task.client().clone();
+    let tools = bound.tools().only(["loom_ask"])?;
+    println!(
+        "model tools: {}",
+        json!(tools.definitions(ToolFormat::OpenAi))
+    );
     let facts = [
         (
             "seat_pref",
@@ -55,9 +60,15 @@ async fn run() -> Result<()> {
     let result: Result<()> = async {
         for (name, value) in facts {
             let key = format!("{prefix}/{name}");
+            // What the user said, not read through Loom: an empty `labels` declares content
+            // from outside Loom, which a bot's write that read nothing must do.
             common::write_owned(
                 &bound,
-                MemorySetInput::new(&key, value).tags(["travel"]),
+                // Answers once the search below finds the memory.
+                MemorySetInput::new(&key, value)
+                    .tags(["travel"])
+                    .labels(Vec::<String>::new())
+                    .wait_for_verdict(true),
                 &mut owned,
             ).await?;
         }
@@ -71,13 +82,11 @@ async fn run() -> Result<()> {
         for hit in &recall.results {
             println!("recall: {} {}", hit.similarity, hit.content_excerpt);
         }
-        let answer = bound.memory_ask(
-            MemoryAskInput::new("Which seat and meal should I request for the user's flight to Tokyo?")
-                .user_id("u-42"),
-        ).await?;
-        println!("ask: abstain={} answer={}", answer.abstain, answer.answer);
-        let mut final_response = answer.answer.clone();
-        if !answer.abstain {
+        let arguments = json!({"query": "Which seat and meal should I request for the user's flight to Tokyo?"});
+        let answer: Value = serde_json::from_str(&tools.execute("loom_ask", &arguments.to_string()).await?)?;
+        let mut final_response = answer["answer"].as_str().unwrap_or_default().to_owned();
+        println!("ask: {answer}");
+        if answer["abstain"] == false {
             for name in ["seat_pref", "meal_pref"] {
                 let key = format!("{prefix}/{name}");
                 let preference = bound.get(&key).await?;

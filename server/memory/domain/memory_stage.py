@@ -5,8 +5,9 @@ capture said by the assistant alone that would read as a rule (a preference, a d
 or a constraint) and no person attests its current text. A pin is a person standing
 behind the row, so a pinned row is never undecided. `UNDECIDED_SQL` is the ClickHouse
 twin of `stage_of(...) == "undecided"` (tests/unit/test_memory_stage.py checks both on
-the same rows). An undecided row disputes nothing: `undisputed` clears the conflict
-verdict a write of one would get.
+the same rows). An undecided row, an event distilled from a run and a row past its end
+(`row_ended`) dispute nothing: `undisputed` clears the conflict verdict a write of one of
+the first two would get, and the check of the third reads no peer (`reads_no_peer`).
 
 `decisions.stage_of` is another function: it reads a decision record's own stage. Call
 this module's as `memory_stage.stage_of`.
@@ -20,9 +21,14 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
 
 from server.core.hashing import hash_text
+from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.temporal_sql import past_end
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE, FROM_OBSERVATION_TAG
 
 SaidBy = Literal["", "user", "assistant", "mixed"]
 MemoryStage = Literal["", "decided", "undecided"]
@@ -38,6 +44,13 @@ RULE_TYPES: Final = ("preference", SCHEMA_NAME)
 def is_coding_capture(tags: Iterable[str]) -> bool:
     """Whether a coding plugin's session capture wrote the row (or the request)."""
     return any(str(t).lower().startswith(CODING_SOURCES) for t in tags)
+
+
+def is_coding_row(tags: Iterable[str]) -> bool:
+    """Whether a stored row came from a coding session: a plugin's capture of it, or the
+    facts distilled from its observed steps, which carry no `source:` tag."""
+    tags = [str(t).lower() for t in tags]
+    return FROM_OBSERVATION_TAG in tags or is_coding_capture(tags)
 
 
 def said_by_of(tags: Iterable[str]) -> SaidBy:
@@ -83,11 +96,12 @@ def _field(row: Any, name: str) -> Any:
     return row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
 
 
-def row_stage(row: Any) -> MemoryStage:
+def row_stage(row: Any, *, unpinned: bool = False) -> MemoryStage:
     """`stage_of` for a selected row dict (a search head, a bulk row, a committed Postgres
     row), a served row that already carries its `verification` state (memory.for_file's
     hits, which hold no attestation columns) or a `MemoryRow`. The stored `content_sha256`
-    decides the attestation, as the SQL twin reads it."""
+    decides the attestation, as the SQL twin reads it. `unpinned`: the stage the row would
+    hold without its pin."""
     state = _field(row, "verification")
     if state is not None:
         attested = state == "human"
@@ -101,8 +115,57 @@ def row_stage(row: Any) -> MemoryStage:
         str(_field(row, "memory_type") or ""),
         _field(row, "tags") or (),
         person_attested=attested,
-        pinned=bool(_field(row, "pinned")),
+        pinned=not unpinned and bool(_field(row, "pinned")),
     )
+
+
+def unread_type(hit: Any) -> str:
+    """The memory type a search hit's stage is judged on while its head is unread. A hit
+    that shows a passage carries the passage's type (`_chunk_typed`), so its row's is taken
+    to read as a rule."""
+    return RULE_TYPES[0] if getattr(hit, "_chunk_typed", False) else str(hit.memory_type)
+
+
+def may_be_undecided(hit: Any) -> bool:
+    """Whether a search hit reads undecided on the tags its leg read, before the head read
+    that may show a pin or an attestation. A promoted copy holds no tags, so it may be
+    undecided until its source is read."""
+    if is_shared_row(hit):
+        return True
+    tags = getattr(hit, "_row_tags", None) or ()
+    return stage_of(unread_type(hit), tags, person_attested=False) == "undecided"
+
+
+def is_distilled_event(source_trace: Any) -> bool:
+    """An event `observe_extract` distilled from a run: a step record, not a claim. Only
+    the distiller writes this trace; a writer that sets it opts its own row out of
+    disputes, as `decision:proposed` does."""
+    return str(source_trace or "").startswith(EVENT_SOURCE_TRACE)
+
+
+def row_ended(row: Any) -> bool:
+    """Whether a row (as `row_stage` takes it) is past its expiry or its validity now
+    (`past_end`), so no search serves it."""
+    return past_end(_field(row, "expires_at"), _field(row, "valid_to"))
+
+
+def disputes_nothing(row: Any) -> bool:
+    """Whether a row (as `row_stage` takes it) disputes nothing: an undecided row, a
+    distilled event, or one past its end (`row_ended`), which no search serves. Its conflict
+    lands clear (`undisputed`; the check reads no peer for one past its end), it retires no
+    row, probes no restatement and owes the conflict resolver no judgement."""
+    return (
+        is_distilled_event(_field(row, "source_trace"))
+        or row_stage(row) == "undecided"
+        or row_ended(row)
+    )
+
+
+def reads_no_peer(row: Any) -> bool:
+    """Whether the conflict check of a row about to be written is clear without reading a
+    peer: the row is judged alone (a definition, requirement, hypothesis, experiment or
+    proven query), or past its end (`row_ended`)."""
+    return judged_alone(row) or row_ended(row)
 
 
 # The hedge after an undecided option, to the end of the value: a separator (a spaced dash
@@ -181,16 +244,21 @@ def undisputed[Checked: (ConflictResult, None)](
     *,
     pinned: bool = False,
     person_attested: bool = False,
+    source_trace: str = "",
 ) -> Checked:
     """A conflict check's result (None when no check ran) for the row it judged. An
-    undecided row disputes nothing: a `conflict` or `refines` verdict lands `clear` with
-    no peers, and no conflict resolver judgement is owed. `merge`, `duplicate` and
-    `rejected` (a pinned peer) stand. Any other row: `result` unchanged.
+    undecided row, or an event distilled from a run (`source_trace` from
+    `observe.extract:event`: a step record, not a claim), disputes nothing: a `conflict`
+    or `refines` verdict lands `clear` with no peers, and no conflict resolver judgement
+    is owed. `merge`, `duplicate` and `rejected` (a pinned peer) stand. Any other row:
+    `result` unchanged.
     `person_attested`: a person's attestation binds the row's new text, as for a revision
     that keeps the attested value; a new row has none."""
     if result is None:
         return result
-    if stage_of(memory_type, tags, person_attested=person_attested, pinned=pinned) != "undecided":
+    if not is_distilled_event(source_trace) and (
+        stage_of(memory_type, tags, person_attested=person_attested, pinned=pinned) != "undecided"
+    ):
         return result
     if result.verdict in ("conflict", "refines"):
         return dataclasses.replace(
@@ -214,7 +282,7 @@ def undecided_sql(alias: str = "") -> str:
         f" AND ({a}memory_type IN ({rule_types})"
         f" OR has({a}tags, '{CONSTRAINT_TAG}'))"
         f" AND arrayExists(t -> {coding}, {a}tags)"
-        f" AND NOT (startsWith({a}verified_by, '{trust.HUMAN_PREFIX}')"
+        f" AND NOT (startsWith({a}verified_by, '{HUMAN_PREFIX}')"
         f" AND {a}verified_sha256 NOT IN ('', '0')"
         f" AND {a}verified_sha256 = {a}content_sha256))))"
     )

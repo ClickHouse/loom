@@ -18,18 +18,23 @@ extractor stamp with the other lane parsers.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, NamedTuple
 
 from server.code.domain.extract import bounded_parse, jvm_imports
-from server.code.domain.extract.edges_treesitter import Edge
+from server.code.domain.extract.edges_treesitter import (
+    REPO_WIDE_CONFIDENCE,
+    TYPED_RECEIVER_CONFIDENCE,
+    Edge,
+)
 from server.code.domain.extract.lane_tree import SITE_HERITAGE
 from server.code.domain.extract.lane_units import SiteRule, bind_sites, lane_symbols
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.lang_python import module_scope
-from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
+from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text, symbol_id
 
 LANG_JAVA = "java"
 
@@ -304,14 +309,231 @@ def java_sql_units(pf: ParsedFile) -> CodeSqlUnits:
     return code_sql_units(pf, JAVA_ISLANDS, java_file_dialect(pf))
 
 
+class StaticOwner(NamedTuple):
+    path: str
+    package: str
+    candidates: tuple[str, ...]
+
+
+class StaticSite(NamedTuple):
+    edge: int
+    member: str
+    arity: int
+
+
+def _single_package(pf: ParsedFile) -> str:
+    # Unicode escapes are processed before Java lexing, even inside comments.
+    if not pf.tree or pf.tree.root_node.has_error or b"\\u" in pf.source:
+        return ""
+    if sum(n.type == "package_declaration" for n in pf.tree.root_node.named_children) != 1:
+        return ""
+    return java_package(pf)
+
+
+def _plain_class(n: Any) -> bool:
+    # A base can supply a method overload or shadow a caller's imported type with a field.
+    return (
+        n.type == "class_declaration"
+        and n.parent.type == "program"
+        and not any(child.type in _HERITAGE_LISTS for child in n.children)
+    )
+
+
+def _static_imports(pf: ParsedFile, owners: set[str]) -> dict[str, StaticOwner]:
+    """Explicit single-type imports whose possible owners share one reverse lookup."""
+    package = _single_package(pf)
+    root, missing = jvm_imports.source_root(pf.path, package)
+    if not package or missing or "." in root:
+        return {}
+    imports: dict[str, StaticOwner] = {}
+    blocked: set[str] = set()
+    includes = set(pf.includes)
+    for dotted, static, wildcard in _import_decls(pf):
+        # A comment inside the dotted text can hide a field that shadows the class.
+        if (static and wildcard) or not re.fullmatch(r"[\w$.]+", dotted, re.ASCII):
+            return {}
+        if wildcard:
+            continue
+        name = dotted.rpartition(".")[2]
+        if name not in owners:
+            continue
+        if static or name in imports or jvm_imports.is_platform(dotted):
+            blocked.add(name)
+            continue
+        specs = jvm_imports.import_specs(pf.path, package, dotted)
+        path = specs[0] + ".java"
+        if path in includes:
+            choices = tuple(jvm_imports.wanted_paths(pf.path, specs, LANG_JAVA))
+            # A test source set also sees main. A nested type may live in an outer file.
+            # A change to either would miss this importer's reverse lookup.
+            if len(choices) <= 9 and all(jvm_imports.java_binding_path(p) == path for p in choices):
+                imports[name] = StaticOwner(path, dotted.rpartition(".")[0], choices)
+                continue
+        blocked.add(name)
+    return {name: path for name, path in imports.items() if name not in blocked}
+
+
+def _static_caller(pf: ParsedFile, method: Any) -> str:
+    # The edge walk assigns the caller by line. Check the actual containing method too.
+    cls = method.parent.parent
+    if cls is None or not _plain_class(cls):
+        return ""
+    typ = node_text(cls.child_by_field_name("name"), pf.source)
+    name = node_text(method.child_by_field_name("name"), pf.source)
+    return symbol_id(f"{module_scope(pf.path)}::{typ}.{name}", _params(method, pf.source))
+
+
+def static_sites(pf: ParsedFile, edges: list[Edge]) -> dict[StaticOwner, list[StaticSite]]:
+    """Check weak edges with one observed call. A line can group several receivers."""
+    if not pf.includes or len(pf.source) > 128 * 1024:
+        return {}
+    wanted = {
+        edge.site_ranges[0]: i
+        for i, edge in enumerate(edges)
+        if edge.edge_kind == "calls"
+        and edge.confidence == REPO_WIDE_CONFIDENCE
+        and len(edge.site_ranges) == 1
+    }
+    owners = {
+        edges[i].to_qualified_name.partition("::")[2].rpartition(".")[0] for i in wanted.values()
+    }
+    if not owners or not (imports := _static_imports(pf, owners)):
+        return {}
+    callers = Counter(s.id for s in pf.symbols if s.kind == "function")
+    sites: dict[str, list[StaticSite]] = {}
+    blocked: set[str] = set()
+    pending = [(pf.tree.root_node, "")]
+    while pending:
+        node, caller = pending.pop()
+        if node.type in {"identifier", "type_identifier"}:
+            # A possible shadow anywhere in the file rules out the import. This covers
+            # fields, local types, patterns and lambda parameters regardless of scope.
+            name = node_text(node, pf.source)
+            if not name.isascii():
+                return {}
+            if name in imports and node.parent.type not in {
+                "scoped_identifier",
+                "method_invocation",
+            }:
+                blocked.add(name)
+        elif node.type in {"method_declaration", "constructor_declaration"}:
+            caller = _static_caller(pf, node)
+        elif node.type == "class_body" or node.type in _TYPE_KINDS:
+            caller = ""
+        elif node.type == "method_invocation" and caller:
+            i = wanted.get((node.start_byte, node.end_byte))
+            if i is not None and caller == edges[i].from_symbol_id and callers[caller] == 1:
+                member, owner = java_callee(node, pf.source)
+                obj = node.child_by_field_name("object")
+                if (
+                    owner in imports
+                    and obj is not None
+                    and obj.type == "identifier"
+                    and not any(c.type in {"super", "type_arguments"} for c in node.children)
+                    and edges[i].to_qualified_name
+                    == f"{module_scope(imports[owner].path)}::{owner}.{member}"
+                ):
+                    args = node.child_by_field_name("arguments")
+                    arity = sum(not c.type.endswith("comment") for c in args.named_children)
+                    sites.setdefault(owner, []).append(StaticSite(i, member, arity))
+        pending.extend((c, caller) for c in reversed(node.named_children))
+    return {imports[name]: calls for name, calls in sites.items() if name not in blocked}
+
+
+def _modifiers(node: Any) -> set[str]:
+    return {c.type for mod in node.children if mod.type == "modifiers" for c in mod.children}
+
+
+def static_methods(path: str, package: str, source: bytes) -> dict[tuple[str, int], str]:
+    """The unique public static overload at each fixed argument count in this class."""
+    if b"\xef\xbf\xbd" in source:
+        return {}
+    pf = parse_java(path, source)
+    root = pf.tree.root_node
+    owner = path.rsplit("/", 1)[-1].removesuffix(".java")
+    if (
+        not package
+        or package != _single_package(pf)
+        or any(not s.name.isascii() for s in pf.symbols)
+    ):
+        return {}
+    classes = [
+        c
+        for c in root.named_children
+        if c.type in _TYPE_KINDS and node_text(c.child_by_field_name("name"), source) == owner
+    ]
+    if len(classes) != 1 or not _plain_class(classes[0]) or "public" not in _modifiers(classes[0]):
+        return {}
+    # Anonymous members may share their enclosing type's qualified name. Every declaration
+    # of the name must be accounted for here, including inaccessible or instance overloads.
+    counts = Counter(s.name for s in pf.symbols if s.kind == "function")
+    by_arity: dict[tuple[str, int], list[Any]] = {}
+    for n in classes[0].child_by_field_name("body").named_children:
+        if n.type != "method_declaration":
+            continue
+        name = node_text(n.child_by_field_name("name"), source)
+        params = [
+            p
+            for p in n.child_by_field_name("parameters").named_children
+            if not p.type.endswith("comment")
+        ]
+        if all(p.type == "formal_parameter" for p in params):
+            counts[name] -= 1
+            by_arity.setdefault((name, len(params)), []).append(n)
+    result: dict[tuple[str, int], str] = {}
+    for key, methods in by_arity.items():
+        name, _ = key
+        modifiers = _modifiers(methods[0])
+        if (
+            counts[name]
+            or len(methods) != 1
+            or methods[0].child_by_field_name("body") is None
+            or not {"public", "static"} <= modifiers
+            or modifiers & {"private", "protected", "abstract"}
+        ):
+            continue
+        result[key] = symbol_id(
+            f"{module_scope(path)}::{owner}.{name}", _params(methods[0], source)
+        )
+    return result
+
+
+def bind_static_calls(
+    edges: list[Edge],
+    sites: dict[StaticOwner, list[StaticSite]],
+    methods: dict[StaticOwner, dict[tuple[str, int], str]],
+    table: dict[str, list[tuple[str, str, str]]],
+) -> list[Edge]:
+    """Overloads share a qualified name. The selected id must be in the live table."""
+    out = edges.copy()
+    for owner, declarations in methods.items():
+        for index, name, arity in sites[owner]:
+            edge = edges[index]
+            sid = declarations.get((name, arity))
+            if sid and (sid, edge.to_qualified_name, "function") in table.get(name, ()):
+                out[index] = replace(edge, to_symbol_id=sid, confidence=TYPED_RECEIVER_CONFIDENCE)
+    return out
+
+
 # The kinds a Java base lands on: a class or an interface; an enum or a record is final
 _HERITAGE_KINDS = frozenset({"class", "interface"})
 # The children of a type declaration that list its bases
 _HERITAGE_LISTS = frozenset({"superclass", "super_interfaces", "extends_interfaces"})
-# an `OwnedSite`, the base's written chain (`Map.Entry`, or the base itself), and the
-# chain length of the innermost type enclosing the owner that has a base of its own, 0 for
-# none (`_tails`)
-HeritageSite = tuple[int, str, str, int, str, int]
+
+
+class HeritageSite(NamedTuple):
+    """One base a type lists: an `OwnedSite` (`site[:4]`), the base's written chain
+    (`Map.Entry`, or the base itself), and the chain length of the innermost type enclosing
+    the owner that has a base of its own, 0 for none (`_tails`)."""
+
+    line: int
+    base: str
+    kind: str
+    owner: int  # the index of the type in `pf.symbols`
+    chain: str
+    holder: int
+
+
 # The nodes on the path from the root to a member or top-level type. A type under any
 # other node (a block, a constructor body, a switch group, an anonymous class or enum
 # constant body, an error) is local: Java gives it a scope no heritage clause outside its
@@ -327,6 +549,16 @@ _MEMBER_PATH = frozenset(
         "annotation_type_body",
     }
 )
+
+
+class _Walk(NamedTuple):
+    """What `heritage_sites` carries down to a node: whether a node off `_MEMBER_PATH` is
+    above it, the named type declarations above it, and `holder` for a type declared at it
+    (-1 for no site)."""
+
+    local: bool
+    depth: int
+    holder: int
 
 
 # The nodes whose `class_body` child is an anonymous class: a `new` expression's and an
@@ -348,8 +580,13 @@ class _ChainRule(SiteRule):
     """`inherits` for a Java base, by member chain (the text after the first `::`, a further
     `::` read as `.`). In the site's own file (`file_scope`) it lands only on a type whose
     chain is in `tails`, the part of Java's scope for the heritage clause that `_tails`
-    keeps, and never on a local type (`local_types`). In another file it lands on a type
-    whose chain is the written chain or ends with `.` and it."""
+    keeps, and never on a local type (`local_types`). In another file, one F1 allows for the
+    chain's first segment, it lands only at the depth the import or the package names: on
+    the written chain itself in a file named after that segment (`Outer.Inner` in
+    `Outer.java`), and in any other on the chain under the type the file is named after
+    (`Types.Inner` in `Types.java`, the outer class an import names). Never on a type
+    nested deeper, which no import opens, nor on a top-level type of a file named after
+    another."""
 
     file_scope: str = ""
     chain: str = ""
@@ -363,7 +600,10 @@ class _ChainRule(SiteRule):
         tail = rest.replace("::", ".")
         if scope == self.file_scope:
             return tail in self.tails and (qualified_name, kind) not in self.local_types
-        return tail == self.chain or tail.endswith(f".{self.chain}")
+        top = scope.rpartition(".")[2]
+        return tail == (
+            self.chain if top == self.chain.partition(".")[0] else f"{top}.{self.chain}"
+        )
 
 
 def _tails(chain: str, owner_chain: str, holder: int) -> frozenset[str]:
@@ -406,14 +646,28 @@ def _base_types(clause: Any) -> list[Any]:
     return out
 
 
+def _clause_sites(clauses: list[Any], owner: int, holder: int, source: bytes) -> list[HeritageSite]:
+    """The sites of one type's heritage clauses: each base written as a type name whose
+    first segment starts upper-case."""
+    out: list[HeritageSite] = []
+    for clause in clauses:
+        for b in _base_types(clause):
+            chain = _written_chain(b, source)
+            if chain and chain[0][:1].isupper():
+                line = b.start_point[0] + 1
+                out.append(
+                    HeritageSite(line, chain[-1], SITE_HERITAGE, owner, ".".join(chain), holder)
+                )
+    return out
+
+
 def heritage_sites(pf: ParsedFile) -> Heritage:
-    """(line, base name, "heritage", index of the type in `pf.symbols`, written chain,
-    holder) for each type a class, interface, enum or record declaration extends or
-    implements, in source order, and the (qualified name, kind) pairs of the file's local
-    types (`_MEMBER_PATH`) that no member or top-level type also carries (two types of one
-    qualified name and kind are one symbol). A base is the last segment of its written
-    chain; one qualified by a lower-case segment (`org.lib.Base`) is no site, since no
-    import says which file it is. A local type's base whose first segment names a local
+    """A `HeritageSite` for each type a class, interface, enum or record declaration
+    extends or implements, in source order, and the (qualified name, kind) pairs of the
+    file's local types (`_MEMBER_PATH`) that no member or top-level type also carries (two
+    types of one qualified name and kind are one symbol). A base is the last segment of its
+    written chain; one qualified by a lower-case segment (`org.lib.Base`) is no site, since
+    no import says which file it is. A local type's base whose first segment names a local
     type of the file is no site: that local type may be the one in scope.
     `holder` is the chain length of the innermost type enclosing the owner that has a base
     of its own, 0 for none: the member types such a type inherits are in scope and unread,
@@ -435,20 +689,16 @@ def heritage_sites(pf: ParsedFile) -> Heritage:
     local_names: set[str] = set()
     local_types: set[tuple[str, str]] = set()
     member_types: set[tuple[str, str]] = set()
-    # each node with (whether a node off `_MEMBER_PATH` is above it, the named type
-    # declarations above it, `holder` for a type declared at it, -1 for no site), one tuple
-    # shared by siblings; pre-order, children in source order: the order `parse_java`
-    # declares in. Named children only: a type declaration is a named node, and an
-    # anonymous one is a token
-    stack: list[tuple[Any, tuple[bool, int, int]]] = [(pf.tree.root_node, (False, 0, 0))]
+    # pre-order over named nodes (a type declaration is one): the order parse_java declares in
+    stack: list[tuple[Any, _Walk]] = [(pf.tree.root_node, _Walk(False, 0, 0))]
     while stack:
         n, (local, depth, holder) = stack.pop()
         t = n.type
         kids = n.named_children[::-1]
         if t not in _TYPE_KINDS:
-            ctx = (local or t not in _MEMBER_PATH, depth, holder)
+            ctx = _Walk(local or t not in _MEMBER_PATH, depth, holder)
             if t in _ANONYMOUS_HOSTS:
-                body = (ctx[0], depth, -1)
+                body = _Walk(ctx.local, depth, -1)
                 stack.extend([(c, body if c.type == "class_body" else ctx) for c in kids])
             else:
                 stack.extend([(c, ctx) for c in kids])
@@ -459,7 +709,7 @@ def heritage_sites(pf: ParsedFile) -> Heritage:
         inner_holder = holder
         if clauses and holder >= 0:
             inner_holder = inner if name is not None else -1
-        ctx = (local, inner, inner_holder)
+        ctx = _Walk(local, inner, inner_holder)
         stack.extend([(c, ctx) for c in kids])
         if name is None:
             continue
@@ -474,15 +724,11 @@ def heritage_sites(pf: ParsedFile) -> Heritage:
             local_types.add((sym.qualified_name, sym.kind))
         else:
             member_types.add((sym.qualified_name, sym.kind))
-        if holder < 0:
-            continue
-        for clause in clauses:
-            for b in _base_types(clause):
-                chain = _written_chain(b, pf.source)
-                if chain and chain[0][:1].isupper():
-                    line = b.start_point[0] + 1
-                    out.append((line, chain[-1], SITE_HERITAGE, i, ".".join(chain), holder))
-    sites = [s for s in out if s[3] not in local_owners or s[4].split(".", 1)[0] not in local_names]
+        if holder >= 0:
+            out += _clause_sites(clauses, i, holder, pf.source)
+    sites = [
+        s for s in out if s.owner not in local_owners or s.chain.split(".", 1)[0] not in local_names
+    ]
     return Heritage(sites, frozenset(local_types - member_types))
 
 
@@ -515,10 +761,10 @@ def heritage_edges(
     # the whole call
     groups: dict[tuple[str, str, int], list[HeritageSite]] = {}
     for s in heritage.sites:
-        groups.setdefault((s[4], symbols[s[3]].qualified_name, s[5]), []).append(s)
+        groups.setdefault((s.chain, symbols[s.owner].qualified_name, s.holder), []).append(s)
     edges: list[Edge] = []
     for (chain, owner, holder), group in sorted(groups.items()):
-        base = group[0][1]
+        base = group[0].base
         file_scope, _, owner_chain = owner.partition("::")
         table = (
             {}
@@ -544,6 +790,9 @@ __all__ = [
     "LANG_JAVA",
     "Heritage",
     "HeritageSite",
+    "StaticOwner",
+    "StaticSite",
+    "bind_static_calls",
     "heritage_edges",
     "heritage_sites",
     "java_callee",
@@ -555,4 +804,6 @@ __all__ = [
     "java_sql_units",
     "java_string_value",
     "parse_java",
+    "static_methods",
+    "static_sites",
 ]

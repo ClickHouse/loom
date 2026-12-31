@@ -6,9 +6,11 @@ called changed definitions, the runs linked to it that the caller reads or sees 
 presence, its decisions and a summary of those runs' checks.
 
 A position is a read receipt (`server.memory.app.read_receipts.note_catch_up`), written
-only when the call asks with `remember`; a read moves nothing. The list starts after the
-pair `(merged_at, pr_number)` of the position, so a page that ends between two pull
-requests merged in one second loses neither (`server.code.domain.catch_up`).
+only when the call asks with `remember`, and only once the reply may leave
+(`read_receipts.once_served`): a list its run's record refuses moves nothing, and a read
+moves nothing. The list starts after the pair `(merged_at, pr_number)` of the position,
+so a page that ends between two pull requests merged in one second loses neither
+(`server.code.domain.catch_up`).
 
 Like `code.why`, the op is gated in the handler: a repository whose code namespace the
 caller cannot read answers as one that is not indexed, and a linked run in a namespace
@@ -31,7 +33,7 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter
 
-from server.code.api.models_common import CodeDecisionRef
+from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
 from server.code.api.models_history import (
     CatchUpCoverage,
     CatchUpGroup,
@@ -56,8 +58,9 @@ from server.code.domain.time_window import iso_z
 from server.code.store.index import CodeRepo
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.errors import ValidationError
+from server.identity.app.policy_gate import gate_row
 from server.memory.app.code_plane_reads import PER_PATH_ROWS, decisions_for_paths
-from server.memory.app.read_receipts import catch_up_watermark, note_catch_up
+from server.memory.app.read_receipts import catch_up_watermark, note_catch_up, once_served
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
@@ -101,7 +104,6 @@ Resolved = Literal["receipt", "date", "commit", "default"]
 async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     require_code_intel()
     started = time.monotonic()
-    kind, scope = _scope(input)
     since, until = cu.parse_since(input.since), cu.parse_until(input.until)
     org, target = await requested_repository(input)
     now = _now()
@@ -119,6 +121,9 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
         # Nothing about the repository: an unknown one, an unread registry and one the
         # caller cannot read answer alike.
         return out
+    await gate_row("code.catch_up")
+    # The scope is checked after the repository answers, so it never changes that answer.
+    kind, scope = _scope(input)
     out.repo, out.namespace = target.repository.name, target.namespace
     out.trace_run_id = new_trace_run_id()
     key = cu.scope_key(kind, scope)
@@ -165,9 +170,14 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
             # A list from the caller's position ends past it; one from a date or a commit
             # can end before it.
             position = cu.encode_cursor(last["merged_at"], last["pr_number"])
-            out.remembered, out.remember_cause = await note_catch_up(
-                input, org, target.namespace, key, position, past_kept=since.kind == "last"
-            )
+            past_kept = since.kind == "last"
+
+            async def remember() -> None:
+                out.remembered, out.remember_cause = await note_catch_up(
+                    input, org, target.namespace, key, position, past_kept=past_kept
+                )
+
+            await once_served(remember)
     # The file or folder the list read, or the symbol's definition files.
     read = paths if kind == "symbol" else [scope]
     return _traced(out, input, org, key, read, rows, started)
@@ -324,8 +334,11 @@ async def _fill(
         *(["decision_paths_cut"] if paths_cut else []),
     ]
     out.causes = list(dict.fromkeys(causes))
+    # The version of each run decision a pull request lists, kept as it is listed: the
+    # runs are listed without their decisions (`CodeCatchUpOutput._run_decisions`).
+    versions = out._run_decisions
     listed = [
-        _pr(row, target, (heads or {}).get(int(row["pr_number"])), runs, linked, trunk)
+        _pr(row, target, (heads or {}).get(int(row["pr_number"])), runs, linked, trunk, versions)
         for row in rows
     ]
     modules = {int(r["pr_number"]): cu.module_of(kind, scope, r["scope_files"]) for r in rows}
@@ -371,10 +384,12 @@ def _pr(
     views: LinkedViews,
     linked: _Linked,
     trunk: str,
+    versions: dict[tuple[str, str, str], tuple[str, int]],
 ) -> dict[str, Any]:
     """One listed pull request as a `CatchUpPr` dict: the ledger's row, its stored brief's
     headline and changed definitions, its runs in goal form with how many the bounds left
-    out, its decisions and checks."""
+    out, its decisions and checks. `versions` takes the version of each run decision it
+    lists (`run_links.run_decision_refs`)."""
     number, cfg = int(row["pr_number"]), target.cfg
     runs = [LinkedRun.model_validate(run) for run in views.by_pr.get(number, ())]
     return {
@@ -382,13 +397,15 @@ def _pr(
         "title": str(row.get("title") or ""),
         "author": str(row.get("author") or ""),
         "merged_at": iso_z(row["merged_at"]),
-        "url": pr_web_url(str(cfg.repo or ""), number, git_remote=cfg.git_remote, forge=cfg.forge),
+        "url": pr_web_url(
+            str(cfg.repo or ""), number, git_remote=cfg.git_remote, pr_source=cfg.pr_source
+        ),
         "headline": str(head.get("symbols_note") or "") if head else "",
         "brief_stored": head is not None,
         "callers_changed": _callers(head.get("symbol_rows") if head else ""),
         "runs": [run.model_copy(update=_RUN_PARTS_LISTED_AT_PR) for run in runs],
         "runs_left_out": views.left_out.get(number, 0),
-        "decisions": _decisions(linked.to(row["scope_files"]), runs, trunk),
+        "decisions": _decisions(linked.to(row["scope_files"]), runs, trunk, versions),
         "checks": _checks(runs),
     }
 
@@ -414,11 +431,15 @@ def _callers(raw: object) -> list[dict[str, Any]]:
 
 
 def _decisions(
-    path_rows: Sequence[dict[str, Any]], runs: Sequence[LinkedRun], trunk: str
+    path_rows: Sequence[dict[str, Any]],
+    runs: Sequence[LinkedRun],
+    trunk: str,
+    versions: dict[tuple[str, str, str], tuple[str, int]],
 ) -> list[dict[str, Any]]:
     """The decisions a pull request lists: those of the trunk code namespace linked to
     one of its files in the area (`path_rows`), then those its runs recorded
-    (`run_links.run_decision_refs`), each (namespace, key) once, at most `_DECISIONS`."""
+    (`run_links.run_decision_refs`, which keeps their versions in `versions`), each
+    (namespace, key) once, at most `_DECISIONS`."""
     seen: set[tuple[str, str]] = set()
     refs: list[dict[str, Any]] = []
     for d in path_rows:
@@ -432,10 +453,10 @@ def _decisions(
             memory_key=key[1],
             namespace=trunk,
             kind=row_kind(d),
-            line=str(d.get("line") or "")[:300],
+            line=str(d.get("line") or "")[:DECISION_LINE_CHARS],
         )
         refs.append(ref.model_dump())
-    return [*refs, *run_links.run_decision_refs(runs, seen, _DECISIONS - len(refs))]
+    return [*refs, *run_links.run_decision_refs(runs, seen, _DECISIONS - len(refs), versions)]
 
 
 def _checks(runs: Sequence[LinkedRun]) -> dict[str, Any]:

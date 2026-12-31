@@ -151,6 +151,7 @@ async def test_one_document_read_serves_the_page_and_synced_from(
         "Page one",
         actor=SYNC_WORKER_ACTOR,
         source_name="notes",
+        source_reader="pages",
         source_document_id="page-1",
     )
     ch = _store(monkeypatch, [copy, _document("lab", "docs/rota.md", "Lab rota")])
@@ -162,6 +163,7 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     assert read.params == {
         "org": ORG,
         "addresses": [("lab", "docs/rota.md"), ("lab", "gone.md"), ("team", COPY)],
+        "ls_g0": ["lab", "team"],
     }
     sql = " ".join(read.sql.split())
     assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in sql
@@ -175,6 +177,7 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     assert by_uri[COPY].synced_from is not None
     assert by_uri[COPY].synced_from.model_dump() == {
         "name": "notes",
+        "kind": "pages",
         "document_id": "page-1",
         "synced_at": "",
         "uploaded_by": "",
@@ -198,6 +201,7 @@ async def test_a_search_that_serves_no_hit_reads_no_document(
         "Page one",
         actor=SYNC_WORKER_ACTOR,
         source_name="notes",
+        source_reader="pages",
         source_document_id="page-1",
     )
     ch = _store(monkeypatch, [copy, _document("lab", "docs/rota.md", "Lab rota")])
@@ -263,7 +267,7 @@ def _lines(hit: _SearchHit, **arguments: Any) -> list[str]:
         "profile": {"results": []},
         "conversations": {"results": []},
     }
-    answer = mcp_tools.search_answer(payload, {"query": "lamp", **arguments}, "team", "")
+    answer = mcp_tools.search_answer(payload, {"query": "lamp", **arguments}, "team")
     lines: list[str] = answer["content"][0]["text"].splitlines()
     return lines
 
@@ -285,6 +289,8 @@ def test_the_loom_search_line_carries_title_link_and_date() -> None:
         title="Lighthouse rota",
         source_link=LINK,
         source_modified_at=DATE,
+        # Written in Loom: a hit that names no class is read as copied and fenced.
+        source_class="asserted",
     )
     text = "The quillfeather lamp is trimmed at dusk."
     assert _lines(hit)[-1] == f"  - [docs/rota.md] Lighthouse rota ({LINK}, 2031-02-03) {text}"

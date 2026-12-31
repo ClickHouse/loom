@@ -6,6 +6,7 @@ threshold once."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -55,6 +56,11 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
     ch = StubCH()
     peer = {
         "agent": "a",
@@ -107,6 +113,108 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
     stage_a_params = [p for sql, p in ch.query_all_calls if "LIMIT {k:UInt32}" in sql]
     assert all(p["max_dist"] == pytest.approx(0.25) for p in stage_a_params)
     assert rep.checked == 2 and len(rep.links) == 1 and writes == [["p1"]]
+
+
+_EARLIER = '"User\'s personal best for 5k is 25 minutes"'
+_PORTO = '"User moved to Porto"'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ch_holds", "head_holds", "stored_at_write", "retired"),
+    [
+        (_EARLIER, _PORTO, _PORTO, False),  # revised before the peer read
+        (_PORTO, _EARLIER, _EARLIER, True),  # judged on the head, not ClickHouse's copy
+        (_PORTO, _EARLIER, _PORTO, False),  # revised between the read and the write
+        (_PORTO, _EARLIER, "scoped", False),  # rescoped between the read and the write
+    ],
+)
+async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_it(
+    monkeypatch, ch_holds: str, head_holds: str, stored_at_write: str, retired: bool
+) -> None:
+    """Under the Postgres authority stage B reads the candidates' heads, and the retirement
+    lands only on a row that still holds the value judged: ClickHouse's copy of a key can
+    trail its head, and a revision can commit before the write reads the row again."""
+    import json
+    from datetime import datetime
+
+    from server.memory import store as memory_repo
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    peer = {
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_key": "user_running_pb",
+    }
+    writes: list[str] = []
+
+    async def fake_write(org: str, ids: list[str], update: Any, **kw: Any) -> int:
+        row = SimpleNamespace(
+            **peer,
+            memory_id=ids[0],
+            memory_type="semantic",
+            value=json.loads(_EARLIER if stored_at_write == "scoped" else stored_at_write),
+            pinned=0,
+            tags=["scope:session"] if stored_at_write == "scoped" else [],
+            status="active",
+            superseded_by="",
+        )
+        if kw["skip"](row):
+            return 0
+        writes.append(row.memory_id)
+        kw["on_written"]([{"memory_id": row.memory_id, "memory_key": row.memory_key}])
+        return 1
+
+    async def heads(keys: Any, **_k: Any) -> dict[Any, Any]:
+        head = {**peer, "memory_id": "p1", "value": head_holds, "tags": []}
+        head |= {"namespace": keys[0][1], "memory_type": "semantic"}
+        return {0: {**head, "valid_at": datetime(2023, 5, 23)}}
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
+    ch = StubCH()
+    ch.query_all_returns = [
+        [{**peer, "dist": 0.18}],  # stage A: ClickHouse's vectors
+        [  # ClickHouse's copy of the row
+            {
+                **peer,
+                "scope_tags": [],
+                "memory_id": "p1",
+                "value": ch_holds,
+                "pinned": 0,
+                "run_id": "-",
+                "valid_at": datetime(2023, 5, 23),
+            }
+        ],
+    ]
+    row = {
+        "memory_id": "n1",
+        "memory_key": "user_5k_personal_best_time",
+        "memory_type": "semantic",
+        "value": '"User\'s personal best for 5k is 22 minutes"',
+        "valid_at": datetime(2023, 5, 30),
+        "source_class": "agent",
+    }
+    rep = await value_updates.link_value_updates(
+        org="o",
+        namespace="ns",
+        rows=[row],
+        embeddings_by_key={row["memory_key"]: [0.3, 0.4]},
+        agent="a",
+        ch=ch,
+    )
+    assert (rep.checked, rep.errors) == (1, 0)
+    assert writes == (["p1"] if retired else [])
+    assert [ln.older_id for ln in rep.links] == (["p1"] if retired else [])
 
 
 def _bulk(entries: int) -> tuple[Any, list[Any], list[Any], list[list[float]]]:
@@ -378,6 +486,11 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
     old = {
         "agent": "a",
         "user_id": "-",
@@ -462,16 +575,29 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             tags=[],
             valid_at=None,
             valid_to=end,
+            _label=None,
+            _near=None,
+            dry_run=False,
         )
         w = SimpleNamespace(
             input=inp,
             retyped_from=None,
             memory_id="m",
             new_sha="s",
-            serialized_value="Checkout uses Adyen until March",
+            serialized_value="Checkout uses the legacy payment flow until the cutover",
             embedding=[0.1, 0.2],
             peer_rows=None,
         )
+        # The row the write built from `inp` before its verdict, as far as it reads it.
+        w.memory_row = {
+            "memory_type": inp.memory_type,
+            "tags": inp.tags,
+            "pinned": 0,
+            "content_sha256": w.new_sha,
+            "verified_by": "",
+            "verified_sha256": "",
+            "source_trace": "",
+        }
         with pytest.raises(_Stop):
             await set_commit._set_conflict_verdict(w, cfg())
     assert seen == [datetime(2026, 2, 28, 23, 59, 59), datetime(2099, 2, 28, 23, 59, 59)]
@@ -511,7 +637,7 @@ async def test_a_bulk_fact_with_an_end_and_no_start_is_dated_by_its_end(
         await bulk_set._bulk_conflict_verdicts(
             put,
             [{}],
-            [(entry, "Checkout uses Adyen until March", [], None, None)],
+            [(entry, "Checkout uses the legacy payment flow until the cutover", [], None, None)],
             [(0, None, None, None)],
             [[0.1, 0.2]],
             floors={},

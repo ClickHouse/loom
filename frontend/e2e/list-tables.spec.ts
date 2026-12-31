@@ -3,7 +3,7 @@ import { violations } from "./axe";
 import { codeReposFixture, dockAssistant, installApi } from "./fixtures";
 
 // The pages whose rows are columns of comparable fields are Click UI Tables (Runs, Users,
-// Agents, Audit log, Usage, the review queue, Health's workers); the long ones page with
+// Usage's Clients, Audit log, Usage, the review queue, Health's workers); the long ones page with
 // Click UI's Pagination bar or load more at the bottom. At desktop and phone width each
 // has rows, stays clean under axe, and never scrolls the page sideways (under 769 px Click
 // UI lays a table out as a list of cards).
@@ -99,8 +99,8 @@ const WORKERS = {
   store: { table: "loom.worker_status", rows: 3, reporters: ["deploy:workers:green"] },
 };
 
-async function withRows(page: Page) {
-  await installApi(page, { runRows: 200, memoryRows: 4 });
+async function withRows(page: Page, { platformAdmin = false } = {}) {
+  await installApi(page, { runRows: 200, memoryRows: 4, platformAdmin });
   // Registered after installApi, so these answer first.
   await page.route("**/v1/admin.users", (r) =>
     r.fulfill({
@@ -168,13 +168,16 @@ const TABLES: [string, string][] = [
   ["/admin/health", "Workers"],
 ];
 
+/** Health's Workers table is the deployment's, which a platform admin reads. */
+const deploymentView = (path: string) => path === "/admin/health";
+
 for (const width of [1400, 375]) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 900 } });
     // Under 769 px the runs are list rows, not a table: see runs.spec.ts.
     for (const [path, name] of TABLES.filter(([p]) => width > 768 || !p.startsWith("/runs"))) {
       test(`${path} is a table with rows, axe clean and no sideways scroll`, async ({ page }) => {
-        await withRows(page);
+        await withRows(page, { platformAdmin: deploymentView(path) });
         await open(page, path);
         const table = page.getByRole("table", { name, exact: true });
         await expect(table.locator("tbody tr").first()).toBeVisible();
@@ -183,6 +186,35 @@ for (const width of [1400, 375]) {
         expect(await violations(page)).toEqual([]);
       });
     }
+
+    test("a fresh read pairs two memories that reached the queue separately", async ({ page }) => {
+      await withRows(page);
+      const a = conflict(0);
+      const b = conflict(1);
+      a.conflict_with = [b.memory_id];
+      b.conflict_with = [a.memory_id];
+      let reads = 0;
+      await page.route("**/v1/conflicts.list", async (r) => {
+        const body = r.request().postDataJSON();
+        if (body.keys_only) return r.fulfill({ json: { rows: [], keys: [] } });
+        if (body.count_only) {
+          return r.fulfill({ json: { rows: [], total: 1, open_conflicts: 1 } });
+        }
+        reads++;
+        return r.fulfill({ json: { rows: body.fresh ? [a, b] : [a], next_before_version: null } });
+      });
+      await open(page, "/admin/review_queue");
+      const refresh = page.getByRole("button", { name: "Refresh conflicts" });
+      await expect(page.getByRole("button", { name: "Keep A in all conflicts" })).toBeVisible();
+      const warning = page.getByText(/queue has no matching flag from B/);
+      await warning.evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await expect(refresh).toBeInViewport({ ratio: 1, timeout: 3000 });
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      await refresh.click();
+      await expect(page.getByRole("button", { name: "Keep A", exact: true })).toBeVisible();
+      await expect(refresh).toHaveCount(0);
+      expect(reads).toBe(2);
+    });
 
     // The review queue's list is a section under the decision panel: its count sits by its heading.
     test("/admin/review_queue counts its queue by the heading, axe clean and no sideways scroll", async ({ page }) => {
@@ -202,7 +234,7 @@ test.describe("1280 px with the assistant docked", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
   for (const [path, name] of TABLES) {
     test(`${path} is a table with rows and no sideways scroll`, async ({ page }) => {
-      await withRows(page);
+      await withRows(page, { platformAdmin: deploymentView(path) });
       await dockAssistant(page);
       await open(page, path);
       await expect(page.locator("[data-assistant-panel]")).toHaveAttribute("data-mode", "push");
@@ -273,6 +305,8 @@ for (const width of [375, 1024]) {
         [0, -20],
         [0, 20],
       ]) {
+        // The second card can start below the fold. Selecting a row moves the cards again.
+        await check.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const box = await check.boundingBox();
         if (!box) throw new Error("the checkbox has no box");
         expect(Math.round(box.width)).toBeLessThan(44);
@@ -365,8 +399,8 @@ const COSTS = ["memory.set", "memory.ask", "memory.list"].map((operation, i) => 
   latency_p99_ms: 80,
 }));
 
-async function withAdminRows(page: Page) {
-  await withRows(page);
+async function withAdminRows(page: Page, { platformAdmin = false } = {}) {
+  await withRows(page, { platformAdmin });
   await page.route("**/v1/agents.connected", (r) => r.fulfill({ json: { rows: CLIENTS, window_hours: 24 } }));
   await page.route("**/v1/cost.summary", (r) => r.fulfill({ json: { rows: COSTS } }));
 }
@@ -375,7 +409,7 @@ async function withAdminRows(page: Page) {
 const ADMIN_COUNTS: [string, "search" | "group", string, string][] = [
   ["/admin/users", "group", "Filters and count", "1–50 of 60"],
   ["/admin/activity", "search", "Filter audit events", "30 events"],
-  ["/admin/agents", "group", "Time window and count", "2 clients"],
+  ["/admin/usage?tab=clients", "group", "Time window and count", "2 clients"],
   ["/admin/usage", "group", "Usage breakdown", "2 rows"],
   ["/admin/health", "group", "Workers status", "2 workers"],
 ];
@@ -385,7 +419,7 @@ for (const width of [1400, 375]) {
     test.use({ viewport: { width, height: 900 } });
     for (const [path, role, bar, count] of ADMIN_COUNTS) {
       test(`${path} counts in its 48 px toolbar, axe clean and no sideways scroll`, async ({ page }) => {
-        await withAdminRows(page);
+        await withAdminRows(page, { platformAdmin: deploymentView(path) });
         await open(page, path);
         const toolbar = page.getByRole(role, { name: bar, exact: true });
         expect((await toolbar.boundingBox())?.height).toBe(48);
@@ -409,7 +443,7 @@ for (const width of [1400, 375]) {
       await open(page, "/admin/users");
       await expect(page.getByRole("heading", { name: "Couldn't load users" })).toBeVisible();
       await expect(page.getByText("request id req-e2e-1")).toBeVisible();
-      await expect(page.getByText("No accounts yet")).toHaveCount(0);
+      await expect(page.getByText("No accounts to show")).toHaveCount(0);
       expect(await violations(page)).toEqual([]);
       fail = false;
       await page.getByRole("button", { name: "Retry" }).click();

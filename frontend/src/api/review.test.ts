@@ -6,9 +6,11 @@ import {
   decideProposals,
   listMemoryDuplicates,
   listProposals,
+  resolveMemoryDuplicate,
 } from "./review";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -16,6 +18,69 @@ const scope = { org: "acme", namespace: "team" };
 
 // The tab's copy names what each call reads, so the call must send it.
 describe("review requests", () => {
+  it("checks the revision of the selected copy in every decision", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const group = {
+      canonical_id: "first",
+      canonical_agent: "bot",
+      canonical_key: "rule",
+      dup_count: 2,
+      bulk_revision: "group",
+      duplicates: ["a", "b"].map((memory_id) => ({
+        memory_id,
+        memory_key: "rule",
+        agent: memory_id,
+        pair_revision: "revision-" + memory_id,
+      })),
+    };
+    for (const decision of ["keep_canonical", "keep_duplicate", "keep_both"] as const) {
+      await resolveMemoryDuplicate(scope, group, "b", decision);
+    }
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual(
+      ["keep_canonical", "keep_duplicate", "keep_both"].map((decision) => ({
+        ...scope,
+        consumer: "loom-ui",
+        canonical_id: "first",
+        confirm_canonical_key: "rule",
+        duplicate_id: "b",
+        decision,
+        if_match_pair: "revision-b",
+      })),
+    );
+  });
+
+  it.each(["preview", "apply"])("does not retry a busy %s after the preview closes", async (step) => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () =>
+      Response.json(
+        {
+          detail: {
+            code: "SERVER_BUSY",
+            message: "Retry shortly",
+            reason: "requests",
+            retry_after_s: 2,
+            criticality: "interactive",
+          },
+        },
+        { status: 429 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    const opts = { signal: controller.signal };
+    const call =
+      step === "preview"
+        ? consolidateMemories(scope, "claude-code", "", opts)
+        : consolidateApply(scope, "claude-code", [], "", opts);
+    const answer = call.catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1000);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await answer).toBe(controller.signal.reason);
+  });
+
   it("sends the read sizes the tab's copy quotes", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
     vi.stubGlobal("fetch", fetchMock);
@@ -106,8 +171,8 @@ describe("review requests", () => {
       await listProposals(scope, { keys: ["deploy_window"] });
       await listProposals(scope);
     });
-    expect(keyed).toEqual({ ...scope, limit: 100, memory_keys: ["deploy_window"] });
-    expect(whole).toEqual({ ...scope, limit: 100 });
+    expect(keyed).toEqual({ ...scope, include_per_item: true, limit: 100, memory_keys: ["deploy_window"] });
+    expect(whole).toEqual({ ...scope, include_per_item: true, limit: 100 });
   });
 
   it("the oldest order is sent, and the newest is the request with no order", async () => {
@@ -116,8 +181,8 @@ describe("review requests", () => {
       await listProposals(scope, { order: "oldest" });
       await listProposals(scope, { order: "newest" });
     });
-    expect(oldest).toEqual({ ...scope, limit: 100, order: "oldest" });
-    expect(newest).toEqual({ ...scope, limit: 100 });
+    expect(oldest).toEqual({ ...scope, include_per_item: true, limit: 100, order: "oldest" });
+    expect(newest).toEqual({ ...scope, include_per_item: true, limit: 100 });
   });
 
   it("the default list sends no cursor", async () => {
@@ -128,9 +193,9 @@ describe("review requests", () => {
       await listProposals(scope, { cursor: "" });
       await listProposals(scope, { order: "oldest", cursor: "c1" });
     });
-    expect(first).toEqual({ ...scope, limit: 100 });
-    expect(blank).toEqual({ ...scope, limit: 100 });
-    expect(next).toEqual({ ...scope, limit: 100, order: "oldest", cursor: "c1" });
+    expect(first).toEqual({ ...scope, include_per_item: true, limit: 100 });
+    expect(blank).toEqual({ ...scope, include_per_item: true, limit: 100 });
+    expect(next).toEqual({ ...scope, include_per_item: true, limit: 100, order: "oldest", cursor: "c1" });
   });
 
   it("a rejection sends the hash it read and the reason", async () => {

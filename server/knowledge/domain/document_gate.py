@@ -17,6 +17,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from server.core import naming
+
 # (source_uri, content_sha256): one text of one address.
 Pair = tuple[str, str]
 # The one state of a text's checks that lets it be written, and a held file released.
@@ -39,6 +41,8 @@ class SuiteCheck(Protocol):
     def failed(self) -> int: ...
     @property
     def unavailable(self) -> int: ...
+    @property
+    def drifted(self) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,7 @@ class HeldDocument:
     failed: int
     unavailable: int
     content_sha256: str
+    drifted: int = 0
 
     def wire(self, *, narrowed: bool) -> dict[str, Any]:
         """The served entry. A narrowed request reads no state and no counts. The hash
@@ -65,7 +70,12 @@ class HeldDocument:
             "state": "" if narrowed else self.state,
         }
         if not narrowed:
-            out.update(passed=self.passed, failed=self.failed, unavailable=self.unavailable)
+            out.update(
+                passed=self.passed,
+                failed=self.failed,
+                unavailable=self.unavailable,
+                drifted=self.drifted,
+            )
         out["content_sha256"] = self.content_sha256
         return out
 
@@ -86,6 +96,7 @@ def held_record(entry: HeldDocument, *, revision: str) -> dict[str, Any]:
         "passed": entry.passed,
         "failed": entry.failed,
         "unavailable": entry.unavailable,
+        "drifted": entry.drifted,
     }
 
 
@@ -101,8 +112,10 @@ class DocumentAdmission:
     held: tuple[HeldDocument, ...] = ()
 
     def admits(self, row: Mapping[str, Any]) -> bool:
-        """Whether this admission names the row's text, in the row's own namespace."""
-        return (str(row["org"]), str(row["namespace"])) == (self.org, self.namespace) and (
+        """Whether this admission names the row's text, in the row's own namespace or,
+        for a row stored in a shadow, its target's (whose suites hold it)."""
+        namespace = naming.target_of(str(row["namespace"]))
+        return (str(row["org"]), namespace) == (self.org, self.namespace) and (
             str(row["source_uri"]),
             str(row["content_sha256"]),
         ) in self.passed
@@ -141,5 +154,6 @@ def decide(
                 failed=check.failed,
                 unavailable=check.unavailable,
                 content_sha256=sha,
+                drifted=check.drifted,
             )
     return DocumentAdmission(org, namespace, frozenset(passed), tuple(held.values()))

@@ -5,6 +5,7 @@ whose `row` repeats the typed columns and from one whose `row` leaves them out."
 from __future__ import annotations
 
 import contextlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
@@ -12,13 +13,16 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.erasure.store import consent, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, restore_backlog
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,6 +55,7 @@ async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
             monkeypatch.setattr(pg, "durable_transaction", transaction)
             await _head(c, KEY, MEMORY_ID, seq=1)
             await _head(c, OTHER, OTHER_ID, seq=2, tags=["t"])
+            await seal_as_boot(c)
             yield c
         finally:
             await c.close()
@@ -59,7 +64,8 @@ async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 async def _head(
     conn: Any, key: tuple[str, ...], memory_id: uuid.UUID, *, seq: int, **over: Any
 ) -> None:
-    """A head as a commit stores it: the whole row, sparse, at ClickHouse's precision."""
+    """A head as a commit stores it, before its seal: the whole row, sparse, at
+    ClickHouse's precision."""
     org, namespace, agent, user_id, session_id, memory_key = key
     row = {
         **dict(zip(("org", "namespace", "agent", "user_id", "session_id"), key, strict=False)),
@@ -111,6 +117,41 @@ async def _same_for_slim_heads(conn: Any, read: Callable[[], Awaitable[Any]]) ->
     return full
 
 
+async def _scoped_guidance_heads() -> dict[Any, dict[str, Any]]:
+    """The guidance heads a request reads under a scope that reads a set of the shadow and
+    another on the reader's own rows alone (`reads.guidance_heads`)."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            shadows={shadow_of("n"): (7,)},
+            own_only={shadow_of("n"): frozenset({8})},
+            own_actor="human:ana",
+        )
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(label_scope, "_loader", load)
+        return await pg_memory.guidance_heads_in("o", [KEY, OTHER], _GUIDANCE_COLUMNS)
+
+
+async def _backlog_heads(conn: Any) -> list[dict[str, Any]]:
+    """The heads a republication after a ClickHouse restore streams on `conn`, opened as it
+    opens them before its insert (`restore_backlog._stream`, `_opened`)."""
+    lines: list[dict[str, Any]] = []
+
+    @contextlib.asynccontextmanager
+    async def on_conn(**_: Any) -> AsyncIterator[Any]:
+        yield conn
+
+    async def insert(data: bytes) -> None:
+        lines.extend(json.loads(line) for line in restore_backlog._opened(data).splitlines())
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pg, "dedicated", on_conn)
+        await restore_backlog._stream(restore_backlog._HEADS, (), insert)
+    return sorted(lines, key=lambda line: str(line["memory_id"]))
+
+
 _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     "head_by_key": lambda c: pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE),
     "head_by_key under any agent": lambda c: pg_memory.head_by_key(
@@ -139,7 +180,8 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     ),
     "live_heads_of": lambda c: pg_memory.live_heads_of("o", "n", "a", "u1", "k"),
     "guidance_heads": lambda c: pg_memory.guidance_heads([KEY, OTHER], _GUIDANCE_COLUMNS),
-    "head_page": lambda c: pg_memory.head_page(None, 10),
+    "guidance_heads_in": lambda c: _scoped_guidance_heads(),
+    "restore_backlog heads": _backlog_heads,
 }
 
 
@@ -165,7 +207,7 @@ async def test_a_commit_judges_the_same_locked_head(conn: Any) -> None:
     async def locked() -> dict[Any, dict[str, Any]]:
         async with conn.transaction():
             judged, heads = await pg_memory._judge(conn, [("o", "n")], [KEY, OTHER])
-        assert judged == {("o", "n"): 0}
+        assert judged == {("o", "n"): None}  # no generation row
         return heads
 
     heads = await _same_for_slim_heads(conn, locked)
@@ -177,34 +219,18 @@ async def test_a_redaction_finds_the_live_head_it_checked(conn: Any) -> None:
     slim head is that head."""
     await _slim(conn)
     await pg_memory.redact(
-        KEY, str(MEMORY_ID), 3, when=UPDATED, reason_blob="", head=(str(MEMORY_ID), 3)
+        KEY,
+        str(MEMORY_ID),
+        3,
+        when=UPDATED,
+        reason_blob="",
+        head=(str(MEMORY_ID), 3),
+        delivered=[],
+        profiles=[],
     )
     scrubbed = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert scrubbed is not None and scrubbed["redacted_at"] == UPDATED
     assert scrubbed["memory_id"] == str(MEMORY_ID) and scrubbed["org"] == "o"
-
-
-async def test_a_cleared_revision_sends_its_whole_head(conn: Any) -> None:
-    """A delivery whose revision's payload was cleared sends the head of that version."""
-
-    async def claim() -> list[Any]:
-        await conn.execute("DELETE FROM loom.memory_deliveries")
-        await conn.execute(
-            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-            "VALUES ('o', 'n', 1, $1, now() - interval '1 second')",
-            pg_memory.MEMORY_ROW,
-        )
-        return [c.row for c in await pg_memory.claim_due(10, refused=[])]
-
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, audit) "
-        "VALUES ('o', 'n', 1, 'u1', $1, 3, $2, 'a', 'user', '{}'::jsonb)",
-        MEMORY_ID,
-        "c" * 64,
-    )
-    (row,) = await _same_for_slim_heads(conn, claim)
-    assert row["memory_key"] == "k" and row["session_id"] == "s1"
 
 
 async def test_an_erasure_captures_a_head_under_its_identity(

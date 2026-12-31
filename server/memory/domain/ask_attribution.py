@@ -23,11 +23,17 @@ from __future__ import annotations
 import re
 from collections import Counter
 from contextvars import ContextVar
-from functools import lru_cache
-from typing import Any
+from typing import Any, Final
+
+from server.core.ttl_cache import memo
+from server.memory.domain.prompt_fence import fence_label
 
 # "fired" when the last synthesis call carried the note, "" otherwise.
 LAST_ATTRIBUTION: ContextVar[str] = ContextVar("loom_ask_attribution", default="")
+
+# The characters of a row's speaker name the note prints: text its writer chose, read
+# right under the question.
+_SPEAKER_NAME_CHARS: Final = 40
 
 # A dialogue line inside a chunk excerpt: "[user] Deborah: …" or a line
 # starting "Deborah: …". Gives the roster of speakers when the fact rows
@@ -90,10 +96,11 @@ def roster(memories: list[Any]) -> set[str]:
     return out
 
 
-@lru_cache(maxsize=1024)
+@memo(maxsize=1024)
 def _whole_word(name: str) -> re.Pattern[str]:
     """The compiled whole-word, case-blind pattern for one speaker name. Names
-    come from row text (any `Capitalised:` line start), so the cache is bounded."""
+    come from row text (any `Capitalised:` line start), so the memo is bounded in
+    size and, as a `memo`, in age."""
     return re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
 
 
@@ -109,7 +116,13 @@ def named_speaker(question: str, names: set[str]) -> str:
 
 def attribution_note(question: str, memories: list[Any]) -> str:
     """One sentence for the user message, or "" when the window does not
-    make the contrast."""
+    make the contrast.
+
+    The name the question gives prints as the roster holds it, which is a whole word of
+    the question, case apart, so the caller's own text. The other speaker's name is a
+    row's tag, which the row's writer chose, and the note stands outside every fence, so
+    that name prints by the fence's label rule (`prompt_fence.fence_label`), cut at
+    `_SPEAKER_NAME_CHARS`."""
     if not question or not memories:
         return ""
     names = roster(memories)
@@ -144,7 +157,8 @@ def attribution_note(question: str, memories: list[Any]) -> str:
             others[sp] += 1
     if about_named or not others:
         return ""
-    other, n = others.most_common(1)[0]
+    tag, n = others.most_common(1)[0]
+    other = fence_label(tag)[:_SPEAKER_NAME_CHARS]
     rows = "row is" if n == 1 else "rows are"
     rows = rows.replace(" ", " on this topic ")
     return (

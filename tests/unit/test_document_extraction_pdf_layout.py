@@ -339,8 +339,8 @@ def test_an_outlines_headings_sit_under_a_larger_title_on_every_page(
     w = PdfWriter()
     for p in PdfReader(BytesIO(data)).pages:
         w.add_page(p)
-    w.add_outline_item("Scope", 0)
-    w.add_outline_item("Limits", 1)
+    w.add_outline_item(title="Scope", page_number=0)
+    w.add_outline_item(title="Limits", page_number=1)
     out = BytesIO()
     w.write(out)
     real = pdffile._lay_out_page
@@ -373,7 +373,7 @@ def test_a_very_wide_page_and_a_long_outline_are_read_in_bounded_work(
     w = PdfWriter()
     w.add_page(PdfReader(BytesIO(laid_out_pdf([lines]))).pages[0])
     for i in range(3_000):
-        w.add_outline_item(f"Entry {i}", 0)
+        w.add_outline_item(title=f"Entry {i}", page_number=0)
     out = BytesIO()
     w.write(out)
     keys = [0]
@@ -447,8 +447,8 @@ def test_an_outline_entry_after_a_title_paragraph_takes_its_own_line() -> None:
     )
     w = PdfWriter()
     w.add_page(PdfReader(BytesIO(laid_out_pdf([page]))).pages[0])
-    parent = w.add_outline_item("Introduction and Scope", 0)
-    w.add_outline_item("Scope", 0, parent=parent)
+    parent = w.add_outline_item(title="Introduction and Scope", page_number=0)
+    w.add_outline_item(title="Scope", page_number=0, parent=parent)
     out = BytesIO()
     w.write(out)
     a = extract(out.getvalue(), "s.pdf")

@@ -3,6 +3,7 @@ of the caller's fan-out that holds the session, under that namespace's reach."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -48,6 +49,7 @@ class World:
     fanout: list[str] = field(default_factory=lambda: ["home"])
     holders: set[tuple[str, str]] = field(default_factory=lambda: {("home", "conversation")})
     turns: dict[int, tuple[str, str]] = field(default_factory=dict)
+    observations: dict[int, dict[str, Any]] = field(default_factory=dict)
     everyone: bool = True
     own: bool = True
     creators: dict[str, str] = field(default_factory=dict)
@@ -57,7 +59,7 @@ class World:
     # What the reads were asked.
     asked_sources: list[list[str]] = field(default_factory=list)
     reach_asked: list[list[str]] = field(default_factory=list)
-    windows: list[tuple[str, str, str, int, int, Any]] = field(default_factory=list)
+    windows: list[tuple[str, str, str, tuple[int, ...], Any]] = field(default_factory=list)
     deletable_asked: list[tuple[set[tuple[str, str]], tuple[str, ...]]] = field(
         default_factory=list
     )
@@ -84,9 +86,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     def window(source: str):
         async def read(
-            _org: str, ns: str, sid: str, first: int, last: int, *, writers: Any = None
+            _org: str, ns: str, sid: str, numbers: Any, *, writers: Any = None
         ) -> list[dict[str, Any]]:
-            w.windows.append((source, ns, sid, first, last, writers))
+            w.windows.append((source, ns, sid, tuple(sorted(numbers)), writers))
             w.sequential.append(sequential_reads_active())
             total = max(w.turns, default=0)
             return [
@@ -97,9 +99,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                     "writers": [writer],
                     "turn_text": text,
                     "total": total,
+                    **w.observations.get(n, {}),
                 }
                 for n, (text, writer) in sorted(w.turns.items())
-                if first <= n <= last and (writers is None or writer in writers)
+                if n in numbers and (writers is None or writer in writers)
             ]
 
         return read
@@ -149,7 +152,7 @@ async def test_the_window_holds_three_turns_each_side_of_the_ref(world: World, s
     assert [t.ref for t in out.turns] == [f"session:9f3c#{n}" for n in range(38, 45)]
     assert [t.content for t in out.turns] == [f"turn {n}" for n in range(38, 45)]
     assert out.turns[0].said == "assistant" and out.turns[0].ts == T0 + timedelta(minutes=38)
-    assert world.windows == [(source, "home", "9f3c", 38, 44, None)]
+    assert world.windows == [(source, "home", "9f3c", tuple(range(38, 45)), None)]
     # only a recorded session has a thread row, and so a title
     assert out.title == ("cache layer redesign" if source == "conversation" else "")
     assert world.threads_read == (1 if source == "conversation" else 0)
@@ -159,7 +162,7 @@ async def test_the_window_holds_three_turns_each_side_of_the_ref(world: World, s
 async def test_the_window_starts_at_the_first_turn(world: World) -> None:
     world.turns = _turns(4)
     out = await _get("session:s#2", window=3)
-    assert world.windows[0][3:5] == (1, 5)
+    assert world.windows[0][3] == (1, 2, 3, 4, 5)
     assert [t.ref for t in out.turns] == [f"session:s#{n}" for n in range(1, 5)]
 
 
@@ -204,7 +207,7 @@ async def test_where_only_the_callers_sessions_are_read_the_window_keeps_their_t
     world.everyone, world.own = False, False
     world.turns = {1: ("mine", ME), 2: ("theirs", "human:ben@example.com"), 3: ("mine too", ME)}
     out = await _get("session:s#1", window=2)
-    assert world.windows[0][5] == (ME,)
+    assert world.windows[0][4] == (ME,)
     assert [(t.ref, t.content) for t in out.turns] == [
         ("session:s#1", "mine"),
         ("session:s#3", "mine too"),
@@ -219,7 +222,7 @@ async def test_where_every_session_is_read_each_turn_names_its_writer(world: Wor
     world.turns = {1: ("mine", ME), 2: ("ben's", "human:ben@example.com"), 3: ("bot", token)}
     world.creators = {token: "ben@example.com"}
     out = await _get("session:s#2", window=1)
-    assert world.windows[0][5] is None
+    assert world.windows[0][4] is None
     assert [t.by for t in out.turns] == ["", "ben@example.com", "ben@example.com(token)"]
 
 
@@ -259,3 +262,131 @@ async def test_the_reads_run_with_sequential_consistency(world: World) -> None:
     world.turns = _turns(1)
     await _get("session:s#1")
     assert world.sequential == [True, True]
+
+
+async def test_refs_read_together_read_the_fanout_reach_labels_and_deletes_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Several refs read at once, as a parked page reads its turns: the fan-out, the
+    reach, the labels and who may delete are read once, each session's holder, thread and
+    turns once (the turns its refs' windows hold, none between them), and each ref gets
+    its own answer in order; a turn its window does not hold answers as missing."""
+    from server.knowledge.domain.session_refs import parse_ref
+
+    world.turns = _turns(5)
+    world.thread = {"title": "cache layer redesign", "created_at": T0, "updated_at": T0}
+    fanouts: list[str] = []
+    labelled: list[set[str]] = []
+    fanout, creators = app.namespaces_to_search, app.token_creators
+
+    async def counted_fanout(org: str, namespace: str, scope: str | None, **kw: Any) -> Split:
+        fanouts.append(namespace)
+        return await fanout(org, namespace, scope, **kw)
+
+    async def counted_creators(org: str, writers: Any) -> dict[str, str]:
+        labelled.append(set(writers))
+        return await creators(org, writers)
+
+    monkeypatch.setattr(app, "namespaces_to_search", counted_fanout)
+    monkeypatch.setattr(app, "token_creators", counted_creators)
+    refs = [parse_ref(r) for r in ("session:s#2", "session:s#4", "session:t#9", "session:s#40")]
+    out = await app.read_turns_around("o", "home", refs, window=0, max_chars=2000)
+    assert [(o.found, o.thread_id) for o in out] == [
+        (True, "s"),
+        (True, "s"),
+        (False, "t"),
+        (False, "s"),
+    ]
+    assert [[t.content for t in o.turns] for o in out[:2]] == [["turn 2"], ["turn 4"]]
+    assert out[0].title == "cache layer redesign" and out[0].msg_count == 5
+    assert fanouts == ["home"] and len(labelled) == 1
+    assert world.asked_sources == [["home"], ["home"]] and world.reach_asked == [["home"]]
+    assert [w[2:4] for w in world.windows] == [("s", (2, 4, 40)), ("t", (9,))]
+    assert world.threads_read == 2
+    assert world.deletable_asked == [({("home", "s")}, (ME,))]
+    # Whether the namespace records conversations, by which a page labels its turns.
+    assert [o._recorded for o in out[:2]] == [False, False]
+    world.own = False
+    [again] = await app.read_turns_around("o", "home", refs[:1], window=0, max_chars=2000)
+    assert again._recorded
+
+
+async def test_refs_of_many_sessions_read_a_few_sessions_at_a_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refs of many sessions, as a page of a wide search parks them, read
+    `_SESSION_READS_AT_ONCE` sessions' turns at a time, one read a session."""
+    from server.knowledge.domain.session_refs import parse_ref
+
+    world.turns = _turns(3)
+    window = S.conversation_window
+    in_flight, peak = 0, 0
+
+    async def counted(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0)
+        in_flight -= 1
+        return await window(*args, **kwargs)
+
+    monkeypatch.setattr(S, "conversation_window", counted)
+    refs = [parse_ref(f"session:s{n}#{turn}") for n in range(12) for turn in (1, 3)]
+    out = await app.read_turns_around("o", "home", refs, window=0, max_chars=2000)
+    assert all(o.found for o in out) and len(world.windows) == 12
+    assert peak == app._SESSION_READS_AT_ONCE
+
+
+async def test_evidence_sketch_orders_by_observation_and_keeps_write_refs(world: World) -> None:
+    world.holders = {("home", "evidence")}
+    world.turns = {1: ("reply", ME), 2: ("prompt", ME)}
+    world.observations = {
+        1: {"said": "assistant", "ts": T0 + timedelta(hours=1)},
+        2: {"said": "user", "ts": T0},
+    }
+    ref = "session:s#1"
+
+    result = await _get(ref, window=1, mode="sketch", max_chars=480)
+    assert [(t.ref, t.content) for t in result.turns] == [
+        ("session:s#2", "prompt"),
+        ("session:s#1", "reply"),
+    ]
+    replay = await _get(ref, window=1)
+    assert [t.ref for t in replay.turns] == ["session:s#1", "session:s#2"]
+
+
+async def test_sketch_shares_one_budget_and_keeps_drill_down_refs(world: World) -> None:
+    world.turns = {n: (f"step {n} " + "x" * 100, ME) for n in range(1, 10)}
+    ref = "session:s#5"
+    result = await _get(ref, mode="sketch", max_chars=41, window=2)
+    assert [turn.ref for turn in result.turns] == ["session:s#3", "session:s#7"]
+    assert sum(len(turn.content) for turn in result.turns) == 41
+    assert all(turn.truncated for turn in result.turns)
+    for turn in result.turns:
+        full = await _get(turn.ref, window=0)
+        assert full.turns[0].content.startswith(turn.content)
+        assert not full.turns[0].truncated
+
+    default = await _get(ref, max_chars=41, window=2)
+    assert [len(turn.content) for turn in default.turns] == [41] * 5
+    assert default == await _get(ref, mode="default", max_chars=41, window=2)
+
+
+@pytest.mark.parametrize("source", ["conversation", "evidence"])
+async def test_sketch_compares_whole_turns_before_it_cuts_them(world: World, source: str) -> None:
+    world.holders = {("home", source)}
+    prefix = "note " * 96
+    texts = ["start", prefix + "compile test build deploy", prefix + "fetch records prepare export"]
+    world.turns = {n: (text, ME) for n, text in enumerate([*texts, "done"], 1)}
+    out = await _get("session:s#2", mode="sketch", window=2, max_chars=480)
+    assert [turn.ref for turn in out.turns] == [f"session:s#{n}" for n in (1, 2, 3, 4)]
+    assert sum(len(turn.content) for turn in out.turns) <= 480
+    assert [turn.truncated for turn in out.turns] == [False, True, True, False]
+
+    default = await _get("session:s#2", window=2, max_chars=480)
+    assert [turn.content for turn in default.turns] == ["start", prefix, prefix, "done"]
+    assert [turn.truncated for turn in default.turns] == [False, True, True, False]
+
+    world.turns[3] = world.turns[2]
+    repeated = await _get("session:s#2", mode="sketch", window=2, max_chars=480)
+    assert [turn.ref for turn in repeated.turns] == [f"session:s#{n}" for n in (1, 2, 4)]

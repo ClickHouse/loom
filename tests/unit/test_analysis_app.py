@@ -11,12 +11,14 @@ import pytest
 
 from server.core.errors import (
     AnalysisUnavailableError,
+    BackendUnavailableError,
     LoomServerError,
     OverloadedError,
     RateLimitedError,
     ValidationError,
     error_class,
 )
+from server.core.naming import sent_name_refusal
 from server.core.ratelimit import op_class_for
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis as app
@@ -34,6 +36,7 @@ _CLOUD_PASSWORD_REFUSAL = (
 
 @pytest.fixture(autouse=True)
 def _sql_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app.settings, "ch_analysis_enabled", True)
     # ClickHouse's default config takes custom settings under SQL_.
     monkeypatch.setattr(app.store, "setting_prefix", _returns("SQL_"))
     monkeypatch.setattr(app, "_setting_names", None)
@@ -115,6 +118,17 @@ def test_clickhouse_short_of_memory_is_answered_as_overloaded(
         asyncio.run(app.handle_insights_query(_query()))
 
 
+@pytest.mark.parametrize("code", [38, 41, 72, 321, 376, 407])
+def test_report_conversion_errors_never_quote_a_row(
+    monkeypatch: pytest.MonkeyPatch, ready: None, code: int
+) -> None:
+    message = f"Code: {code}. DB::Exception: Could not convert 'private-value'"
+    monkeypatch.setattr(app.store, "run_statement", _failing(message))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert f"Code {code}" in str(caught.value) and "private-value" not in str(caught.value)
+
+
 def test_a_refusal_never_quotes_a_key_pad(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:
     leak = "Code: 62. DB::Exception: in filter hex(SHA256(concat(unhex('" + "36" * 64 + "'), x)))"
     monkeypatch.setattr(app.store, "run_statement", _failing(leak))
@@ -132,6 +146,81 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
     assert f"{prefix}loom_sig" not in str(caught.value) and "quoting" not in str(caught.value)
+    # The name can come from the statement ClickHouse quotes: no cause is made up.
+    assert "Code 62" in str(caught.value) and "must not set" not in str(caught.value)
+    assert "Syntax error" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        (
+            "Code: 452. DB::Exception: Setting SQL_loom_analyst_version should not be changed. "
+            "(SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+            "Code 452 (SETTING_CONSTRAINT_VIOLATION)",
+        ),
+        (
+            "Code: 452. DB::Exception: loom_analyst: Setting SQL_loom_exp shouldn't be greater "
+            "than 1. (SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+            "Code 452 (SETTING_CONSTRAINT_VIOLATION)",
+        ),
+        (
+            "Code: 164. DB::Exception: loom_analyst: Cannot modify 'SQL_loom_org' setting in "
+            "readonly mode. (READONLY) (version 26.5.1.882 (official build))",
+            "Code 164 (READONLY)",
+        ),
+    ],
+)
+def test_a_refusal_names_only_the_error_code_and_name(
+    monkeypatch: pytest.MonkeyPatch, ready: None, message: str, shown: str
+) -> None:
+    code = message.removeprefix("Code: ").split(".")[0]
+    refused = f"Received ClickHouse exception, code: {code}, server response: {message}"
+    monkeypatch.setattr(app.store, "run_statement", _failing(refused))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert f"ClickHouse refused the report with {shown}" in str(caught.value)
+    assert "SQL_loom_" not in str(caught.value)
+
+
+def test_a_type_error_does_not_quote_the_query_or_values(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    failed = (
+        "Code: 43. DB::Exception: Illegal types of arguments (String, UInt8) of function "
+        "plus: In scope SELECT unhex('4142') + 1. (ILLEGAL_TYPE_OF_ARGUMENT) "
+        "(version 26.5.1.882 (official build))"
+    )
+    monkeypatch.setattr(app.store, "run_statement", _failing(failed))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    answer = str(caught.value)
+    assert "Illegal types of arguments" not in answer
+    assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "must not set" not in answer
+    assert "SELECT" not in answer and "4142" not in answer
+
+
+def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # The 400-character cut falls inside the literal.
+    leak = "Code: 62. DB::Exception: " + "x" * 360 + " unhex('" + "36" * 64 + "')"
+    monkeypatch.setattr(app.store, "run_statement", _failing(leak))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert "x" * 360 not in str(caught.value) and "3636" not in str(caught.value)
+
+
+@pytest.mark.parametrize("code", [62, 209])
+def test_a_probe_error_cut_short_logs_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture, code: int
+) -> None:
+    # The log's 200-character cut falls inside the literal: a 62 is a finding, a 209 no answer.
+    leak = f"Code: {code}. DB::Exception: " + "x" * 160 + " unhex('" + "36" * 64 + "')"
+    monkeypatch.setattr(app, "_unreached_kind", "")
+    monkeypatch.setattr(app, "_unreached_since", 0.0)
+    app._probe_failed("probing loom_analyst failed", RuntimeError(leak))
+    assert "x" * 160 in caplog.text and "3636" not in caplog.text
 
 
 def test_a_namespace_with_a_comma_is_refused(ready: None) -> None:
@@ -145,10 +234,10 @@ def test_insights_query_has_its_own_rate_limit_class() -> None:
     assert op_class_for("insights.catalog") == "default"
 
 
-def test_a_reserved_scope_read_refused_for_want_of_grants_is_repairable(
+def test_a_leak_count_refused_for_want_of_grants_is_repairable(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
-    monkeypatch.setattr(app, "_canary_refusal", _returns(("", "")))
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
     monkeypatch.setattr(
         app.store, "run_statement", _failing("Code: 497. DB::Exception: Not enough privileges")
     )
@@ -157,13 +246,33 @@ def test_a_reserved_scope_read_refused_for_want_of_grants_is_repairable(
     assert repairable
 
 
+@pytest.mark.parametrize(
+    "table", [t for t in boundary.TABLES if t.removed_at], ids=lambda t: t.name
+)
+def test_a_missing_removal_column_stops_reports_until_repaired(
+    monkeypatch: pytest.MonkeyPatch, ready: None, table: boundary.Table
+) -> None:
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
+    monkeypatch.setattr(app.store, "own_version", _returns(boundary.ENTITY_VERSION - 1))
+    monkeypatch.setattr(app.store, "count_rows", _returns(0))
+    monkeypatch.setattr(app.store, "read_refused", _failing("Code: 497. DB::Exception: denied"))
+    monkeypatch.setattr(app, "_signed_only", _returns(True))
+    grants = boundary.allowed_columns() - {(table.name, table.removed_at)}
+    monkeypatch.setattr(app.store, "own_grants", _returns(grants))
+    problem, repairable, detail = asyncio.run(app._probe())
+    assert repairable and "lacks its grants" in problem and table.name in problem
+    assert table.removed_at in detail
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+    assert asyncio.run(app._probe()) == ("", False, "")
+
+
 def test_a_foreign_permissive_policy_stops_the_repair(
     monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     written: list[list[str]] = []
 
     async def probe() -> tuple[str, bool, str]:
-        return "memory admits rows in the reserved scope", True, ""
+        return "memory admits rows in the probe's empty scope", True, ""
 
     async def yes(*_: Any, **__: Any) -> bool:
         return True
@@ -218,7 +327,7 @@ def test_ch_setup_refuses_over_a_newer_builds_entities(
     monkeypatch.setattr(app.store, "secrets_table_exists", _returns(True))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
-    monkeypatch.setattr(app, "_opened", lambda _: SECRETS)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: SECRETS)
     newer = boundary.Stored(boundary.ENTITY_VERSION + 1, "theirs")
     monkeypatch.setattr(app.store, "stored_entities", _returns(newer))
     monkeypatch.setattr(app.store, "write_entities", lambda s, **_: written.append(s))
@@ -476,6 +585,90 @@ def test_rewrite_before_the_first_boot_says_to_run_again(
         asyncio.run(app.rewrite())
 
 
+@pytest.mark.parametrize(
+    ("enabled", "storage", "runs"),
+    [(True, "clickhouse", True), (False, "clickhouse", False), (True, "chdb", False)],
+)
+def test_analysis_runs_where_it_is_on_and_a_statement_can_run_as_the_analyst(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, storage: str, runs: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", enabled)
+    monkeypatch.setattr(settings, "storage", storage)
+    assert settings.analysis_runs() is runs
+
+
+def test_the_probe_loop_starts_only_where_insights_query_runs() -> None:
+    # The loop is the one writer and prober of the analyst user at a server's start, and
+    # health reads the state it leaves.
+    import ast
+
+    from tests.unit.lifespan_calls import lifespan_calls, lifespan_node
+
+    assert lifespan_calls().count("_analysis.start_probe_loop") == 1
+    guards = [
+        ast.unparse(node.test)
+        for node in ast.walk(lifespan_node())
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(stmt, ast.Expr) and "start_probe_loop" in ast.unparse(stmt)
+            for stmt in node.body
+        )
+    ]
+    assert guards == ["settings.analysis_runs()"]
+
+
+def test_a_switched_off_deployment_answers_unavailable_and_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No probe runs where the op is off, so the answer does not wait for one.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(app, "_ready", None)
+    with pytest.raises(AnalysisUnavailableError, match="LOOM_CH_ANALYSIS_ENABLED"):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+def test_ch_setup_writes_no_analyst_user_where_the_op_is_switched_off(monkeypatch, capsys):
+    import argparse
+
+    from server.cli import ch_setup
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    # Refused before the first statement.
+    monkeypatch.setattr(app.store, "secrets_table_exists", _failing("a statement was sent"))
+    refusal = "LOOM_CH_ANALYSIS_ENABLED is false: insights.query does not run on this deployment"
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.rstrip() == (
+        f"· loom_analyst (insights.query): not written ({refusal})"
+    )
+    args = argparse.Namespace(print_analyst_sql=False, apply_analyst_sql=True, print_sql=False)
+    assert ch_setup._cmd_ch_setup(args) == 2
+    out = capsys.readouterr()
+    assert not out.out
+    assert out.err.strip() == f"✗ {refusal}"
+
+
+def test_the_assistant_is_handed_no_sql_tool_where_the_op_is_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.assistant.app.agent import _named
+    from server.assistant.app.tools import Tools
+    from server.assistant.domain import context, instructions
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" not in {op.name for op in tools.operations.values()}
+    # Nor told to call it: a model that did would fail the whole answer.
+    assert "loom_insights_query" not in instructions.for_tools(_named(tools, context.ROSTER))
+
+
 def test_guarded_apply_does_not_disclose_raw_policy_or_stack_text(monkeypatch, capsys):
     import argparse
 
@@ -536,6 +729,40 @@ def test_ch_setups_analyst_line_advises_guarded_apply_only_where_no_fix_fits(
     assert line.startswith("· loom_analyst (insights.query): not written (")
     assert ("--apply-analyst-sql" in line) is advised
     assert ("DROP USER IF EXISTS loom_analyst" in line) is own_fix
+
+
+def test_ch_setups_analyst_line_leaves_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import ch_setup
+
+    # A refused policy statement quoted in full, the 200-character cut inside the literal.
+    leak = "Code: 62. DB::Exception: Syntax error: " + "x" * 140 + " unhex('" + "36" * 64 + "')"
+
+    async def fail() -> None:
+        raise RuntimeError(leak)
+
+    monkeypatch.setattr(app, "rewrite", fail)
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **_declared: asyncio.run(fn(None)))
+    ch_setup._write_analyst()
+    out = capsys.readouterr().out
+    assert "x" * 140 in out and "3636" not in out
+
+
+def test_ch_setups_analyst_step_survives_a_connect_that_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import _ch, ch_setup
+
+    def unreachable(fn: Any, **_declared: Any) -> None:
+        raise _ch.ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch:8123 (refused)")
+
+    monkeypatch.setattr(ch_setup, "run_connected", unreachable)
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.strip() == (
+        "· loom_analyst (insights.query): not written "
+        "(could not connect to ClickHouse at ch:8123 (refused))"
+    )
 
 
 def test_a_replica_whose_first_setup_could_not_run_answers_overloaded(
@@ -663,6 +890,21 @@ def test_the_per_org_cap_setting_bounds_one_orgs_statements(
     monkeypatch.setattr(settings, "ch_analysis_max_concurrent_per_org", 1)
     monkeypatch.setattr(app, "_running", {"acme": 1})
     with pytest.raises(RateLimitedError):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+def test_a_replica_runs_at_most_the_users_cap_across_orgs(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    from server.settings import settings
+
+    async def sent(*_: Any, **__: Any) -> Any:
+        pytest.fail("a statement past the user's cap was sent")
+
+    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 3)
+    monkeypatch.setattr(app, "_running", {"globex": 2, "initech": 1})
+    monkeypatch.setattr(app.store, "run_statement", sent)
+    with pytest.raises(RateLimitedError, match="the analyst user already runs"):
         asyncio.run(app.handle_insights_query(_query()))
 
 
@@ -846,6 +1088,7 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
 ) -> None:
     # A replica with no secrets loaded repairs by loading them; a row that does
     # not open answers with Loom's own text, which names the fix.
+
     _clean_ran(monkeypatch)
     monkeypatch.setattr(app, "_loaded", None)
     monkeypatch.setattr(app, "lease", _NoLease)
@@ -855,10 +1098,12 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app.store, "analyst_user_absent", _returns(False))
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("not-a-sealed-value"))
-    monkeypatch.setattr(app, "_opened", lambda _: None)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: None)
     asyncio.run(app.reprobe())
     ready_now, problem, _ = app.analysis_state()
-    assert ready_now is False and "does not open with LOOM_JWT_SECRET" in problem
+    assert ready_now is False
+    assert "does not open with LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in problem
+    assert "LOOM_JWT_SECRET" not in problem
 
 
 def test_a_first_boot_with_no_answer_about_the_user_is_no_finding(
@@ -890,7 +1135,7 @@ def test_a_first_boot_with_no_answer_about_the_user_is_no_finding(
         ("Code: 241. DB::Exception: Memory limit (for query) exceeded", "with Code 241:"),
     ],
 )
-def test_a_capped_reserved_scope_count_is_a_finding(
+def test_a_capped_leak_count_is_a_finding(
     monkeypatch: pytest.MonkeyPatch, ready: None, error: str, cause: str
 ) -> None:
     # A count that hits a cap was not narrowed to nothing by a scope policy.
@@ -901,7 +1146,31 @@ def test_a_capped_reserved_scope_count_is_a_finding(
 
     monkeypatch.setattr(app.store, "run_statement", run)
     problem, repairable, _ = asyncio.run(app._probe())
-    assert f"count in the reserved scope failed {cause}" in problem and repairable
+    assert f"count in the probe's empty scope failed {cause}" in problem and repairable
+
+
+def test_the_leak_counts_skip_the_rows_in_the_canarys_scope(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # The canary's scope (org and namespace '') holds its row and the deployment's outbound
+    # host refusal rows. Each read here counts the rows of the scope its settings sign, as
+    # the policies and the event views' predicates do, so a leak count signed there would
+    # take those rows for a leak.
+    held = {(boundary.CANARY_TABLE, "", ""): 1} | {(v, "", ""): 3 for v in boundary.EVENT_VIEWS}
+
+    async def run(sql: str, *, extra: dict[str, Any], **_: Any) -> Any:
+        table = sql.removeprefix("SELECT count() FROM `loom`.")
+        return [], [], [(held.get((table, extra[NAMES.org], extra[NAMES.ns]), 0),)]
+
+    monkeypatch.setattr(app.store, "run_statement", run)
+    monkeypatch.setattr(
+        app.store, "read_refused", _failing("Code: 497. DB::Exception: Not enough privileges")
+    )
+    monkeypatch.setattr(app, "_signed_only", _returns(True))
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+    assert asyncio.run(app._probe()) == ("", False, "")
+    # The scope the counts sign holds no row because no call may name its namespace.
+    assert sent_name_refusal("namespace", boundary.PROBE_NAMESPACE)
 
 
 def test_a_canary_read_with_no_answer_raises(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:
@@ -951,7 +1220,7 @@ def test_a_recheck_that_does_not_finish_after_a_repair_keeps_the_finding(
 ) -> None:
     _clean_ran(monkeypatch)
     calls = iter(
-        [("memory admits rows in the reserved scope", True, ""), TimeoutError("timed out")]
+        [("memory admits rows in the probe's empty scope", True, ""), TimeoutError("timed out")]
     )
 
     async def probe() -> Any:
@@ -965,7 +1234,7 @@ def test_a_recheck_that_does_not_finish_after_a_repair_keeps_the_finding(
     monkeypatch.setattr(app, "_write_under_lease", _returns(("", "")))
     asyncio.run(app.reprobe())
     ready_now, problem, _ = app.analysis_state()
-    assert ready_now is False and problem == "memory admits rows in the reserved scope"
+    assert ready_now is False and problem == "memory admits rows in the probe's empty scope"
     assert any("re-check did not finish" in r.message for r in caplog.records)
 
 
@@ -1139,6 +1408,32 @@ def test_a_drawn_password_has_every_character_class() -> None:
         assert re.search(character_class, password), character_class
 
 
+def test_the_policies_hold_the_key_the_stored_row_opens_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The log checks read the scope key from the row, so it must be the key the policies hold.
+    rows: list[str] = []
+
+    async def store_secrets(sealed: str) -> None:
+        rows.append(sealed)
+
+    async def sealed_secrets() -> str | None:
+        return rows[-1] if rows else None
+
+    monkeypatch.setattr(app, "_loaded", None)
+    monkeypatch.setattr(app.store, "store_secrets", store_secrets)
+    monkeypatch.setattr(app.store, "sealed_secrets", sealed_secrets)
+    monkeypatch.setattr(app.store, "target_database", lambda: "`loom`")
+    asyncio.run(app.load_secrets(may_draw=True))
+    opened = app.opened_secrets(rows[0])
+    assert opened is not None
+    written = app.entity_statements()
+    for policy in boundary.scope_policies_sql("`loom`", NAMES, opened[0]).values():
+        assert policy in written
+    for unopened in (None, "", "not-a-sealed-value"):
+        assert app.opened_secrets(unopened) is None
+
+
 def test_the_prefix_is_probed_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
     # A refusal after the probe, here an unopenable row, must not probe again.
     probes = []
@@ -1175,7 +1470,9 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
         raise AssertionError("an older replica must not probe a newer catalog's retired grants")
 
     refusal = (
-        ("", "") if canary else ("the analyst's policies do not accept this replica's key", "")
+        ("", False, "")
+        if canary
+        else ("the analyst's policies do not accept this replica's key", True, "")
     )
     monkeypatch.setattr(app, "_canary_refusal", _returns(refusal))
     monkeypatch.setattr(app.store, "own_version", own_version)
@@ -1286,7 +1583,7 @@ def test_reprobe_moves_to_a_new_key_only_once_its_canary_reads(
         raise RuntimeError(_REFUSED_LOGIN)
 
     monkeypatch.setattr(app.store, "sealed_secrets", _returns("sealed"))
-    monkeypatch.setattr(app, "_opened", lambda _: new)
+    monkeypatch.setattr(app, "opened_secrets", lambda _: new)
     monkeypatch.setattr(app.store, "run_statement", run)
     monkeypatch.setattr(app, "_probe", _returns(("", False, "")))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
@@ -1329,3 +1626,310 @@ def test_guarded_apply_cannot_draw_without_access_management(
     with pytest.raises(app.SetupRefused, match="set to a user with access management"):
         asyncio.run(app.rewrite())
     assert drew == []
+
+
+def test_a_missing_operator_profile_keeps_insights_query_unavailable(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
+    _provisioning(monkeypatch, stored=None, caps="", foreign=[])
+    sent: list[list[str]] = []
+
+    async def refused(statements: list[str], **_: Any) -> None:
+        sent.append(statements)
+        raise RuntimeError(
+            "Code: 180. DB::Exception: There is no profile `analyst_work` in user directories. "
+            "(THERE_IS_NO_PROFILE)"
+        )
+
+    monkeypatch.setattr(app.store, "write_entities", refused)
+    assert asyncio.run(app.provision()) is False
+    assert sent[0][0].startswith(
+        f"CREATE SETTINGS PROFILE IF NOT EXISTS `{boundary.ANALYST_USER}` "
+        "SETTINGS INHERIT 'analyst_work', "
+    )
+    ready_now, problem, _ = app.analysis_state()
+    assert ready_now is False
+    assert problem.endswith(
+        "the settings profile named by LOOM_CH_PROFILE_ANALYST does not exist in ClickHouse"
+    )
+    with pytest.raises(AnalysisUnavailableError):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+@pytest.mark.parametrize(
+    ("profiles", "problem"),
+    [
+        # Written without the inheritance: a write puts it in.
+        ({"loom_analyst", "loom_analyst_caps"}, "does not run under LOOM_CH_PROFILE_ANALYST"),
+        # Held: the probe goes on to the grants.
+        ({"loom_analyst", "loom_analyst_caps", "analyst_work"}, "lacks its grants on"),
+    ],
+)
+def test_the_probe_reads_the_operator_profile_among_the_analysts_profiles(
+    monkeypatch: pytest.MonkeyPatch, ready: None, profiles: set[str], problem: str
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
+    monkeypatch.setattr(app.store, "own_profiles", _returns(frozenset(profiles)))
+    monkeypatch.setattr(
+        app.store, "run_statement", _failing("Code: 497. DB::Exception: Not enough privileges")
+    )
+    found, repairable, _ = asyncio.run(app._probe())
+    assert problem in found
+    assert repairable
+
+
+class _Driver:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_a_named_analyst_host_gets_a_client_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import ch
+    from server.settings import settings
+
+    opened: list[dict[str, Any]] = []
+    limits: list[int] = []
+    driver = _Driver()
+
+    async def make_driver(configuration: dict[str, Any], *, connector_limit: int) -> _Driver:
+        opened.append(configuration)
+        limits.append(connector_limit)
+        return driver
+
+    monkeypatch.setattr(ch, "_make_driver", make_driver)
+    monkeypatch.setattr(ch, "_analyst", None)
+    assert asyncio.run(app.store._analyst_client()) is ch.get_client()
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    client = asyncio.run(app.store._analyst_client())
+    assert isinstance(client, ch.AnalystCHClient)
+    # One connect, to the named host, under a name system.query_log tells apart.
+    assert asyncio.run(app.store._analyst_client()) is client
+    [connection] = opened
+    assert connection["host"] == "analyst.example.com"
+    assert connection["client_name"].endswith(" analyst")
+    # A slot and a connection past the users' cap, for the probe's statement.
+    assert client._slots is not None
+    assert client._slots.size() == limits[0] == settings.ch_analysis_max_concurrent + 1
+    asyncio.run(ch.disconnect_analyst_client())
+    assert driver.closed and not client.connected
+
+
+def test_an_unreachable_analyst_host_raises_and_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    from server.core import ch
+    from server.settings import settings
+
+    class _Serving:
+        async def query_columns(self, *_: Any, **__: Any) -> Any:
+            pytest.fail("an analyst statement reached the serving compute")
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise OperationalError("Error HTTPConnectionPool: connection refused")
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    monkeypatch.setattr(ch, "_analyst", None)
+    monkeypatch.setattr(ch, "_ch", _Serving())
+    monkeypatch.setattr(ch, "_make_driver", refused)
+    with pytest.raises(BackendUnavailableError) as unreachable:
+        asyncio.run(app.store.run_statement("SELECT 1", password="pw", extra={}))
+    assert isinstance(unreachable.value.__cause__, OperationalError)
+    # No answer about the analyst: the replica answers OVERLOADED until a probe runs.
+    assert app._no_answer(unreachable.value)
+
+
+def test_callers_queued_behind_a_failed_analyst_connect_fail_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    from server.core import ch
+    from server.settings import settings
+
+    tries: list[str] = []
+
+    async def refused(configuration: dict[str, Any], **_: Any) -> Any:
+        tries.append(configuration["host"])
+        await asyncio.sleep(0.01)  # the other callers queue meanwhile
+        raise OperationalError("Error HTTPConnectionPool: connection refused")
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    monkeypatch.setattr(ch, "_analyst", None)
+    monkeypatch.setattr(ch, "_make_driver", refused)
+
+    async def together() -> list[Any]:
+        calls = (ch.analyst_client() for _ in range(3))
+        return await asyncio.gather(*calls, return_exceptions=True)
+
+    assert [type(e) for e in asyncio.run(together())] == [BackendUnavailableError] * 3
+    assert tries == ["analyst.example.com"]
+    # A caller that comes after the failure tries the host again.
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(ch.analyst_client())
+    assert len(tries) == 2
+
+
+class _AnalystCompute:
+    """ClickHouse as the analyst user sees it: a clean probe's answers, each user statement
+    held until `finish` lets one go, and code 202 for any statement past the user's cap."""
+
+    def __init__(self, cap: int) -> None:
+        self.cap = cap
+        self.running = 0
+        self.finish = asyncio.Semaphore(0)
+        self.full = asyncio.Event()
+        self.refused = asyncio.Event()
+
+    async def run(self, sql: str, *, extra: dict[str, Any], **_: Any) -> Any:
+        if self.running >= self.cap:
+            self.refused.set()
+            raise RuntimeError(
+                "Code: 202. DB::Exception: Too many simultaneous queries for user loom_analyst. "
+                "(TOO_MANY_SIMULTANEOUS_QUERIES)"
+            )
+        self.running += 1
+        if self.running == self.cap:
+            self.full.set()
+        try:
+            if extra.get(NAMES.org) == "acme":
+                await self.finish.acquire()
+                return ["1"], ["UInt8"], [(1,)]
+            if sql.startswith("SELECT 1 FROM"):
+                raise RuntimeError("Code: 115. DB::Exception: Unknown setting")
+            if sql in {r.format(db="`loom`") for r in app.store.REFUSED_READS.values()}:
+                raise RuntimeError(_REFUSED_READ)
+            return [], [], [(int(boundary.CANARY_TABLE in sql),)]
+        finally:
+            self.running -= 1
+
+
+def test_a_probe_past_the_users_cap_waits_for_a_slot_and_the_replica_stays_ready(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # ClickHouse counts the analyst's cap across every statement, the probe's included:
+    # with the cap's statements running, the probe's is refused with 202. The probe waits,
+    # and the replica admits one statement fewer, so the next to finish frees its slot.
+    from server.settings import settings
+
+    _clean_ran(monkeypatch)
+    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 2)
+    monkeypatch.setattr(app, "_CAP_PAUSE_S", 0.05)
+    compute = _AnalystCompute(cap=2)
+    monkeypatch.setattr(app.store, "run_statement", compute.run)
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+
+    async def load() -> None:
+        users = [asyncio.create_task(app.handle_insights_query(_query())) for _ in range(2)]
+        await compute.full.wait()
+        probe = asyncio.create_task(app.reprobe())
+        await compute.refused.wait()
+        compute.finish.release()
+        await asyncio.wait(users, return_when=asyncio.FIRST_COMPLETED)
+        # One statement runs: the slot the other left is the probe's.
+        other = InsightsQueryInput(org="globex", namespace="ns", sql="SELECT 1")
+        with pytest.raises(RateLimitedError, match="the analyst user already runs"):
+            await app.handle_insights_query(other)
+        await probe
+        assert not app._probe_waiting
+        compute.finish.release()
+        await asyncio.gather(*users)
+
+    asyncio.run(load())
+    assert app.analysis_state() == (True, "", "")
+
+
+def test_a_cap_refusal_that_lasts_a_probe_interval_is_no_answer(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    sent: list[int] = []
+
+    async def refused() -> Any:
+        sent.append(1)
+        raise RuntimeError("Code: 202. DB::Exception: Too many simultaneous queries")
+
+    monkeypatch.setattr(app, "_probe_interval_s", lambda: 0.05)
+    monkeypatch.setattr(app, "_CAP_PAUSE_S", 0.01)
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(app._past_the_cap(refused))
+    assert app._no_answer(caught.value)
+    assert len(sent) > 1 and not app._probe_waiting
+
+
+def test_analyst_statements_fill_every_slot_and_stay_off_the_serving_pool(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # insights.query holds each org to its own cap before a statement takes a slot, so the
+    # pool keeps no tenant reserve: one org fills it. A refusal is logged and counted apart
+    # from the serving pool's.
+    from server.core import ch, tenant_pool
+    from server.settings import settings
+
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 3)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    monkeypatch.setattr(ch, "_ANALYST_REFUSALS", ch._Refusals())
+    client = ch.AnalystCHClient("analyst.example.com")
+    serving = ch.pool_reading()
+
+    async def fill() -> None:
+        for _ in range(4):
+            assert await client._acquire_slot("query", "acme")
+        assert ch.pool_reading() == serving
+        with pytest.raises(OverloadedError, match="connections to the analyst compute"):
+            await client._acquire_slot("query", "globex")
+        for _ in range(4):
+            client._release_slot("acme")
+
+    asyncio.run(fill())
+    assert client._slots is not None and client._slots.in_use == 0
+    assert ch.pool_reading() == serving
+    assert ch._ANALYST_REFUSALS.total == 1
+    assert any("no analyst slot within 10 ms" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("serving_accepts", [True, False])
+def test_a_login_only_the_analyst_host_refuses_is_named_and_one_both_refuse_is_written(
+    monkeypatch: pytest.MonkeyPatch, ready: None, serving_accepts: bool
+) -> None:
+    # A compute that shares the access entities refuses the login only when the serving
+    # ClickHouse does too, for a missing user or another password that the write there
+    # repairs on both. A host that alone refuses it does not share them: no write reaches it.
+    from server.settings import settings
+
+    async def run(sql: str, *, ch: Any = None, **_: Any) -> Any:
+        if ch is None or not serving_accepts:
+            raise RuntimeError(_REFUSED_LOGIN)
+        assert ch is app.get_client() and boundary.CANARY_TABLE in sql
+        return [], [], [(1,)]
+
+    writes: list[bool] = []
+
+    async def write() -> tuple[str, str]:
+        writes.append(True)
+        return "", ""
+
+    _clean_ran(monkeypatch)
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
+    monkeypatch.setattr(app.store, "run_statement", run)
+    monkeypatch.setattr(app, "_write_under_lease", write)
+    asyncio.run(app.reprobe())
+    _, problem, _ = app.analysis_state()
+    if serving_accepts:
+        assert problem == app._ANALYST_HOST_LOGIN and "DROP USER" not in problem
+        assert writes == []
+    else:
+        assert problem == _REFUSED_LOGIN_PROBLEM
+        assert writes == [True]

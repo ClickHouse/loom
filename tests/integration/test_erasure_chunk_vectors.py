@@ -4,43 +4,52 @@ and the residue census counts what is left.
 
 A defect these fail on: a drop that reaches another namespace or org, a partition
 addressed by a name instead of its id, a user erasure that leaves a namespace holding
-the user's vectors, a drop ClickHouse refuses above its size limit, and the index rows
-of a write an erasure overtook left in a namespace that has no index.
+the user's vectors, a drop ClickHouse refuses above its size limit, the index rows of a
+write an erasure overtook left in a namespace that has no index, and a build's staging
+rows left by a namespace or user erasure.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.ch import get_client
 from server.core.ch_errors import error_code
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
     DROP_PENDING,
+    FILL_STARTED_AT,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
 )
 from server.erasure.app import saga_steps
-from server.erasure.store import census
+from server.erasure.store import census, steps_pg
 from server.erasure.store import steps_index_vectors as steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.knowledge.app import chunk_writes
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from tests.integration._chunk_vectors import COUNT_BY_NAMESPACE_AND_USER, INSERT_VECTORS, vectors
+from tests.integration import _in_process, _vector_index
+from tests.integration._chunk_vectors import (
+    COUNT_BY_NAMESPACE_AND_USER,
+    COUNT_STAGED_BY_NAMESPACE_AND_USER,
+    INSERT_STAGED_VECTORS,
+    INSERT_VECTORS,
+    vectors,
+)
 from tests.integration._resources import unique_org
 
 TABLE_OR_PARTITION_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT = 359
 
 
 @pytest.fixture(autouse=True)
-async def _ch_connected():
-    ch = get_client()
-    await ch.connect()
-    yield
-    await ch.disconnect()
+async def _stores_connected():
+    async with _in_process.stores():
+        yield
 
 
 async def _fill(org: str, namespace: str, user_id: str, n: int, model: str = "m") -> None:
@@ -57,38 +66,52 @@ def _recorder() -> tuple[list[float], Any]:
     return slept, sleep
 
 
-async def _held(org: str) -> dict[tuple[str, str], int]:
-    rows = await get_client().query_all(COUNT_BY_NAMESPACE_AND_USER, {"org": org})
+async def _stage(org: str, namespace: str, user_id: str, n: int) -> None:
+    """Rows a build filled into the staging table and has not swapped in yet."""
+    await get_client().execute(INSERT_STAGED_VECTORS, vectors(org, namespace, user_id, n))
+
+
+async def _held(org: str, count: str = COUNT_BY_NAMESPACE_AND_USER) -> dict[tuple[str, str], int]:
+    rows = await get_client().query_all(count, {"org": org})
     return {(str(r["namespace"]), str(r["user_id"])): int(r["n"]) for r in rows}
 
 
-_PENDING = '{"drop": "pending", "reason": "erasure"}'
-_DONE = '{"drop": "done", "reason": "erasure"}'
-_METHOD_HNSW = (
-    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, actor, written_at) "
-    "SELECT {org:String}, arrayJoin({ns:Array(String)}), 'method', 'hnsw', 'test', now64(3)"
-)
-# A build row whose last fill statement started `ago` seconds before now.
-_BUILD_FILLING = (
-    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, written_at) "
-    "SELECT {org:String}, {ns:String}, 'build', 'building', toJSONString(map('fill_started_at', "
-    "toString(now64(3, 'UTC') - toIntervalSecond({ago:UInt32})))), now64(3)"
-)
+async def _staged(org: str) -> dict[tuple[str, str], int]:
+    return await _held(org, COUNT_STAGED_BY_NAMESPACE_AND_USER)
 
 
-async def _state(org: str, slot: str = "") -> dict[tuple[str, str], str]:
+_PENDING = {"drop": "pending", "reason": "erasure"}
+_DONE = {"drop": "done", "reason": "erasure"}
+
+
+async def _methods(org: str, namespaces: list[str]) -> None:
+    for namespace in namespaces:
+        await _vector_index.set_method(org, namespace)
+
+
+async def _build_filling(org: str, namespace: str, ago: int) -> None:
+    """A build row whose last fill statement started `ago` seconds before now, by the
+    clock of the store that holds it."""
+    started = _vector_index.stamp(await _vector_index.store_now_ms() - ago * 1000)
+    await index_state.write_build(
+        DOCUMENT_INDEX,
+        org,
+        namespace,
+        "building",
+        detail=json.dumps({FILL_STARTED_AT: started}),
+        actor="test",
+    )
+
+
+async def _state(org: str, slot: str = "") -> dict[tuple[str, str], dict[str, Any]]:
     """The `detail` of the newest row of each slot of the org's namespaces."""
-    rows = await index_state.read_state(DOCUMENT_INDEX, org)
-    return {
-        (str(r["namespace"]), str(r["slot"])): str(r["detail"])
-        for r in rows
-        if not slot or r["slot"] == slot
-    }
+    rows = await _vector_index.state_rows(org)
+    return {(r["namespace"], r["slot"]): r["detail"] for r in rows if not slot or r["slot"] == slot}
 
 
-async def _written(org: str) -> dict[tuple[str, str], Any]:
-    rows = await index_state.read_state(DOCUMENT_INDEX, org)
-    return {(str(r["namespace"]), str(r["slot"])): r["written_at"] for r in rows}
+async def _written(org: str) -> dict[tuple[str, str], int]:
+    rows = await _vector_index.state_rows(org)
+    return {(r["namespace"], r["slot"]): r["written_ms"] for r in rows}
 
 
 async def _partitions(org: str) -> dict[tuple[str, str], str]:
@@ -160,6 +183,46 @@ async def test_a_user_erasure_drops_every_namespace_that_holds_the_user() -> Non
     assert await _written(org) == written and slept == [SEARCH_HOLD_SECONDS]
 
 
+async def test_a_namespace_erasure_drops_a_builds_staging_rows_with_its_index() -> None:
+    """A build holds the namespace's rows in its staging table from its fill until its
+    swap: the namespace's erasure drops them, then its index rows, and another
+    namespace keeps both."""
+    org = unique_org("idx-ns-staged")
+    await _fill(org, "team", "alice", 3)
+    await _stage(org, "team", "alice", 3)
+    await _stage(org, "team", "bob", 2)
+    await _fill(org, "kept", "alice", 1)
+    await _stage(org, "kept", "alice", 1)
+
+    slept: list[float] = []
+    assert await saga_steps._step_drop_chunk_vectors_by_ns(org, "team", sleep=slept.append) == 8
+
+    assert await _held(org) == await _staged(org) == {("kept", "alice"): 1}
+    left = await census.table_residue(org, "namespace", "team")
+    assert left["loom.chunk_vectors"] == left["loom.chunk_vectors_staging"] == 0
+    assert slept == []
+
+
+async def test_a_user_erasure_finds_a_namespace_by_its_staging_rows() -> None:
+    """A namespace whose build holds a row of the user only in its staging table, as
+    between its fill and its swap, is among those the user erasure drops: its staging
+    rows and its index rows leave, other users' too, and a namespace without the user
+    keeps both."""
+    org = unique_org("idx-user-staged")
+    await _fill(org, "staged", "bob", 2)  # its index holds no row of the user
+    await _stage(org, "staged", "alice", 3)
+    await _stage(org, "staged", "bob", 2)
+    await _fill(org, "bobs", "bob", 4)
+    await _stage(org, "bobs", "bob", 4)
+
+    slept, sleep = _recorder()
+    assert await saga_steps._step_drop_chunk_vectors_by_user(org, "alice", sleep=sleep) == 7
+
+    assert await _held(org) == await _staged(org) == {("bobs", "bob"): 4}
+    assert await _state(org) == {("staged", "reset"): _DONE}
+    assert slept == [SEARCH_HOLD_SECONDS]
+
+
 async def test_a_resumed_user_erasure_finishes_a_drop_it_had_announced() -> None:
     """A saga that stopped after its first reset finds no row of the user once the
     partitions are gone; the namespace still marked as waiting for its drop is dropped
@@ -187,7 +250,7 @@ async def test_the_drop_waits_what_is_left_of_a_fill_that_started_80_seconds_ago
     that may still read the index."""
     org = unique_org("idx-wait")
     await _fill(org, "team", "alice", 2)
-    await get_client().execute(_BUILD_FILLING, {"org": org, "ns": "team", "ago": 80})
+    await _build_filling(org, "team", 80)
 
     slept: list[float] = []
     resets: list[dict[Any, Any]] = []
@@ -205,10 +268,11 @@ async def test_the_drop_waits_what_is_left_of_a_fill_that_started_80_seconds_ago
     assert await _state(org, "reset") == {("team", "reset"): _DONE}
 
 
+@pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's state; Postgres's below")
 async def test_a_namespace_erasure_deletes_its_index_state_and_no_other() -> None:
     org, other_org = unique_org("idx-state"), unique_org("idx-state-other")
     for o, namespaces in ((org, ["team", "kept"]), (other_org, ["team"])):
-        await get_client().execute(_METHOD_HNSW, {"org": o, "ns": namespaces})
+        await _methods(o, namespaces)
         await index_state.request_reset(DOCUMENT_INDEX, o, namespaces, "reembed", actor="test")
     await _fill(org, "team", "alice", 3)
     await _fill(org, "kept", "alice", 1)
@@ -221,7 +285,7 @@ async def test_a_namespace_erasure_deletes_its_index_state_and_no_other() -> Non
     assert set(await _state(other_org)) == {("team", "method"), ("team", "reset")}
     assert slept == []
     # the namespace's method is set again later: the new row is read
-    await get_client().execute(_METHOD_HNSW, {"org": org, "ns": ["team"]})
+    await _methods(org, ["team"])
     assert ("team", "method") in await _state(org)
     # run again, as a resumed saga does
     await steps.drop_partitions_by_namespace(org, "team")
@@ -229,12 +293,61 @@ async def test_a_namespace_erasure_deletes_its_index_state_and_no_other() -> Non
     assert await ledger_steps.delete_index_state_by_namespace(org, ["team", "gone"]) == 0
 
 
+# A state row a ClickHouse-only deployment left in the ClickHouse table.
+_LEFT_IN_CLICKHOUSE = (
+    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, actor, written_at) "
+    "SELECT {org:String}, {ns:String}, 'method', 'hnsw', 'test', now64(3)"
+)
+_HELD_IN_CLICKHOUSE = (
+    "SELECT namespace, slot FROM loom.chunk_vector_state FINAL WHERE org = {org:String} "
+    "ORDER BY namespace, slot"
+)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's state")
+async def test_a_namespace_erasure_deletes_its_index_state_in_both_stores() -> None:
+    """Under the Postgres authority the index step drops the partitions and deletes the
+    rows left in the ClickHouse table, and the Postgres step after it deletes the
+    namespace's state in Postgres; no other namespace's or org's row of either goes."""
+    org, other_org = unique_org("idx-state-pg"), unique_org("idx-state-pg-other")
+    for o, namespaces in ((org, ["team", "kept"]), (other_org, ["team"])):
+        await _methods(o, namespaces)
+        await index_state.request_reset(DOCUMENT_INDEX, o, namespaces, "reembed", actor="test")
+        for namespace in namespaces:
+            await get_client().execute(_LEFT_IN_CLICKHOUSE, {"org": o, "ns": namespace})
+    await _fill(org, "team", "alice", 3)
+    await _fill(org, "kept", "alice", 1)
+
+    slept: list[float] = []
+    assert await saga_steps._step_drop_chunk_vectors_by_ns(org, "team", sleep=slept.append) == 3
+    left = await get_client().query_all(_HELD_IN_CLICKHOUSE, {"org": org})
+    assert [(r["namespace"], r["slot"]) for r in left] == [("kept", "method")]
+    # the ClickHouse step leaves Postgres's state to the Postgres step
+    assert set(await _state(org)) == {
+        ("kept", "method"),
+        ("kept", "reset"),
+        ("team", "method"),
+        ("team", "reset"),
+    }
+    assert await steps_pg.delete_pg_vector_state_by_namespace(org, "team") == 2
+
+    assert await _held(org) == {("kept", "alice"): 1}
+    assert set(await _state(org)) == {("kept", "method"), ("kept", "reset")}
+    assert set(await _state(other_org)) == {("team", "method"), ("team", "reset")}
+    other = await get_client().query_all(_HELD_IN_CLICKHOUSE, {"org": other_org})
+    assert [(r["namespace"], r["slot"]) for r in other] == [("team", "method")]
+    assert slept == []
+    # run again, as a resumed saga does: nothing left in either store
+    assert await ledger_steps.delete_index_state_by_namespace(org, "team") == 0
+    assert await steps_pg.delete_pg_vector_state_by_namespace(org, ["team", "gone"]) == 0
+
+
 async def test_a_write_an_erasure_overtook_empties_a_namespace_that_has_no_index() -> None:
     """The index rows such a write put in first: a namespace with no method row loses
     its partitions, since no build would empty them, and a namespace whose method is
     `hnsw` keeps its rows and is asked to build its index again."""
     org, other_org = unique_org("idx-raced"), unique_org("idx-raced-other")
-    await get_client().execute(_METHOD_HNSW, {"org": org, "ns": ["indexed"]})
+    await _methods(org, ["indexed"])
     for namespace in ("erased", "indexed"):
         await _fill(org, namespace, "alice", 2)
     await _fill(other_org, "erased", "alice", 1)  # the same namespace name in another org
@@ -244,7 +357,7 @@ async def test_a_write_an_erasure_overtook_empties_a_namespace_that_has_no_index
 
     assert await _held(org) == {("indexed", "alice"): 2}
     assert await _held(other_org) == {("erased", "alice"): 1}
-    assert await _state(org, "reset") == {("indexed", "reset"): '{"reason": "erasure"}'}
+    assert await _state(org, "reset") == {("indexed", "reset"): {"reason": "erasure"}}
     assert await _state(other_org) == {}
 
 
@@ -278,8 +391,10 @@ class _OneByteLimit:
 
     limit = {"max_partition_size_to_drop": 1}
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        return await get_client().query_all(sql, params)
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
+        return await get_client().query_all(sql, params, settings=settings)
 
     async def execute(self, sql: str, params: Any = None) -> None:
         await get_client().execute(sql, params, settings=self.limit)

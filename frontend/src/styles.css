@@ -368,8 +368,13 @@ body {
     color: inherit;
     cursor: pointer;
   }
-  .dialog-close:hover {
+  .dialog-close:hover:not(:disabled) {
     background: var(--click-button-iconButton-color-primary-background-hover);
+  }
+  .dialog-close:disabled {
+    background: var(--click-button-iconButton-color-disabled-background-default);
+    color: var(--click-button-iconButton-color-disabled-text-default);
+    cursor: not-allowed;
   }
 
   /* Click UI's navigation title: 12 px medium, sentence case, muted. It labels a group
@@ -471,6 +476,56 @@ body {
     background: var(--click-button-iconButton-color-disabled-background-default);
     border-color: transparent;
     color: var(--click-button-iconButton-color-disabled-text-default);
+  }
+  /* A ButtonGroup option (the Audit log's time window under a term): Click UI's button-group
+     disabled look, with no border, as the group's buttons have none. */
+  [data-unavailable="button-group"]:not(:disabled) {
+    background: var(--click-button-group-color-background-disabled);
+    border-color: transparent;
+    color: var(--click-button-group-color-text-disabled);
+    font: var(--click-button-group-typography-label-disabled);
+  }
+  /* A row's open button (.list-row-open) that is unavailable is still the row's name, which
+     the reader reads: it keeps its text look, and the reason is its tooltip. */
+  .list-row-open[data-unavailable]:not(:disabled) {
+    background: transparent;
+    border-color: transparent;
+    color: inherit;
+  }
+  /* An unavailable tab (a Tabs.Trigger inside components/ui/Unavailable) keeps the tab's
+     own look, its bottom stroke included, with the disabled text of an empty button. */
+  [role="tab"][data-unavailable]:not(:disabled) {
+    background: var(--click-tabs-basic-color-background-default);
+    border-color: var(--click-tabs-basic-color-stroke-default);
+    color: var(--click-button-basic-color-empty-text-disabled);
+  }
+  [role="tab"][data-unavailable][data-state="active"]:not(:disabled) {
+    border-color: var(--click-tabs-basic-color-stroke-active);
+  }
+  /* An unavailable ButtonGroup option (`data-unavailable="group"`): Click UI's button group
+     disabled look, hover included. */
+  [data-unavailable="group"]:not(:disabled) {
+    background: var(--click-button-group-color-background-disabled);
+    color: var(--click-button-group-color-text-disabled);
+    font: var(--click-button-group-typography-label-disabled);
+  }
+  /* An unavailable ChoiceGroup option (components/ui/ChoiceGroup): Click UI's radio and
+     label disabled look, which Click UI keys on Radix's `data-disabled`. */
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) {
+    border-color: var(--click-radio-color-stroke-disabled);
+    background: var(--click-radio-color-background-disabled);
+    cursor: not-allowed;
+  }
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) > span {
+    background: var(--click-radio-color-background-disabled);
+  }
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) > span::after {
+    background: var(--click-radio-color-indicator-disabled);
+  }
+  [role="radio"][aria-disabled="true"]:not([data-disabled]) ~ label {
+    color: var(--click-field-color-genericLabel-disabled);
+    font: var(--click-field-typography-genericLabel-disabled);
+    cursor: not-allowed;
   }
 }
 
@@ -698,8 +753,9 @@ textarea[aria-invalid="true"]:focus-visible {
 /* A row that spans a box clipping its overflow draws its ring inset: the Explorer outline
    tree's items, a task lane's header and rows, the namespace picker's arrow-key items
    (options, group buttons, a group's "Show all"), the Library's text preview, which
-   fills its pane, and a tall diff's lines, which fill the diff's frame. Inbox items stack
-   flush, where an outset ring would cover the next one.
+   fills its pane, a tall diff's lines, which fill the diff's frame, and an ontology review
+   table's refused row, which "show it" focuses inside Click UI's scrolling table wrapper.
+   Inbox items stack flush, where an outset ring would cover the next one.
    A clipping box that holds other controls leaves them 4 px of room instead: a lane's
    "Show all" (.tq-more), the picker's withdraw and "Find public namespaces to join" buttons
    (e2e/focus-rings.spec.ts walks every page for a clipped ring). */
@@ -709,13 +765,8 @@ textarea[aria-invalid="true"]:focus-visible {
 .tq-ghead:focus-visible,
 .tq-row:focus-visible,
 .tq-inbox:focus-visible,
-.scroll-fade [data-nav]:focus-visible {
-  outline-offset: -2px;
-}
-/* Click UI's split button clips its halves (overflow: hidden), so its focus ring is drawn
-   inside each half; on any split button, wherever it sits (ui/SplitButton). */
-.split-button button:focus-visible,
-.split-button [data-testid="split-button-dropdown"]:focus-visible {
+.scroll-fade [data-nav]:focus-visible,
+tr[data-row]:focus-visible {
   outline-offset: -2px;
 }
 /* A list row's body is one stretched button (`data-row-open`): the ring goes round the
@@ -1015,9 +1066,11 @@ textarea[aria-invalid="true"]:focus-visible {
     font-weight: 500;
   }
   /* ---- the inbox rail */
-  /* An inbox in the rail: a sidebar navigation item (Click UI's --click-sidebar-* tokens). */
+  /* An inbox in the rail: a sidebar navigation item (Click UI's --click-sidebar-* tokens).
+     A count that does not fit beside the name goes under it, so the name keeps its width. */
   .tq-inbox {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
     width: 100%;
@@ -1049,7 +1102,6 @@ textarea[aria-invalid="true"]:focus-visible {
     font-size: var(--text-xs);
     font-weight: 400;
     color: var(--color-text-muted);
-    white-space: nowrap;
   }
   .tq-inbox .cnt b {
     color: var(--color-text);
@@ -1377,8 +1429,7 @@ textarea[aria-invalid="true"]:focus-visible {
    stroke; a checked row Click UI's Table row tint, its checkbox carrying the state. The
    scroll margin leaves room for the row's focus ring (2 px out, 2 px wide) when it is
    scrolled to an edge. The browser lays out and paints only the rows in view; a row not
-   drawn yet holds its list's measured height: a thread 73 px, a document 101, a memory 126,
-   and under 640 px, where a row's meta takes its own line, 99, 123 and 148 (below). */
+   drawn yet reserves the same space as its loading placeholder at each width. */
 @layer components {
   .list-row {
     --list-row-height: 73px;
@@ -1428,7 +1479,7 @@ textarea[aria-invalid="true"]:focus-visible {
   }
   .list-row[data-doc-row],
   .list-row-skeleton[data-kind="document"] {
-    --list-row-height: 101px;
+    --list-row-height: 104px;
   }
   .list-row[data-card],
   .list-row-skeleton[data-kind="memory"] {
@@ -1453,7 +1504,7 @@ textarea[aria-invalid="true"]:focus-visible {
     }
     .list-row[data-doc-row],
     .list-row-skeleton[data-kind="document"] {
-      --list-row-height: 123px;
+      --list-row-height: 102px;
     }
     .list-row[data-card],
     .list-row-skeleton[data-kind="memory"] {
@@ -1816,7 +1867,7 @@ textarea[aria-invalid="true"]:focus-visible {
     background: var(--click-table-row-color-barChart-hover);
   }
 
-  /* Runs: a numeric column's header (Relied on, Took) sits right, over its numbers, with
+  /* Runs: a numeric column's header (Used, Took) sits right, over its numbers, with
      Click UI's sort arrow before the label. The header's content is its first child, a
      button when the column sorts. */
   .runs-numeric-header > :first-child {
@@ -1842,12 +1893,11 @@ textarea[aria-invalid="true"]:focus-visible {
       display: flex;
       width: 100%;
     }
-    .repo-action .split-button > div > button {
+    .repo-action .split-button > div > button:first-child {
       flex: 1;
     }
   }
-  /* Under a coarse pointer the split button's menu half (a div that ui/SplitButton makes a
-     button) is a 44 px target like every other button. */
+  /* Keep the menu trigger at the touch target size. The primary action fills the rest. */
   @media (pointer: coarse) {
     .repo-action [data-testid="split-button-dropdown"] {
       display: grid;
@@ -1900,6 +1950,31 @@ textarea[aria-invalid="true"]:focus-visible {
   }
   [data-testid="select-trigger"] .collection-depth {
     padding-inline-start: 0;
+  }
+  /* A team vocabulary row (views/structure/TermRows.tsx), a Loom list row rather than a
+     Click UI component: a subtype is indented one step for each parent type above it among
+     the rows. The row's name says its parent type, so the indent is for the eye only. */
+  .term-depth {
+    padding-inline-start: calc(var(--depth, 0) * var(--spaces-5));
+  }
+  /* Document rows form one list. Keep each card's stroke for focus and selection. */
+  .library-documents > .list-row:not(:first-child) {
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+  }
+  .library-documents > .list-row:not(:last-child) {
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+  .library-documents > .list-row + .list-row:not([data-active]) {
+    border-top-color: transparent;
+  }
+  /* A CardHorizontal surface for a source list with tabs and its own headings. */
+  .library-sources {
+    border: 1px solid var(--click-card-horizontal-default-color-stroke-default);
+    border-radius: var(--click-card-horizontal-radii-all);
+    background: var(--click-card-horizontal-default-color-background-default);
+    padding: var(--click-card-horizontal-space-md-y) var(--click-card-horizontal-space-md-x);
   }
   /* The Library beside its places (views/LibraryTree.tsx), where <main> has room
      (lib/useTreeHeight.ts): 16.5rem fits "Shared with you" and three levels of a 20-char title. */
@@ -2190,9 +2265,9 @@ textarea[aria-invalid="true"]:focus-visible {
     background: var(--color-accent);
     pointer-events: none;
   }
-  /* The tune card's Draft entity types while on (aria-pressed): Click UI's secondary
-     button has no selected state, so it takes that button's :active tokens. Unavailable,
-     it keeps the unavailable look. */
+  /* The tune card's Draft entity types and the Why panel's Show what rests on it while on
+     (aria-pressed): Click UI's secondary button has no selected state, so it takes that
+     button's :active tokens. Unavailable, it keeps the unavailable look. */
   .tune-toggle[aria-pressed="true"]:not([data-unavailable]) {
     border-color: var(--click-button-basic-color-secondary-stroke-active);
     background-color: var(--click-button-basic-color-secondary-background-active);

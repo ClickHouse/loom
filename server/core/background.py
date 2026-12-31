@@ -8,14 +8,23 @@ the process: every write it makes for the next hour carries that one
 request's `log_comment`, request id and auth context.
 
 `detached_task` is `create_task` with a fresh `contextvars.Context()`, so a task started
-this way belongs to the process, not to the request that happened to start it. A deferred
+this way belongs to the process, not to the request that happened to start it. One with
+`keep_keys` is a write the request moves off its path: it starts with the request's tenant
+key and ClickHouse quota key (`callers_keys`) and nothing else, so its statements count in
+the pools' tenant reserve where the request's own do, and against the request's quota
+unless the write sends none (`server.core.ch.without_quota_key`). A deferred
 task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_share()` or
 `stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
-takes neither the block's slots nor a `best_effort()` block's deadline. Nor does it wait for
-Postgres as the request does (`server.core.pg.leave_request`): it runs after the response,
-where a short wait would only fail work nobody retries. Nor is it inside the memory refusal
-fence block that started it (`server.core.lease_writes.leave_refusal_block`): that block
-never waits for it, so it may take refusal fences of its own.
+takes neither the block's slots nor a `best_effort()` block's deadline. It does keep the
+request's scan slot account (`server.core.scan_slots`): its reads are the request's work and
+count where the request's own do, while a load other requests join (`shared_load_context`,
+`server.core.ch.shared_work`) counts on none. Nor does it wait for Postgres as the request
+does (`server.core.pg.leave_request`): it runs after the response, where a short wait would
+only fail work nobody retries. A scan slot claim it sends while its search runs waits as the
+search does, and one sent after the search answered waits as the task does. Nor is it inside
+the memory refusal fence block that started it
+(`server.core.lease_writes.leave_refusal_block`): that block never waits for it, so it may
+take refusal fences of its own.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task
@@ -27,9 +36,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
-from typing import Any, Literal, overload
+from typing import Any, Literal, cast, overload
 
 _registered_tasks: set[asyncio.Task[Any]] = set()
 _buffer_drainers: dict[str, Callable[[], Awaitable[None]]] = {}
@@ -61,22 +71,65 @@ def create_deferred_task[T](
     coro: Coroutine[Any, Any, T], *, name: str | None = None
 ) -> asyncio.Task[T]:
     """A finite child of a request/pass, visible after its parent returns."""
-    return register_deferred_task(asyncio.create_task(coro, name=name, context=_outside_lane()))
+    return register_deferred_task(asyncio.create_task(coro, name=name, context=outside_request()))
 
 
-def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
+def detached_task[T](
+    coro: Coroutine[Any, Any, T], *, name: str, keep_keys: bool = False
+) -> asyncio.Task[T]:
     """Schedule `coro` on the running loop with an empty context: no query
     tag, no request id, no auth, no capture level inherited from the caller.
     For a task that belongs to no request: a process-lifetime loop, or a read shared by
     every caller. A per-request write is `create_deferred_task` or `TaskSet.spawn`, which
     keep the request's context outside a best-effort block (a bare `create_task` would keep
-    the block too)."""
-    return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.Context())
+    the block too). `keep_keys`: the context holds the caller's tenant and quota keys
+    (`callers_keys`), for a write a request moves off its path."""
+    context = callers_keys() if keep_keys else contextvars.Context()
+    return asyncio.get_running_loop().create_task(coro, name=name, context=context)
 
 
-def _outside_lane() -> contextvars.Context:
-    # Imported here: ch loads the driver, and lease_writes imports leases, which imports
-    # this module.
+def callers_keys() -> contextvars.Context:
+    """An empty context but for the caller's tenant key (`server.core.tenant_pool`) and
+    ClickHouse quota key, taken now: a task started in it counts in the pools' tenant
+    reserve under the caller's org and against the caller's quota, whenever it runs."""
+    # Imported here: ch imports this module, and tenant_pool loads the settings.
+    from server.core import tenant_pool
+    from server.core.ch import quota_key_var
+
+    ctx = contextvars.Context()
+    ctx.run(tenant_pool.set_key, tenant_pool.current_key())
+    ctx.run(quota_key_var.set, quota_key_var.get())
+    return ctx
+
+
+def outside_request() -> contextvars.Context:
+    """The context a deferred task starts in (module docstring): it keeps the request's cut
+    and its scan slot account. `shared_load_context` is the same context without either."""
+    # Imported here: scan_slots imports this module.
+    from server.core import scan_slots
+
+    ctx = _left_request()
+    # The task's reads are its request's work: they count on the request's scan slots.
+    ctx.run(scan_slots.ACCOUNT.set, scan_slots.ACCOUNT.get())
+    return ctx
+
+
+def shared_load_context() -> contextvars.Context:
+    """The context of a load whose answer every caller takes, such as a single-flight read
+    kept in a process-wide cache: outside the request as a deferred task is, and without
+    its cut or its scan slot account, so no request's refusal, Postgres wait or cut fails
+    it for every caller."""
+    # Imported here: cut_deadline imports this module.
+    from server.core import cut_deadline
+
+    return cut_deadline.leave_cuts(_left_request())
+
+
+def _left_request() -> contextvars.Context:
+    """The current context without the request's ClickHouse block or scan slot account
+    (`server.core.ch.shared_context`), its Postgres wait or its refusal fence block."""
+    # Imported here: ch loads the driver, pg imports this module, and lease_writes imports
+    # leases, which imports this module.
     from server.core import lease_writes, pg
     from server.core.ch import shared_context
 
@@ -96,6 +149,42 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def gather_pair_or_cancel[A, B](first: Awaitable[A], second: Awaitable[B]) -> tuple[A, B]:
+    """`gather_or_cancel` of two awaitables, each result typed as its own awaitable's."""
+    one, two = await gather_or_cancel(first, second)
+    return cast(A, one), cast(B, two)
+
+
+async def read_beside[T, S](
+    base: Awaitable[T], side: Coroutine[Any, Any, S], *, name: str
+) -> tuple[T, S]:
+    """`base`'s answer and `side`'s, `side` read as a task beside it. A failure of `base`,
+    its cancellation included, cancels `side`, waits for it to stop (its cleanup task named
+    `name`) and propagates."""
+    from server.core.shielded import to_its_end  # it imports this module
+
+    extra = asyncio.create_task(side)
+
+    async def stopped() -> None:
+        await asyncio.gather(extra, return_exceptions=True)
+
+    try:
+        found = await base
+    except BaseException:
+        extra.cancel()
+        try:
+            await to_its_end(stopped(), name=name)
+        except asyncio.CancelledError:
+            pass  # Preserve the base read's first failure after its sibling stops.
+        raise
+    return found, await extra
+
+
+class _NotStarted(Exception):
+    """An awaitable `bounded_gather` did not start, since another of its awaitables had
+    failed."""
+
+
 @overload
 async def bounded_gather[T](
     limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[False] = False
@@ -109,17 +198,53 @@ async def bounded_gather[T](
 ) -> list[T] | list[T | BaseException]:
     """The results of `aws` in order, with at most `limit` of them awaited at once. With
     `return_exceptions`, each failure is its awaitable's result; without, the first
-    failure cancels the others and escapes once they have stopped (`gather_or_cancel`)."""
+    failure, a BaseException such as a stopped pass's included, cancels the others and
+    escapes once they have stopped (`gather_or_cancel`). No awaitable starts after that
+    failure: neither one waiting for a slot nor one whose task had not yet run its first
+    step, even with a slot free. Every coroutine of `aws` that never started (one of
+    those, one cancelled while it waits for a slot, or one whose task was cancelled
+    before its first step) is closed once the gather ends, so it does not warn that it
+    was never awaited."""
     gate = asyncio.Semaphore(limit)
+    failed = False
 
     async def one(aw: Awaitable[T]) -> T:
+        nonlocal failed
         async with gate:
-            return await aw
+            if failed:
+                raise _NotStarted
+            try:
+                return await aw
+            except BaseException:
+                # Set before the slot is released, so the waiter it wakes sees it; that
+                # waiter's error comes after the failure's, which is the one raised.
+                if not return_exceptions:
+                    failed = True
+                raise
 
-    runs = [one(aw) for aw in aws]
-    if return_exceptions:
-        return await asyncio.gather(*runs, return_exceptions=True)
-    return await gather_or_cancel(*runs)
+    awaitables = list(aws)
+    try:
+        runs = [one(aw) for aw in awaitables]
+        if return_exceptions:
+            return await asyncio.gather(*runs, return_exceptions=True)
+        return await gather_or_cancel(*runs)
+    finally:
+        close_unstarted(awaitables)
+
+
+def close_unstarted(awaitables: Iterable[object]) -> None:
+    """Close each coroutine of `awaitables` that never started, so it does not warn that it
+    was never awaited. Only those: a started coroutine belongs to the task awaiting it."""
+    for aw in awaitables:
+        if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
+            aw.close()
+
+
+def retrieve_task(task: asyncio.Task[Any]) -> None:
+    """Take a finished task's outcome, so an error nobody awaits is not reported as never
+    retrieved. A done callback."""
+    if not task.cancelled():
+        task.exception()
 
 
 class TaskSet:
@@ -129,15 +254,21 @@ class TaskSet:
         self._tasks: set[asyncio.Task[Any]] = set()
 
     def spawn[T](
-        self, coro: Coroutine[Any, Any, T], *, name: str, detached: bool = False
+        self,
+        coro: Coroutine[Any, Any, T],
+        *,
+        name: str,
+        detached: bool = False,
+        keep_keys: bool = False,
     ) -> asyncio.Task[T]:
-        """Schedule `coro` on the running loop (`detached`: with an empty
-        context, see `detached_task`) and hold it until it is done. Raises
-        RuntimeError without a running loop, like `create_task`."""
-        if detached:
-            t = detached_task(coro, name=name)
+        """Schedule `coro` on the running loop (`detached`: with an empty context;
+        `keep_keys`: with only the caller's tenant and quota keys; see `detached_task`) and
+        hold it until it is done. Raises RuntimeError without a running loop, like
+        `create_task`."""
+        if detached or keep_keys:
+            t = detached_task(coro, name=name, keep_keys=keep_keys)
         else:
-            t = asyncio.get_running_loop().create_task(coro, name=name, context=_outside_lane())
+            t = asyncio.get_running_loop().create_task(coro, name=name, context=outside_request())
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
         # Keep the task visible even if its short-lived TaskSet owner is collected.

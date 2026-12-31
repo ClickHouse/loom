@@ -23,7 +23,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import bearer
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, idempotency, request_tail
+from server.core import grant_cache, idempotency, pg, request_tail
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -47,7 +47,8 @@ from server.knowledge.app import document_reads, record_writes, source_access, s
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import reports as rules
-from server.knowledge.store import documents
+from server.knowledge.domain.reports import ReportPage
+from server.knowledge.store import documents, pg_reports
 from server.knowledge.store import reports as reports_store
 from server.memory.app.handlers import ReadableRow
 from server.memory.domain.promotion_source import promotion_source
@@ -55,7 +56,7 @@ from server.memory.store import shared as shared_repo
 from server.operations.base import Role, grant_rank
 
 _EVERY_REPLICA = reports_app.every_replica_stores_reports
-_REQUIRE_FLEET = reports_app._require_fleet
+_REQUIRE_FLEET = reports_app.require_fleet
 
 ORG, NS = "o", "ns"
 
@@ -112,7 +113,7 @@ class _Store:
         if copies is not None:
             rows = [r for r in rows if r["target_kind"] != "document" or r["target_copy"] in copies]
         page = sorted(rows, key=lambda r: r["updated_at"], reverse=True)[:limit]
-        return [{c: v for c, v in r.items() if c != "search"} for r in page]
+        return ReportPage([{c: v for c, v in r.items() if c != "search"} for r in page])
 
     async def copies_at(self, org: str, namespace: str, target_key: str, **_: Any) -> Any:
         docs = (r for r in self.rows.values() if r["target_kind"] == "document")
@@ -135,7 +136,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     for name in ("latest", "latest_many", "insert_version", "list_reports", "copies_at"):
         monkeypatch.setattr(reports_store, name, getattr(s, name))
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
-    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(reports_app, "require_fleet", AsyncMock())
     monkeypatch.setattr(shared_repo, "fetch_shared", s.fetch_shared)
 
     @asynccontextmanager
@@ -210,15 +211,18 @@ def _target(
         if row["target_kind"] == "document":
             return reports_app._Target(*state, doc_id=DOC_ID)
         identity = (row["agent"], row["user_id"], row["session_id"])
-        head = ReadableRow(*state, *identity, status, requires_review)
+        head = ReadableRow(*state, *identity, status, requires_review, "")
         return reports_app._Target(*state, identity, row=head)
 
     monkeypatch.setattr(reports_app, "_target_now", now)
 
 
 def _stored_row(**columns: Any) -> SimpleNamespace:
-    """A memory row as the point lookup returns it: served, awaiting no review."""
-    return SimpleNamespace(**{"status": "active", "requires_review": False, **columns})
+    """A memory row as the point lookup returns it: served, awaiting no review, with the
+    text its value is stored as."""
+    served = {"status": "active", "requires_review": False, "source_trace": ""}
+    text = json.dumps(columns.get("value"))
+    return SimpleNamespace(**{**served, "value_text": text, **columns})
 
 
 def _submit(**kw: Any) -> Any:
@@ -419,7 +423,7 @@ def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
     )
     lookups: list[tuple[str, str, bool]] = []
 
-    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
         lookups.append((identity.agent, identity.session_id, wide))
         if (identity.agent, identity.user_id, identity.session_id) == ("mcp", "bob", "s1"):
             return stored
@@ -448,7 +452,7 @@ def test_a_version_read_in_another_row_files_no_report_on_the_row_there_now(
     mcp = _stored_row(version=100, value={"t": "$10"}, agent="mcp", user_id="bob", session_id="-")
     rows = {"mcp": mcp}
 
-    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
         found = rows.get(identity.agent)
         return found if found is not None or not wide else mcp
 
@@ -479,7 +483,7 @@ def test_a_wildcard_agent_binds_the_report_to_a_row_of_its_own_user(
     bob = _stored_row(version=4, value={"t": "b"}, agent="cli", user_id="bob", session_id="s1")
     newest = [carol]
 
-    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
         # agent "*" drops every identity filter: the newest row at the key, any user's.
         return newest[0] if identity.agent == "*" else None
 
@@ -672,6 +676,10 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     rid = _submit().report_id
     _as(monkeypatch, "maria", Role.ADMIN)
     assert _get(rid).report.target_changed is False
+    # A copy of the row with the text it had (an entity pass, a touch) moves its version
+    # alone: the reported text is still what readers are served.
+    _target(monkeypatch, (4, "a" * 64))
+    assert _get(rid).report.target_changed is False
     _target(monkeypatch, (4, "b" * 64))
     assert _get(rid).report.target_changed is True
     _update(report_id=rid, action="request_evidence", reason="Section 3 still says $10.")
@@ -686,6 +694,73 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     _as(monkeypatch, "alice")
     own = _get(rid).report
     assert own.problem != "" and own.reason == ""
+
+
+@pytest.mark.parametrize(
+    ("reported", "read", "changed"),
+    [
+        # Stored again with the text it had, and served: the reported text is what
+        # readers are served.
+        ("active", ((4, "a" * 64), "active"), False),
+        ("active", ((4, "a" * 64), "conflicted"), False),
+        # Retired since the report: the row keeps its text and its hash, and readers
+        # are not served it.
+        ("active", ((4, "a" * 64), "superseded"), True),
+        ("active", ((4, "a" * 64), "duplicate"), True),
+        ("active", ((4, "a" * 64), "rejected"), True),
+        # Reported when it was already retired: as it was at the reported version, and
+        # changed once it is stored again and still not served.
+        ("superseded", ((3, "a" * 64), "superseded"), False),
+        ("duplicate", ((3, "a" * 64), "duplicate"), False),
+        ("rejected", ((3, "a" * 64), "rejected"), False),
+        ("superseded", ((4, "a" * 64), "superseded"), True),
+        # Another hash, whatever the status.
+        ("active", ((4, "b" * 64), "active"), True),
+        ("superseded", ((4, "b" * 64), "active"), True),
+    ],
+)
+def test_a_memory_target_changed_when_its_text_did_or_it_left_the_served_rows(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    reported: str,
+    read: tuple[tuple[int, str], str],
+    changed: bool,
+) -> None:
+    """Fails when a report on a memory row superseded, rejected or marked a duplicate
+    since it was filed reads as unchanged: the maintainer is then not told that readers
+    are not served the reported text. Fails too when a copy of a served row with the
+    text it had, or a row that was already retired at the reported version, reads as
+    changed."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64), status=reported)
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    state, status = read
+    _target(monkeypatch, state, status=status)
+    assert _get(rid).report.target_changed is changed
+
+
+def test_a_report_reads_its_row_s_status_from_the_row_s_own_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the status a report's target is judged by is not the one the read of
+    the row finds: a row superseded with the text it had then reads as unchanged."""
+    from server.memory.app import handlers
+
+    at = {"value": {"text": "x"}, "agent": "claude-code", "user_id": "bob", "session_id": "-"}
+    head = [_stored_row(version=4, **at)]
+
+    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+        return head[0]
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    _as(monkeypatch, "alice")
+    rid = _submit(user_id="bob").report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    head[0] = _stored_row(version=5, **at)
+    assert _get(rid).report.target_changed is False
+    head[0] = _stored_row(version=6, **at, status="superseded")
+    assert _get(rid).report.target_changed is True
 
 
 def test_a_document_s_address_is_served_only_to_whoever_may_know_it(
@@ -1504,6 +1579,303 @@ def test_a_resolution_names_a_published_correcting_revision(
     assert _update(report_id=rid, action="resolve", resolution_revision="9").state == "resolved"
 
 
+# The text the plan item of the cases below publishes, the id of its row and its trace.
+PUBLISHED, ROW_ID, OWN_TRACE = "The plan is $12.", str(uuid.UUID(int=7)), "correction:c1:price"
+
+
+def _planned(store: _Store, monkeypatch: pytest.MonkeyPatch, *, added: bool) -> SimpleNamespace:
+    """A report and the stored item `price` of correction `c1` that fixes it: a `revise`
+    of the reported row or, with `added`, an `add` at `pricing/refund` for every reader
+    of the namespace, which fixes a report with no target. What an accept reads and
+    writes of the item's row is stubbed. `memory.set` answers version 8. The row's own
+    read finds `at["head"]`, which a case sets, for the plan and for the report record
+    alike. `memory.get` answers that head too, and each call is kept in `served`."""
+    from server.observability import audit
+
+    read_target = reports_app._target_now
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, None if added else (3, "a" * 64))
+    missing = {"kind": "missing", "target_kind": "", "target_key": ""}
+    rid = _submit(**(missing if added else {})).report_id
+    monkeypatch.setattr(reports_app, "_target_now", read_target)
+    _as(monkeypatch, "maria", Role.ADMIN)
+    scope = {"agent": "claude-code", "user_id": "-", "session_id": "-"}
+    target: dict[str, Any] = {"memory_key": "pricing/plan", "memory_type": "semantic", **scope}
+    target |= {"memory_id": ROW_ID, "version": 3, "content_sha256": "a" * 64}
+    if added:
+        target = {"memory_key": "pricing/refund", "memory_type": "semantic", **scope}
+    item = {"item": "price", "action": "add" if added else "revise", "target": target}
+    item |= {"value": PUBLISHED, "citations": [], "conflicting": [], "supports": []}
+    item["resolves"] = [rid]
+    at: dict[str, ReadableRow | None] = {"head": None}
+    served: list[str] = []
+    audited: list[str] = []
+
+    async def write(_: Any) -> SimpleNamespace:
+        took = served_content_sha256(PUBLISHED)
+        return SimpleNamespace(memory_id=ROW_ID, version=8, content_sha256=took, noop=False)
+
+    async def readable(_: Any, *, exact: bool = False) -> ReadableRow | None:
+        return at["head"]
+
+    async def get(asked: Any) -> SimpleNamespace:
+        served.append(asked.memory_key)
+        head = at["head"]
+        if head is None:
+            return SimpleNamespace(found=False)
+        return SimpleNamespace(found=True, memory_id=ROW_ID, version=head.version, **scope)
+
+    async def emit(event_type: str, **_: Any) -> None:
+        audited.append(event_type)
+
+    monkeypatch.setattr("server.memory.app.write.handle_memory_set", write)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    monkeypatch.setattr(audit, "emit", emit)
+    carried = {"memory_type": "semantic", "tags": [], "entities": [], "confidence": 1.0}
+    carried |= {"char_limit": None, "pinned": False, "valid_at": None, "valid_to": None}
+    plan = SimpleNamespace(report_id=rid, report=dict(store.rows[rid]), item=item, at=at)
+    plan.existing = None if added else SimpleNamespace(**scope, **carried)
+    plan.served, plan.audited = served, audited
+    return plan
+
+
+def _row_at(
+    version: int, status: str = "active", *, trace: str = OWN_TRACE, text: str = PUBLISHED
+) -> ReadableRow:
+    """The row at the item's key as its own read finds it: the plan's own write unless
+    `trace` or `text` say another writer's."""
+    took = served_content_sha256(text)
+    written = took if trace == OWN_TRACE else ""
+    return ReadableRow(version, took, "claude-code", "-", "-", status, False, trace, written)
+
+
+def _plan_line(plan: SimpleNamespace, *heads: ReadableRow | None) -> dict[str, Any]:
+    """The line of the report after an accept of the plan: the accept's read after its
+    write finds `heads[0]` at the item's key, and its report phase `heads[-1]`. The
+    outcome holds the version the write answered."""
+    from server.knowledge.app import corrections_apply
+
+    row = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    plan.at["head"] = heads[0]
+    outcome = asyncio.run(corrections_apply._publish(row, plan.item, plan.existing))
+    assert (outcome["state"], outcome["memory_id"], outcome["version"]) == ("applied", ROW_ID, 8)
+    plan.at["head"] = heads[-1]
+    line = corrections_apply._report_line(row, [plan.item], [outcome], plan.report_id, plan.report)
+    return asyncio.run(line)
+
+
+def _resolved_on(store: _Store, plan: SimpleNamespace, line: dict[str, Any]) -> tuple[Any, ...]:
+    """What a line and its report hold once the plan resolved the report: the line's
+    state, reason and revision, then the report's state, revision and reference."""
+    stored = store.rows[plan.report_id]
+    reference = (stored["resolution_kind"], stored["resolution_key"], stored["resolution_agent"])
+    return (
+        (line["state"], line["reason"], line["resolution_revision"]),
+        (stored["state"], stored["resolution_revision"]),
+        reference,
+    )
+
+
+@pytest.mark.parametrize("added", [False, True], ids=["revise", "add"])
+def test_a_plan_item_whose_write_is_answered_conflict_resolves_its_report(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """A `memory.set` that finds a conflicting peer stores its own row a second time,
+    flagged `conflicted`, before it answers (`set_commit._set_dual_write`): readers are
+    served that copy, at a later version than the write answers, with the text and the
+    trace the plan published. Fails when the report phase of the accept names the
+    version the write answered, which the report record refuses as
+    `not_served_revision` at this accept and at every repeat, when a report with no
+    target stays open over the copy of the added row, or when the report phase reads
+    the row through `memory.get`, which serves it to the reviewer."""
+    plan = _planned(store, monkeypatch, added=added)
+    line = _plan_line(plan, _row_at(9, "conflicted"))
+    reference = ("memory", "pricing/refund", "claude-code") if added else ("", "", "")
+    assert _resolved_on(store, plan, line) == (("resolved", "", "9"), ("resolved", "9"), reference)
+    assert (plan.served, plan.audited) == ([], ["knowledge.reports.update"])
+
+
+@pytest.mark.parametrize("added", [False, True], ids=["revise", "add"])
+def test_a_later_item_that_marks_a_published_row_leaves_its_report_resolved(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """A later item of the same plan whose write finds the row an earlier item published
+    as a conflicting peer stores that row again, flagged `conflicted`, with its text and
+    trace: the accept's read after the earlier item's write found the version the write
+    answered, and the report phase finds the copy. Fails when the report of the earlier
+    item stays open, or is resolved on the version its write answered."""
+    plan = _planned(store, monkeypatch, added=added)
+    line = _plan_line(plan, _row_at(8), _row_at(9, "conflicted"))
+    reference = ("memory", "pricing/refund", "claude-code") if added else ("", "", "")
+    assert _resolved_on(store, plan, line) == (("resolved", "", "9"), ("resolved", "9"), reference)
+
+
+def test_a_line_holds_the_revision_the_report_record_read_for_a_report_with_no_target(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A report with no target is resolved by a reference to the added row, and the
+    report record reads that row's revision itself, after the accept's own read of the
+    head. A copy of the row stored between the two reads, such as the flagged copy a
+    conflicting write of another writer stores of each peer, puts the report on the
+    copy's version. Fails when the line holds the version the accept's read found: a
+    line stored `resolved` is kept as it is, so it would differ from its report at
+    every read."""
+    plan = _planned(store, monkeypatch, added=True)
+    # The row's own read, in order: the accept's after its write, the report phase's,
+    # the report record's.
+    reads = [_row_at(8), _row_at(8), _row_at(9, "conflicted")]
+
+    async def readable(_: Any, *, exact: bool = False) -> ReadableRow | None:
+        return reads.pop(0)
+
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
+    line = _plan_line(plan, None)
+    reference = ("memory", "pricing/refund", "claude-code")
+    assert _resolved_on(store, plan, line) == (("resolved", "", "9"), ("resolved", "9"), reference)
+    assert reads == []
+
+
+@pytest.mark.parametrize(
+    ("added", "head", "reason"),
+    [
+        (False, _row_at(9, trace="session:42"), "not_served_revision"),
+        (False, _row_at(9, text="The plan is $15."), "not_served_revision"),
+        (False, None, "target_gone"),
+        (True, _row_at(9, trace="session:42"), "not_served_revision"),
+        (True, _row_at(9, text="The plan is $15."), "not_served_revision"),
+        (True, None, "not_served_revision"),
+    ],
+    ids=["revise-trace", "revise-text", "revise-gone", "add-trace", "add-text", "add-gone"],
+)
+def test_a_head_that_is_not_the_plan_s_own_write_keeps_the_report_open(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    added: bool,
+    head: ReadableRow | None,
+    reason: str,
+) -> None:
+    """Fails when the report phase of an accept resolves a report over a head at the
+    item's key that is not the plan's own write: a row with another trace, a row with
+    another text, or no row. A report about a target keeps the reason its record
+    refuses the published version with; a report with no target is `not_served_revision`
+    with no call of its record. Neither gains a version or an audit row, and the row is
+    not read through `memory.get`."""
+    plan = _planned(store, monkeypatch, added=added)
+    line = _plan_line(plan, _row_at(8), head)
+    assert (line["state"], line["reason"], line["resolution_revision"]) == ("open", reason, "")
+    assert (store.rows[plan.report_id]["state"], len(store.inserts)) == ("open", 1)
+    assert (plan.served, plan.audited) == ([], [])
+
+
+def _accepted_again(
+    plan: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *lines: dict[str, Any]
+) -> tuple[list[dict[str, Any]], str]:
+    """A repeat of the accept of the plan over a correction row that holds its item
+    applied at version 8 and `lines`, the report lines an earlier accept stored: the
+    lines and the plan's state after it. `plan.versions` holds the row versions this
+    accept stored. A write of the item's row fails the case: an applied item is
+    published once."""
+    from server.knowledge.app import corrections as corrections_app
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.domain import correction_plan as plan_rules
+
+    took = served_content_sha256(PUBLISHED)
+    applied = plan_rules.outcome(
+        "price", plan_rules.ITEM_APPLIED, memory_id=ROW_ID, version=8, content_sha256=took
+    )
+    row: dict[str, Any] = {"org": ORG, "namespace": NS, "correction_id": "c1", "version": 4}
+    state, _ = plan_rules.plan_state_after(1, [applied, *lines], [plan.report_id])
+    row |= {"people": ["maria"], "plan_state": state}
+    row |= {"plan": json.dumps([plan.item]), "outcomes": json.dumps([applied, *lines])}
+    plan.versions = []
+
+    async def write(changed: dict[str, Any], *_: Any, **__: Any) -> None:
+        plan.versions.append(changed["version"])
+
+    async def published(_: Any) -> None:
+        raise AssertionError("an applied item is published a second time")
+
+    monkeypatch.setattr(corrections_app, "write_version", write)
+    monkeypatch.setattr("server.memory.app.write.handle_memory_set", published)
+    caller = corrections_app.Caller("human:maria", "maria", True)
+    after, _checks = asyncio.run(corrections_apply._accept(row, caller, 0))
+    return plan_rules.report_lines(json.loads(after["outcomes"])), after["plan_state"]
+
+
+@pytest.mark.parametrize("read", ["reports", "head"])
+def test_a_failed_read_of_the_report_phase_ends_the_accept_and_a_repeat_settles(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The report phase reads the reports, then the head at each item's key. Fails when
+    a read the store does not answer is stored as a line: it is a failure of the store,
+    not a refusal of a resolve, so it ends the accept with its error, with no line
+    stored and no report written, and a repeat of the accept settles the line."""
+    plan = _planned(store, monkeypatch, added=False)
+    plan.at["head"] = _row_at(8)
+    down = [read]
+
+    async def reports(org: str, namespace: str, ids: list[str], **_: Any) -> Any:
+        if down == ["reports"]:
+            raise ConnectionError("the store did not answer")
+        return await store.latest_many(org, namespace, ids)
+
+    async def head(_: Any, *, exact: bool = False) -> ReadableRow | None:
+        if down == ["head"]:
+            raise ConnectionError("the store did not answer")
+        return plan.at["head"]
+
+    monkeypatch.setattr(reports_store, "latest_many", reports)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", head)
+    with pytest.raises(ConnectionError):
+        _accepted_again(plan, monkeypatch)
+    assert (plan.versions, plan.audited) == ([], [])
+    assert (store.rows[plan.report_id]["state"], len(store.inserts)) == ("open", 1)
+    down.clear()
+    lines, state = _accepted_again(plan, monkeypatch)
+    assert (state, plan.versions, plan.audited) == ("applied", [5], ["knowledge.reports.update"])
+    assert _resolved_on(store, plan, lines[0]) == (
+        ("resolved", "", "8"),
+        ("resolved", "8"),
+        ("", "", ""),
+    )
+
+
+@pytest.mark.parametrize("added", [False, True], ids=["revise", "add"])
+def test_a_repeat_of_the_accept_resolves_a_line_stored_open_over_a_later_copy(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """A build that names the version an item's write answered stores the line of a
+    report `open` with `not_served_revision` while the head at the item's key is a later
+    copy of the plan's own row. Fails when a repeat of the accept over that stored line
+    publishes the item a second time, leaves the report open, resolves it on another
+    version than the copy's, or leaves the plan `partly_applied`; or when a further
+    repeat reads or writes anything for a line stored `resolved`."""
+    from server.knowledge.domain import correction_plan as plan_rules
+
+    plan = _planned(store, monkeypatch, added=added)
+    plan.at["head"] = _row_at(9, "conflicted")
+    held = plan_rules.report_line(plan.report_id, "open", reason="not_served_revision")
+    lines, state = _accepted_again(plan, monkeypatch, held)
+    reference = ("memory", "pricing/refund", "claude-code") if added else ("", "", "")
+    assert [line["report_id"] for line in lines] == [plan.report_id]
+    resolved = (("resolved", "", "9"), ("resolved", "9"), reference)
+    assert _resolved_on(store, plan, lines[0]) == resolved
+    assert (state, plan.versions, plan.audited) == ("applied", [5], ["knowledge.reports.update"])
+
+    async def reports(org: str, namespace: str, ids: list[str], **_: Any) -> Any:
+        assert ids == []  # the store sends no statement for no id
+        return []
+
+    async def head(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the row of a line stored `resolved` is read a second time")
+
+    monkeypatch.setattr(reports_store, "latest_many", reports)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", head)
+    assert _accepted_again(plan, monkeypatch, *lines) == (lines, "applied")
+    assert (plan.versions, len(store.inserts), plan.served) == ([], 2, [])
+
+
 def _unread(*_a: Any, **_k: Any) -> Any:
     raise AssertionError("read before the refusal")
 
@@ -1975,14 +2347,14 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
     class _Row:
         version = 4
         value = {"text": "x"}
+        value_text = '{"text": "x"}'
         agent, user_id, session_id = "mcp", "-", "-"
         status, requires_review = "proposed", True
+        source_trace = ""
 
     seen: list[str] = []
 
-    async def lookup(
-        identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
-    ) -> Any:
+    async def lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
         seen.append(input.memory_key)
         return _Row()
 
@@ -2248,7 +2620,7 @@ def readers(monkeypatch: pytest.MonkeyPatch) -> _Readers:
 
 def _head(version: int, agent: str = "docs-bot", user_id: str = "-", **kw: Any) -> ReadableRow:
     """A memory head as `readable_version` answers it: served, awaiting no review."""
-    row = {"status": "active", "requires_review": False, **kw}
+    row = {"status": "active", "requires_review": False, "source_trace": "", **kw}
     return ReadableRow(version, served_content_sha256(CORRECTED), agent, user_id, "-", **row)
 
 
@@ -2291,9 +2663,21 @@ def test_a_build_without_the_reference_fields_does_not_refuse_them() -> None:
     from server.transport import arg_check
 
     new = ("resolution_kind", "resolution_key", "resolution_agent")
-    older = sorted(f for f in KnowledgeReportsUpdateInput.model_fields if f not in new)
+    # That build had no `resolution_action` either: it came later.
+    later = ("resolution_action",)
+    older = sorted(f for f in KnowledgeReportsUpdateInput.model_fields if f not in new + later)
     assert "resolution_revision" in older
     assert [arg_check.closest_field(name, older) for name in new] == [None, None, None]
+
+
+def test_a_build_without_resolution_action_refuses_it_and_writes_nothing() -> None:
+    """A replica one release behind has no `resolution_action`. The name is close to
+    `resolution_kind`, so that replica answers `UNKNOWN_ARGUMENT` and writes nothing: a
+    removal request is never resolved there without the action it records."""
+    from server.transport import arg_check
+
+    older = sorted(f for f in KnowledgeReportsUpdateInput.model_fields if f != "resolution_action")
+    assert arg_check.closest_field("resolution_action", older) == "resolution_kind"
 
 
 @pytest.mark.parametrize("kind", ["memory", "shared", "document"])
@@ -2413,7 +2797,7 @@ def test_a_malformed_reference_is_refused_before_the_gate_and_any_read(
     store: _Store, readers: _Readers, monkeypatch: pytest.MonkeyPatch, sent: dict[str, str]
 ) -> None:
     rid = _missing(monkeypatch)
-    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    monkeypatch.setattr(reports_app, "require_fleet", _unread)
     _refused_reference("reference_incomplete", report_id=rid, action="resolve", **sent)
     assert (store.rows[rid]["state"], len(store.inserts)) == ("open", 1)
     assert (readers.memory, readers.documents, store.shared_reads) == ([], [], [])
@@ -2675,7 +3059,7 @@ def test_a_closed_report_refuses_a_reference_for_its_state(
     """The state is checked before the gate and the item read, during a rollout too."""
     rid = _missing(monkeypatch)
     _update(report_id=rid, action="dismiss", reason="Out of scope.")
-    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    monkeypatch.setattr(reports_app, "require_fleet", _unread)
     with pytest.raises(ValidationError, match="only by reopen") as refused:
         _update(
             report_id=rid,
@@ -2697,7 +3081,7 @@ def test_an_older_replica_blocks_a_reference(
     at = reports_app.REFERENCE_MIGRATION
     fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (at - 1, at)])
     monkeypatch.setattr(ch, "get_client", lambda: fleet)
-    monkeypatch.setattr(reports_app, "_require_fleet", _REQUIRE_FLEET)
+    monkeypatch.setattr(reports_app, "require_fleet", _REQUIRE_FLEET)
     rid = _missing(monkeypatch)
     store.shared["policy/refunds"] = _shared_copy(CORRECTED, version=12)
     named = {
@@ -2927,12 +3311,10 @@ def test_a_search_op_outside_the_three_is_refused(
 
 
 def test_a_request_id_the_transport_accepts_is_accepted_in_a_report() -> None:
-    """The wire model holds its own copy of the transport's pattern; the two accept the
-    same ids, the one the transport makes up included."""
-    from server.knowledge.api.models_reports import REQUEST_ID_PATTERN, KnowledgeReportSearch
-    from server.transport._common import _CALLER_REQUEST_ID, request_id_from
-
-    assert REQUEST_ID_PATTERN == f"^{_CALLER_REQUEST_ID.pattern}$"
+    """The wire model accepts exactly the ids the transport keeps, the one the transport
+    makes up included."""
+    from server.core.request_ids import CALLER_REQUEST_ID, request_id_from
+    from server.knowledge.api.models_reports import KnowledgeReportSearch
 
     def accepted(request_id: str) -> bool:
         try:
@@ -2943,7 +3325,7 @@ def test_a_request_id_the_transport_accepts_is_accepted_in_a_report() -> None:
 
     made_up = request_id_from("not an id")
     samples = ["a", "A.b_c-9", "x" * 64, made_up, "", "x" * 65, "a b", "a\n", "é", "a/b"]
-    in_transport = [bool(_CALLER_REQUEST_ID.fullmatch(s)) for s in samples]
+    in_transport = [bool(CALLER_REQUEST_ID.fullmatch(s)) for s in samples]
     assert [accepted(s) for s in samples] == in_transport
     assert in_transport == [True] * 4 + [False] * 6
 
@@ -3057,7 +3439,7 @@ def test_a_repeated_filing_keeps_the_first_search(
     gate a first filing with a reference waits for."""
     first = _filed(monkeypatch, hits=[_hit("memory", "policy/refunds")])
     held = store.rows[first]["search"]
-    monkeypatch.setattr(reports_app, "_require_fleet", _unread)
+    monkeypatch.setattr(reports_app, "require_fleet", _unread)
     record.failure = AssertionError("a repeat read the read record")
     other = _search(request_id="another-request", op="search.query", hits=[_hit("memory", "k2")])
     for search in (other, None):
@@ -3162,7 +3544,7 @@ def test_an_older_replica_blocks_a_search_reference(
     at = reports_app.SEARCH_MIGRATION
     fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (at - 1, at)])
     monkeypatch.setattr(ch, "get_client", lambda: fleet)
-    monkeypatch.setattr(reports_app, "_require_fleet", _REQUIRE_FLEET)
+    monkeypatch.setattr(reports_app, "require_fleet", _REQUIRE_FLEET)
     _as(monkeypatch, "alice")
     filing = {**MISSING, "problem": "No refund policy."}
     sent = _search(hits=[_hit("memory", "policy/refunds")])
@@ -3185,3 +3567,304 @@ def test_an_older_replica_blocks_a_search_reference(
     # enough for it to answer UNKNOWN_ARGUMENT.
     fields = sorted(f for f in KnowledgeReportsSubmitInput.model_fields if f != "search")
     assert arg_check.closest_field("search", fields) is None
+
+
+# ---- removal requests: the domain rule ----------------------------------------------
+
+ERASURE_ID = "3f1c2f0e-7b0a-4c59-9d0e-2a4c8f1e5b77"
+
+
+def test_the_removal_request_migration_constant_names_its_file() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    name = f"{rules.REMOVAL_REQUEST_MIGRATION:03d}_report_resolution_action.sql"
+    assert [p.name for p in migrations.glob("*_report_resolution_action.sql")] == [name]
+
+
+@pytest.mark.parametrize(
+    ("action", "kind", "ref", "reason"),
+    [
+        ("resolve", "excluded", "", ""),
+        ("resolve", "deleted_for_good", "", ""),
+        ("resolve", "deleted_for_good", "r_7", ""),
+        ("resolve", "rule_added", "r_1", ""),
+        ("resolve", "rule_added", "r_4294967295", ""),
+        ("resolve", "speaker_erasure", ERASURE_ID, ""),
+        ("dismiss", "declined", "", "kept for the audit"),
+        ("dismiss", "declined", "", "x" * rules.DECLINE_REASON_CHARS),
+    ],
+)
+def test_each_resolution_action_that_fits_is_accepted(
+    action: str, kind: str, ref: str, reason: str
+) -> None:
+    rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
+
+
+@pytest.mark.parametrize(
+    ("action", "kind", "ref", "reason"),
+    [
+        # A rule id is r_<n>, n a UInt32 above 0.
+        ("resolve", "rule_added", "r_abc123", ""),
+        ("resolve", "rule_added", "r_0", ""),
+        ("resolve", "rule_added", "r_", ""),
+        ("resolve", "rule_added", "r_4294967296", ""),
+        ("resolve", "rule_added", "", ""),
+        ("resolve", "excluded", "r_1", ""),
+        ("resolve", "excluded", "anything", ""),
+        ("resolve", "deleted_for_good", ERASURE_ID, ""),
+        ("resolve", "speaker_erasure", "r_1", ""),
+        ("resolve", "speaker_erasure", "", ""),
+        ("dismiss", "declined", "", ""),
+        ("dismiss", "declined", "", "   "),
+        ("dismiss", "declined", "r_1", "why"),
+        # The wrong action for the kind.
+        ("dismiss", "excluded", "", ""),
+        ("resolve", "declined", "", "why"),
+        ("take", "excluded", "", ""),
+        # A reason goes with declined alone.
+        ("resolve", "excluded", "", "a note"),
+    ],
+)
+def test_a_resolution_action_that_does_not_fit_is_refused(
+    action: str, kind: str, ref: str, reason: str
+) -> None:
+    with pytest.raises(rules.ReportRefused) as refused:
+        rules.check_resolution_action(action, resolution_kind=kind, ref=ref, reason=reason)
+    assert refused.value.reason == "resolution_action_mismatch"
+
+
+@pytest.mark.parametrize(
+    ("metadata", "item"),
+    [
+        ({"ingested_format": "transcript"}, "meeting"),
+        ({"source_kind": "slack"}, "chat"),
+        ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat"),
+        ({"source_kind": "notion", "source_item_type": "meeting_transcript"}, "meeting"),
+        ({"source_kind": "notion", "source_item_type": "other_document"}, "page"),
+        ({"source_kind": "gdrive", "source_item_type": "other_document"}, ""),
+        ({}, ""),
+    ],
+)
+def test_a_removal_request_reaches_every_document_whose_map_names_its_authors(
+    metadata: dict[str, str], item: str
+) -> None:
+    """Fails when a page whose map names who wrote its blocks, which a person erasure acts
+    on, cannot be asked about, or a document that names no author can."""
+    assert rules.removal_item(metadata) == item
+
+
+def test_a_stored_action_keeps_its_address_and_kind_and_reads_without_them() -> None:
+    stored = rules.resolution_action_text(
+        "deleted_for_good", "r_7", "", "zoom://acme/abc", item="meeting"
+    )
+    assert json.loads(stored) == {
+        "kind": "deleted_for_good",
+        "ref": "r_7",
+        "reason": "",
+        "address": "zoom://acme/abc",
+        "item": "meeting",
+    }
+    assert rules.parse_resolution_action(stored) == {
+        "kind": "deleted_for_good",
+        "ref": "r_7",
+        "reason": "",
+        "address": "zoom://acme/abc",
+        "item": "meeting",
+        "saga": "",
+    }
+    assert rules.parse_resolution_action("") is None
+    assert rules.parse_resolution_action("not json") is None
+    # The kind names the item it took out, and no other.
+    assert rules.recorded_item(stored, "zoom://acme/abc") == "meeting"
+    assert rules.recorded_item(stored, "zoom://acme/other") == ""
+    assert rules.recorded_item(stored, "") == ""
+    unnamed = rules.resolution_action_text("excluded", "", "", "zoom://acme/abc")
+    assert rules.recorded_item(unnamed, "zoom://acme/abc") == ""
+    page = rules.resolution_action_text(
+        "excluded", "", "", "https://wiki.example.com/p", item="page"
+    )
+    assert rules.recorded_item(page, "https://wiki.example.com/p") == "page"
+    served = reports_app.served_action(stored)
+    assert served is not None and served.model_dump() == {
+        "kind": "deleted_for_good",
+        "ref": "r_7",
+        "reason": "",
+    }
+
+
+def test_submit_files_no_removal_request() -> None:
+    """`knowledge.reports.submit` keeps the writer's three kinds: a removal request is
+    asked with `knowledge.reports.request_removal`, a viewer's op."""
+    body = {"org": ORG, "namespace": NS, "kind": "remove", "problem": "Take it out."}
+    with pytest.raises(PydanticValidationError, match="kind"):
+        KnowledgeReportsSubmitInput(**body)
+
+
+# ---- under the Postgres authority ------------------------------------------------------
+
+
+class _Heads:
+    """The store's reports as Postgres heads: a first version is an insert a filing of the
+    same report meets, a later one lands only while the head is at the version it read.
+    `moves` are changes another writer makes to a head just before a write lands."""
+
+    def __init__(self, store: _Store) -> None:
+        self.store = store
+        self.moves: list[dict[str, Any]] = []
+        self.people: list[set[str]] = []
+
+    async def committed(
+        self, org: str, namespace: str, started_s: int, people: set[str], **kw: Any
+    ) -> Any:
+        assert (kw["lock_key"], kw["busy"]) == (pg.REPORTS_LOCK_KEY, pg_reports.ReportsBusy)
+        self.people.append(set(people))
+        return await kw["write"](None)
+
+    def _move(self, report_id: str) -> None:
+        if self.moves:
+            head = self.store.rows[report_id]
+            head.update(self.moves.pop(0), version=head["version"] + 1)
+
+    async def insert_new(self, conn: Any, row: dict[str, Any]) -> int | None:
+        if row["report_id"] in self.store.rows:
+            return None
+        await self.store.insert_version(row)
+        return 1
+
+    async def update_at_version(self, conn: Any, row: dict[str, Any], read_version: int) -> bool:
+        self._move(row["report_id"])
+        if self.store.rows[row["report_id"]]["version"] != read_version:
+            return False
+        await self.store.insert_version(row)
+        return True
+
+
+@pytest.fixture
+def heads(store: _Store, monkeypatch: pytest.MonkeyPatch) -> _Heads:
+    """The Postgres authority over `store`: no claim, no write fence."""
+    h = _Heads(store)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(record_writes, "committed", h.committed)
+    monkeypatch.setattr(pg_reports, "insert_new", h.insert_new)
+    monkeypatch.setattr(pg_reports, "update_at_version", h.update_at_version)
+    monkeypatch.setattr(pg_reports, "copied", AsyncMock(return_value=False))
+
+    def no_claim(name: str) -> Any:
+        raise AssertionError(f"a claim under the Postgres authority: {name}")
+
+    monkeypatch.setattr(record_writes, "claim", no_claim)
+    return h
+
+
+def test_a_postgres_filing_inserts_the_head_with_no_claim_or_fence(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    out = _submit()
+    assert (out.state, out.version) == ("open", 1)
+    [row] = store.inserts
+    assert (row["report_id"], row["reporter"], row["actor"]) == (
+        out.report_id,
+        "alice",
+        "human:alice",
+    )
+    assert heads.people == [{"alice", "-"}] and store.fences == []
+
+
+def test_a_postgres_filing_that_meets_the_same_filing_answers_its_head(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a filing whose insert met the report's head answers 'open' at version 1:
+    the head another filing left, maybe taken since, is the answer."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    taken = {**store.rows[rid], "state": "taken", "version": 2}
+    calls = iter([None, dict(taken)])
+
+    async def latest(org: str, namespace: str, report_id: str, **_: Any) -> Any:
+        # The early read finds nothing: the other filing lands between it and the insert.
+        return next(calls)
+
+    monkeypatch.setattr(reports_store, "latest", latest)
+    out = _submit()
+    assert (out.report_id, out.state, out.version) == (rid, "taken", 2)
+    assert len(store.inserts) == 1
+
+
+def test_a_postgres_update_that_finds_the_head_moved_decides_again_from_it(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update writes over a head another write moved, losing that write, or
+    answers busy at the first move instead of reading the head again."""
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    heads.moves.append({"evidence": ["run:r9"]})
+    out = _update(report_id=rid, action="take")
+    assert (out.state, out.version) == ("taken", 3)
+    row = store.rows[rid]
+    assert (row["assignee"], row["evidence"]) == ("maria", ["run:r9"])
+    assert [r["version"] for r in store.inserts] == [1, 3] and store.fences == []
+
+
+def test_a_postgres_update_keeps_its_expected_version_across_a_moved_head(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    _as(monkeypatch, "maria", Role.ADMIN)
+    heads.moves.append({"state": "taken", "assignee": "bob"})
+    with pytest.raises(PreconditionFailedError, match="at version 2"):
+        _update(report_id=rid, action="dismiss", reason="Duplicate.", expected_version=1)
+    assert len(store.inserts) == 1
+
+
+def test_a_postgres_change_whose_head_keeps_moving_answers_busy(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit().report_id
+    heads.moves.extend({"related": []} for _ in range(2))
+    # No wait: the first moved head is the last one read.
+    monkeypatch.setattr(record_writes, "CLAIM_WAIT_S", 0.0)
+    _as(monkeypatch, "maria", Role.ADMIN)
+    with pytest.raises(OverloadedError):
+        _update(report_id=rid, action="take")
+    _as(monkeypatch, "alice")
+    with pytest.raises(OverloadedError):
+        asyncio.run(
+            reports_app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(
+                    org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"]
+                )
+            )
+        )
+    assert len(store.inserts) == 1
+
+
+def test_postgres_evidence_reads_the_head_again_and_tells_no_one_else_it_exists(
+    store: _Store, heads: _Heads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, "alice")
+    _target(monkeypatch, (3, "a" * 64))
+    rid = _submit(evidence=["run:r1"]).report_id
+    heads.moves.append({"evidence": ["run:r1", "run:r3"]})
+    out = asyncio.run(
+        reports_app.handle_knowledge_reports_evidence(
+            KnowledgeReportsEvidenceInput(org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"])
+        )
+    )
+    assert out.version == 3 and store.rows[rid]["evidence"] == ["run:r1", "run:r3", "run:r2"]
+    _as(monkeypatch, "carol")
+    with pytest.raises(NotFoundError):
+        asyncio.run(
+            reports_app.handle_knowledge_reports_evidence(
+                KnowledgeReportsEvidenceInput(
+                    org=ORG, namespace=NS, report_id=rid, evidence=["run:r2"]
+                )
+            )
+        )

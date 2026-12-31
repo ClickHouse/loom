@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = ">=3.11,<3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["lfx==1.13.3", "clickhouse-loom>=1.2.0,<2"]
+# Each Langflow release pins one LFX version, so the extension allows every release of the
+# LFX minors its CI check installs, from the lowest one tested.
+dependencies = ["lfx>=1.13.3,<1.15", "clickhouse-loom>=1.2.0,<2"]
 
 [project.urls]
 Repository = "https://github.com/ClickHouse/loom"

@@ -374,7 +374,7 @@ def test_the_verifier_names_the_tier_that_failed() -> None:
             True,
         ),
         (
-            "From which country does the sport, with which Carlos Gómez is associated, come from?",
+            "From which country does the sport, with which Inés Ruíz is associated, come from?",
             True,
         ),
         ("What is the job title of the chairperson of the political organization Fatah?", True),

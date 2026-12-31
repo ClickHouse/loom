@@ -19,7 +19,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.ch import shared_work
+from server.core.ch import shared_work, uncounted_in_request
 from server.core.ch_names import split_table
 
 log = logging.getLogger(__name__)
@@ -57,8 +57,8 @@ async def probe_patch_parts(ch: Any, table: str = TABLE) -> int | None:
     """Active patch parts of `table`; None when the read fails."""
     db, name = split_table(table)
     try:
-        # The reading is the process's: it is not sent as one caller's.
-        with shared_work():
+        # The reading is the process's: it is not sent as one caller's, nor counted on one.
+        with shared_work(), uncounted_in_request():
             rows = await ch.query_all(PATCH_PARTS_SQL, params={"db": db, "t": name})
         value = int(rows[0].get("patch_parts") or 0) if rows else 0
     except Exception as e:  # noqa: BLE001 — the probe is advisory; a failure reads as "not patch-free"
@@ -81,34 +81,17 @@ async def patch_free(ch: Any, *, table: str = TABLE, ttl_seconds: float | None =
     return entry is not None and entry[0] == 0
 
 
-def codes_first_mode(raw: Any) -> str:
-    """`auto` | `on` | `off` for the main fact leg's codes flag."""
-    s = str(raw if raw is not None else "auto").strip().lower()
-    if s in ("on", "true", "1", "yes"):
-        return "on"
-    if s in ("off", "false", "0", "no"):
-        return "off"
-    return "auto"
-
-
 async def fact_codes_first(ch: Any, *, settings_obj: Any | None = None, table: str = TABLE) -> bool:
-    """Whether the main fact leg reads codes-first now: `on` pins it, `off`
-    pins it off, `auto` (default) follows the patch-part probe. In every mode
-    the setting name only ships when the replica probe says the server knows
-    it."""
+    """Whether the main fact leg reads codes-first now: never when the deployment switch
+    (`vector_search_quantized_codes`) is off or the memory class's default method is
+    `exact`; otherwise while the patch-part probe reads zero patch parts."""
     if settings_obj is None:
         from server.settings import settings as _default_settings
 
         settings_obj = _default_settings
-    from server.core.vectors.quantized_setting import quantized_codes_supported
-
-    deployment_on = bool(settings_obj.vector_search_quantized_codes)
-    if not (deployment_on and quantized_codes_supported()):
+    if not settings_obj.vector_search_quantized_codes:
         return False
-    mode = codes_first_mode(settings_obj.memory_search_fact_codes_first)
-    if mode == "on":
-        return True
-    if mode == "off":
+    if settings_obj.vector_method_default_memory == "exact":
         return False
     return await patch_free(
         ch,
@@ -120,7 +103,6 @@ async def fact_codes_first(ch: Any, *, settings_obj: Any | None = None, table: s
 __all__ = [
     "PATCH_PARTS_SQL",
     "TABLE",
-    "codes_first_mode",
     "fact_codes_first",
     "last_reading",
     "patch_free",

@@ -12,7 +12,7 @@ behave exactly as memory.search.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core import tenant_slots
 from server.core.llm_free import refuse_synthesis
@@ -23,9 +23,15 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
+from server.memory.app.search.hit_labels import label_memory_hits
+from server.memory.domain.search_types import hit_row
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from server.core.label_scope import LabelScope
+    from server.llm.client import LLMClient
     from server.memory.app.ask.result import MemoryAskResult
     from server.memory.app.ask.source_context import PreparedKnowledge
 
@@ -37,9 +43,8 @@ def _body_kwargs(input: MemoryAskInput) -> dict[str, Any]:
     `source_span_chars` when set. The pool read pins bodies="none" after this and is
     unaffected.
 
-    An unset `bodies` pins "full" on the leg — the reader synthesizes from whole bodies at
-    every k, never from the excerpt tier memory.search serves an unpinned caller above
-    memory_search_excerpt_bodies_k."""
+    An unset `bodies` pins "full" on the leg: the reader synthesizes from the write-time
+    clip, whatever `bodies` the namespace's retrieval defaults set for memory.search."""
     out: dict[str, Any] = {"bodies": input.bodies or "full"}
     if input.body_budget_tokens is not None:
         out["body_budget_tokens"] = int(input.body_budget_tokens)
@@ -119,6 +124,16 @@ def _ask_search_input(
     return search_input
 
 
+def _optional_tier(model: str) -> LLMClient | None:
+    """The client of the cheap or mid tier, or None, as with the tier off, when the model's
+    provider has no key: the strong tier answers then."""
+    from server.llm.client import get_llm_client_for_model
+    from server.llm.fake import KeylessLLMClient
+
+    client = get_llm_client_for_model(model)
+    return None if isinstance(client, KeylessLLMClient) else client
+
+
 async def _ask_clients(
     input: MemoryAskInput, settings: Any
 ) -> tuple[Any, Any, Any, Any, bool, float]:
@@ -165,16 +180,12 @@ async def _ask_clients(
 
                 llm = get_llm_client()
             if cheap_model and cheap_model != synth_model:
-                from server.llm.client import get_llm_client_for_model
-
-                llm_cheap = get_llm_client_for_model(cheap_model)
+                llm_cheap = _optional_tier(cheap_model)
             # The mid tier — the request's pin over the setting; "off" is the control arm of an
             # A/B on a server that has one.
             mid_model = str(input.mid_model or "").strip() or _s.memory_ask_mid_model.strip()
             if mid_model and mid_model.lower() != "off" and mid_model != synth_model:
-                from server.llm.client import get_llm_client_for_model
-
-                llm_mid = get_llm_client_for_model(mid_model)
+                llm_mid = _optional_tier(mid_model)
 
     # The traffic class's tier policy. A class the map marks `strong: false` answers on the
     # cheap tier alone (no escalation); the default map leaves every tier eligible for every
@@ -186,7 +197,10 @@ async def _ask_clients(
         llm_mid = None
 
     # Exact-prompt response cache: wrap the routed clients so every synthesis-path call —
-    # cheap, strong, deep selector, judges — is a point read before it is a provider call.
+    # cheap, strong, deep selector, judges — is a point read before it is a provider call,
+    # except a call whose prompt holds text no memory key names
+    # (`synthesis._holds_unkeyed_text` lists the kinds) and the consistency judge of an ask
+    # that sent such a prompt (`synthesis._uncached_when`).
     # Per request: the wrapper's counters are this ask's and ride the output.
     llm_cached = None
     if llm is not None and _llm_cache_on(input, settings):
@@ -204,8 +218,15 @@ async def _ask_clients(
 
 def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
     """Whether a stored answer may serve this ask: the per-request switch, else the server
-    flag for the namespace; only an ask that would synthesize. A namespace whose cost cap
-    leaves no model still counts, as only a budget read would show it."""
+    flag for the namespace; only an ask that would synthesize, and none for an audience
+    that narrows the read, however it is named: a stored answer names no audience, and
+    one named by the header or by the token is no field of the shape, so the caller's
+    answer would be served for it and its answer to the caller. A namespace whose cost
+    cap leaves no model still counts, as only a budget read would show it."""
+    from server.auth import reach as auth_reach
+
+    if auth_reach.narrowed():
+        return False
     on = input.precedents
     if on is None:
         on = bool(settings.memory_ask_precedents) and _precedents_namespace_allowed(
@@ -214,25 +235,62 @@ def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
     return bool(on) and input.allow_synthesis
 
 
-def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str, str]:
-    """(precedent key, request-shape digest); both '' when precedent reuse is off."""
-    precedent_key = ""
-    precedent_shape = ""
-    if _precedents_on(input, settings) and llm is not None:
-        from server.memory.domain.precedents import precedent_key as _pkey
+async def _ask_precedent(
+    input: MemoryAskInput, llm: Any, settings: Any, *, held_out: bool
+) -> tuple[str, str, dict[str, LabelScope] | None]:
+    """(precedent key, request-shape digest, the label scopes the shape was hashed from);
+    '', '' and None when precedent reuse is off (`_precedents_on`). `held_out` is the
+    probation hold the ask read (`ask_shape_sha256`)."""
+    if not (_precedents_on(input, settings) and llm is not None):
+        return "", "", None
+    from server.memory.domain.precedents import precedent_key
 
-        precedent_shape = ask_shape_sha256(input, settings)
-        precedent_key = _pkey(input.query, precedent_shape)
-    return precedent_key, precedent_shape
+    scopes = await precedent_scopes(input, settings)
+    precedent_shape = await ask_shape_sha256(input, settings, scopes, held_out=held_out)
+    return precedent_key(input.query, precedent_shape), precedent_shape, scopes
+
+
+async def handle_memory_ask_op(input: MemoryAskInput) -> MemoryAskOutput:
+    """The memory.ask op: the answer, with the audience label of each memory it lists in
+    `results` (`hit_labels`). A caller inside another read (a brief) calls
+    `handle_memory_ask`, which labels none."""
+    out = await handle_memory_ask(input)
+    await label_memory_hits(input.org, input.namespace, out.results)
+    return out
 
 
 async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
-    from server.memory.app.ask.source_context import prepare_knowledge
-    from server.memory.domain.ask_routing import is_corpus_task
+    from server.settings import settings
 
     input = input.model_copy(deep=True)
     if input.allow_synthesis:
         refuse_synthesis("memory.ask", "allow_synthesis=false")
+    # With no server LLM (LOOM_LLM_PROVIDER=none) the ask answers as allow_synthesis=false
+    # does: its evidence, no budget read and no model client, and the reason it wrote no
+    # answer.
+    llm_off = input.allow_synthesis and settings.llm_disabled()
+    if llm_off:
+        input = input.model_copy(update={"allow_synthesis": False})
+    out = await _handle_ask(input)
+    if llm_off and out.source == "retrieval_only":
+        out.abstain_reason = "llm_disabled"
+        # memory.brief carries no abstain_reason: the note tells its caller too.
+        degradations.partial("llm", "answer_not_synthesized", "LOOM_LLM_PROVIDER=none")
+    return out
+
+
+async def _handle_ask(input: MemoryAskInput) -> MemoryAskOutput:
+    from server.llm.cache import set_window_keys
+    from server.memory.app.ask.source_context import prepare_knowledge
+    from server.memory.app.ask_literal_evidence import LAST_LITERAL_STATEMENTS
+    from server.memory.domain.ask_routing import is_corpus_task
+
+    # The count is this ask's own: a context that runs several asks one after the other
+    # checks none against the turns an earlier one read.
+    LAST_LITERAL_STATEMENTS.set(0)
+    # So are the keys its cached model calls list: until this ask settles its window
+    # they list none an earlier ask of the context published.
+    set_window_keys(())
     # A time field answers from the version history by its own short path: nothing
     # below serves a request that carries one.
     instants = past_time_search.asked("memory.ask", input)
@@ -292,13 +350,24 @@ async def _handle_prepared_ask(
     if not scaffold:
         retrieval_query = input.query
 
+    # The live default is read once: the precedent's key and every search of the ask take
+    # the scope it settles.
+    if input.namespace_scope is None:
+        input = input.model_copy(
+            update={"namespace_scope": settings.memory_search_default_namespace_scope}
+        )
     search_input = _ask_search_input(input, retrieval_query, uid=uid, rid=rid, sid=sid)
+    # The probation hold is live too and read once, here: the precedent's key and every
+    # leg of the ask take this value.
+    held_out = bool(settings.memory_ask_exclude_unverified_external)
 
     llm, llm_cheap, llm_mid, llm_cached, budget_capped, budget_ratio = await _ask_clients(
         input, settings
     )
 
-    precedent_key, precedent_shape = _ask_precedent(input, llm, settings)
+    precedent_key, precedent_shape, scopes = await _ask_precedent(
+        input, llm, settings, held_out=held_out
+    )
 
     # The run's own notes precede the memories in the prompt.
     scratchpad = ""
@@ -329,6 +398,7 @@ async def _handle_prepared_ask(
         gh_items_fallback=input.gh_items_fallback,
         precedent_key=precedent_key,
         precedent_shape=precedent_shape,
+        precedent_scopes=scopes,
         world_knowledge=(input.world_knowledge or None),
         recent_messages=[m.model_dump() for m in (input.recent_messages or [])],
         presupposition_rule=input.presupposition_rule,
@@ -340,6 +410,7 @@ async def _handle_prepared_ask(
         route_prior_max_cheap=input.route_prior_max_cheap,
         default_answer_chars=input.default_answer_chars,
         prepared_knowledge=prepared,
+        held_out=held_out,
     )
     degradations.restore(pending_noted)
 
@@ -351,6 +422,7 @@ async def _handle_prepared_ask(
     _grounding = _grounding_for(res, retrieval_query, input)
     out = MemoryAskOutput(
         answer=res.answer,
+        source_class=_served_class(res),
         source=res.source,  # type: ignore[arg-type]
         abstain=res.abstain,
         abstain_reason=res.abstain_reason,
@@ -411,6 +483,13 @@ async def _handle_prepared_ask(
     )
     out._knowledge_passages = list(res.knowledge_passages)
     return out
+
+
+def _served_class(res: MemoryAskResult) -> str:
+    """The class of the text the answer serves built from records (its answer, notes and
+    followed entities: `MemoryAskOutput.source_class`); '' when it serves none."""
+    built = res.answer or res.consistency_note or res.premise_note or res.entity_followed
+    return res.source_class if built else ""
 
 
 def _upstream_changed_keys(res: MemoryAskResult) -> list[str]:
@@ -475,6 +554,7 @@ async def _route_to_synthesize(
         from server.knowledge.app.synthesize import handle_knowledge_synthesize
         from server.memory.api.models_ask import MemoryAskOutput
         from server.memory.app.agent_rules import request_rule_agent, served_hits
+        from server.memory.app.ask.result import answer_class
 
         async def search(top_k: int) -> list[Any]:
             if prepared.request is None:
@@ -507,21 +587,27 @@ async def _route_to_synthesize(
             hits,
             max_docs=int(settings.memory_ask_synthesize_route_max_docs),
         )
-        if not docs:
+        # One synthesis reads one namespace: documents spread over the collections inside
+        # a searched collection have no one place to be read in.
+        places = {namespace or input.namespace for namespace, _uri in docs}
+        if len(places) != 1:
             return None
         synth = await handle_knowledge_synthesize(
             KnowledgeSynthesizeInput(
                 org=input.org,
-                namespace=input.namespace,
+                namespace=places.pop(),
                 user_id=input.user_id or "-",
-                source_uris=docs,
+                source_uris=[uri for _namespace, uri in docs],
                 task=input.query,
             )
         )
         if synth.abstain or not synth.answer:
             return None
+        read = set(docs)
         return MemoryAskOutput(
             answer=synth.answer,
+            # the documents read whole, by the class their hits name
+            source_class=answer_class(h for h in hits if ask_routing.document_of(h) in read),
             source="synthesized",
             abstain=False,
             memory_keys=[],
@@ -689,13 +775,19 @@ _ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "run_id", "preceden
 # fields, only a value off its default is hashed, so a release that adds a setting
 # keeps the stored precedents. The precedent settings only decide whether to reuse.
 _ASK_SHAPE_SETTINGS = ("memory_ask_", "memory_search_", "memory_rrf_")
+# The probation hold, read by `_handle_prepared_ask` and passed on as `held_out`.
+_PROBATION_HOLD: Final = {
+    "memory_ask_exclude_unverified_external": "read once per ask, hashed as read"
+}
 
 
 # Names of the settings that bound how long a call waits or retries, not what it answers.
 _OPERATIONAL_SUFFIXES = ("_timeout_s", "_timeout_ms", "_bound_s", "_bound_retries", "_wall_ms")
 
 
-def _shape_settings(settings: Any) -> dict[str, Any]:
+def _shape_settings(settings: Any, held_out: bool) -> dict[str, Any]:
+    """The settings of the shape that are off their default, by name. The probation hold
+    is hashed as `held_out`, the value the ask read, not as the live setting reads now."""
     shape = {}
     for name, field in type(settings).model_fields.items():
         if not name.startswith(_ASK_SHAPE_SETTINGS) or name.startswith("memory_ask_precedent"):
@@ -704,24 +796,58 @@ def _shape_settings(settings: Any) -> dict[str, Any]:
         # a call cut short already changes the window the precedent is checked against.
         if name.endswith(_OPERATIONAL_SUFFIXES) or "_ttl" in name:
             continue
-        value = getattr(settings, name)
+        value = held_out if name in _PROBATION_HOLD else getattr(settings, name)
         if value != field.get_default(call_default_factory=True):
             shape[name] = value
     return shape
 
 
-def ask_shape_sha256(input: MemoryAskInput, settings: Any) -> str:
-    """sha256 over the ask's non-default, non-identity fields. A `user_id` or
-    `session_id` the read filters on is part of the shape, whatever the read
-    scope: a namespace-scoped ask that names no user shares its precedent
-    with the namespace's readers, and one filtered to a user (by the body or
-    by the token) never shares it with another user. The identity hashed is
-    the one the read runs under: the token's read filters are pinned first,
-    so a token bound to one end user never shares a precedent with another
-    user's token whatever the body names. The agent whose promoted rules the
-    knowledge passages serve is part of the shape when it is not the body's
-    agent ('-' when the body sends none), so a bot's token never reuses an
-    answer drawn from another bot's rule."""
+async def precedent_scopes(input: MemoryAskInput, settings: Any) -> dict[str, LabelScope]:
+    """The request's label scope of each namespace the ask's search reads, by namespace:
+    the addressed one, or under `all_mine` the caller's fan-out as the search splits it.
+    Each is read alone (`label_scope.scope(org, [namespace])`), the scope the search legs
+    and the ask's lookups read of that namespace, from the same request memo."""
+    from server.core import label_scope
+
+    targets = [input.namespace]
+    scope = input.namespace_scope or settings.memory_search_default_namespace_scope
+    if scope == "all_mine":
+        from server.auth.fanout import resolve_fanout
+
+        targets = (await resolve_fanout(input.org)).split(input.namespace).read
+    return {t: await label_scope.scope(input.org, [t]) for t in sorted(set(targets))}
+
+
+def _label_shape(namespace: str, scopes: Mapping[str, LabelScope]) -> dict[str, Any]:
+    """What the ask's search may read of the namespaces it reads (`precedent_scopes`).
+    Where every reader of each reads the same rows (`LabelScope.plain`) the shape names the
+    namespaces read beside the addressed one, which keys the precedent's row; otherwise
+    each scope whole (`LabelScope.cache_key`), so a reader who holds a label never shares
+    an answer with one who does not."""
+    if all(s.plain for s in scopes.values()):
+        return {"beside": [t for t in sorted(scopes) if t != namespace]}
+    return {"scopes": [scopes[t].cache_key for t in sorted(scopes)]}
+
+
+async def ask_shape_sha256(
+    input: MemoryAskInput,
+    settings: Any,
+    scopes: Mapping[str, LabelScope] | None = None,
+    *,
+    held_out: bool,
+) -> str:
+    """sha256 over the ask's non-default, non-identity fields and what its search may read
+    (`_label_shape` of `scopes`, read here when not given). A `user_id` or `session_id` the
+    read filters on is part of the shape, whatever the read scope: a namespace-scoped ask
+    that names no user shares its precedent with the namespace's readers, and one filtered
+    to a user (by the body or by the token) never shares it with another user. The identity
+    hashed is the one the read runs under: the token's read filters are pinned first, so a
+    token bound to one end user never shares a precedent with another user's token whatever
+    the body names. The agent whose promoted rules the knowledge passages serve is part of
+    the shape when it is not the body's agent ('-' when the body sends none), so a bot's
+    token never reuses an answer drawn from another bot's rule. `held_out` is the probation
+    hold as the ask read it, the value its legs take: the shape reads the live setting for
+    it nowhere, since that can change while the ask runs."""
     import hashlib
     import json
 
@@ -738,9 +864,28 @@ def ask_shape_sha256(input: MemoryAskInput, settings: Any) -> str:
     # An empty body agent is served as '-', so only a pin that changes the agent adds the key.
     if rule_agent != (input.agent or "-"):
         shape["rule_agent"] = rule_agent
-    # Absent, not empty, at every default: the shape a build without this key hashed.
-    if shaped := _shape_settings(settings):
+    # Absent, not empty, at every default, so a release that adds a setting keeps the
+    # stored precedents.
+    if shaped := _shape_settings(settings, held_out):
         shape["settings"] = shaped
+    # Always set, so no precedent keyed by a shape without it, which every reader of the
+    # namespace shared, matches.
+    if scopes is None:
+        scopes = await precedent_scopes(input, settings)
+    shape["label_scope"] = _label_shape(input.namespace, scopes)
+    # Set while probation holds rows out, so no precedent keyed without it matches: a
+    # build that held no raw turn out may have written one from a turn this ask may not
+    # read, and a stored answer names no turn it read.
+    if held_out:
+        shape["held_turns"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
+    # stores the answer of an ask that read a raw turn may have written one from a turn
+    # this ask's caller does not read, and a stored answer names no caller's reach.
+    shape["read_no_turn"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build whose
+    # ask read rows beside its searches outside the bounds of the read may have written
+    # one from a row this ask does not read, and a stored answer names no row it read.
+    shape["side_reads_in_bounds"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -758,7 +903,7 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
     # An evaluation read credits nothing.
     if not input.reinforce:
         return
-    from server.memory.app.recall_credit import is_measurement_read
+    from server.memory.app.recall_credit import is_measurement_read, reader_label
 
     if is_measurement_read(agent=input.agent):
         return  # a bench / probe label is a measurement read
@@ -778,19 +923,22 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
     for h in hits:
         key = str(getattr(h, "memory_key", "") or "")
         if key in cited:
-            ns_keys.setdefault(getattr(h, "namespace", "") or input.namespace, []).append(key)
+            # The row's own namespace: a labelled row's derived shadow, not its target,
+            # whose copy of the key the answer did not cite.
+            ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
 
     async def _bg() -> None:
         try:
             from server.memory.store import usage as memory_repo_usage
 
             # The ask's own credit is `used_cited`, not `used` — `used` is what an agent
-            # reports (memory.outcome / run.complete).
+            # reports (memory.outcome / run.complete). On a copy the reader's labels admit.
             await memory_repo_usage.record_usage_for_keys(
                 input.org,
                 ns_keys,
                 event_type=memory_repo_usage.USED_CITED_EVENT,
                 agent=input.agent,
+                label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — credit never fails an answer
             log.warning("memory.ask: cited-used credit failed (non-fatal): %s", e)
@@ -877,7 +1025,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
     weight is tuned separately."""
     if not input.reinforce:
         return
-    from server.memory.app.recall_credit import is_measurement_read
+    from server.memory.app.recall_credit import is_measurement_read, reader_label
 
     if is_measurement_read(agent=input.agent):
         return  # a bench / probe label is a measurement read
@@ -890,7 +1038,8 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
     ns_keys: dict[str, list[str]] = {}
     for h in hits:
         if str(getattr(h, "memory_key", "") or "") == key:
-            ns_keys.setdefault(getattr(h, "namespace", "") or input.namespace, []).append(key)
+            # The row's own namespace, as the cited-used credit takes it.
+            ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
             break
     if not ns_keys:
         return  # the judge named a key the pool did not carry: nothing to mark
@@ -904,6 +1053,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
                 ns_keys,
                 event_type="contradicted",
                 agent=input.agent,
+                label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — a dropped mark never fails an answer
             log.warning("memory.ask: contradicted mark failed (non-fatal): %s", e)
