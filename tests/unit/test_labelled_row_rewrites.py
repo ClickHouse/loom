@@ -2732,27 +2732,22 @@ async def test_a_kind_rows_move_beside_a_kept_version_is_refused_as_a_kind_row_a
     assert _live(store, OLD) == {NS: source, SHADOW: kept}
 
 
-async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kind_row(
+async def test_a_move_stored_apart_over_a_decision_at_the_new_key_is_refused(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A person stands behind a decision of the namespace at the new key. A move of a
-    semantic row whose value restates it, after a read of `s`, would store its row in the
-    shadow and supersede the decision (`labels.retires_kind_row`), so it is refused 422
-    `label_too_wide`, cause `record`, with nothing stored, before the guards that would
-    keep the held head's type. Fails when the row lands in the shadow under `s` and the
-    decision is tombstoned, apart from its record in the namespace."""
-    from server.memory.store import protection_gate
-
-    value = "we chose the queue"
-    await _set(value, key=NEW, label=None, memory_type="decision")
+    """A decision of the namespace holds the new key. A move of a semantic row with a value
+    written after a read of `s` would store its row in the shadow and supersede the
+    decision (`labels.retires_kind_row`), so it is refused 422 `label_too_wide`, cause
+    `record`, naming `s`, with nothing stored. Fails when the row lands in the shadow under
+    `s` and the decision is tombstoned, apart from its record in the namespace."""
+    await _set("we chose the queue", key=NEW, label=None, memory_type="decision")
     await _set("Deploys freeze on Friday.", key=OLD, label=None)
     live = {key: _live(store, key) for key in (OLD, NEW)}
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, READ_S)
-    monkeypatch.setattr(protection_gate, "holds", lambda head: True)
     before = list(store.versions)
     with pytest.raises(LabelTooWideError) as refused:
-        await mv.handle_memory_move(_move(value=value))
+        await mv.handle_memory_move(_move(value=REWRITTEN))
     detail = refused.value.to_detail()
     assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
     assert store.versions == before

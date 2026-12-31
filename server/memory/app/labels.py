@@ -2075,7 +2075,7 @@ def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
     return memory_type in KIND_TYPES or is_decision(memory_type, tags)
 
 
-def retires_kind_row(pair: Pair[Any], stored_in: str, label: LabelSet | None) -> bool:
+def retires_kind_row(pair: Pair[Any], stored_in: str, label: LabelSet) -> bool:
     """Whether a keyed write of `label` whose row lands in `stored_in` supersedes a kind row
     of the namespace itself (`is_kind_row`) that the request reads: when `label` stores the
     row apart, one of the key's versions under the target that go with it (`Pair.others`,
@@ -2083,7 +2083,7 @@ def retires_kind_row(pair: Pair[Any], stored_in: str, label: LabelSet | None) ->
     the row has. That row's record would stay paired with a version no reader is served.
     A kept row supersedes none, and a version the request does not read is never judged,
     as it is never compared: it is superseded as any such version is."""
-    if label is None or not label.stored_apart:
+    if not label.stored_apart:
         return False
     retired = pair.admitted(pair.others(stored_in, kept=is_kept(label)))
     return any(
