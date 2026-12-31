@@ -253,6 +253,103 @@ describe("the token form", () => {
     });
   });
 
+  describe("a delegated standard token", () => {
+    const team = row("team", { role: "jwt", token_role: "viewer" });
+    beforeEach(() => {
+      useStore.setState({
+        whoami: { ...admin, subject: "sa:review", is_service_account: true, delegated: true, namespaces: ["team"] },
+        myNamespaces: [team],
+      });
+      vi.mocked(listMine).mockResolvedValue([team]);
+    });
+
+    it("includes the named grant in Everything", async () => {
+      render(<Setup />);
+      const scope = await screen.findByTestId("token-read-scope", undefined, WAIT);
+      expect(await within(scope).findByText("team", undefined, WAIT)).toBeVisible();
+      expect((await create()).namespaces).toEqual(["*"]);
+    });
+
+    it("offers the verified role in a list and skips unverified names", async () => {
+      vi.mocked(listMine).mockResolvedValue([
+        team,
+        row("unknown", { role: "jwt" }),
+        row("none", { role: "jwt", token_role: null }),
+      ]);
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      expect(screen.queryByRole("checkbox", { name: /Read (unknown|none)/ })).toBeNull();
+      expect((await create()).namespaces).toEqual([{ namespace: "team", role: "viewer" }]);
+    });
+
+    it("limits the creator's grant to the verified role", async () => {
+      vi.mocked(listMine).mockResolvedValue([row("team", { inherited: true, token_role: "viewer" })]);
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      const request = await create();
+      expect(request.namespaces).toEqual([{ namespace: "team", role: "viewer" }]);
+      expect(request.saves_to).toBeUndefined();
+    });
+
+    it("keeps a named choice at the new lower role after a refresh", async () => {
+      const direct = row("ns-a", { token_role: "admin" });
+      vi.mocked(listMine)
+        .mockResolvedValueOnce([direct, { ...team, token_role: "writer" }])
+        .mockResolvedValueOnce([direct, team, row("weekly-review", { token_role: "admin" })]);
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      await createNamespaceNamed("weekly-review");
+      expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+      expect(await create()).toMatchObject({
+        namespaces: [
+          { namespace: "team", role: "viewer" },
+          { namespace: "weekly-review", role: "admin" },
+        ],
+        saves_to: "weekly-review",
+      });
+    });
+
+    it("requires a direct grant for capture even when the token can administer a name", async () => {
+      vi.mocked(listMine).mockResolvedValue([
+        { ...team, token_role: "admin" },
+        row("from-creator", { inherited: true, token_role: "admin" }),
+        row("direct", { token_role: "admin" }),
+      ]);
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read team" }, WAIT));
+      await userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+      expect(screen.queryByRole("checkbox", { name: /Read (team|from-creator)/ })).toBeNull();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Read direct" }));
+      expect(await create()).toMatchObject({
+        namespaces: [{ namespace: "direct", role: "writer" }],
+        saves_to: "direct",
+        capture_origin: "codex",
+      });
+    });
+
+    it("does not complete registration on a named role without its own grant", async () => {
+      const direct = row("ns-a", { token_role: "admin" });
+      vi.mocked(registerNamespace).mockResolvedValueOnce({
+        registered: true,
+        created: true,
+        namespace: "weekly-review",
+        updated_at: "",
+      });
+      vi.mocked(listMine)
+        .mockResolvedValueOnce([direct])
+        .mockResolvedValue([direct, row("weekly-review", { role: "jwt", token_role: "admin" })]);
+      render(<Setup />);
+      await createNamespaceNamed("weekly-review");
+      await userEvent.click(await screen.findByRole("button", { name: "Stop waiting" }, WAIT));
+      expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).not.toBeChecked();
+      expect(createToken).not.toHaveBeenCalled();
+    });
+  });
+
   it("keeps claim-only names out of the everything summary without dropping pending joins", async () => {
     vi.mocked(listMine).mockResolvedValue([
       row("ns-a"),
@@ -2133,6 +2230,7 @@ describe("the token form", () => {
     ["a delegated session", { delegated: true }],
   ])("standard preselected and my coding agent hidden for %s", async (_who, over) => {
     useStore.setState({ whoami: { ...admin, ...over } });
+    vi.mocked(listMine).mockResolvedValue([row("ns-a", { token_role: "admin" })]);
     render(<Setup />);
     await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
     expect(screen.queryByRole("radio", { name: "My coding agent (acts as you)" })).toBeNull();

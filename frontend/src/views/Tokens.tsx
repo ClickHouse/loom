@@ -29,6 +29,7 @@ import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
+import { rolePerRow, rowRole } from "../lib/role";
 import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
@@ -108,13 +109,30 @@ function writableWhenNamed(ns: string, mine: readonly MyNamespaceEntry[] | null)
   return isMemoryNamespace(ns, mine) || isCollectionName(ns);
 }
 
-// A name in the caller's token alone cannot be delegated.
-function isTokenGrant(entry: MyNamespaceEntry): entry is MyNamespaceEntry & { role: GrantRole } {
-  return (entry.status === undefined || entry.status === "active") && isGrantRole(entry.role);
+type TokenGrant = MyNamespaceEntry & { role: GrantRole };
+
+/** The roles a child token can request. On a delegated token, list_mine can name a
+ *  creator's grant as a claim. Its verified role is inherited, so it cannot stand
+ *  in for the caller's own grant on registration or capture. */
+function tokenGrants(rows: MyNamespaceEntry[], whoami: WhoAmI | null): TokenGrant[] {
+  const grants: TokenGrant[] = [];
+  for (const row of rows) {
+    if (row.added || (row.status !== undefined && row.status !== "active")) continue;
+    const held = whoami && rolePerRow(whoami) ? rowRole(whoami, row, rows) : row.role;
+    if (!held || !isGrantRole(held)) continue;
+    if (row.role === "jwt") {
+      if (whoami?.delegated && row.token_role === held && !isCollectionName(row.namespace)) {
+        grants.push({ ...row, role: held, inherited: true });
+      }
+    } else if (isGrantRole(row.role)) {
+      grants.push({ ...row, role: rolesUpTo(row.role).includes(held) ? held : row.role });
+    }
+  }
+  return grants;
 }
 
 function captureGrant(entry: MyNamespaceEntry, rows: MyNamespaceEntry[]): boolean {
-  return isTokenGrant(entry) && entry.role === "admin" && canSaveIn(entry.namespace, rows);
+  return !entry.inherited && entry.role === "admin" && canSaveIn(entry.namespace, rows);
 }
 
 /** What the token reads: everything you belong to, or only what is ticked. */
@@ -673,7 +691,7 @@ function TokenForm({
   const storedMine = useStore((s) => s.myNamespaces);
   // Every membership, pending requests too; `mine` is the ones already granted.
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
-  const mine = useMemo(() => rows?.filter(isTokenGrant) ?? null, [rows]);
+  const mine = useMemo(() => (rows ? tokenGrants(rows, whoami) : null), [rows, whoami]);
   const [reach, setReach] = useState<Reach>("everything");
   const [type, setType] = useState<CredentialType | "">(defaultType ?? "");
   const capture = isCapture(type);
@@ -752,12 +770,13 @@ function TokenForm({
     const saved = registered.current;
     setReloading(false);
     setRows(fresh);
-    const grant = saved && fresh.find((r) => r.namespace === saved.ns && isTokenGrant(r));
+    const grants = tokenGrants(fresh, whoami);
+    const grant = saved && grants.find((r) => r.namespace === saved.ns && !r.inherited);
     // The credential type can change while the read is in flight.
     const one = captureRequested.current;
     const available = new Map<string, GrantRole>();
-    for (const entry of fresh) {
-      if (!isTokenGrant(entry) || (isCollectionName(entry.namespace) && !offersCollection(entry))) continue;
+    for (const entry of grants) {
+      if (isCollectionName(entry.namespace) && !offersCollection(entry)) continue;
       if (one && !captureGrant(entry, fresh)) continue;
       available.set(entry.namespace, entry.kind === "code" ? "viewer" : entry.role);
     }
@@ -884,10 +903,10 @@ function TokenForm({
   const scope = useMemo(
     () =>
       everythingScope(
-        rows?.filter((entry) => entry.status === "pending" || isTokenGrant(entry)) ?? null,
+        rows && mine ? [...mine, ...rows.filter((entry) => entry.status === "pending")] : null,
         Object.entries(repoInfo).map(([namespace, f]) => ({ namespace, ...f })),
       ),
-    [rows, repoInfo],
+    [rows, mine, repoInfo],
   );
 
   const toggleNs = (ns: string) => {
@@ -1804,9 +1823,10 @@ function CodeBlock({
  *  Undefined while your rows are unknown (not loaded, or the read failed). */
 function useWritable(keep: (ns: string, mine: MyNamespaceEntry[] | null) => boolean = canSaveIn): string[] | undefined {
   const mine = useStore((s) => s.myNamespaces);
+  const whoami = useStore((s) => s.whoami);
   if (!mine) return undefined;
-  return mine
-    .filter((n) => n.status !== "pending" && keep(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)))
+  return tokenGrants(mine, whoami)
+    .filter((n) => keep(n.namespace, mine) && writes(n.role))
     .map((n) => n.namespace);
 }
 
