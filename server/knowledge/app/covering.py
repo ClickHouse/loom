@@ -752,9 +752,9 @@ def _item(v: CoveringRowView) -> Key:
 
 def _named(masking: field_masking.PageMasking | None, key: Key, location: str) -> str:
     """`location` as a line composed around it names a section to the request: read as a
-    text that spells cleaned headings under the item stored at `key`. The line itself is
-    read by whole words, as the words Loom adds to it and the markers of a fence spell
-    no heading."""
+    text that spells cleaned headings under the item stored at `key`, past the words that
+    name a copied repository's file by its field. The line itself is read by whole words,
+    as the words Loom adds to it and the markers of a fence spell no heading."""
     if masking is None:
         return location
     # Loom's words for a copied repository's file spell no heading; `Noted.line` reads them.

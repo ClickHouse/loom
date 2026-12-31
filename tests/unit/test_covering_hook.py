@@ -670,10 +670,10 @@ def _headings_masked(text: str) -> str:
 def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterable[str]) -> None:
     """Both documents of the hook world hold, under a field class hidden from the caller,
     a value inside a word of their heading and values that lie inside the longer words
-    Loom adds to a line: the code of each fence marker of `lines`, the marker's `data`,
-    the operation and argument names of a pointer's call, a word of the label above a
-    text shown in place of a nearer one, and the words a location names a copied
-    repository's file by."""
+    Loom adds to a line: both the code of each fence marker of `lines` and the marker's
+    `data`; the billing page the operation and argument names of a pointer's call and a
+    word of the label above a text shown in place of a nearer one; the repository's
+    document the words a location names a copied repository's file by."""
     classed = classed_world(
         monkeypatch,
         [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],

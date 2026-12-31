@@ -907,6 +907,20 @@ _INSIDE_A_LONGER_WORD = [
         "Renewal for maskedkg",
         id="sign before a letter",
     ),
+    pytest.param(
+        "-70 plan",
+        "## Renewal for ACME-70 plan",
+        "Renewal for ACMEmasked",
+        "Renewal for ACMEmasked",
+        id="sign after a letter",
+    ),
+    pytest.param(
+        "ACME-70",
+        "## Renewal for ACME-70_plan",
+        "Renewal for masked",
+        None,
+        id="underscore after",
+    ),
 ]
 
 
@@ -980,6 +994,10 @@ def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None
     terms = Terms.of([("customer_id", "ACME Corp"), ("contact", "low")])
 
     m = terms.mask("Plans > Overflow of ACME Corporation", cleaned=True)
+
+    assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
+
+    m = terms.mask("Plans > lowland of reACME Corp", cleaned=True)
 
     assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
 
@@ -1131,6 +1149,13 @@ _ONE_BRACKET = [
         '## Renewal for <a href="https://git.example/masked>',
         id="end of the attributes of a tag and the start of its closing tag",
     ),
+    pytest.param(
+        "acme'>ACME Corp",
+        "## Renewal for <a href='https://git.example/acme'>ACME Corp</a>",
+        "Renewal for masked",
+        "## Renewal for <a href='https://git.example/masked</a>",
+        id="end of the attributes of a tag in single quotes",
+    ),
 ]
 
 
@@ -1175,6 +1200,14 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
         pytest.param("*SLA < 4h", ["SLA < 4h", "SLA 4h"], id="emphasis mark before less than"),
         pytest.param("`x -> y", ["x -> y", "x - y"], id="code mark before an arrow"),
         pytest.param("rate=5 > limit", ["rate=5 limit", "limit"], id="equals sign first"),
+        pytest.param(
+            "rate=5 < 9 > limit", ["rate=5 9 limit"], id="less than before the closing bracket"
+        ),
+        pytest.param(
+            "rate=5 > limit > cap",
+            ["rate=5 limit cap", "limit > cap", "limit cap"],
+            id="two closing brackets",
+        ),
     ],
 )
 def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_reads(
@@ -1182,9 +1215,10 @@ def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_read
 ) -> None:
     """Fails when a value that holds a bracket no heading is cleaned of gains a form
     with a bracket put before or after it that the cleaner does not read, or the text
-    after its `>` where neither `=` nor a quote stands before that; or loses the form
-    without its brackets, the form that keeps them without the one emphasis or code
-    mark before them, or the text after its `>` where `=` stands before that."""
+    after its `>` where neither `=` nor a quote nor the name of an inline tag stands
+    before that; or loses the form without its brackets, the form that keeps them
+    without the one emphasis or code mark before them, or the text after its `>` where
+    `=` stands before that."""
     assert list(field_masking._forms([stored])) == forms
 
 

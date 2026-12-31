@@ -163,8 +163,9 @@ _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
 # locates it, under these names in every model, and the fields of `_CLEANED` in theirs.
 _CLEANED_NAMES: Final = frozenset({"section", "section_path", "location"})
 # The lines of the file hook are no entry: each is composed around a location read as
-# such a text and is then read by whole words, as the words Loom adds to it and the
-# markers of a fence spell no heading (`covering._named`).
+# such a text, past the words that name a copied repository's file by its field, and is
+# then read by whole words, as the words Loom adds to it and the markers of a fence spell
+# no heading (`covering._named`).
 _CLEANED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     _OutlineEntry: frozenset({"path", "title", "address"}),
     AutomaticOut: frozenset({"off_sections"}),

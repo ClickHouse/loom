@@ -656,21 +656,22 @@ hidden value:
   the file hook names a section by) is read without the word edge, as a cleaned heading
   can spell a value with a letter beside it: a spelling is found wherever its characters
   stand, the part a cut side holds included, and each word it stands in reads `masked`
-  with it. A line of the file hook is composed around its location as so read, and the
-  line is then read by whole words, the words and fence markers Loom adds to it included.
-  Spellings that overlap in a text read as one `masked`, as does the part masked on a cut
-  side with a spelling it overlaps, and the text is counted under the class of each that
-  does not lie inside what another reads `masked`. A spelling that values of two classes
-  share is counted under one of the two; in one item, under the class of the value stored
-  in that spelling rather than of a value it is a form of. A person value also matches its
-  handle, an address its key. Each spelling is looked for as stored, with every run of
-  whitespace read as one space, in that form without the inline markup, the closing `#`
-  run and the heading id a heading is cleaned of, in it also without the opening `#` run
-  or `<hN>` tags of a spelling that is a heading line or the one `<hN>` tag a spelling
-  begins or ends with, in the text after the first `>` of a spelling that begins inside
-  the attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in
-  each of these as a heading is cleaned that closes a bracket the spelling leaves open at
-  its start, at its end or at both, in each cleaned form without any `*` or backtick and
+  with it. A line of the file hook is composed around its location as so read, past the
+  words that name a copied repository's file by its field, and the line is then read by
+  whole words, the words and fence markers Loom adds to it included. Spellings that
+  overlap in a text read as one `masked`, as does the part masked on a cut side with a
+  spelling it overlaps, and the text is counted under the class of each that does not lie
+  inside what another reads `masked`. A spelling that values of two classes share is
+  counted under one of the two; in one item, under the class of the value stored in that
+  spelling rather than of a value it is a form of. A person value also matches its handle,
+  an address its key. Each spelling is looked for as stored, with every run of whitespace
+  read as one space, in that form without the inline markup, the closing `#` run and the
+  heading id a heading is cleaned of, in it also without the opening `#` run or `<hN>`
+  tags of a spelling that is a heading line or the one `<hN>` tag a spelling begins or
+  ends with, in the text after the first `>` of a spelling that begins inside the
+  attributes of a tag (the text before that `>` holds `=` or a quote and no `<`), in each
+  of these as a heading is cleaned that closes a bracket the spelling leaves open at its
+  start, at its end or at both, in each cleaned form without any `*` or backtick and
   without any `*`, backtick, `<` or `>`, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
   passage around a quote spells it; a form shorter than three characters is not looked
