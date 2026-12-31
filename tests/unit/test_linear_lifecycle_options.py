@@ -447,6 +447,7 @@ def test_an_update_narrowed_to_an_audience_answers_no_team_item_of_a_source_with
     left = [{"type": "team", "id": eng}, {"type": "team", "id": sec}]
     swapped = _update(add_items=[project], remove_items=left)
     out, _, subject, listed = _narrowed_row(swapped, monkeypatch)
+    assert out.probe == KnowledgeSourceProbe()
     assert (out.items, out.added, out.removed) == ([project], [project], [])
     assert listed.items == [project]
     assert (subject["added"], subject["removed"]) == ([project], [])

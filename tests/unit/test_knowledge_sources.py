@@ -46,6 +46,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceParseLinksInput,
+    KnowledgeSourceProbe,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
@@ -6351,10 +6352,11 @@ def test_an_update_narrowed_to_an_audience_names_only_the_people_of_a_config_the
 ) -> None:
     """An update narrowed to an audience that sends no `config` answers a recording
     source's config as a list answers it to that audience, without the people it reads
-    and leaves out, from the answer of a call that changes nothing and from a card
-    update's alike. One that sends `config` answers the config it stored, whole, and its
-    audit row keeps each list of people as a count and a digest. An update that is not
-    narrowed answers the whole config."""
+    and leaves out, from the answer of a call that changes nothing and from a declared
+    rate's alike. One that changes a switch answers it the same way. One that sends
+    `config` answers the config it stored, whole, and what its probe found of a source
+    its namespace reads, and its audit row keeps each list of people as a count and a
+    digest. An update that is not narrowed answers the whole config."""
     from server.knowledge.domain import recording_scope
     from tests.unit.principals import acting_as
 
@@ -6363,28 +6365,32 @@ def test_an_update_narrowed_to_an_audience_names_only_the_people_of_a_config_the
         app.handle_knowledge_source_add(_add_calls(config | {"participants_notified": True}))
     )
 
-    async def answers(body: KnowledgeSourceUpdateInput) -> tuple[Any, dict[str, Any], Any]:
+    async def answers(body: KnowledgeSourceUpdateInput) -> tuple[Any, dict[str, Any], Any, Any]:
         out = await app.handle_knowledge_source_update(body)
         subject = app.source_update_audit_subject(body, out.model_dump())
         listed = await app.handle_knowledge_source_list(
             KnowledgeSourceListInput(org=ORG, namespace=NS)
         )
-        return out.config, subject, listed.sources[0].config
+        return out.config, subject, listed.sources[0].config, out.probe
 
     unsent = [_update_calls(mine_decisions=False), _update_calls(rate_budget={"declared_rps": 0.5})]
     narrower = config | {"users": PEOPLE[:2]}
     with acting_as(_auth(Role.ADMIN)):
         for body in unsent:
             with _group_audience(monkeypatch):
-                answered, _, listed = asyncio.run(answers(body))
+                answered, _, listed, _ = asyncio.run(answers(body))
             assert answered == listed == {"provider": "zoom", "scope": "users", "backfill_days": 90}
             assert not recording_scope.PEOPLE_KEYS & answered.keys()
         for body in unsent:
-            answered, _, listed = asyncio.run(answers(body))
+            answered, _, listed, _ = asyncio.run(answers(body))
             assert answered == listed == config
+        with _group_audience(monkeypatch):
+            answered, _, listed, _ = asyncio.run(answers(_update_calls(mine_decisions=True)))
+        assert answered == listed and not recording_scope.PEOPLE_KEYS & answered.keys()
+        assert fake.rows[(ORG, NS, "calls")].mine_decisions is True  # the switch is stored
         for sent in (config, narrower):
             with _group_audience(monkeypatch):
-                answered, subject, _ = asyncio.run(answers(_update_calls(config=sent)))
+                answered, subject, _, probe = asyncio.run(answers(_update_calls(config=sent)))
             assert answered == sent == fake.rows[(ORG, NS, "calls")].config
             kept = {key: subject["config"][key] for key in ("users", "exclude_users")}
             assert kept == {
@@ -6392,6 +6398,8 @@ def test_an_update_narrowed_to_an_audience_names_only_the_people_of_a_config_the
             }
             assert [kept[key]["count"] for key in kept] == [len(sent["users"]), 1]
             assert not any(person in json.dumps(subject) for person in sent["users"])
+        # The update that stored `narrower` probed it: the namespace reads the source.
+        assert probe == KnowledgeSourceProbe(documents=3, sample=["Deck"])
 
 
 def test_a_narrowed_switch_beside_the_stored_config_names_no_person_another_write_stored(

@@ -14,7 +14,10 @@ from server.auth import reach
 from server.core import ch
 from server.knowledge.api.models_sources import (
     KnowledgeSourceChannel,
+    KnowledgeSourceCheck,
+    KnowledgeSourceMissingScope,
     KnowledgeSourceProbe,
+    KnowledgeSourceRepository,
     KnowledgeSourceTeam,
 )
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
@@ -767,7 +770,24 @@ def test_an_update_narrowed_to_an_audience_answers_an_empty_probe_of_a_mirrored_
     person by attribution, answers an empty probe of a source whose copies live in the
     mirror, a tracker source of member access and a recording source alike, and the probe
     whole of a source the namespace reads."""
-    found = KnowledgeSourceProbe(documents=2, sample=["made-up title one"], checked=1)
+    found = KnowledgeSourceProbe(
+        documents=2,
+        more=True,
+        sample=["made-up title one"],
+        checked=1,
+        sampled=True,
+        channels=CHANNELS[:1],
+        participants="unavailable",
+        missing_scope="made-up:scope",
+        missing_scopes=[KnowledgeSourceMissingScope(feature="summaries", scope="made-up:scope")],
+        users=3,
+        users_estimated=True,
+        repositories=[KnowledgeSourceRepository(repository="acme/made-up", id=7, private=True)],
+        checks=[KnowledgeSourceCheck(name="credential", outcome="passed", detail="made-up")],
+    )
+    # Every field holds a value of its own, so an answer that keeps one is not empty.
+    unset = KnowledgeSourceProbe()
+    assert all(getattr(found, name) != getattr(unset, name) for name in type(found).model_fields)
     person = reach.Audience("user", name="u1", sent="user:u1")
     narrowed = [
         reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g")),
