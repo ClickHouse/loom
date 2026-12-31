@@ -505,3 +505,87 @@ async def test_exact_fit_counts_only_the_header_the_model_sees(
         )
         assert (function.body in prompt) == (limit == budget)
         assert result.context_tokens <= limit
+
+
+async def test_a_page_of_pointers_can_show_the_first_short_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _unit("load", "def load():\n    return 4")
+    pool = [first, _unit("save", "other implementation")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    result, prompt = await _run(monkeypatch, cards, budget=80, pool=pool)
+    assert prompt.endswith(_text(first)) and "save" not in prompt
+    assert result.context_tokens == ceil(len(_text(first)) / 4)
+    assert result.shown_paths == [first.path]
+    assert [c["symbol"] for c in result.citations] == ["load"]
+    assert all(not card.body for card in cards)
+    for question in (
+        "List the available functions",
+        "Which tests cover them?",
+        "How does Table.load() work?",
+        "What happens when save() fails?",
+        "What happens when .save() fails?",
+        "What happens when `.save()` fails?",
+        "What happens when '.save()' fails?",
+        "Does load().save() fail?",
+        "Who calls load()?",
+        "Which functions call load()?",
+        "Which functions use load()?",
+    ):
+        _, prompt = await _run(monkeypatch, cards, budget=80, pool=pool, question=question)
+        assert prompt.endswith("\n\n".join(map(_text, cards)))
+
+
+async def test_replacing_pointers_with_a_larger_body_needs_another_matching_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _unit(
+        "load", "def load(read_all):\n    return open_store().read() if read_all else None"
+    )
+    pool = [first, _unit("save", "another implementation")]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    cost = ceil(len(_text(first)) / 4)
+    query = "How does load() handle read_all?"
+    result, prompt = await _run(monkeypatch, cards, question=query, budget=cost, pool=pool)
+    assert prompt.endswith(_text(first))
+    assert result.context_tokens == cost
+    variants: list[dict[str, Any]] = [
+        dict(question=query, budget=cost - 1),
+        dict(question="How does load() work?", budget=cost),
+        dict(question="How does load() handle read_one?", budget=cost),
+        dict(question=query, budget=cost, bodies="none"),
+    ]
+    for opts in variants:
+        _, prompt = await _run(monkeypatch, cards, pool=pool, **opts)
+        assert first.body not in prompt and "save" in prompt
+
+
+async def test_a_pointer_page_stays_intact_when_it_has_other_evidence_or_a_different_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _unit("load", "return 3")
+    other = _unit("save", "not requested")
+    pool = [first, other]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    extra = _unit("extra", "extra source")
+    _, prompt = await _run(monkeypatch, cards, budget=80, pool=pool, extra=[extra])
+    assert first.body not in prompt and extra.body in prompt
+    _, prompt = await _run(monkeypatch, cards, budget=80, pool=pool[::-1])
+    assert first.body not in prompt and other.body not in prompt
+    tagged = other.model_copy(update={"namespace": "different"})
+    cards, _ = budget_units([first, tagged], 0, bodies="none")
+    _, prompt = await _run(monkeypatch, cards, budget=80, pool=[first, tagged])
+    assert first.body not in prompt
+
+
+async def test_a_wrapper_cannot_hide_a_method_on_a_different_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wrapper = _unit("dispatch", "return File.load()")
+    other = _unit("Table::load", "return table")
+    pool = [wrapper, other]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    _, prompt = await _run(
+        monkeypatch, cards, budget=80, pool=pool, question="How does Table.load() work?"
+    )
+    assert prompt.endswith("\n\n".join(map(_text, cards)))

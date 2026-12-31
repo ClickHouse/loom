@@ -30664,6 +30664,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1170. **A redaction deletes the operands stated beside the text it scrubs**
+      (`543_derived_facts_content_sha256.sql` adds `loom.derived_facts.content_sha256`,
+      default the empty string; no setting, no wire field; `write_derived_facts` in
+      `server/memory/app/triple_projections.py`, `derived_fact_scrub` in
+      `server/memory/store/redaction.py`). N's `memory.bulk_set` stores each operand of an
+      entry's `derived` list with the content hash of the memory row the entry wrote, and
+      N's `memory.redact` deletes the operands at the redacted key that carry the hash of
+      the version it names, under whichever memory of the key and whichever version they
+      were stated, and a search's count and sum leave them out; the operands stated
+      beside any other text of the key stay. N-1 does not name the column in its insert,
+      so the operands it writes, and every operand stored before the upgrade, carry the
+      empty string. No statement of N-1 names the column: both builds' aggregates count
+      the same stored rows, and no build rewrites an operand, so none loses its hash (the
+      table is append-only; rule 2 covers the version tables alone). N deletes an operand
+      that carries the empty string with any redaction of its key, one stated beside the
+      live head included, since no column names the text it was stated beside; only an
+      entry that writes a version of the key stores it again, and an entry that restates
+      the stored row unchanged writes none. N deletes no operand while the key's live head
+      still holds the redacted text; once the head holds other text, a redaction of the
+      copy that is left deletes them. N deletes the operands before it stamps the version,
+      so a delete that fails stamps nothing. Under the Postgres memory authority the
+      operands stay in ClickHouse and the redaction deletes them the same way. After a
+      rollback N-1 writes operands that carry the empty string, and the operands N stamped
+      keep their hash. The upgrade itself deletes no operand: once every replica runs N,
+      an operator repeats `memory.redact` on each `(memory_id, version)` stamped
+      `redacted_at` before then, which deletes the operands of its text.
+      `loom.memory_versions` holds the stamp and its `redaction_reason`, whose part before
+      the `|` is the reason, and `memory.history` shows both for each version of a memory.
+      The step leaves out a version whose reason starts with `expired:anonymize`, an
+      expiry's marker that holds no text, and every version of a key one of whose versions
+      has the reason exactly `person erasure` or `source removal`: a person erasure or a
+      decision's removal scrubbed that version and kept typed records of the key, which a
+      `memory.redact` at the key, a caller's redaction, deletes. At any other key a
+      version whose reason is `person erasure` followed by an erasure id is in the step:
+      that scrub kept no record. `tests/unit/test_redact_derived_facts.py` and
+      `tests/unit/test_derived_facts_plane.py` check N's side, and
+      `tests/integration/test_memory_history_redact.py` the redaction against a running
+      server; the mixed-version gate does not check this rule
+      ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
 1170. **The state of a decision that left is read over the rows its reader reads** (no
       migration, no setting, no stored form, no wire field;
       `decision_targets.reader_states`, `decision_targets.resolve_refs`). N reads how a
