@@ -29,6 +29,7 @@ from server.code.app.answer_excerpts import (
     fit_excerpts,
     named_bodies,
     primary_covers_names,
+    related_pair,
     rendered_code,
     restore_bodies,
     self_contained_call,
@@ -744,6 +745,15 @@ async def _answer_context(
     sparse = fill_cards and sum(u.elided for u in seeds) * 2 > len(seeds)
     can_restore = sparse and not history and not memory.items and bool(retrieval.pool)
     if cost <= limit:
+        if (
+            can_restore
+            and not retrieval.partial
+            and retrieval.epistemic != "partial"
+            and _asks_about_behavior(ctx.question)
+        ):
+            pair = related_pair(ctx.question, seeds, extra, retrieval.pool, limit)
+            if pair:
+                return _Evidence(pair, history, memory)
         if can_restore and not extra:
             source = source_for_pointers(ctx.question, seeds, retrieval.pool[0], limit, cost)
             if source:

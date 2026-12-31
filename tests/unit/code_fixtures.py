@@ -16,6 +16,18 @@ from server.code.domain.index.repos import RepoConfig
 NODE_SCRIPT = b"#!/usr/bin/env node\nimport('../lib/shim.mjs').then((s) => s.main('grep'));\n"
 
 
+def set_parse_memory_guard(limit: int) -> None:
+    """Cap a parser test child before it reads a large input."""
+    import resource
+
+    if sys.platform == "darwin":
+        # Python's initial mappings already exceed the entire test allowance.
+        from server.code.domain.extract.parse_child import _address_space
+
+        limit += _address_space()
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
 def git_config(env: dict[str, str]) -> dict[str, str]:
     """The `-c key=value` pairs an environment hands git (`GIT_CONFIG_KEY_i`)."""
     n = int(env.get("GIT_CONFIG_COUNT", "0"))

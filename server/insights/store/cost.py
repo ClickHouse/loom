@@ -175,12 +175,13 @@ def select_dims(dims: Iterable[str]) -> str:
     return ", ".join("toDate(ts) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims)
 
 
-def scan_source(dims: Sequence[str]) -> str:
-    """Both ledger streams as `e`, with the group membership when `idp_group` is grouped:
-    under the Postgres authority the head's, which the read sends (`scan_table`)."""
+def scan_source(dims: Sequence[str], events: str = ALL_EVENTS) -> str:
+    """Both ledger streams (`events`, `ALL_EVENTS` unless a reader selects more columns) as
+    `e`, with the group membership when `idp_group` is grouped: under the Postgres
+    authority the head's, which the read sends (`scan_table`)."""
     if "idp_group" not in dims:
-        return f"{ALL_EVENTS} AS e"
-    return f"{ALL_EVENTS} AS e" + (HEAD_GROUP_JOIN if pg.enabled() else GROUP_JOIN)
+        return f"{events} AS e"
+    return f"{events} AS e" + (HEAD_GROUP_JOIN if pg.enabled() else GROUP_JOIN)
 
 
 async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:

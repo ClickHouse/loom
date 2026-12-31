@@ -934,8 +934,8 @@ run on the name that stores the row, mirrors the row's status onto them. The mir
 take every live document at the keys, those under a set the caller does not read included,
 so they run as private work (`diagnostics.private_work`, with `ch.op_named`). The request
 counts none of their statements, rows, bytes or ClickHouse time, in `Server-Timing` or in
-its ledger row. They carry no request id, so `cost.summary` joins none of their compute to
-that row. Their `log_comment` names the op alone, so they still group under it in
+its ledger row. They carry no request id or call tag, so `cost.summary` joins none of their
+compute to that row. Their `log_comment` names the op alone, so they still group under it in
 `system.query_log`. A pass answers and counts the same whether or not such a document lies
 at a key.
 
@@ -4056,9 +4056,9 @@ and `memory.instructions_sync`, which read the instruction-file refs of memories
 is not served. Its `Server-Timing` has no `ch` or `pg` part, and its row, payload-free or
 not, keeps none of its statements' figures and holds `store_parts_withheld = "true"`
 (`event_args.request_work_columns`). `cost.summary` reads that entry: the CPU of the
-request's statements, and of every call of its operation under its request id, counts
-only for an org admin of the org (`usage_measures.compute_sql`), since a viewer could
-otherwise read what the hidden rows cost
+request's statements, which carry its call tag alone, counts only for an org admin of the
+org (`usage_measures.compute_sql`), since a viewer could otherwise read what the hidden
+rows cost
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 
 A request touched a labelled row when it noted one (`audit_label.note`, the same rows an
