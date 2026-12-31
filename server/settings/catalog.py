@@ -2698,8 +2698,8 @@ class CodeSettings(BaseModel):
     # Token target for MCP search places when the request omits token_budget.
     # A lone place or cursor page can exceed it. 0 = unlimited.
     code_search_places_token_budget: int = Field(default=600, ge=0)
-    # Maximum lines in the full body of the leading search place.
-    # 0 = omit the full body.
+    # Maximum lines of extra source in an MCP search place: a full body, or the excerpt
+    # around a statement of a named function. 0 = no extra source.
     code_search_places_source_max_lines: int = Field(default=30, ge=0)
     # Maximum distinct query words used to select matching lines in search places.
     code_search_places_query_max_words: int = Field(default=32, ge=1)

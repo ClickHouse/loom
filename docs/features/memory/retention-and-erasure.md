@@ -881,8 +881,9 @@ flowchart TD
   `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
   or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
   its mutation, then fails naming it, and the server log names the last failure reason
-  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
-  a minute before its call's [write
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A statement a step
+  sends again starts a mutation of its own, and the step waits for that one before it is
+  recorded. A saga still running a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
   the call answers `in_progress` and the worker resumes it. So does a saga whose steps
   all ran when the governance outbox refuses its receipt

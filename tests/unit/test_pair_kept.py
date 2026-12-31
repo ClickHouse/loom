@@ -287,7 +287,7 @@ async def test_a_request_with_no_caller_reads_the_heads_sets_by_id(
     async def supersede_other_name(rows: Any, op: str) -> None:
         removed.append(tuple(rows))
 
-    def supersede_hidden(rows: Any, op: str) -> None:
+    async def supersede_hidden(rows: Any, op: str) -> None:
         removed.append(tuple(rows))
 
     monkeypatch.setattr(labels, "supersede_other_name", supersede_other_name)

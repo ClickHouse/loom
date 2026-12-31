@@ -3850,9 +3850,12 @@ stored free text (a triple, an edge, a community's entity or label, a document's
 `source_uri`) is bound as its `cityHash64`, computed by ClickHouse on both sides: nothing
 bounds a stored name, and one name can be longer than the form field a bound value travels
 in. A slice's mutation tag carries the saga ID and a SHA-256 digest of the step, table,
-statement and bound values. The digest excludes the timestamp the step writes. Two steps
-that submit the same statement wait for their own mutations, and a step that resumes
-after a crash can find its pending mutations even when it binds a later timestamp.
+statement and bound values, and each send of the statement adds 32 hexadecimal digits of
+its own after the digest. The digest excludes the timestamp the step writes. Two steps
+that submit the same statement wait for their own mutations, a step that sends a statement
+again waits for the mutation that send started, and a step that resumes after a crash
+finds its pending mutations by the tag without those digits, even when it binds a later
+timestamp.
 
 The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
 stamps those rows in `memory.tombstone`, which hides them from every read, and deletes
