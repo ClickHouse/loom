@@ -190,8 +190,6 @@ class SessionRun:
     started_at: datetime
     # When this process last asked the ledger whether the run is still open.
     checked_at: float
-    # The caller's ClickHouse quota key, which the detached begins and checks carry.
-    quota_key: str = ""
     # The verified token of the call that last began or checked the run, which the
     # detached begin binds: the run's begin row names its writer from it.
     auth: AuthInfo | None = None
@@ -210,6 +208,8 @@ _BEGIN_FAILED_AT: TtlCache[str, float] = TtlCache(
     math.inf, name="transport.mcp_begin_failed", maxsize=SESSION_RUN_CAP, fresh_s=CHECK_INTERVAL_S
 )
 _PENDING = TaskSet()  # in-flight begins and checks
+# The tag of the begins', checks' and closes' statements, which run in tasks of their own.
+SESSION_RUN_TAG = "mcp.session_run"
 
 
 def reset() -> None:
@@ -329,7 +329,9 @@ async def ensure(
             # A DELETE or the idle sweep may have closed it since: re-open it if so.
             run.checked_at, run.auth = now, current_auth()
             run.begin_task = _PENDING.spawn(
-                _begin(run, now=now, first=False), name=f"mcp-run-check:{run_id}", detached=True
+                _begin(run, now=now, first=False),
+                name=f"mcp-run-check:{run_id}",
+                keep_keys=True,
             )
         return run
     from server.core.datetimes import naive_utc_now
@@ -345,13 +347,14 @@ async def ensure(
         row_session_id=caller.session_id if caller.session_id != "-" else session_id,
         started_at=naive_utc_now(),
         checked_at=now,
-        quota_key=quota_key_var.get(),
         auth=current_auth(),
     )
     _RUNS.put(run_id, run)
     _BEGIN_FAILED_AT.pop(run_id)
     run.begin_task = _PENDING.spawn(
-        _begin(run, now=now, first=True), name=f"mcp-run-begin:{run_id}", detached=True
+        _begin(run, now=now, first=True),
+        name=f"mcp-run-begin:{run_id}",
+        keep_keys=True,
     )
     return run
 
@@ -363,8 +366,12 @@ async def _begin(run: SessionRun, *, now: float, first: bool) -> None:
     keeps it."""
     from server.auth.context import set_current_auth
 
+    # The task holds the call's tenant and quota keys (`background.callers_keys`); the
+    # token's quota key `set_current_auth` sets does not replace the call's.
+    quota_key = quota_key_var.get()
     set_current_auth(run.auth)
-    _attribute(run.quota_key)
+    set_quota_key(quota_key)
+    set_query_tag(SESSION_RUN_TAG)
     try:
         from server.core.datetimes import naive_utc_now
         from server.tasks.api.models_run import RunBeginInput
@@ -445,19 +452,13 @@ async def close_session(session_id: str | None, org: str, subject: str, pinned_u
     run_id = session_run_id(org, subject, session_id, pinned_user)
     run = _RUNS.pop(run_id, None)
     begin = run.begin_task if run is not None else None
-    closing = _close(org, run_id, begin, quota_key_var.get())
-    return await detached_task(closing, name=f"mcp-run-end:{run_id}")
+    closing = _close(org, run_id, begin)
+    return await detached_task(closing, name=f"mcp-run-end:{run_id}", keep_keys=True)
 
 
-def _attribute(quota_key: str) -> None:
-    """A detached task starts with no request context: name its statements and
-    count them against the caller's quota, as the request's would be."""
-    set_query_tag("mcp.session_run")
-    set_quota_key(quota_key)
-
-
-async def _close(org: str, run_id: str, begin: asyncio.Task[None] | None, quota_key: str) -> bool:
-    _attribute(quota_key)
+async def _close(org: str, run_id: str, begin: asyncio.Task[None] | None) -> bool:
+    # The task holds the request's tenant and quota keys (`background.callers_keys`).
+    set_query_tag(SESSION_RUN_TAG)
     if begin is not None and not begin.done():
         await asyncio.gather(begin, return_exceptions=True)  # complete after begin
     try:

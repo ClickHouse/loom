@@ -525,6 +525,8 @@ class _Fakes:
         self.tokens: dict[str, str] = {}
         # The document keys legal holds keep in `held_keys` rows, by (doc_key, version).
         self.doc_held: dict[tuple[bytes, int], DocumentKey] = {}
+        # The source shards of the namespace's flipped move whose copy is not dropped yet.
+        self.draining: list[ShardRange] = []
 
 
 @pytest.fixture
@@ -618,7 +620,11 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Fakes]:
     async def training_check(trainer: Any) -> None:
         f.trainings.append(trainer)
 
+    async def draining(_org: str, _ns: str, _ns_id: int) -> list[ShardRange]:
+        return list(f.draining)
+
     monkeypatch.setattr(cw, "_shard", shard)
+    monkeypatch.setattr(cw.content_moves, "draining", draining)
     monkeypatch.setattr(shard_writes, "heads_of", heads_of)
     monkeypatch.setattr(source_keys, "batch_keys", batch_keys)
     monkeypatch.setattr(pg, "connection", connection)
@@ -1913,6 +1919,88 @@ def test_the_head_guard_admits_only_an_active_row_at_the_writers_generation() ->
     with ch.insert_guard(plain):
         assert ch._fenced_condition("t", None, 1.0).endswith(f" AND {plain}")
     assert plain not in ch._fenced_condition("t", None, 1.0)
+
+
+async def test_an_erasure_steps_heads_land_on_a_moved_namespaces_source_copy_too(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until a flipped move drops its source copy, an erasure step writes its heads there
+    as well, ahead of the namespace's own, under the erasure guard, which admits the
+    draining copy; a write reads no move. A failure on the source copy fails the batch
+    before its heads land on the namespace's shard, so the step runs again on both."""
+    sent: list[tuple[Any, str]] = []
+    reads: list[str] = []
+    fake_insert = shard_writes.insert
+
+    async def insert(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads":
+            sent.append((c, ch._insert_guard_var.get()))
+        await fake_insert(c, table, rows, token)
+
+    async def draining(org: str, namespace: str, ns_id: int) -> list[ShardRange]:
+        reads.append(f"{org}/{namespace}/{ns_id}")
+        return list(fakes.draining)
+
+    async def writer_client(shard_id: int) -> Any:
+        if shard_id == 9:
+            raise RuntimeError("shard 9 unreachable")
+        return f"shard {shard_id}"
+
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(cw.content_moves, "draining", draining)
+    monkeypatch.setattr(cw.content_directory, "writer_client", writer_client)
+    b = _bucket()
+    assert await cw.run(b, [_write()]) == [None]
+    assert reads == [] and [c for c, _ in sent] == ["shard"]
+    sent.clear()
+    fakes.draining = [ShardRange(0, 0, 5)]
+    fakes.heads = [_head(100, cb.head_version(1, 2))]
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert await cw.run(b, [erase]) == [None]
+    assert reads == [f"acme/team/{NS_ID}"]
+    erasure_guard = content_placement.head_guard(DIRECTORY, erasure=True)
+    assert sent == [("shard 5", erasure_guard), ("shard", erasure_guard)]
+    landed = [rows for name, rows in fakes.calls if name == "heads"]
+    assert landed[-1] == landed[-2] and [h["state"] for h in landed[-1]] == ["erased"]
+    sent.clear()
+    fakes.draining = [ShardRange(0, 0, 9)]
+    with pytest.raises(RuntimeError, match="shard 9 unreachable"):
+        await cw.run(b, [erase])
+    assert sent == [] and [rows for name, rows in fakes.calls if name == "heads"] == landed
+    # A split's source copy takes the steps of the buckets it moved alone.
+    fakes.draining = [ShardRange(1, 1, 9)]
+    assert await cw.run(b, [erase]) == [None]
+    assert sent and {c for c, _ in sent} == {"shard"}
+
+
+async def test_a_holds_kept_keys_land_on_a_moved_namespaces_source_copy_first(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until a flipped move drops its source copy, the `held_keys` rows a namespace erasure
+    under a hold carries go there as well, under the erasure guard, ahead of the
+    namespace's own: a failure there leaves the target lacking them, so the step's next
+    run writes them on both copies, and the hold rule finds them on the source copy."""
+    sent: list[tuple[Any, str]] = []
+    fake_insert = shard_writes.insert
+
+    async def insert(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "held_keys" and rows:
+            sent.append((c, ch._insert_guard_var.get()))
+        await fake_insert(c, table, rows, token)
+
+    async def writer_client(shard_id: int) -> Any:
+        return f"shard {shard_id}"
+
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(cw.content_directory, "writer_client", writer_client)
+    fakes.draining = [ShardRange(0, 0, 5)]
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    kept = {"hold_no": 1, "wrapped_key": b"k", "doc_key": b"x" * 16, "content_version": 1}
+    carry = Entry(URI, Op.CARRY, content_version=100, rows={"held_keys": (kept,)})
+    assert await cw.run(_bucket(), [carry]) == [None]
+    erasure_guard = content_placement.head_guard(DIRECTORY, erasure=True)
+    assert [c for c, _ in sent] == ["shard 5", "shard"]
+    assert sent[0][1] == erasure_guard and erasure_guard not in sent[1][1]
 
 
 async def test_an_unanswered_send_blocks_the_bucket_until_it_can_no_longer_run(
@@ -3966,10 +4054,24 @@ def test_a_bucket_change_keeps_every_document_on_its_shard() -> None:
             change(found, count)
 
 
+def _moving(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """A fake of the read of a namespace's unfinished move: none while the list's one value
+    is False."""
+    moving = [False]
+
+    async def fetchval(sql: str, *_args: Any) -> bool:
+        assert sql == content_directory._OPEN_MOVE
+        return moving[0]
+
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    return moving
+
+
 async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_releases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps: list[tuple[str, Any]] = []
+    moving = _moving(monkeypatch)
     fail = False
     unanswered: int | None = None
     # Each take waits for both to have started: one take at a time would time out.
@@ -4030,6 +4132,12 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
     with pytest.raises(content_directory.ShardRefused):
         await cw.change_buckets("acme", "team", 17)
     assert steps == []
+    # An unfinished move refuses the change before any writer stops.
+    moving[0] = True
+    with pytest.raises(content_directory.ShardRefused, match="unfinished move"):
+        await cw.change_buckets("acme", "team", 4)
+    assert steps == []
+    moving[0] = False
     # A holder that does not answer: the lease taken is handed back, and nothing changes.
     fail, unanswered = False, 1
     both.clear()
@@ -4047,6 +4155,7 @@ async def test_a_bucket_change_cancelled_inside_a_take_wait_holds_no_lease(
     monkeypatch.setattr(cw, "_ttl", lambda: 0.06)
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 60.0)
     _rows(monkeypatch, UNHEARD)
+    _moving(monkeypatch)
     released: list[str] = []
     closed: list[int] = []
 
@@ -4078,6 +4187,7 @@ async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_rele
     """A close whose insert failed with its send unanswered, as a cut connection leaves it,
     waits until that send can no longer run before the lease is handed back."""
     steps: list[str] = []
+    _moving(monkeypatch)
 
     async def read_for_write(_org: str, _ns: str) -> Directory:
         return DIRECTORY

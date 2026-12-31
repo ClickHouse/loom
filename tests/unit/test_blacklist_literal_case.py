@@ -105,3 +105,22 @@ def test_the_sweep_matches_a_literal_in_any_case_and_a_regex_as_written() -> Non
     assert not literal(json.dumps("user preferences"))
     regex = sweep._matcher("User prefers", "regex")
     assert regex(json.dumps("User prefers tabs")) and not regex(json.dumps("user prefers tabs"))
+
+
+# Each a pattern and a value it matches when case folds by Python's `lower`, as the write
+# path folds it, and not when it folds per code point, as ClickHouse's
+# `positionCaseInsensitiveUTF8` does: a final sigma, a titlecase digraph. Only a row whose
+# stored text holds the character itself shows the difference: `memory.set` and
+# `memory.bulk_set` store the `\u` escape, which neither matcher folds.
+_FOLDED_APART = [("οδος", "ΟΔΟΣ"), ("ǆ", "ǅ")]
+
+
+@pytest.mark.parametrize(("pattern", "value"), _FOLDED_APART)
+def test_the_sweep_matcher_folds_case_as_the_write_path_does(pattern: str, value: str) -> None:
+    """Fails when the matcher the sweep judges each head with folds case otherwise than the
+    write path's check, on a row whose stored text holds the character unescaped. Under the
+    Postgres authority it is the match itself, so the sweep tombstones the rows a write of
+    the value is refused for, these included, which ClickHouse's match leaves out."""
+    text = json.dumps(f"see {value}", ensure_ascii=False)  # stored unescaped
+    assert guard.match_value([_pattern(pattern)], text) is not None
+    assert sweep._matcher(pattern, "substring")(text)

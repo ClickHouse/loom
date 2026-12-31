@@ -21,7 +21,7 @@ import asyncio
 import logging
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
@@ -55,6 +55,9 @@ from server.settings import settings
 log = logging.getLogger("loom.knowledge.link_effects")
 
 DocKey = tuple[str, str]  # (namespace, source_uri)
+# The wave's lookup of the open marks of a document whose episode its head does not serve
+# (`anchoring.WaveReads.foreign`), by mark id
+Foreign = Callable[[DocumentRow], Awaitable[frozenset[str]]]
 # The documents past this bound become reconcile focus items.
 # not a setting: documents outside a route's wave its effects write inline, one claim wave
 INLINE_DOCS_MAX = 100
@@ -244,6 +247,10 @@ class LinkWave:
     decision_marks: dict[DocKey, Mark] = field(default_factory=dict)
     decision_read: dict[DocKey, Mark] = field(default_factory=dict)
     identities: dict[DocKey, DocIdentity] = field(default_factory=dict)
+    # the source mark as read, when its episode the document's head does not serve
+    # (`anchoring.WaveReads.foreign`), asked only for a document whose plan opens a part:
+    # its parts close as any other's, and it takes no part that opens
+    foreign: dict[DocKey, str] = field(default_factory=dict)
     actors: dict[DocKey, str] = field(default_factory=dict)
     touched_edges: dict[DocKey, set[str]] = field(default_factory=lambda: defaultdict(set))
     touched_marks: set[DocKey] = field(default_factory=set)
@@ -349,19 +356,36 @@ class LinkWave:
 
     def compose(self, key: DocKey, diff: LinkDiff, *, actor: str, close: Close) -> None:
         """Apply `diff` to the state the wave holds for `key`: its edge versions, then the
-        source parts it raises, then those it closes."""
+        source parts it raises, then those it closes. A part that opens goes into no source
+        mark whose episode the head does not serve: that mark takes the closes first, then
+        the rest of it closes as `close`, and the raise opens a new episode, which takes
+        the head's label. A raise that opens nothing (a return) applies to it as to any."""
         if diff.empty():
             return
         self.actors[key] = actor
         for w in diff.writes:
             self._write_edge(key, w, actor)
-        if diff.raise_parts:
+        m = self.marks.get(key)
+        apart = (
+            m is not None
+            and m.open
+            and self.foreign.get(key) == m.mark_id
+            and rules.opener(diff.raise_parts) is not None
+        )
+        if diff.raise_parts and not apart:
             self._raise(key, diff.raise_parts)
         for how, ids in sorted(diff.close.items()):
             m = self.marks.get(key)
             if ids and m is not None and m.open:
                 if (closed := marks.close_parts(m, ids, replace(close, how=how))) is not None:
                     self._set_mark(key, closed)
+        if apart:
+            m = self.marks.get(key)
+            if m is not None and m.open:
+                rest = {p["key"] for p in marks.open_parts(m)}
+                if (closed := marks.close_parts(m, rest, close)) is not None:
+                    self._set_mark(key, closed)
+            self._raise(key, diff.raise_parts)
 
     def _write_edge(self, key: DocKey, w: EdgeWrite, actor: str) -> None:
         identity = self.identities[key]
@@ -586,6 +610,7 @@ async def plan_links(
     open_marks: Mapping[DocKey, Sequence[Mark]],
     *,
     links_open: bool,
+    foreign: Foreign,
 ) -> None:
     """Plan the edges and source marks of `items`, documents the caller holds, whose open
     marks it read (`open_marks`): one read of their edges, one heads read for restored
@@ -593,7 +618,9 @@ async def plan_links(
     per document whose `decisions:` it plans, then the pure diffs, composed into `wave`
     with each item's outcome; each new replaces edge adds the close of its target's marks
     to `wave.effects`. A document a live document replaces records its sources and raises
-    no source part, read only for the items whose diff raises one. `links_open`: the
+    no source part, read only for the items whose diff raises one; of the others, a
+    source mark its head does not serve takes no part that opens, which `foreign`, the
+    wave's lookup of such marks (`anchoring.WaveReads.foreign`), tells. `links_open`: the
     decision links gate as the wave's parses read it. Inserts nothing; most writes read
     nothing."""
     held = [i for i in items if not i.quick]
@@ -617,6 +644,12 @@ async def plan_links(
         ]
         raising = [i.key for i, diff in planned if diff.raise_parts]
         replaced = await document_links.replaced(wave.org, raising) if raising else set()
+        opening = [
+            i
+            for i, d in planned
+            if rules.opener(d.raise_parts) is not None and i.key not in replaced
+        ]
+        await _foreign_sources(wave, opening, foreign)
     for item, diff in planned:
         row = item.row or item.prior
         assert row is not None  # a held item names a stored or deleted document
@@ -646,6 +679,18 @@ async def plan_links(
                 link_warnings=warnings,
                 decision_hints=d.hints if d is not None else {},
             )
+
+
+async def _foreign_sources(
+    wave: LinkWave, opening: Sequence[LinkItem], unserved_by_head: Foreign
+) -> None:
+    """Of `opening`'s documents, whose plans open a part, those whose source mark, as
+    read, their head does not serve (`unserved_by_head`): a part their build opens goes
+    into none of them."""
+    for i in opening:
+        m = wave.read.get(i.key)
+        if i.row is not None and m is not None and m.mark_id in await unserved_by_head(i.row):
+            wave.foreign[i.key] = m.mark_id
 
 
 def source_changed(prior: DocumentRow | None, row: DocumentRow | None) -> bool:
@@ -894,12 +939,14 @@ async def named(
 
 
 async def carry_on_move(
-    src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime
+    src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime, rests_on: bool
 ) -> tuple[list[LinkRow], dict[str, str]]:
-    """knowledge.move: src's live derived_from and rests_on edges as dst's, under new
-    edge ids and dst's identity, every target field and state kept, with an end version
-    of each edge dst still holds (a deleted document's there, inert until the move lands
-    on it); and old edge id -> new, which the carried source mark's parts take.
+    """knowledge.move: src's live derived_from edges, and its rests_on edges when
+    `rests_on`, as dst's, under new edge ids and dst's identity, every target field and
+    state kept, with an end version of each edge dst still holds (a deleted document's
+    there, inert until the move lands on it); and old edge id -> new, which the carried
+    source mark's parts take. Without `rests_on` (the parse in force was taken from a text
+    before src's, whose `decisions:` they follow) src's rests_on edges end where it was.
     `anchoring.carry_code_state` writes both in its wave; src's own derived_from edges
     stay, inert, with the deleted document, and its delete ends its rests_on edges."""
     here, there = (src.namespace, src.source_uri), (dst.namespace, dst.source_uri)
@@ -907,7 +954,8 @@ async def carry_on_move(
         rows = await document_links.of_documents(
             src.org, [here, there], kinds=("derived_from", "rests_on")
         )
-    held = [r for r in rows if (r["namespace"], r["source_uri"]) == here]
+    left = [r for r in rows if (r["namespace"], r["source_uri"]) == here]
+    held = [r for r in left if rests_on or r["kind"] != "rests_on"]
     ids = {r["edge_id"]: _new_edge_id() for r in held}
     copies = [
         document_links.link_row(
@@ -920,9 +968,6 @@ async def carry_on_move(
         )
         for r in held
     ]
-    ended = [
-        document_links.link_row(r, actor=actor, tombstoned_at=at)
-        for r in rows
-        if (r["namespace"], r["source_uri"]) == there
-    ]
-    return copies + ended, ids
+    ended = [r for r in rows if (r["namespace"], r["source_uri"]) == there]
+    ended += [r for r in left if r["edge_id"] not in ids]
+    return copies + [document_links.link_row(r, actor=actor, tombstoned_at=at) for r in ended], ids

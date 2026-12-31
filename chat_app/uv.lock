@@ -391,7 +391,7 @@ wheels = [
 
 [[package]]
 name = "clickhouse-loom"
-version = "1.4.1"
+version = "1.5.0"
 source = { directory = "../sdk/python" }
 dependencies = [
     { name = "httpx", extra = ["http2"] },

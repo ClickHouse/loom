@@ -15,11 +15,14 @@ decides: one it leaves out hides the key, and no version below it answers instea
 name a key is held under, the target and each readable shadow, is judged apart over its
 own versions, bounds and head, and a read by key picks across the names as the live read
 picks a head (`judge_names`), so a row the request cannot read under one name changes no
-answer under another. `read_scope` answers one page of a namespace's keys the same way:
-one statement names the page's keys in key order, and the keys are then read as
-`read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
-is refused before it is read. A key those checks drop takes no place on a page: the page
-is the one a scope that never held the key answers with.
+answer under another. The statements leave out another person's kept version
+(`label_scope.unkept_and`), so it decides nothing among a name's versions, while one
+that is the newest version under its name is still that name's head, which the request
+may not read, so that name contributes nothing. `read_scope` answers one page of a
+namespace's keys the same way: one statement names the page's keys in key order, and
+the keys are then read as `read_keys` reads them, under the caller-shaped row limit, so
+a scope too large to read is refused before it is read. A key those checks drop takes
+no place on a page: the page is the one a scope that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
@@ -370,11 +373,13 @@ def judge(
 ) -> KeyAnswer:
     """What one key answers: the head check, the fence and the label check, then the
     rule over the versions read. A read by key and a list both ask it, each with the
-    `rule` of its own read. `rows` hold the versions the request may not read too, and
-    `label`, the request's label scope of the namespace, judges the version that
-    decides, one withheld for its unstated start too: one it leaves out answers as a key
-    that never existed. A delete decides as the delete it is, which serves no version,
-    so a hidden version never gives its place to the version below it."""
+    `rule` of its own read. `rows` hold the versions the request may not read too, but
+    for another person's kept versions, which the statements leave out
+    (`label_scope.unkept_and`), and `label`, the request's label scope of the namespace,
+    judges the version that decides, one withheld for its unstated start too: one it
+    leaves out answers as a key that never existed. A delete decides as the delete it
+    is, which serves no version, so a hidden version never gives its place to the
+    version below it."""
     newest = max(rows, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
@@ -1611,8 +1616,9 @@ class PastPage:
     # list would list follows the last one listed, or a key the page did not judge
     # follows the last one it may judge without listing. None when the list ended.
     position: KeyId | None
-    # What the keys the page covers whose head the history holds no row of answer
-    # (`heads_behind`): the coverage counts them.
+    # What the keys the page covers answer whose history holds no row the request may
+    # read under the name of a head it may read (`heads_behind`): the coverage counts
+    # them.
     behind: tuple[KeyAnswer, ...] = ()
 
     @property
@@ -1678,6 +1684,7 @@ async def _named_after(page: _PageRead, after: KeyId | None, reach: int) -> list
             limit=reach,
             since_s=page.started_s,
             margin_s=LEDGER_CLOCK_MARGIN_S,
+            world=page.instants.world,
         )
 
 
@@ -1777,11 +1784,11 @@ async def heads_behind(
     up_to: KeyId | None = None,
     keeps: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> tuple[KeyAnswer, ...]:
-    """What the keys of `query`'s scope whose head the history holds no row of answer,
-    each without a row: `pending`, as a read of that key answers (`head_verdict`), or
-    `not_retained` under a window that has passed. `after` and `up_to` bound the keys
-    to those one page covers, and `keeps` the heads to those whose label columns it
-    keeps (`store.heads_behind`).
+    """What the keys of `query`'s scope answer whose history holds no row the request may
+    read under the name of a head it may read, each without a row: `pending`, as a read
+    of that key answers (`head_verdict`), or `not_retained` under a window that has
+    passed. `after` and `up_to` bound the keys to those one page covers, and `keeps` the
+    heads to those whose label columns it keeps (`store.heads_behind`).
 
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.
@@ -1864,10 +1871,11 @@ async def read_scope(
     is refused with a 503 the caller retries, since nothing else ends a request while
     erasures keep landing in the org.
 
-    The keys are named from the history, so a key whose head the history holds no row
-    of is on no page. One more statement reads those heads over the keys the page
-    covers (`heads_behind`), of those `keeps` keeps, and the page counts each as
-    `pending`.
+    The keys are named from the history rows the request may read, so a key whose
+    history holds none of those under any name is on no page. One more statement reads
+    the heads the request may read whose name's history holds none of those, over the
+    keys the page covers (`heads_behind`), of those `keeps` keeps, and the page counts
+    each as `pending`.
 
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements

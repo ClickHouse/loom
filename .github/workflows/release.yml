@@ -16,12 +16,14 @@ name: release
 # docker-smoke (the quickstart and the installer rehearsal), with rust-package
 # (the verified crate) -> github-release
 # -> sign-files (keyless, each file the release serves) -> attach-signatures
-# -> release-check -> pypi, npm, crates-io, mcp-registry -> sdk-check; and lite
-# (lite.yml: Loom Lite's wheels, built, scanned and smoke-tested) -> pypi-lite
-# (both wheels, a final only) -> pypi and npm-lite (both run that Lite).
+# -> release-check -> pypi, npm, npm-n8n, crates-io, mcp-registry -> sdk-check; and lite
+# (lite.yml: Loom Lite's wheels, built, scanned and smoke-tested) -> pypi-server
+# -> pypi-lite (a final only) -> pypi and npm-lite (both run that Lite).
+# A final needs the Lite smoke tests before it tags images. Its PyPI job
+# publishes the tested Pipecat package after the SDK.
 # A re-run after a partial publish is safe: the stack bundle keeps the
 # ClickHouse release it was first published with, the release is updated in
-# place, PyPI skips files it already has (pypi-lite reads lite's kept wheels),
+# place, PyPI skips files it already has (each job reads its kept wheel),
 # npm, crates.io and the MCP Registry skip a version they already have, a
 # re-run of failed jobs tags the same build again, and a run on a tag whose
 # images are published builds and tags none. A tag run whose file signing
@@ -179,10 +181,6 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           MODE: ${{ inputs.dry_run && 'report' || 'strict' }}
         run: bash scripts/release/preflight.sh "$MODE"
-      # A warning only, as lite's own: until the Pillow release Lite pins is on PyPI, no
-      # Lite is published.
-      - name: Check the Pillow release Loom Lite pins on PyPI
-        run: python3 scripts/gates/lite_pillow.py
       # A repeat run reuses published images. An uncached rebuild would move
       # the version's tags onto other bytes.
       - name: Are this version's images published
@@ -483,6 +481,23 @@ jobs:
           python -m venv /tmp/sdk-smoke
           /tmp/sdk-smoke/bin/pip install release/python/*.whl
           /tmp/sdk-smoke/bin/python scripts/gates/sdk_wheel_smoke.py release/python/*.whl
+      - name: Test the Pipecat distribution with this release's SDK
+        if: needs.version.outputs.prerelease != 'true'
+        run: |
+          python -m build integrations/pipecat-clickhouse-loom --outdir pipecat-dist
+          python -m venv "$RUNNER_TEMP/pipecat"
+          py="$RUNNER_TEMP/pipecat/bin/python"
+          "$py" -m pip install release/python/*.whl pipecat-dist/*.whl 'pytest>=8'
+          "$py" -m pip check
+          "$py" -I -m pytest -q integrations/pipecat-clickhouse-loom/tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.version.outputs.prerelease != 'true'
+        with:
+          name: pipecat-dist
+          path: pipecat-dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ inputs.dry_run && 1 || 30 }}
 
   rust-package:
     name: Verify the Rust SDK crate
@@ -663,10 +678,23 @@ jobs:
           retention-days: ${{ inputs.dry_run && 1 || 30 }} # as long as the run can be re-run
           compression-level: ${{ inputs.dry_run && 1 || 6 }}
 
+  # Loom Lite's wheels, built, scanned and smoke-tested at this tag (lite.yml).
+  lite:
+    name: Loom Lite
+    needs: [version, preflight]
+    uses: ./.github/workflows/lite.yml
+    with:
+      release: true
+      dry_run: ${{ inputs.dry_run == true }}
+
   docker-tag:
     name: Tag every scanned image
-    if: ${{ !inputs.dry_run && needs.preflight.outputs.images_published != 'true' }}
-    needs: [version, preflight, rust-package, docker]
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run && needs.preflight.outputs.images_published != 'true'
+      && needs.docker.result == 'success' && needs.rust-package.result == 'success'
+      && (needs.version.outputs.prerelease == 'true'
+      || (needs.lite.result == 'success' && needs.lite.outputs.smoke_result == 'success')) }}
+    needs: [version, preflight, rust-package, docker, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -847,8 +875,12 @@ jobs:
 
   github-release:
     name: GitHub Release (artifacts attached)
-    if: ${{ !cancelled() && !inputs.dry_run && needs.verify.result == 'success' && needs.rust-package.result == 'success' && needs.docker-smoke.result == 'success' && needs.sign.result == 'success' }}
-    needs: [version, verify, rust-package, sign, docker-smoke]
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run && needs.verify.result == 'success' && needs.rust-package.result == 'success'
+      && needs.docker-smoke.result == 'success' && needs.sign.result == 'success'
+      && (needs.version.outputs.prerelease == 'true'
+      || (needs.lite.result == 'success' && needs.lite.outputs.smoke_result == 'success')) }}
+    needs: [version, verify, rust-package, sign, docker-smoke, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # One publish at a time across every tag, so the downgrade check below
@@ -1021,62 +1053,79 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       previous_version: ${{ needs.version.outputs.previous_version }}
 
-  # Loom Lite's wheels, built, scanned and smoke-tested at this tag (lite.yml).
-  lite:
-    name: Loom Lite
-    needs: preflight
-    uses: ./.github/workflows/lite.yml
-    with:
-      release: true
-      dry_run: ${{ inputs.dry_run == true }}
-
-  pypi-lite:
-    name: PyPI (clickhouse-loom-server, clickhouse-loom-lite)
-    # After the release is out, as the SDK: a tag whose run fails before then publishes
-    # nothing. A final only: a candidate's version is not the one the wheels carry. And
-    # only once the Pillow release Lite pins is on PyPI, so every Lite published installs.
+  # PyPI needs distinct publisher identities to create two new projects.
+  # Publish the server first so the Lite wheel's exact dependency is available.
+  pypi-server:
+    name: PyPI (clickhouse-loom-server)
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success' && needs.lite.result == 'success'
-      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.pillow_published == 'true' }}
+      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.smoke_result == 'success' }}
     needs: [version, release-check, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
       name: pypi-lite
-      url: https://pypi.org/p/clickhouse-loom-lite
+      url: https://pypi.org/p/clickhouse-loom-server
     permissions:
-      id-token: write # trusted publishing (OIDC), which attests each file
+      id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: lite-dist
           path: dist
-      - name: The wheels carry the release's version
+      - name: Check both wheels and select the server
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          ls "dist/clickhouse_loom_server-$VERSION-py3-none-any.whl" \
-            "dist/clickhouse_loom_lite-$VERSION-py3-none-any.whl"
-          rm dist/lite-requirements.txt dist/windows-service.txt
-      - name: Publish (trusted publishing)
+          test -f "dist/clickhouse_loom_lite-$VERSION-py3-none-any.whl"
+          mkdir upload
+          mv "dist/clickhouse_loom_server-$VERSION-py3-none-any.whl" upload/
+      - name: Publish the server wheel
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          packages-dir: dist/
+          packages-dir: upload/
+          skip-existing: true
+
+  pypi-lite:
+    name: PyPI (clickhouse-loom-lite)
+    if: >-
+      ${{ !cancelled() && needs.release-check.result == 'success'
+      && needs.pypi-server.result == 'success' }}
+    needs: [version, release-check, pypi-server]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi-lite-package
+      url: https://pypi.org/p/clickhouse-loom-lite
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lite-dist
+          path: dist
+      - name: Select the Lite wheel
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir upload
+          mv "dist/clickhouse_loom_lite-$VERSION-py3-none-any.whl" upload/
+      - name: Publish the Lite wheel
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: upload/
           skip-existing: true
 
   pypi:
-    name: PyPI (clickhouse-loom)
+    name: PyPI (clickhouse-loom, pipecat-clickhouse-loom)
     # !cancelled() in place of the implicit success(): on a tag whose images are
     # published, docker and docker-tag upstream are skipped, and this still runs.
     # A final's SDK runs Loom Lite through uvx at its own version, so it waits until
     # pypi-lite published that Lite; a candidate's runs the newest final and does not.
-    # While PyPI lacks the Pillow release Lite pins, no Lite is published and the SDK goes
-    # out without waiting; when PyPI did not answer, it waits.
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success'
-      && (needs.pypi-lite.result == 'success' || needs.version.outputs.prerelease == 'true'
-      || needs.lite.outputs.pillow_published == 'false') }}
-    needs: [version, release-check, lite, pypi-lite]
+      && (needs.pypi-lite.result == 'success' || needs.version.outputs.prerelease == 'true') }}
+    needs: [version, release-check, pypi-lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -1093,6 +1142,17 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: release/python/
+          skip-existing: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.version.outputs.prerelease != 'true'
+        with:
+          name: pipecat-dist
+          path: pipecat-dist
+      - name: Publish the tested Pipecat wheel and sdist
+        if: needs.version.outputs.prerelease != 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pipecat-dist/
           skip-existing: true
 
   npm:
@@ -1206,6 +1266,15 @@ jobs:
             TAG="release-${VERSION%.*}"
           fi
           npm publish "dist/clickhouse-loom-lite-$VERSION.tgz" --provenance --access public --tag "$TAG"
+
+  npm-n8n:
+    name: n8n community nodes
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && needs.version.outputs.prerelease != 'true' }}
+    needs: [version, release-check]
+    uses: ./.github/workflows/n8n-publish.yml
+    permissions:
+      contents: read
+      id-token: write # The called workflow publishes through npm-n8n.
 
   crates-io:
     name: crates.io (clickhouse-loom)

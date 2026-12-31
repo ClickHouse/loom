@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
+from server.code.app.answer_excerpts import excerpt, text_cost
 from server.code.app.answers_cache import (
     _exact_cached,
     _pre_synthesis_cache_on,
@@ -33,7 +34,6 @@ from server.code.app.answers_cache import (
     _serve_from_cache,
 )
 from server.code.app.answers_entry import (
-    _EXCERPT_CHARS,
     _EXPAND_SYSTEM,
     _HISTORY_NOTE,
     _MAX_CONTEXT_UNITS,
@@ -289,6 +289,7 @@ async def _grounded_answer(
         source="synthesized",
         retrieval=retrieval,
         tokens_returned=len(answer) // 4,
+        context_tokens=0 if synthesis.refused else synthesis.context_tokens,
         coverage=coverage,
         # the files the synthesis was SHOWN: an entry is stale when any of them changes,
         # cited or not
@@ -360,6 +361,25 @@ def _disclose_retrieval(result: AskResult) -> None:
         )
 
 
+def _expansion_matches(
+    path: str, rows: list[dict[str, Any]], ranked: list[dict[str, Any]]
+) -> dict[int, dict[str, Any] | None]:
+    """Keep just the first matching chunk or a miss for each candidate in this file."""
+    matches: dict[int, dict[str, Any] | None] = {}
+    for index, symbol in enumerate(ranked):
+        if str(symbol["path"]) != path:
+            continue
+        matches[index] = None
+        for row in rows:
+            if str(row.get("scope")) == str(symbol["qualified_name"]) or (
+                int(row.get("start_line") or 0) <= int(symbol["start_line"])
+                and int(row.get("end_line") or 0) >= int(symbol["end_line"])
+            ):
+                matches[index] = row
+                break
+    return matches
+
+
 async def _expand_mechanism(
     repo: CodeRepo,
     org: str,
@@ -391,18 +411,21 @@ async def _expand_mechanism(
         scored.sort(key=lambda t: -t[0])
         out: list[CodeUnit] = []
         seen_chunks = {u.unit_id for u in units if u.unit_id}
-        for _, s in scored[: _MAX_EXPANSION_UNITS * 2]:
+        ranked = [symbol for _, symbol in scored[: _MAX_EXPANSION_UNITS * 2]]
+        matches: dict[int, dict[str, Any] | None] = {}
+        for index, s in enumerate(ranked):
             if len(out) >= _MAX_EXPANSION_UNITS:
                 break
-            rows = await repo.live_chunks_for_path(org, ns, str(s["path"]), model)
-            best = None
-            for row in rows:
-                if str(row.get("scope")) == str(s["qualified_name"]) or (
-                    int(row.get("start_line") or 0) <= int(s["start_line"])
-                    and int(row.get("end_line") or 0) >= int(s["end_line"])
-                ):
-                    best = row
-                    break
+            # Candidates from one file can be separated by better matches in
+            # another. Read on first use and emit the matches in rank order.
+            if index not in matches:
+                path = str(s["path"])
+                matches.update(
+                    _expansion_matches(
+                        path, await repo.live_chunks_for_path(org, ns, path, model), ranked
+                    )
+                )
+            best = matches[index]
             if best is None or not str(best.get("content") or "").strip():
                 continue
             if str(best.get("chunk_id") or "") in seen_chunks:
@@ -420,7 +443,6 @@ async def _expand_mechanism(
                     body=str(best.get("content") or ""),
                 )
             )
-            covered.add((str(s["path"]), str(s["qualified_name"])))
         return out
     except Exception as e:  # noqa: BLE001 — expansion must never sink an answer
         logger.debug("mechanism expansion skipped: %s", e)
@@ -518,6 +540,7 @@ class _SynthesisResult(NamedTuple):
     text: str
     partial_reason: str
     refused: bool
+    context_tokens: int
 
 
 @staged("code_answer")
@@ -528,10 +551,11 @@ async def _synthesize(
     memories: list[str] | None = None,
     history: list[str] | None = None,
 ) -> _SynthesisResult:
-    excerpts = "\n\n".join(
-        f"[{u.path}:{u.start_line}-{u.end_line}] {u.symbol}{u.signature}\n{u.body[:_EXCERPT_CHARS]}"
-        for u in units
-    )
+    # The search budget pays for JSON. The model sees the excerpt labels,
+    # clipped bodies and extra functions, plus any history and memory records.
+    parts = [("\n\n" if i else "") + excerpt(unit) for i, unit in enumerate(units)]
+    tokens = sum(text_cost(part, unit.path) for part, unit in zip(parts, units, strict=True))
+    excerpts = "".join(parts)
     prompt = f"Question: {question}\n\nCode excerpts:\n\n{excerpts or '(none)'}"
     if history:
         # The repository's own PR / issue records are authoritative for "was it merged",
@@ -539,6 +563,7 @@ async def _synthesize(
         # cannot answer.
         joined = "\n".join(f"- {h}" for h in history)
         prompt += _HISTORY_NOTE + joined
+        tokens += text_cost(joined)
     if memories:
         # Reverse enrichment: the code index shows WHAT the code is; the memory
         # plane holds WHY (the decisions, PR rationale, prior incidents) — which
@@ -546,11 +571,12 @@ async def _synthesize(
         # never as a substitute for the cited code.
         joined = "\n".join(f"- {m}" for m in memories)
         prompt += _MEMORY_NOTE + joined
+        tokens += text_cost(joined)
     res = await llm.complete(_SYNTH_SYSTEM, prompt, max_tokens=llm_max_tokens("code_answer_synth"))
     stop = str(getattr(res, "stop_reason", "") or "")
     reason = "" if is_complete_stop(stop) else "synthesis limited by provider"
     refused = stop in {"content_filter", "refusal", "content_filtered", "guardrail_intervened"}
-    return _SynthesisResult(str(res.text).strip(), reason, refused)
+    return _SynthesisResult(str(res.text).strip(), reason, refused, tokens)
 
 
 class MemoryExcerpt(NamedTuple):
