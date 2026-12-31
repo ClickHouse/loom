@@ -227,8 +227,8 @@ async def _served_row(
     """The newest row at the address, deleted or live, read as an own write, when `scope`,
     the request's label scope of the target, admits it; else None. A row that carries a
     removal entry its caller does not hold, or, while the removals are unread, any entry
-    whose holder it does not hold, answers as an empty address does: no answer names its
-    doc_id or revision, and it is never restored."""
+    whose holder it does not hold, answers as an empty address does: no answer takes its
+    doc_id or revision from it, and it is never restored."""
     doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
     return doc if doc is None or label_scope.admits(doc, scope) else None
 
@@ -252,10 +252,11 @@ async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
 async def _purged_answer(
     org: str, namespace: str, source_uri: str, doc: DocumentRow | None
 ) -> KnowledgeRestoreOutput | None:
-    """`purged` when the address's document was removed for privacy, else None. A live
-    head never answers it. The removal must name the deleted row's doc_id; with no row
-    left, any privacy removal of the address answers. A removal a legal hold deferred
-    answers nothing: its document restores as any deleted one."""
+    """`purged` when the address's document was removed for privacy, else None: for a
+    deleted row the caller may read, a removal that names its doc_id; with no row the
+    caller may read (none left, or one `_served_row` left out), any privacy removal of the
+    address answers. A removal a legal hold deferred answers nothing: its document
+    restores as any deleted one."""
     if doc is not None and doc.superseded_at is None:
         return None
     records = (await document_removals.removed_records_of(org, namespace, [source_uri])).get(

@@ -2,11 +2,12 @@
 (`documents.get_one`) and judges it by the request's label scope of the target before any
 answer names it: a document that carries a removal entry its caller does not hold, or,
 while the removals are unread, any entry whose holder it does not hold, answers as an empty
-address does, whatever state it is in: `not_found`, or `purged` from a privacy record of
-the address, which carries no label, never the document's `doc_id` or `revision`, and with
-the same audit row. The read takes the row's bytes, and under the Postgres authority statements that follow its head's
-state, so the request holds its store figures back where the org may hold a labelled row
-(`request_work.withhold_store_parts_in`), decided by the org before the read.
+address does, whatever state it is in, and takes nothing from the hidden row: `not_found`,
+or `purged` with the cause, time and `doc_id` of the address's newest privacy record, which
+carries no label, with the same audit row. The read takes the row's bytes, and under the
+Postgres authority statements that follow its head's state, so the request holds its store
+figures back where the org may hold a labelled row (`request_work.withhold_store_parts_in`),
+decided by the org before the read.
 
 The statements are those the fakes below note, one for each read the store sends, as in
 `test_shadow_document_reads_work.py`."""
