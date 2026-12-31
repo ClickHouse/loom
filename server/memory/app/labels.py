@@ -681,11 +681,11 @@ async def _refuse_upload_items(ctx: WriteContext, found: rules.ItemEvidence) -> 
     item, so no item's list would decide who reads it. 422 `label_too_wide` (cause `reads`)
     for more reads than one read holds; 422 `derived_from_mirror` for reads a run lost,
     which hold a content write for good (`_lost_for_good`): no resend of the document
-    passes, so it is refused as that one document, which a source worker counts failed
-    while its turn goes on; 503 `derivation_pending` while its writer identity's lost reads
-    stay within `labels_token_run_window_s`, which every upload of that writer waits out
-    (`_hold`); then 422 `derived_from_mirror` for reads that attribute it. Each 422 is
-    counted as a refused write (`_refuse_drawn`)."""
+    passes, so it is refused as that one document, which a source worker counts failed while
+    its turn goes on; 503 `derivation_pending` while its writer identity's lost reads stay
+    within `labels_token_run_window_s`, which every upload of that writer waits out
+    (`_hold`); then 422 `derived_from_mirror` for reads that attribute it. Each
+    `derived_from_mirror` is counted as a refused write (`_refuse_drawn`)."""
     if found.truncated:
         raise _too_many_reads()
     if _lost_for_good(found):

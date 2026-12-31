@@ -4397,16 +4397,19 @@ def worker_reads(monkeypatch: pytest.MonkeyPatch, *, lost: str = "") -> None:
     """The worker's item reads: one item of an access mirror, as a document served to it
     through a labelled row leaves (the item and no entry of the mirror); or, with `lost`,
     none and a marker of lost item reads, under its writer identity key (`identity`) or
-    under its MCP session's run (`run`). The newest marker's time reads as unknown."""
+    under the run of the MCP session it calls in (`run`). A read returns a marker only for
+    a key it reads. The newest marker's time reads as unknown."""
     item = ItemRef("acl-" + "ab" * 12, "https://docs.example.com/1")
+    session = "run:session-1"
 
     async def reads(org: str, key: str, *, extra_keys: Any = (), **_: Any) -> Any:
+        keys = (key, *extra_keys)
         if lost == "identity":
-            writer = next(k for k in (key, *extra_keys) if k.startswith("wid:"))
+            writer = next(k for k in keys if k.startswith("wid:"))
             gone = frozenset({writer})
             return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items_lost=gone)
         if lost == "run":
-            gone = frozenset({"run:session-1"})
+            gone = frozenset({session} & set(keys))
             return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items_lost=gone)
         entry = ItemEntry(item, "", "", "", datetime(2026, 1, 1), key)
         return dataclasses.replace(kh.write_labels._NO_READS, run_key=key, items=(entry,))
@@ -4414,6 +4417,12 @@ def worker_reads(monkeypatch: pytest.MonkeyPatch, *, lost: str = "") -> None:
     async def lost_at(org: str, key: str) -> None:
         return None
 
+    async def no_begin(org: str, run_id: str, **_: Any) -> None:
+        return None  # the session's run has no begin row: it is the caller's own
+
+    if lost == "run":
+        monkeypatch.setattr(kh.write_labels.run_context, "current_session_run", lambda: "session-1")
+        monkeypatch.setattr(kh.write_labels.run_reads, "family_of_run", no_begin)
     monkeypatch.setattr(kh.write_labels.run_reads, "marked_reads", reads)
     monkeypatch.setattr(kh.write_labels.run_reads, "identity_lost_at", lost_at)
 

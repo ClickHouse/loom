@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from loom_source_worker import issue_thread
-from loom_source_worker.loom_client import BATCH_TIMEOUT_S
+from loom_source_worker.loom_client import BATCH_TIMEOUT_S, MAX_RATE_WAIT_S
 from loom_source_worker.readers.table_contract import content_revision, revision_with_access
 from loom_source_worker.sync import (
     BATCH_THREADS,
@@ -254,6 +254,25 @@ async def test_failed_entries_resend_under_new_seq() -> None:
     assert paced.retry_after_s == 30 and still.waits == [30]
     assert _current(still, again) == ["doc-00", "doc-01"] and still.checkpoint == ""
     assert _keys(still) == ["k:1", "k:2"]
+
+
+async def test_an_entry_held_past_the_longest_wait_ends_the_turn_paced() -> None:
+    """Fails when an entry answered `failed` BACKEND_UNAVAILABLE with a wait past
+    MAX_RATE_WAIT_S (an upload held until its writer's lost reads leave the window) is
+    waited for, counted or passed over, or when the turn does not end done, paced by that
+    wait, with its checkpoint unmoved: each later turn sends the entry again."""
+    upstream = _ids(5)
+    server = _held(_batching(), upstream)
+    wait = MAX_RATE_WAIT_S + 1
+    server.entry_result = _failing("doc-02", error_code="BACKEND_UNAVAILABLE", retry_after_s=wait)
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.error, report.listing) == ("done", "", "partial")
+    assert report.retry_after_s == wait and server.waits == []
+    assert report.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 2}
+    assert _current(server, upstream) == ["doc-00", "doc-01"] and server.checkpoint == ""
+    assert _batches(server) == [[f"doc-{i:02d}" for i in range(5)]]
 
 
 async def test_a_lost_answer_and_a_batch_in_flight_are_sent_again_under_the_same_key() -> None:
