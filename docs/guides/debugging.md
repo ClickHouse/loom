@@ -49,8 +49,9 @@ block, at a past time too, and for the read of the document `knowledge.get` serv
 address (in `knowledge.get`, `knowledge.outline`, `knowledge.synthesize`,
 `knowledge.bulk_add` or `knowledge.citations.check`, among others) or of documents or their
 heads at addresses whose labels are judged after the read (in `stewardship.assign`,
-`stewardship.review`, `knowledge.schema_checks.run`, `knowledge.source.held` or
-`knowledge.dataset_get`, among others), under a label scope that can leave a row there out,
+`stewardship.review`, `knowledge.schema_checks.run`, `knowledge.source.held`,
+`knowledge.dataset_get`, `knowledge.query`, `knowledge.source.inspect` or
+`knowledge.source.locate`, among others), under a label scope that can leave a row there out,
 and, in an org that may hold a labelled row, for every such read, a write's read of a key's
 head or versions or of the documents it cites, a dictionary facet's read of live versions
 and a links read's head read included, or a knowledge write by address:

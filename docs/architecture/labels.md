@@ -1230,18 +1230,26 @@ sorted beside it, which the target's read takes too. The shadow's own read runs 
 
 The reads that take a target's documents or their heads by address, counted, and judge
 their labels after the read decide the same way, each by the request's scope of the target
-before its first statement (`documents.judged_scope`): `documents.label_split` (the
+before its first statement (`documents.judged_scope`). That first statement can be a
+withhold's address check (`copy_freshness.served`), which under a native withhold reads the
+tags of every row at the addresses. The readers: `documents.label_split` (the
 document targets of `stewardship.assign` and `stewardship.review`, through
 `document_reads.document_heads_split`, which reads every head first through
 `document_reads.served_heads`, and `note_documents`), `documents.label_hidden` (the drafts
-`knowledge.get` and `knowledge.list` serve, and through `document_reads.document_heads` the
-documents a schema check and a suite pin read), `documents.admitted_heads`
-(`knowledge.source.held`, citation credits, and `document_state.stored_at`, which holds
-before its scan of the namespace's addresses), `documents.known_uris`,
-`documents.revision_heads` and `knowledge.dataset_get`, which reads the whole document.
-Each holds for a list of no address too, and `label_hidden` whether or not the condition
-leaves a row of the namespace out: its caller reads the target's rows at those addresses,
-counted, and may pass what that read found. A write's read of the documents it cites
+`knowledge.get` and `knowledge.list` serve, the live versions `knowledge.query` reads, the
+documents `knowledge.source.inspect` names, the items `knowledge.source.consolidate` names,
+the matches `knowledge.source.locate` answers, the purpose lines of a `code.draft_doc`
+index page, and through `document_reads.document_heads` the documents a schema check and a
+suite pin read), `documents.admitted_heads` (`knowledge.source.held`, citation credits, and
+`document_state.stored_at`, which holds before its scan of the namespace's addresses),
+`documents.known_uris`, `documents.revision_heads` and `knowledge.dataset_get`, which reads
+the whole document. `knowledge.get` holds before its withhold check too: a withheld address
+answers before the document read and the drafts' label check that would hold, so without
+it a hidden document there that carries a withheld source's tag would leave the request's
+figures in where an address that holds nothing holds them back. Each holds for a list of no
+address too, and `label_hidden` whether or not the condition leaves a row of the namespace
+out: its caller reads the target's rows at those addresses, counted, and may pass what that
+read found. A write's read of the documents it cites
 (`document_reads.readable_heads`) judges them by a scope built from what it found, the
 live versions a dictionary facet reads (`facet_dictionaries.served_catalogs`) leave out a
 document that carries a removal entry after the merge, and a links read's head read

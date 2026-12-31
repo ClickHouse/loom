@@ -319,7 +319,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
-    async def label_hidden(org: str, namespace: str, uris: Any) -> set[str]:
+    async def label_hidden(org: str, namespace: str, uris: Any, **_: Any) -> set[str]:
         if uris:  # with no address the store reads nothing
             read("label", uris)
         return {u for ns, u in s.hidden if ns == namespace and u in uris}

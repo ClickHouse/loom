@@ -591,7 +591,8 @@ Loom omits the database details from `Server-Timing` if the request:
   `knowledge.citations.check` do) under a label scope that can leave out a row there;
 - reads documents or their heads at addresses and judges their labels after the read (as
   `stewardship.assign`, `stewardship.review`, `knowledge.schema_checks.run`, the suites,
-  `knowledge.source.held`, `knowledge.dataset_get` and the drafts `knowledge.get` and
+  `knowledge.source.held`, `knowledge.dataset_get`, `knowledge.query`,
+  `knowledge.source.inspect`, `knowledge.source.locate` and the drafts `knowledge.get` and
   `knowledge.list` serve do) under such a label scope;
 - or, in an org that may hold a labelled row, reads memory by key, id or block, or such a
   document or head, at all, a write's read of a key's head or versions, a write's read of
