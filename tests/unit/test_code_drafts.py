@@ -390,8 +390,9 @@ async def test_states_answer_an_address_whose_newest_row_is_hidden_as_one_holdin
         3, "human:dave", state="rejected", digest="d" * 64, decided_at=AT, base_revision=1
     )
     own = _draft(2, "human:alice", digest="a" * 64)
-    head = drafts_app.LiveHead(Live(True, 1), meta_json(_meta("e" * 64)), "f" * 64)
-    heads = {URI: head} if newest == "live" else {}
+    heads: dict[str, drafts_app.LiveHead] = {}
+    if newest == "live":
+        heads[URI] = drafts_app.LiveHead(Live(True, 1), meta_json(_meta("e" * 64)), "f" * 64)
     _states(monkeypatch, [waiting, rejected, own], heads, hidden={URI})
     state = (await code_drafts.code_draft_states("o", "ns", [URI], requester="human:alice"))[URI]
     assert (state.waiting, state.rejected) == (None, None)
