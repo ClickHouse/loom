@@ -3184,6 +3184,9 @@ describe("a source's retention in words", () => {
     const days = { ...cut, documents: 2, by_type: { slack_thread: 2 } };
     expect(pendingChangeLine(days, "slack")).toMatch(/^2 Slack threads will be deleted on /);
     expect(pendingChangeLine(cut, "recording")).toMatch(/^The retention change takes effect on .+\.$/);
+    const rule = { ...cut, cause: "rule" };
+    expect(pendingChangeLine(rule, "slack")).toBe(pendingChangeLine(rule, "recording"));
+    expect(pendingChangeLine(rule, "slack")).toMatch(/takes effect on .+\.$/);
   });
 
   // Fails when a change that found nothing when it was confirmed, which waits its hour in an

@@ -3417,9 +3417,15 @@ export function pendingWhat(change: Pick<PendingChange, "cause" | "by_type" | "d
   return typedCounts(change.by_type, change.documents ?? 0);
 }
 
+/** Whether a change that found nothing may still cut older messages from chat threads it
+ *  does not count: a chat source's retention change. */
+function slackCut(change: ChangeCounts, kind: string): boolean {
+  return kind === "slack" && change.cause === "retention";
+}
+
 /** A retention change already waits: what it deletes, when, and what the person may do. */
 export function waitingLine(change: ChangeCounts, kind: string): string {
-  if (foundNothing(change) && kind !== "slack")
+  if (foundNothing(change) && !slackCut(change, kind))
     return `A change is pending: ${takesEffect(change).replace(/^\w/, (c) => c.toLowerCase())} Stop it, or wait until it applies.`;
   return `A deletion is pending: ${changeCounts(change, kind)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
 }
@@ -3564,7 +3570,7 @@ export function linksToast(name: string, on: boolean): string {
 /** A pending change as Source details lists it: "214 meeting transcripts will be deleted
  *  at 14:00 UTC (in 58 min)." */
 export function pendingChangeLine(change: ChangeCounts, kind: string): string {
-  if (foundNothing(change) && kind !== "slack") return takesEffect(change);
+  if (foundNothing(change) && !slackCut(change, kind)) return takesEffect(change);
   return `${sentenceCase(changeCounts(change, kind))} will be deleted ${momentAhead(change.deletes_at)}.`;
 }
 
@@ -6850,7 +6856,7 @@ export function participantsUnavailableLine(scope: string): string {
  *  exports, a Slack source's threads and a Notion source's meeting pages. A recording
  *  source of a removed provider keeps transcripts that never get one. */
 export function turnMapped(source: Pick<KnowledgeSource, "kind" | "config">): boolean {
-  if (source.kind === "recording") return source.config?.provider === "zoom";
+  if (source.kind === "recording") return source.config.provider === "zoom";
   return source.kind === "gdrive" || source.kind === "slack" || source.kind === "notion";
 }
 
