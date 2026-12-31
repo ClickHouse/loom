@@ -137,6 +137,26 @@ class CodeReposMixin(CodeRepoBase):
         )
         return frozenset(str(r["namespace"]) for r in rows)
 
+    async def registered_repository_namespaces_of(
+        self, orgs: Sequence[str]
+    ) -> dict[str, frozenset[str]]:
+        """`registered_repository_namespaces` of each of `orgs` in one statement, with no
+        consistency setting of its own: its caller's refresh interval bounds what a lagging
+        replica leaves out."""
+        if not orgs:
+            return {}
+        if pg.enabled():
+            return await pg_code_repos.registered_namespaces_of(orgs)
+        rows: list[dict[str, Any]] = await self._ch.query_all(
+            "SELECT org, namespace FROM loom.code_repos FINAL"
+            " WHERE org IN {orgs:Array(String)} AND active AND row_kind != 'access'",
+            {"orgs": list(orgs)},
+        )
+        found: dict[str, set[str]] = {}
+        for r in rows:
+            found.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
+        return {org: frozenset(names) for org, names in found.items()}
+
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         """Write a new version row. Under Postgres a row the head cannot store is refused
         before the governance journal reads or records anything."""

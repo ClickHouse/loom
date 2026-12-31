@@ -171,9 +171,9 @@ describe("membersProblem", () => {
     expect(membersProblem(["code-app"], BY_NS)).toBe("Choose at least two branches.");
   });
 
-  it("holds at most sixteen", () => {
-    const many = Array.from({ length: 17 }, (_, i) => `code-${i}`);
-    expect(membersProblem(many, BY_NS)).toBe("A group holds at most 16 branches; 17 are chosen.");
+  it("holds at most sixty-four", () => {
+    const many = Array.from({ length: 65 }, (_, i) => `code-${i}`);
+    expect(membersProblem(many, BY_NS)).toBe("A group holds at most 64 branches; 65 are chosen.");
   });
 
   // Fails if Save stays available while the server would answer 403, or the reason does not

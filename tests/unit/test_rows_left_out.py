@@ -347,8 +347,12 @@ def _at(
         return {(key, v): _version(key) for key, v in served}
 
     async def _bounds_and_heads(_o: str, _n: str, ids: Any, *_a: Any, **_k: Any) -> Any:
-        heads = {key: _head(version + (5 if key[3] in pending else 0)) for key in ids}
-        return {key: _bounds(version) for key in ids}, heads, None
+        # Each key under the name its version is stored under (`store.ByName`).
+        heads = {
+            key: {rows[key]["namespace"]: _head(version + (5 if key[3] in pending else 0))}
+            for key in ids
+        }
+        return {key: {rows[key]["namespace"]: _bounds(version)} for key in ids}, heads, None
 
     async def _behind(_q: Any, _ns: int, *, after: Any, up_to: Any, keeps: Any, **_k: Any) -> Any:
         found = {("a", "-", "-", name): cols for name, cols in (headless or {}).items()}
