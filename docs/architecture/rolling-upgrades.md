@@ -29498,7 +29498,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1135. **A grant fold, a reader's contact rows, the alias reads and the other reads of
-      every org's SSO links count in no request's work** (no migration, no setting, no
+      an org's SSO links count in no request's work** (no migration, no setting, no
       wire field; no stored row changes shape). Inside an HTTP request, N runs as private
       work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
       every read in `server.auth.alias_rows`, the statement that folds each spelling
@@ -29517,7 +29517,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ClickHouse-only a read of accounts or aliases takes in every account or alias of the
       org; a grant fold's statement also reads the namespace's grants, and the principal
       check the org's ledger; a read that checks a verified email, joins a link or reads a
-      namespace's links reads every org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
+      namespace's links reads the org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
       a read of one email's links, by email or by key, reads the rest of the email's
       granule. Their statements count in no `ch` or `pg` part of `Server-Timing` and in
       none of the ledger row's statement figures, and carry the op alone in `log_comment`
@@ -29527,6 +29527,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       statements are the same on both. A rollback needs no step.
       `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
       does not check this rule.
+
+1136. **A read of an org's SSO links reads that org's links** (migration
+      `538_sso_links_by_org.sql`: the projection `by_org` on `loom.sso_links`, which holds
+      the link columns those reads take sorted by `(org, namespace, email)`). It adds no
+      column, no setting and no statement to a write: the table already carries the two
+      settings a projection needs (rule 189), and ClickHouse writes the projection with
+      every part, whichever build inserts. Under ClickHouse-only N reads an org's links
+      from the projection and keeps each account's newest row itself
+      (`grant_sql.org_links_sql`), since a FINAL read takes no projection: the verified-email
+      check (`grant_sql.VERIFIED_EMAIL_SQL`), a reader's contact rows and `person.remove`'s
+      read of a released account's links. A sign-in's read of an email's unlinked accounts
+      (`sso_links.unlinked_accounts`) reads the email's links on the table's key. N-1 reads
+      every org's links with FINAL. Both answer alike, but for a link and an unlink of one
+      account stored at the same version: N answers the unlink, N-1 the row written last.
+      `MATERIALIZE PROJECTION` is a mutation that writes the sorted copy into each
+      stored part in the background, and the migration waits for it as rule 124 says; a
+      part that does not hold the projection yet is read in the table's order, so it
+      changes the rows a read takes and never its answer. After a rollback the projection
+      stays and N-1 keeps writing through it. Under the Postgres authority nothing changes:
+      the links' primary key leads with `org`. No gate holds the rollout.
+      `tests/unit/test_sso_links_org_reads.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

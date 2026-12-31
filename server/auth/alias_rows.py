@@ -162,7 +162,7 @@ async def require_fleet() -> None:
 # request (`ch.uncounted_in_request`), as the account registry's reads for one subject are
 # (`aliases._rows`). Under ClickHouse-only the accounts that hold an address are read from
 # every account of the org, `loom.namespaces` being sorted by `(org, namespace)`. A check
-# of a verified email reads every org's SSO links (`VERIFIED_EMAIL_SQL`). The aliases at an
+# of a verified email reads the org's SSO links (`VERIFIED_EMAIL_SQL`). The aliases at an
 # address are read from every alias of the org, `loom.person_aliases` being sorted by
 # `(org, person, address)`, and one person's aliases with the rest of their granules.
 #
