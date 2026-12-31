@@ -31529,6 +31529,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_kind_records.py` and `tests/unit/test_set_aside.py` check N's side;
       the mixed-version gate does not check this rule.
 
+1200. **A write in a request counts a live replaces edge only when the caller's label
+      scope admits its declaring document** (no migration, no setting, no stored form, no
+      wire field; `link_targets.replacing`, `namespace_labels.each_scope_apart`,
+      `document_links.declaring_namespaces`, `document_links.naming` with
+      `declared_under`, `anchoring._replaced`, `link_effects.plan_links`,
+      `link_effects.write_effects` with `judged`). For a write's own planning and effects
+      in a request N counts an edge only when the caller's label scope over its declaring
+      document's own namespace admits that document; N-1 counts every live edge. So a
+      write whose only replacer its writer cannot read opens the code marks and raises the
+      source part on N that it opens and raises with no replacer, and its effects observe
+      a page such a replacer replaces and close no mark for it; on N-1 the write opens and
+      raises none, and its effects skip the page and close the target's marks. N reads the
+      edges as private work and holds what its scope builds note, a read of a mirror
+      included, so the store parts of its `Server-Timing` and its ledger row carry none of
+      them, but the unverified mark of a build that failed
+      (`namespace_labels.each_scope_apart`); N-1 counts its read. The follow leg, the
+      links leg and a worker's parse count every live edge on both builds, inside a
+      request too, where N's read counts in none of its work and N-1's counts. The links leg of either build closes the marks a write
+      on N left open because its writer could not read the replacer. A rollback needs no
+      step, and no operator step is needed.
+      `tests/unit/test_replacers_the_writer_reads.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1201. **`memory.record.query` serves its records in the order its page is bounded by**
+      (no migration, no setting, no wire field, no stored form; `records._served_page`).
+      Both builds pick the same page: the live records newest update first, records
+      updated in the same second by id, `limit` of them. N serves that page in that
+      order. N-1 serves it in the order its read by id returns it, which sorts by update
+      time alone, so records updated in the same second come in the order ClickHouse or,
+      under the Postgres authority, Postgres reads them, which can differ from one call
+      to the next. While both serve, a reply cut to its budget whose `cut.next` lands on
+      the other build, or on N-1 twice, can serve one such record again and skip another,
+      with `set_changed` true, since the replay's answer digests otherwise; a call that
+      is not cut serves the same records on both, in an order that differs only among
+      those ties. Nothing is stored and a rollback needs no step.
+      `tests/unit/test_record_query_tie_order.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 1200. **A release or a purge of a held value judges the value's document by the caller's
       label scope** (no migration, no setting, no stored form, no wire field;
       `held_items._admitted_item` calls `documents.label_hidden`, and it and the list call
