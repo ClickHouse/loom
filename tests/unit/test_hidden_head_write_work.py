@@ -1805,9 +1805,7 @@ async def test_a_bulk_batch_over_a_hidden_head_answers_no_store_part(
     an empty address does not, and no read of the address under both names
     (`source_claims.document_pair`) holds the figures back for it. The entry lands as at
     an empty address; the request still counts its statements."""
-    docs, seam, names = await _op_world(monkeypatch, PLAIN, _batch_op)
-    _labels_possible(monkeypatch)
-    _removal_unheld(monkeypatch)
+    docs, seam, names = await _batch_world(monkeypatch)
     hidden = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL], content=LONG)
     names[NS][HIDDEN[1]] = hidden
     out, over_hidden, counted, _ = await _timed(_batch_op)
@@ -2105,8 +2103,7 @@ async def test_a_bulk_batch_over_a_hidden_head_an_erasure_refuses_the_removal_of
     entry is refused 409, as a single write is, and one that sends `expected_revision`
     answers the `conflict` naming no head, as over a head moved since; the batch stores
     nothing for it."""
-    docs, seam, names = await _op_world(monkeypatch, PLAIN, _batch_op, postgres=True)
-    _removal_unheld(monkeypatch)
+    docs, seam, names = await _batch_world(monkeypatch, postgres=True)
     hidden = _doc(HIDDEN[1], namespace=NS, reach_removed=[REMOVAL])
     names[NS][HIDDEN[1]] = hidden
     stored = {table: len(rows) for table, rows in seam.tables.items() if rows}

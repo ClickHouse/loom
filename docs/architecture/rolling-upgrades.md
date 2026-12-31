@@ -32473,6 +32473,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_scrub.py` and
       `tests/unit/test_speaker_decisions_kept.py` check N's side; the mixed-version gate
       does not check this rule.
+
 1234. **A `knowledge.bulk_add` entry stored over a document its caller is not served that
       stores its row counts, but for the confirm reads the Postgres authority sends for a
       head in its state, the statements an entry at an empty address counts, and places
@@ -32482,8 +32483,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `screening.retire_unserved`). N removes the live documents that the caller is not
       served and that a batch's entries store or hold a draft over, and reads those
       addresses again, as private work, and reads such a document whole under the claims
-      as private work when it names a person, as rule 1148 has a single write do. It
-      places none of such a document's held rows again when an entry's text keeps their
+      as private work when it names a person, as rule 1148 has a single write do; so the
+      removal rule 1205 describes under a bulk draft runs as private work too. It places
+      none of such a document's held rows again when an entry's text keeps their
       placeholders, and once the rows are in, it retires such a document's held rows but
       those of the values the entry's own screen held, a row of a placeholder the entry's
       text only kept included, in one statement, as private work; a released or purged row
@@ -32493,7 +32495,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and who held it included, and retires only the rows of placeholders the entry's text
       drops. Neither build writes a column the other lacks, and each reads the rows the
       other writes, so a rollback needs no step.
-      `tests/unit/test_hidden_head_write_work.py` checks N's side; the mixed-version gate
+      `tests/unit/test_hidden_head_write_work.py` and
+      `tests/unit/test_hidden_head_draft_work.py` check N's side; the mixed-version gate
       does not check this rule.
 
 ## What checks them
