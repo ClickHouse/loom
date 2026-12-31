@@ -760,6 +760,29 @@ async def test_the_listing_names_the_cluster_a_confirm_asks(
     assert isinstance(shared, unconfirmed.Listing) and shared.shared
 
 
+@pytest.mark.parametrize(
+    ("cluster", "hosts", "why"),
+    [
+        ("", [], "unset"),
+        ("c", [], "lists no replica"),
+        ("c", [(1, "a"), (2, "b")], "holds 2 shards"),
+    ],
+    ids=["unset", "no host", "shards"],
+)
+async def test_a_shared_loom_memory_whose_cluster_lists_no_one_shard_is_refused(
+    monkeypatch: pytest.MonkeyPatch, cluster: str, hosts: list[tuple[int, str]], why: str
+) -> None:
+    """Fails when a SharedMergeTree `loom.memory` reads as listed while `LOOM_CH_CLUSTER`
+    is unset or lists no host: a failed knowledge write's settle would then wait on the
+    running queries of the one server each statement reaches, miss an insert still running
+    on another replica, and drop the chunks of a document that then lands. A cluster of
+    more than one shard is refused too, as the Postgres authority's confirm refuses it."""
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    with pytest.raises(unconfirmed.ListingMissing, match=why) as refused:
+        await unconfirmed.read_listing(_Tables("SharedReplacingMergeTree", hosts))
+    assert "LOOM_CH_CLUSTER" in str(refused.value) and "every replica" in str(refused.value)
+
+
 async def test_a_listing_read_before_loom_memory_exists_is_read_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

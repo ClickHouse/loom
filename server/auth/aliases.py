@@ -343,7 +343,7 @@ async def _rows(
     The read is private work inside a request (`ch.uncounted_in_request`), as the other
     reads of a subject's accounts and aliases are (`_tie_rows`, `account_handles`,
     `alias_rows.admitted`): under ClickHouse-only it takes in every account of the org,
-    `loom.namespaces` being sorted by `(org, namespace)`, every org's SSO links where it
+    `loom.namespaces` being sorted by `(org, namespace)`, the org's SSO links where it
     checks a verified email (`VERIFIED_EMAIL_SQL`), and the aliases of every person,
     `loom.person_aliases` by `(org, person, address)`, and whether a cached read runs at
     all depends on other principals' changes. So the request counts none of it, whoever
@@ -1140,7 +1140,7 @@ async def held_by_loom_principal(
     With `namespaces`, as an administrator of those namespaces alone can tell
     (`_held_within`): a grant or a request row of another namespace holds nothing.
     Without, the statement reads the org's whole ledger on a false answer, and under
-    ClickHouse-only every account of the org and every org's SSO links
+    ClickHouse-only every account of the org and the org's SSO links
     (`VERIFIED_EMAIL_SQL`), so inside a request it is private work under either authority
     and the request counts none of it, the person's own rows included, as with a grant
     fold. Under the Postgres authority the head reads before it, by key, stay counted."""

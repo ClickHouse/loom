@@ -143,10 +143,14 @@ async def stored_at(org: str, namespace: str, address_sha256s: Iterable[str]) ->
     addresses a parameter carries. Left out though stored: a copy in the namespace's
     mirror, which is not read, so the answer shows no admin whether the mirror stores an
     item their access may not admit, and, under the Postgres authority, a document stored
-    again until its commit is published to ClickHouse."""
+    again until its commit is published to ClickHouse. Both reads count whatever label
+    columns the rows carry, and the heads are read only where the first found an address,
+    so the request holds its store figures back by the target's scope and the org before
+    the first (`documents.judged_scope`)."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
+    await documents_repo.judged_scope(org, namespace)
     uris = await documents_repo.uris_at_address_sha256(org, namespace, list(address_sha256s))
     stored: set[str] = set()
     with own_write_reads():

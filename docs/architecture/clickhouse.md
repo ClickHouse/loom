@@ -4822,7 +4822,7 @@ query hashes are unaffected.
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | HTTP or MCP request             | `<op> <request_id> <call tag>` (for example `memory.search 5f… 9c…`)                                                                                                                                                                                                                                                                         |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id> <call tag>` in the route, `me <request_id> <call tag>` before it runs                                                                                                                                                                                                                                               |
-| Refresh of a per-process copy   | `polled_copy.<name>`, or `namespace_classification.refresh` for an org's classification snapshot, not the tag of the request that finds the read due                                                                                                                                                                                         |
+| Refresh of a per-process copy   | `polled_copy.<name>`, `namespace_classification.refresh` for an org's classification snapshot, or `knowledge.extractor_serving` for an org's extractor serving index, read on a miss too; not the tag of the request that finds the read due or waits on it                                                                                  |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                                                              |
 | Document source's turn          | `worker.<name>.turn st_<id> <call tag>` for a sync turn, `worker.decision_mining st_<id> <call tag>` for its decision mining, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
 | Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                                                       |
@@ -4846,16 +4846,20 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id or call tag: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, the read that fills one of the process caches below, the access reads below
-that take in other principals' rows, and the lookup of the namespaces that hold an id an
-op is addressed by, with each holder's reach check:
+address, the replaces edges and their declaring namespaces read inside a request
+(`link_targets.replacing`), the read that fills one of the process caches below, the access
+reads below that take in other principals' rows, and the lookup of the namespaces that hold
+an id an op is addressed by, with each holder's reach check:
 `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
-`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
+`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`, and
+for a document write's effects on other documents, and its wave that holds a derived
+shadow's document, `context.uncounted_apart` in `document_effects`; for a
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
-`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
-code plane's closing read, `knowledge.links.audit` for an extractor audit's walk, its read
-and check of a sample to label and its label counts, and `knowledge.source.update` for a
+`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain, the
+code plane's closing read, the pages built from a document that `knowledge.inspect` lists
+and the documents that rest on a decision, `knowledge.links.audit` for an extractor audit's walk, its read
+and check of a sample to label and the reads and checks of its counts, and `knowledge.source.update` for a
 source profile preview's sample and its checks, of which the tags reads of a native
 withhold send `copy_withheld_tags`), it sends no `query_id` of Loom's (ClickHouse assigns
 one), and it records no span. A refusal's write of its pattern's hit
@@ -4877,12 +4881,11 @@ request read first:
 - the deployment's content shards and warehouses (`content_directory.registry`) and the
   patch parts of the memory copy's table (`patch_parts.patch_free`);
 - an org's rows past the caller's namespaces: its vector index state, the shadows a search
-  reads through their copy, the serving state of its extractors (whose read carries
-  `knowledge.extractor_serving`), the key kinds its source profiles declare (whose read
-  carries `knowledge.source.key_kinds`), the namespaces of its entity kinds and person
-  kinds, its namespace kinds (under the Postgres authority every per-org registry
-  snapshot, `registry_snapshots.OrgSnapshots`), the people who left its directory and
-  their person keys (`decision_owners.inactive_keys`), and its code repository groups;
+  reads through their copy, the key kinds its source profiles declare (whose read carries
+  `knowledge.source.key_kinds`), the namespaces of its entity kinds and person kinds, its
+  namespace kinds (under the Postgres authority every per-org registry snapshot,
+  `registry_snapshots.OrgSnapshots`), the people who left its directory and their person
+  keys (`decision_owners.inactive_keys`), and its code repository groups;
 - every org's rows: the blacklist's patterns, with the watermark or the generations that
   say they changed, and the registries of tracker sources, tracker bindings and code
   repositories.
@@ -4892,15 +4895,26 @@ the collection tree, the groups or the labels), the gate's read of one namespace
 (`authz.read_grant_role`), the subject reads of `server.auth.aliases` (`aliases._rows`,
 `aliases._tie_rows`, `aliases.account_handles`) and every read in `server.auth.alias_rows`,
 the account check of a namespace admin's person export (`aliases.held_by_loom_principal`
-with its namespaces), the statement that folds each granted spelling onto its person for
-a grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
+with its namespaces), the statement that folds each granted spelling onto its person for a
+grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
 contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the mail guard's
 person stores (`mail_guard.facts_for`), three other reads that check a verified email
 (`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
 `aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
-releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`)
-and, under ClickHouse-only, the read of the namespaces a caller's grants name
-([sharing](sharing.md#read-cost)).
+releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`),
+the mail limits' counts (`Attempts.counts_apart` in `server.auth.attempts`), all of a join
+request's or a source removal's search for the admins to mail (`invites.tell_admins`,
+`admin_mail.tell_source_admins`), under ClickHouse-only every read of a bot's row or a
+subject's revocations by key (`revocation.stored`, `revocation._next_version`,
+`revocation.revoked_outright`, `revocation._read_revocations`, `machines._stored`,
+`machines._save`) and the read of the bots that name a namespace (`machines.naming`), the
+router index's reads of who still holds an address once an account or grant write took it
+off (`identity_index.named`, `identity_index.granted`) and, under ClickHouse-only, the
+read of the namespaces a caller's grants name ([sharing](sharing.md#read-cost)).
+
+An org's extractor serving index is read in no request at all: whichever caller misses it
+or finds it due starts its read in a context of its own (`link_audits._shared_read`), which
+sends `knowledge.extractor_serving` in `log_comment`.
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
@@ -4912,6 +4926,15 @@ tag and so keeps the operation, the request id and the call tag first:
 from code, and `facts.traverse <id> <call tag> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
 names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
 carries its name after the caller's tag the same way, a request's or a background pass's.
+So do a connected account's disconnect (`knowledge.connected_accounts.disconnect`), its
+stop (`knowledge.connected_accounts.stop`) and a subject revocation's stop of the subject's
+connected accounts (`knowledge.connected_accounts.stop_subjects`), and the statements the
+request sends after them carry its own tag. A subject revocation's reads past its org are
+the request's private work (`ch.uncounted_in_request`): the subject's sign-in sessions,
+whose rows the sort key of `loom.oauth_state` (`record_type`, `id`) does not narrow by
+subject or org, and, for a revocation that holds in every org, the tokens the subject made
+in every org and the stop of every org's connected accounts ([connected
+accounts](document-sources.md#connected-accounts)).
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -5174,8 +5197,10 @@ the audit verifier's walk (a window it closes holds every row Postgres published
 the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
 of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
-[links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
+[links](links.md#facets)), a knowledge delete's read after a restore, under the
+ClickHouse authority the read that settles whether a failed text write's document row
+landed ([knowledge](../features/knowledge.md#concurrent-edits)) and, under the Postgres
+authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which
 decides the deliveries it sends
@@ -5193,7 +5218,9 @@ process to one replica, which covers each of them, the facet read included;
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
-when one does not answer.
+when one does not answer. Nor does a text write's settle: on such a cluster it asks every
+replica `LOOM_CH_CLUSTER` lists, finds the row absent only when none holds it, and keeps
+the write's chunks when one does not answer.
 
 **A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
 last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
