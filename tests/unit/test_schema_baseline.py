@@ -674,6 +674,7 @@ def test_the_journal_files() -> None:
         "538_namespace_embedding_route_host.sql",
         "539_document_mark_labels.sql",
         "540_held_item_labels.sql",
+        "541_org_reads_reserved_namespace_index.sql",
     ]
 
 

@@ -3702,11 +3702,8 @@ async def list_by_namespace(
 
     Bounded by `limit` (default 200) — not unbounded. Every order ends in
     (memory_key, agent, user_id, session_id), so OFFSET pages neither skip
-    nor repeat a row.
-
-    The scan reads the namespace by its names and judges each row by the label condition
-    after the merge, so a scope that can leave a row out holds the request's store figures
-    back (`request_work.withhold_store_parts_under`).
+    nor repeat a row. The scan holds the request's store figures back under its label
+    scope (`request_work.scope_and_withhold`).
     """
     ch = ch or _default_client()
     # Wildcard `"*"` on any identity-tuple axis drops that axis from WHERE
@@ -3718,8 +3715,7 @@ async def list_by_namespace(
         "limit": int(limit),
         "offset": int(offset),
     }
-    label = await label_scope.scope(identity.org, [identity.namespace])
-    await request_work.withhold_store_parts_under(identity.org, label)
+    label = await request_work.scope_and_withhold(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory"),
@@ -4163,8 +4159,7 @@ async def count_by_namespace(
         "org": identity.org,
         "ns": identity.namespace,
     }
-    label = await label_scope.scope(identity.org, [identity.namespace])
-    await request_work.withhold_store_parts_under(identity.org, label)
+    label = await request_work.scope_and_withhold(identity.org, [identity.namespace])
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory"),

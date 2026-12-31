@@ -1384,6 +1384,15 @@ async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) ->
         await withhold_store_parts_in(org)
 
 
+async def scope_and_withhold(org: str, targets: Iterable[str]) -> label_scope.LabelScope:
+    """The request's label scope over `targets` (`label_scope.scope`), with its store
+    figures held back under that scope first (`withhold_store_parts_under`): for a read
+    that renders the scope as loaded."""
+    scope = await label_scope.scope(org, targets)
+    await withhold_store_parts_under(org, scope)
+    return scope
+
+
 def store_parts_withheld() -> bool:
     """Whether the bound bag or its HTTP request's holds its store parts back."""
     return any(
