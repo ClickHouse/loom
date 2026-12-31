@@ -636,11 +636,14 @@ async function main() {
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
-    recordingLine: conversationTools
-      ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace, {
-          own: nsState?.own === true,
-        })
-      : recordingStopLine(nsState, scope.namespace),
+    recordingLine:
+      client === "cursor"
+        ? ""
+        : conversationTools
+          ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace, {
+              own: nsState?.own === true,
+            })
+          : recordingStopLine(nsState, scope.namespace),
     ownEntry: Boolean(endpoint),
     attention: attention.section,
     tokenBudget,

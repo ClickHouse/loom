@@ -11,6 +11,23 @@ import { fileURLToPath } from "node:url";
 import { cursorWindow } from "../lib/cursor-transcript.mjs";
 import { hostEnv } from "./host-env.mjs";
 
+test("a Cursor window consumes a final object only once it is complete", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-window-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "session.jsonl");
+  const line = JSON.stringify({ role: "assistant", message: { content: "Café" } });
+  const from = Buffer.byteLength(line + "\n");
+  fs.writeFileSync(file, line + "\n" + line.slice(0, -1));
+  assert.equal(cursorWindow(file).next, from);
+  assert.deepEqual(cursorWindow(file, from), { objs: [], next: from });
+  fs.appendFileSync(file, "}");
+  const { objs, next } = cursorWindow(file, from);
+  assert.equal(objs.length, 1);
+  assert.equal(next, fs.statSync(file).size);
+  fs.appendFileSync(file, "\n");
+  assert.deepEqual(cursorWindow(file, next), { objs: [], next: next + 1 });
+});
+
 test("an ambiguous Cursor prompt holds the brief cursor before the whole window", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-window-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -117,6 +134,7 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
     row("assistant", "Parser fixed"),
   ];
   write(rows);
+  fs.truncateSync(transcript, fs.statSync(transcript).size - 1);
   await run("cursor", "working-memory", "Stop", "first");
   await run("cursor", "session-brief", "SessionEnd", "first");
   for (let i = 0; i < 80 && !posts.some((p) => p.op === "session.brief_save"); i++) await delay(50);
@@ -128,6 +146,7 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
   const brief = posts.find((p) => p.op === "session.brief_save")?.body;
   assert.doesNotMatch(JSON.stringify([note, brief]), /editor context|file context|user_query/);
   assert.equal(brief?.brief_key, "auto/demo/topic");
+  assert.match(JSON.stringify(brief.events), /Parser fixed/);
   assert.equal(brief.event_cursor, String(fs.statSync(transcript).size));
   const primer = await run("claude-code", "session-start", "SessionStart", "second");
   assert.match(primer, /Parser fixed/);
@@ -152,6 +171,13 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
   assert.doesNotMatch(await start("different"), /From Claude/);
   execFileSync("git", ["checkout", "-qb", "another"], { cwd });
   assert.doesNotMatch(await start(), /From Claude/);
+  execFileSync("git", ["remote", "add", "origin", "https://example.test/team/demo.git"], { cwd });
+  const remoteStart = await start();
+  assert.match(remoteStart, /team\/demo/);
+  assert.doesNotMatch(remoteStart, /Stop hook|conversation logging is automatic/);
+  const config = path.join(dir, ".loom", "config.json");
+  if (fs.existsSync(config)) assert.equal(JSON.parse(fs.readFileSync(config, "utf8")).instructions_offer, undefined);
+  assert.ok(!fs.readdirSync(dir).some((name) => name.startsWith("loom-instructions-offer-")));
   const count = posts.length;
   await run("cursor", "working-memory", "Stop", "empty", { transcript_path: null });
   const example = "<user_info><user_query>Example</user_query></user_info>";

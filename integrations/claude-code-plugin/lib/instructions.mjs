@@ -932,7 +932,8 @@ export async function instructionsOfferProvider({
   spawnImpl,
 } = {}) {
   try {
-    if (!planeEnabled("memory") || !scope?.repo) return [];
+    // Cursor's code hook does not ship the detached offer-refresh command.
+    if (client === "cursor" || !planeEnabled("memory") || !scope?.repo) return [];
     const repoId = scope.repo.id;
     const state = offerState(repoId);
     const unanswered = Number(state.unanswered) || 0;
