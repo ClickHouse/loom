@@ -32335,7 +32335,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` and `tests/unit/test_link_audits_store_sql.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1224. **An erasure's rewrite keeps a record at the version it was first written at, and a
+1230. **An erasure's rewrite keeps a record at the version it was first written at, and a
       redaction takes a record an erasure scrubbed only by naming its version** (no
       migration, setting or wire field; the rows the rewrite leaves in
       `loom.memory_record_versions`, the redactions that delete a scrubbed record and the
