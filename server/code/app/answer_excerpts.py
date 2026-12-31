@@ -366,13 +366,13 @@ def related_pair(
         if len(matches) != 1:
             return []
     # Either function can delegate the requested behavior to a visible helper.
-    # A bare declaration looks like a call. Keep qualified calls even when
-    # the wrapper and the method it delegates to have the same name.
+    # A method can call a function with its own name. Skip only the declaration
+    # when the source uses an explicit "def".
     called = {
         name
         for u in direct
-        for receiver, name in re.findall(r"((?:\.|::|->)\s*)?\b(\w+)\s*\(", u.body)
-        if receiver or name != _leaf(u)
+        for declaration, name in re.findall(r"\b(?:(def)\s+)?(\w+)\s*\(", u.body)
+        if not declaration
     }
     if any(
         u.body and u.unit_id not in (head.unit_id, other.unit_id) and _leaf(u) in called

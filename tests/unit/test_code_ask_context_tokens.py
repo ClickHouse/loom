@@ -880,7 +880,7 @@ async def test_an_expanded_definition_can_make_the_pair_ambiguous(
     assert prompt.endswith("\n\n".join(map(_text, [*cards, other])))
 
 
-@pytest.mark.parametrize("receiver", ["self.backend.", "super().", "backend->", "Backend::"])
+@pytest.mark.parametrize("receiver", ["", "self.backend.", "super().", "backend->", "Backend::"])
 async def test_a_wrapper_can_call_a_visible_method_with_the_same_name(
     monkeypatch: pytest.MonkeyPatch, receiver: str
 ) -> None:
@@ -889,7 +889,9 @@ async def test_a_wrapper_can_call_a_visible_method_with_the_same_name(
         _ranked_method("Queue::drain", "self.jobs.clear()"),
     ]
     cards, _ = budget_units(pool, 0, bodies="none")
-    delegate = _unit("Backend::submit", "return job.accepted", "backend.py")
+    delegate = _unit(
+        "Backend::submit" if receiver else "submit", "return job.accepted", "backend.py"
+    )
     _, prompt = await _run(
         monkeypatch,
         cards,
