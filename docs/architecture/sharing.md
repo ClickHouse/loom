@@ -660,7 +660,11 @@ hidden value:
   stand, the part a cut side holds included, and each word it stands in reads `masked`
   with it. A line of the file hook is composed around its location as so read, past the
   words that name a copied repository's file by its field, and the line is then read by
-  whole words, the words and fence markers Loom adds to it included. Spellings that
+  whole words, the words Loom adds to it and the label of each fence marker included; the
+  `<<data` or `<</data` and the code of each marker of a `data` block stand as composed,
+  and the text on each side of them is read by itself. The call of a pointer is composed
+  from its namespace and its address, each read by whole words, and from the headings of
+  its section path, each read as such a text, and is not read again. Spellings that
   overlap in a text read as one `masked`, as does the part masked on a cut side with a
   spelling it overlaps, and the text is counted under the class of each that does not lie
   inside what another reads `masked`. A spelling that values of two classes share is

@@ -70,6 +70,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_anchors import AutomaticOut, DraftOut, OpenDraftOut
+from server.knowledge.api.models_covering import AnchoredSection, CheckoutLinesOut, HookMarkRow
 from server.knowledge.api.models_discussion import (
     DiscussionDocument,
     DiscussionHit,
@@ -110,6 +111,7 @@ from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
 from server.live.domain.jsonrows import row_text, rows_sha256
 from server.live.domain.model import JsonValue, LegResult, ResultTable
+from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
 from server.operations.content import content_names
 from server.settings import settings
@@ -168,12 +170,20 @@ _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
 _CLEANED_NAMES: Final = frozenset({"section", "section_path", "location"})
 # The lines of the file hook are no entry: each is composed around a location read as
 # such a text, past the words that name a copied repository's file by its field, and is
-# then read by whole words, as the words Loom adds to it and the markers of a fence spell
-# no heading (`covering._named`).
+# then read as a composed line (`_COMPOSED`), as the words Loom adds to it spell no
+# heading (`covering._named`).
 _CLEANED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     _OutlineEntry: frozenset({"path", "title", "address"}),
     AutomaticOut: frozenset({"off_sections"}),
     OpenDraftOut: frozenset({"clears_marks"}),
+}
+# Lines the file hook composes, which can hold `data` blocks: each is read by whole words
+# on each side of the marker words of its blocks (`ItemMasking.composed`). The lines of a
+# document row are read so where `covering` composes them.
+_COMPOSED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
+    HookMarkRow: frozenset({"line", "short_line"}),
+    CheckoutLinesOut: frozenset({"changes", "still_names", "predates"}),
+    AnchoredSection: frozenset({"edit_line", "edit_line_short"}),
 }
 
 Item = tuple[str, str]  # (storage namespace, address)
@@ -371,6 +381,28 @@ class ItemMasking:
     def text(self, text: str, *, cut: Cut = Cut.NONE, cleaned: bool = False) -> str:
         return self.masked(text, cut=cut, cleaned=cleaned).text
 
+    def composed(self, line: str) -> str:
+        """`line`, which Loom composed, read by whole words in each part outside the
+        marker words of the `data` blocks it holds (`prompt_fence.data_marker_words`):
+        the `<<data` or `<</data` and the code of each marker stand as composed, and
+        the label between them is a part like the text on each side. Each part is
+        masked by itself, so one that reads MASKED whole (`Terms.mask`) leaves the
+        marker words and the other parts as they read, and the line is counted once,
+        under the classes found in any part. A line of an item whose values could not
+        all be read reads MASKED whole, markers included."""
+        if self.terms.whole:
+            return self.text(line)
+        parts: list[str] = []
+        classes: set[str] = set()
+        at = 0
+        for start, stop in (*prompt_fence.data_marker_words(line), (len(line), len(line))):
+            part = self.terms.mask(line[at:start])
+            classes |= part.classes
+            parts += [part.text, line[start:stop]]
+            at = stop
+        self.counts.update(classes)
+        return "".join(parts)
+
     def opt(self, text: str | None, *, cut: Cut = Cut.NONE) -> str | None:
         return None if text is None else self.text(text, cut=cut)
 
@@ -411,13 +443,14 @@ class _Walk:
         """Each field of `m` masking changes, with its masked value: a content field (and
         `_ITEM_TEXT`) under `item`, a model nested in it under the items it records or the
         item it names (`item_of`), or else `item`. A field that spells cleaned headings
-        (`_CLEANED_NAMES`, `_CLEANED`) is read as one. A nested model that changes is
-        copied, never changed in place, as a cache may share it. The fields of `skip` are
-        the caller's."""
+        (`_CLEANED_NAMES`, `_CLEANED`) is read as one, and so is a line the file hook
+        composes (`_COMPOSED`). A nested model that changes is copied, never changed in
+        place, as a cache may share it. The fields of `skip` are the caller's."""
         kind = type(m)
         text = content_names(kind) | _ITEM_TEXT.get(kind, frozenset())
         windows = _WINDOWS.get(kind, frozenset())
         headings = _CLEANED_NAMES | _CLEANED.get(kind, frozenset())
+        lines = _COMPOSED.get(kind, frozenset())
         out: dict[str, Any] = {}
         for name in kind.model_fields:
             if name in skip:
@@ -428,7 +461,12 @@ class _Walk:
             else:
                 cut = Cut.BOTH if name in windows else Cut.NONE
                 masked = self.value(
-                    value, item, text=name in text, cut=cut, cleaned=name in headings
+                    value,
+                    item,
+                    text=name in text,
+                    cut=cut,
+                    cleaned=name in headings,
+                    composed=name in lines,
                 )
             if masked is not value:
                 out[name] = masked
@@ -442,16 +480,20 @@ class _Walk:
         text: bool,
         cut: Cut = Cut.NONE,
         cleaned: bool = False,
+        composed: bool = False,
         depth: int = 0,
     ) -> Any:
         """`v` masked, `v` itself when nothing in it changes. Under `text`, a string is
-        masked, as a text that spells cleaned headings under `cleaned`, and a mapping's
+        masked, as a text that spells cleaned headings under `cleaned` and as a line the
+        file hook composes under `composed` (`ItemMasking.composed`), and a mapping's
         value under a hidden key reads MASKED, a list of values [MASKED]
         (`_masked_cell`); anything else only has the models in it walked, each field of
         a model read as its own model names it."""
         masker = item if text else None
         if isinstance(v, str):
-            return masker.text(v, cut=cut, cleaned=cleaned) if masker is not None else v
+            if masker is None:
+                return v
+            return masker.composed(v) if composed else masker.text(v, cut=cut, cleaned=cleaned)
         if isinstance(v, BaseModel):
             changes = self.changes(v, self.item_of(v, item))
             return v.model_copy(update=changes) if changes else v
@@ -463,12 +505,17 @@ class _Walk:
             out = {
                 k: _masked_cell(x)
                 if masker is not None and masker.cell(str(k))
-                else self.value(x, item, text=text, cut=cut, cleaned=cleaned, depth=depth + 1)
+                else self.value(
+                    x, item, text=text, cut=cut, cleaned=cleaned, composed=composed, depth=depth + 1
+                )
                 for k, x in v.items()
             }
             return v if all(out[k] is x for k, x in v.items()) else out
         items = [
-            self.value(x, item, text=text, cut=cut, cleaned=cleaned, depth=depth + 1) for x in v
+            self.value(
+                x, item, text=text, cut=cut, cleaned=cleaned, composed=composed, depth=depth + 1
+            )
+            for x in v
         ]
         return v if all(a is b for a, b in zip(items, v, strict=True)) else type(v)(items)
 
@@ -1131,11 +1178,14 @@ class PageMasking:
         its fields in `skip`."""
         self._walk.apply(m, self._walk.at(key), skip=skip)
 
-    def text(self, key: Item, text: str, *, cleaned: bool = False) -> str:
+    def text(self, key: Item, text: str, *, cleaned: bool = False, composed: bool = False) -> str:
         """`text` masked under the item stored at `key`; `cleaned` for a text that spells
-        headings as they are cleaned (`Terms.mask`)."""
+        headings as they are cleaned (`Terms.mask`), `composed` for a line the file hook
+        composes, which can hold `data` blocks (`ItemMasking.composed`)."""
         item = self._walk.at(key)
-        return text if item is None else item.text(text, cleaned=cleaned)
+        if item is None:
+            return text
+        return item.composed(text) if composed else item.text(text, cleaned=cleaned)
 
     def counts(self) -> Counter[str]:
         """What the masking replaced so far, by class (a copy): for an answer that counts

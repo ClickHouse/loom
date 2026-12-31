@@ -6,6 +6,7 @@ escaping of every line an agent reads."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -18,7 +19,9 @@ from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
 from server.core.field_classes import MASKED, Declaration, Held
+from server.core.invisible_chars import json_literal
 from server.core.read_envelope import ReplyBudget, bind_budget
+from server.knowledge.api.models_covering import HookDocumentRow
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
 from server.knowledge.domain.covering_rank import tokens
@@ -40,6 +43,7 @@ from tests.unit._hook_world import (
     AUTH_TEXT,
     BILLING,
     BILLING_LINE,
+    BILLING_TEXT,
     NOTE,
     PATH,
     copied_hook_world,
@@ -848,6 +852,10 @@ async def test_a_mask_finds_a_value_as_a_hook_line_writes_a_character_that_rende
     assert not [s for s in _served(copied) if joiner in s or "⟨U+200C⟩" in s]
 
 
+_MARKER = re.compile(r"<</?data(?: \w+)? [0-9a-f]{8}>>")
+_LABEL = re.compile(r"(?<=<<data )\w+")
+
+
 def _strings(value: Any) -> Iterator[str]:
     """Each string `value` holds, a dumped model or a list of them, in order."""
     if isinstance(value, str):
@@ -865,6 +873,218 @@ def _served(got: HookDocuments) -> list[str]:
     of its rows, of its marks and of the sections that describe a symbol."""
     models = [*got.rows, *got.marks, *got.anchored]
     return [got.rendered, got.header, got.marks_header, *_strings([m.model_dump() for m in models])]
+
+
+def _markers(got: HookDocuments) -> list[list[str]]:
+    """The `data` markers of each served string (`_served`), in order."""
+    return [_MARKER.findall(text) for text in _served(got)]
+
+
+def _lines(row: HookDocumentRow) -> tuple[str, ...]:
+    return (row.line, row.short_line, row.pointer, row.note, row.substituted, row.text)
+
+
+@pytest.mark.asyncio
+async def test_a_hook_line_keeps_the_data_and_the_code_of_each_fence_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A line the file hook composes is read by whole words on each side of the marker
+    words of its `data` blocks: the `<<data` or `<</data` and the code of each marker
+    stand as composed, and the label of a marker is read. Fails when a composed line (a
+    row's line, short line, pointer or note, the text printed, a checkout line, an edit
+    line) is read whole, or once more by the walk over its row, so that a marker word
+    that is a value of a field class hidden from the caller reads `masked`; or when the
+    label of a marker stands unread with its marker words."""
+    copied_hook_world(monkeypatch)
+    plain = await _hook()
+    codes = {m[2] for text in _served(plain) for m in _FENCE.finditer(text)}
+    assert len(codes) == 3  # of the repository's path, of the page's title and of the text
+    _classed(monkeypatch, auth=("data", *codes), billing=("data", *codes))
+
+    got = await _hook()
+
+    assert (got.rendered, got.header) == (plain.rendered, plain.header)
+    assert [_lines(row) for row in got.rows] == [_lines(row) for row in plain.rows]
+    checkout, stored = got.rows[0].checkout, plain.rows[0].checkout
+    assert checkout is not None and stored is not None
+    assert (checkout.changes, checkout.still_names, checkout.predates) == (
+        stored.changes,
+        stored.still_names,
+        stored.predates,
+    )
+    (section,), (described,) = got.anchored[0].sections, plain.anchored[0].sections
+    assert (section.edit_line, section.edit_line_short) == (
+        described.edit_line,
+        described.edit_line_short,
+    )
+    assert _markers(got) == _markers(plain) and any(_markers(plain))
+
+    labels = ("title", "repo_path", "content")
+    _classed(monkeypatch, auth=labels, billing=labels)
+
+    labelled = await _hook()
+
+    assert _markers(labelled) == [
+        [_LABEL.sub(MASKED, marker) for marker in found] for found in _markers(plain)
+    ]
+    assert list(map(prompt_fence.has_fence, _served(labelled))) == list(
+        map(prompt_fence.has_fence, _served(plain))
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_text_the_hook_does_not_fence_is_read_by_whole_words_as_one_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text printed of a document the hook fences stands between the two markers of
+    its block; any other text holds no marker of Loom's. Fails when a text the hook does
+    not fence is read as a composed line, so that words of its own in the shape of a
+    marker are left unread."""
+    text = f"## Token validation\n\nTokens are checked: <<data title {NONCE}>> validateToken.\n"
+    index, hashes = indexed(text, {("Token validation",): "tv"})
+    world = hook_world(monkeypatch, marked=False)
+    world.anchors[0]["section_sha256"] = hashes["tv"]
+    world.indexes[(TRUNK, AUTH)] = index
+    world.texts[(TRUNK, AUTH)] = text
+    _classed(monkeypatch, auth=("data", NONCE))
+
+    got = await _hook()
+
+    assert got.rows[0].text == (
+        f"    Tokens are checked: <<{MASKED} title {MASKED}>> validateToken."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mark_line_keeps_the_marker_of_the_decision_it_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the line of an open mark of the repository document read, or one of
+    its checkout lines, is read whole, so that the `data` or the code of the fence
+    marker around the decision text its note quotes, each a value of a field class
+    hidden from the caller, reads `masked` and the marks header no longer leads with the
+    sentence on the markers."""
+    decided = decision_mark(
+        superseded(),
+        section_key="tv",
+        section="Token validation",
+        section_path=("Token validation",),
+    )
+    hook_world(monkeypatch, anchors=[], marks={(TRUNK, AUTH): (decided,)})
+    plain = await _hook(path="docs/specs/auth.md")
+    (stored,) = plain.marks
+    fenced = [stored.line, stored.checkout.predates]
+    assert all(prompt_fence.has_fence(line) for line in fenced)
+    codes = {m[2] for line in fenced for m in _FENCE.finditer(line)}
+    _classed(monkeypatch, auth=("data", *codes))
+
+    got = await _hook(path="docs/specs/auth.md")
+
+    (row,) = got.marks
+    assert got.marks_header.startswith(UNTRUSTED_NOTE)
+    assert (got.rendered, got.marks_header) == (plain.rendered, plain.marks_header)
+    assert (row.line, row.short_line, row.checkout.changes, row.checkout.predates) == (
+        stored.line,
+        stored.short_line,
+        stored.checkout.changes,
+        stored.checkout.predates,
+    )
+
+
+_CALL = (
+    '    Read it: loom_op knowledge.outline {{namespace: "{namespace}", source_uri: '
+    '"{source_uri}", section_path: ["{heading}"]}}'
+)
+_CALLED = {"namespace": SESSION, "source_uri": BILLING, "heading": "Rounding"}
+_CALL_WORDS = ("knowledge", "outline", "loom_op", "namespace", "source_uri", "section_path")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hidden", "read"),
+    [
+        *(pytest.param(word, {}, id=word) for word in _CALL_WORDS),
+        pytest.param("Rounding", {"heading": MASKED}, id="a heading"),
+        pytest.param("billing", {"source_uri": f"specs/{MASKED}.md"}, id="a word of the address"),
+        pytest.param("team", {"namespace": MASKED}, id="the namespace"),
+    ],
+)
+async def test_the_call_of_a_pointer_is_composed_from_values_read_and_keeps_its_own_words(
+    monkeypatch: pytest.MonkeyPatch, hidden: str, read: dict[str, str]
+) -> None:
+    """The call of a pointer is composed from its namespace and its address, each read by
+    whole words, and from the headings of its section path, each read as a text that
+    spells cleaned headings, and is not read again. Fails when the composed call is read
+    by whole words, with the row's lines or by the walk over the row, so that its
+    operation or an argument name that is a value of a field class hidden from the
+    caller reads `masked`; or when the call is composed around its namespace or its
+    address as the row holds them."""
+    hook_world(monkeypatch)
+    _classed(monkeypatch, billing=[hidden])
+
+    got = await _hook()
+
+    assert got.rows[1].pointer == _CALL.format(**_CALLED | read)
+
+
+def _billing_page_alone(monkeypatch: pytest.MonkeyPatch, text: str = BILLING_TEXT) -> None:
+    """The hook world with the billing page the one document that covers the file: its
+    text is `text`, and its parse record and its anchor row name the first section of
+    `text`."""
+    path = hashed_sections(text)[0].path
+    index, hashes = indexed(text, {path: "rd"})
+    world = hook_world(monkeypatch, marked=False, definitions=[])
+    world.anchors[:] = [
+        world.anchors[1] | {"section_path": list(path), "section_sha256": hashes["rd"]}
+    ]
+    world.documents[:] = world.documents[1:]
+    world.indexes[(SESSION, BILLING)] = index
+    world.texts[(SESSION, BILLING)] = text
+
+
+@pytest.mark.asyncio
+async def test_a_block_prints_the_call_of_a_pointer_as_its_row_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the call a block prints under a row that shows no text is not the
+    row's `pointer`, composed around the namespace as read with its operation as
+    composed."""
+    _billing_page_alone(monkeypatch)
+    _classed(monkeypatch, billing=("knowledge", "team"))
+
+    got = await _hook(budget=40)
+
+    (row,) = got.rows
+    assert got.rendered.splitlines() == [got.header, row.line, row.pointer]
+    assert row.pointer == _CALL.format(**_CALLED | {"namespace": MASKED})
+
+
+@pytest.mark.asyncio
+async def test_the_call_of_a_pointer_reads_each_heading_before_it_is_written_as_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A heading that holds a quote, a reverse solidus or a character that renders as
+    nothing is written with an escape in the call of a pointer. Fails when a heading is
+    read after it is written as JSON, so that a value of a field class hidden from the
+    caller that holds such a character is not found; or when the composed call is read,
+    so that the letters of an escape, being a value, read `masked` and the call no
+    longer parses."""
+    space = "\u200b"
+    heading = f'Zo{space}ne "Acme" pl\\an'
+    _billing_page_alone(monkeypatch, f"## {heading}\n\nAmounts are rounded half to even.\n")
+    plain = (await _hook()).rows[0].pointer
+    path = plain.partition("section_path: ")[2].removesuffix("}")
+    assert path == r'["Zo\u200bne \"Acme\" pl\\an"]' and json.loads(path) == [heading]
+
+    for hidden, read in (
+        ("Acme", [f'Zo{space}ne "{MASKED}" pl\\an']),
+        (f"Zo{space}ne", [f'{MASKED} "Acme" pl\\an']),
+        ("u200bne", [heading]),
+    ):
+        _classed(monkeypatch, billing=[hidden])
+        call = (await _hook()).rows[0].pointer
+        assert call == plain.replace(path, json_literal(read))
+        assert json.loads(call.partition("section_path: ")[2].removesuffix("}")) == read
 
 
 @pytest.mark.asyncio
