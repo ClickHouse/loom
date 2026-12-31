@@ -29867,6 +29867,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1144. **`memory.backlinks` counts the links of the live memories at the key the caller is
+      served** (no migration, no setting, no wire field; no stored row changes shape;
+      `evidence_support.key_support_count`). N's `evidence_count` counts the live links of
+      the memory of each identity of the key, under the namespace and each shadow set the
+      caller reads, while the caller's label condition admits that memory's newest version
+      and it is no tombstone; a shadow memory's links are read under the shadow and the
+      target, and a link is judged by the latest row of its key and turn, as rule 1143
+      judges it. N-1 counts every live link stored at the namespace and key: those of a
+      row that carries a removal the caller does not hold, of a deleted memory, of a memory
+      whose head a revision under a set the caller does not read moved to the shadow, and
+      of the memory an identity held before its key was set again after a delete; and it
+      counts none stored in the shadow. While both serve, one `memory.backlinks` can answer
+      a larger `evidence_count` from N-1 where the key holds such a row, and a larger one
+      from N where the caller reads a labelled row or a kept version of the key. N also
+      holds the request's store figures back for this read by its scope, as rule 1142
+      holds them for the key check. The count writes nothing, so a rollback needs no step,
+      and no operator step is needed. `tests/unit/test_backlinks_evidence_count.py` and
+      `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -1,8 +1,9 @@
 """The keyed reads beside the point reads of `test_keyed_read_store_figures.py`: reads at
 keys, ids or a block's identity that prune by the names alone and judge the rows after, over
 memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others
-below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`) and at a
-past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
+below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`), the
+links of a key's memories (`evidence_support.key_support_count`) and at a past time
+(`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
 `_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
 `pg_head_versions`, `changed_upstreams`), decision rows, records and run records
 (`records._in_scope`, `active_decision_records`, `_run_records`), working memory
@@ -53,6 +54,7 @@ from server.memory.app import (
     pr_block,
     working_memory,
 )
+from server.memory.app.search import evidence_support
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
@@ -197,6 +199,9 @@ SERVED: dict[str, Read] = {
     ),
     "past key_of_id": lambda ch: past_time.key_of_id(ORG, NS, MID, scope=WHOLE_NAMESPACE, ch=ch),
     "working memory render": lambda ch: working_memory._render_rows(BLOCK),
+    "backlinks key_support_count": lambda ch: evidence_support.key_support_count(
+        ORG, NS, "k", ch=ch
+    ),
 }
 
 # Each read under the request's label scope that only the Postgres authority sends.
