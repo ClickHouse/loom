@@ -584,8 +584,8 @@ def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
     ids=[
         "content_embedding.set",
         "tenant_quota.set",
-        "content_embedding.set clear",
-        "tenant_quota.set clear",
+        "content_embedding.set-clear",
+        "tenant_quota.set-clear",
     ],
 )
 def test_an_orgs_override_for_another_cells_org_is_refused_and_neither_read_nor_stored(
@@ -788,7 +788,7 @@ def test_an_allowed_admin_read_naming_an_org_checks_its_cell_before_it_reads(
         monkeypatch.setattr(admin_repo, name, read)
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
     org = "placed-elsewhere" if mode == "enforced" else "new"
-    module, model, body = _ADMIN_ROUTE_BODIES[route]
+    module, model, body = _ADMIN_ROUTE_BODIES[route][:3]
     routes = importlib.import_module(module)
     call = getattr(routes, route)(
         getattr(routes, model)(**{**body, "org": org}), _auth("ops", Role.PLATFORM_ADMIN)
