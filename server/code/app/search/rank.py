@@ -175,6 +175,7 @@ async def _rank_units(
     if (
         ranked
         and prose
+        and st.run_lexical
         and settings.code_fusion_signals
         and not path_prefix
         and sort_by == "score"

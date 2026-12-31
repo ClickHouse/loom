@@ -120,6 +120,12 @@ async def test_one_defining_chunk_keeps_its_fan_in_and_retrieval_legs(
         "testdata/parse.go",
         "generated/parse.ts",
         "docs/parse.ts",
+        "Docs/Parse.java",
+        "Documentation/Parse.java",
+        "Generated/Parse.java",
+        "Fixtures/Parse.java",
+        "CI/Parse.java",
+        "TestData/Parse.java",
         ".github/actions/parse.ts",
     ],
 )
@@ -157,6 +163,7 @@ async def test_a_filename_alone_cannot_promote_a_chunk(
     "options",
     [
         {"path_prefix": "src/"},
+        {"legs": "vector"},
         {"sort_by": "fan_in"},
         {"min_fan_in": 1},
         {"exclude_unit_ids": [str(CHUNK)]},

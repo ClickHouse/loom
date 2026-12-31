@@ -70,20 +70,21 @@ def _matches(word: str, name: str) -> bool:
     return name.rsplit("::", 1)[-1].lstrip("_~$").lower() == word
 
 
+def _source_file(path: str) -> bool:
+    # A case-insensitive file match must still honor case-sensitive test names and globs.
+    return all(
+        preview_source_path(p) and not _noise_path(p, prose=True) and not is_ci_or_docs_path(p)
+        for p in dict.fromkeys((path, path.lower()))
+    )
+
+
 async def _definitions(
     repo: CodeRepo, org: str, ns: str, model: str, words: list[str]
 ) -> dict[str, dict[str, Any]]:
     # The case-insensitive match belongs to this search only. Keep code.files case-sensitive.
     pattern = r"(?i)(^|/)(" + "|".join(map(re.escape, words)) + r")\.[^./]+$"
     rows, _ = await repo.list_files(org, ns, glob_re=pattern, limit=_LISTED)
-    paths = [
-        r["path"]
-        for r in rows
-        if _stem(r["path"]) in words
-        and not _noise_path(r["path"], prose=True)
-        and not is_ci_or_docs_path(r["path"])
-        and preview_source_path(r["path"])
-    ]
+    paths = [r["path"] for r in rows if _stem(r["path"]) in words and _source_file(r["path"])]
     if not paths:
         return {}
     paths.sort(key=lambda p: words.index(_stem(p)))
