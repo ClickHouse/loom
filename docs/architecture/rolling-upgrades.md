@@ -34999,6 +34999,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hold_conflicts.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1328. **`/v1/me/sharing-summary` refuses a token that reads below the whole namespace**
+      (no migration, no setting, no wire field; no stored row changes). N answers a token
+      pinned to a user (`read_user_id`), or whose `read_scope` is `own_user` or
+      `own_session`, 403 `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any
+      call or served row (`me_callers.whole_namespace_caller`). N-1 answers such a token the
+      write, recall and served counts of every user and session in the caller's namespaces,
+      and its ledger row keeps the statement figures of those reads. While both serve, the
+      same request may be answered on N-1 and refused on N. A token that reads the whole
+      namespace, the dashboard's sign-in session among them, is answered the same by both. A
+      rollback needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1329. **The sharing summary lists no namespace whose default label its caller does not
+      hold, and a summary's served figure sums only the reads of rows its caller may
+      read** (no migration, no setting, no wire field; no stored row changes). N leaves
+      such a namespace out of `/v1/me/sharing-summary` and reads nothing of it, as
+      `namespace.list_mine` lists none; N-1 lists it with its role, members, writes,
+      recalls, served figure and agents. For a namespace its caller's label scope does
+      not read as the plain filter does, N's `served_7d` (`namespace.summary` and each
+      Flow row) matches each read to a stored row of the namespace or its derived shadow
+      that the caller may read (`served.read_sum`, `read_sums`), and the Flow page decides
+      each namespace on its own (`label_scope.reads_plain`), as that namespace's
+      `namespace.summary` call does; N-1 sums every read the ledger holds under the
+      namespace's own name, a row's under a removal the caller does not hold included,
+      and none of the shadow's. While both serve, the same request can be answered other
+      namespaces and figures on each build; a namespace read plainly, every namespace of
+      an org with no label set and no removal entry among them, is answered the same by
+      both, from the ledger alone. N's matched sum reads `loom.memory` and the window's
+      ledger twice: on clickhouse-local over 5M rows in the namespace, 1M in its shadow
+      and 43.5M ledger rows it read 65-78M rows (1.6-1.9 GiB, 152-180 MiB compressed) and
+      peaked at 425-489 MiB in 0.95-1.41 s, where the ledger sum read 30M rows (344 MiB,
+      1 MiB compressed) and peaked at 4 MiB in 77-125 ms, and N prices such a
+      `namespace.summary` call as its `matched_served` shape. Over ten namespaces of 1M
+      rows, two of them labelled, and 61M ledger rows, N's Flow sum read 76.5M rows
+      (1.95 GiB, 107 MiB compressed) and peaked at 267 MiB in 635-675 ms; a matched sum
+      over all ten read 132M rows (3.2 GiB) in 1.6-2.4 s. A rollback needs no step.
+      `tests/unit/test_me_sharing_summary.py`, `tests/unit/test_served_reads_sql.py` and
+      `tests/unit/test_namespace_summary_served.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1328. **`knowledge.source.inspect` and a source worker registration's owner check count a
       grant they could not verify as the server's failure** (no migration, no setting, no
       stored form, no wire field; `sources._WorkerViewer`, whose `list_admin` is now

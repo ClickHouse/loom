@@ -632,7 +632,8 @@ request does not hold (`namespace_labels.hidden_names`): the collections a reque
 admin's org-wide view (`org_view.org_wide_view`), a speaker erasure's included;
 `namespace.list`, `admin.users` and the unread sources an erasure's status names
 (`context.listing_hidden_from`); `namespace.list_mine`, a member's own grant or request
-included; and `namespace.browse`, before its page's `LIMIT`. Each one the gate would
+included; the caller API's `/v1/me/sharing-summary`, which reads nothing of such a
+namespace; and `namespace.browse`, before its page's `LIMIT`. Each one the gate would
 refuse at the label step alone is noted as withheld with reason `labelled_namespace`.
 `namespace.join`, which the gate does not check, answers such a namespace in the words of
 one that does not exist, to a member too, as `namespace.list_mine` does not list it.
@@ -1529,13 +1530,14 @@ its first read of the rows: the curator's citing read (`curator_citing.stale_cit
 counts the changed-evidence kind, so a call cancelled during that read or failing after it holds
 back what it counted; its ranking (`worklist.ranked`), which a `count_only` call reads too, and its
 served sum (`served.read_sum`, under the condition it sums by, with no requested version) decide on
-their own as well. The review queue's key pages (`review_queue.queue_keys`, which the worklist's
-decision kind also reads, and `review_queue.marked_keys`) decide before their statement. Every
-vector leg of a search, the main one of each namespace, a sub-query's, a set phrase's and the reads
-of other namespaces, loads its scope through `retrieval.label.labelled`, which decides for each
-statement of the leg: the fact, chunk, lexical, record and recency reads and the index, statistics
-and count reads beside them. The legs that load their own scope decide where they load it: the
-anchor pool, the key match, the digest descent, the query's spelling, the session and entity
+their own as well, as do the served figures of `namespace.summary` and the sharing summary
+(`read_sum`, `read_sums`). The review queue's key pages (`review_queue.queue_keys`, which the
+worklist's decision kind also reads, and `review_queue.marked_keys`) decide before their statement.
+Every vector leg of a search, the main one of each namespace, a sub-query's, a set phrase's and the
+reads of other namespaces, loads its scope through `retrieval.label.labelled`, which decides for
+each statement of the leg: the fact, chunk, lexical, record and recency reads and the index,
+statistics and count reads beside them. The legs that load their own scope decide where they load
+it: the anchor pool, the key match, the digest descent, the query's spelling, the session and entity
 summaries and the summaries' entity list, the current-state observation, a date difference's
 operand, the derived aggregate, the recent graph seeds, the tiers that list the namespace first, a
 search at a past time with its shared vector leg. Two reads take namespaces the legs may never reach

@@ -16,9 +16,11 @@ statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
-run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
-version, bounds and reduction statements leave out the other's rows
+shadow's rows under the scope (`label.list_watermark`). The Flow summary's served sums
+over a namespace read plainly beside a narrowed one sum the first from the ledger alone
+and match the second to its rows (`label.served_sums_split`). The reads of memory at a
+past time run again under a scope that reads one of a shadow's two kept sets ("kept"), so
+their version, bounds and reduction statements leave out the other's rows
 (`label.kept.memory_repo.past_time`). A source's held list and its count keep each held
 row by its document's newest row (`label.held_rows`). The pinned rows that hold a write's
 key are read in the target and, for a labelled write, among the shadow rows of its own set
@@ -108,6 +110,7 @@ _BASES = (
     "memory_repo.finders",
     "handlers.namespace_inventory",
     "handlers.namespace_worklist",
+    "served.sums",
     "handlers.memory_curation",
     "handlers.memory_query",
     "handlers.memory_ops",
@@ -456,6 +459,21 @@ async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await label_removals.distinct_carried(ORG, NS)
 
 
+async def _served_sums_split(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Flow summary's served sums over a namespace the request reads plainly beside one
+    whose removal it does not hold: the first summed from the ledger alone, the second
+    matched to its rows, in one statement."""
+    from server.memory.store import served
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        unheld = {NS: ("team#0:everyone",)} if NS in (key or ()) else {}
+        return LabelScope(targets=key, unheld=unheld)
+
+    with _installed(load):
+        await served.read_sums(ORG, [NS, "other"], datetime(2026, 1, 1, tzinfo=UTC).date(), ch=ch)
+
+
 async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import label_sets
 
@@ -594,6 +612,9 @@ def cases() -> list[Case]:
         Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
     )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case("label.served_sums_split", "server.memory.store.served", _served_sums_split, {})
+    )
     out.append(
         Case(
             "label.pinned_key_holders",

@@ -210,7 +210,12 @@ async def whole_namespace_caller(request: Request) -> tuple[str, str]:
     refuses such a token the ops that count those rows (`namespace.summary`,
     `agents.connected`); this route answers 403 `AUTH_INSUFFICIENT` with
     `reason: narrowed`, as the assistant does, so a client words it as a refusal of the
-    token, not of a role."""
+    token, not of a role. Any other token is bound as the request's caller
+    (`context.set_current_auth`), as the op transports bind theirs, so the labels the
+    route reads under are the caller's: no transport binds a caller-API route's caller,
+    and a request with none bound reads every row."""
+    from server.auth.context import set_current_auth
+
     info, subject, org = await _verified_caller(request)
     if request_read_narrowed(info):
         raise HTTPException(
@@ -225,6 +230,7 @@ async def whole_namespace_caller(request: Request) -> tuple[str, str]:
                 ),
             },
         )
+    set_current_auth(info)
     return subject, org
 
 
