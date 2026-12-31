@@ -86,6 +86,7 @@ export const contextLayerCopy = {
     sources,
     guideLabel: "Read the full guide",
     guidePath: "/guides/context-plane-for-enterprise-ai-agents",
+    englishLabel: "",
   },
   es: {
     title: "Capa de contexto (context plane) para agentes de IA en la empresa | ClickHouse Loom",
@@ -150,6 +151,7 @@ export const contextLayerCopy = {
     sources,
     guideLabel: "Leer la guía completa",
     guidePath: "/guides/context-plane-for-enterprise-ai-agents",
+    englishLabel: "en inglés",
   },
   ko: {
     title: "엔터프라이즈 AI 에이전트용 컨텍스트 레이어(컨텍스트 플레인) | ClickHouse Loom",
@@ -214,6 +216,7 @@ export const contextLayerCopy = {
     sources,
     guideLabel: "전체 가이드 읽기",
     guidePath: "/guides/context-plane-for-enterprise-ai-agents",
+    englishLabel: "영어",
   },
   ru: {
     title: "Слой контекста (context plane) для корпоративных ИИ-агентов | ClickHouse Loom",
@@ -278,5 +281,6 @@ export const contextLayerCopy = {
     sources,
     guideLabel: "Полное руководство",
     guidePath: "/guides/context-plane-for-enterprise-ai-agents",
+    englishLabel: "на английском",
   },
 } satisfies Record<string, ShortAnswerCopy>;

@@ -27,4 +27,5 @@ export interface ShortAnswerCopy {
   sources: ShortAnswerSource[];
   guideLabel: string;
   guidePath: string;
+  englishLabel: string;
 }

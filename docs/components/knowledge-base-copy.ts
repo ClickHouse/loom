@@ -67,6 +67,7 @@ export const knowledgeBaseCopy = {
     sources,
     guideLabel: "Read the full comparison",
     guidePath: "/guides/best-knowledge-base-for-ai-coding-agents",
+    englishLabel: "",
   },
   es: {
     title: "La mejor base de conocimiento para agentes de IA de programación | ClickHouse Loom",
@@ -120,6 +121,7 @@ export const knowledgeBaseCopy = {
     sources,
     guideLabel: "Leer la comparación completa",
     guidePath: "/guides/best-knowledge-base-for-ai-coding-agents",
+    englishLabel: "en inglés",
   },
   ko: {
     title: "AI 코딩 에이전트용 지식 베이스 | ClickHouse Loom",
@@ -172,6 +174,7 @@ export const knowledgeBaseCopy = {
     sources,
     guideLabel: "전체 비교 읽기",
     guidePath: "/guides/best-knowledge-base-for-ai-coding-agents",
+    englishLabel: "영어",
   },
   ru: {
     title: "База знаний для ИИ-агентов кодинга | ClickHouse Loom",
@@ -224,5 +227,6 @@ export const knowledgeBaseCopy = {
     sources,
     guideLabel: "Полное сравнение",
     guidePath: "/guides/best-knowledge-base-for-ai-coding-agents",
+    englishLabel: "на английском",
   },
 } satisfies Record<string, ShortAnswerCopy>;

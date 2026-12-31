@@ -17,7 +17,14 @@ const { locale, field, copy } = Astro.props;
 const path = siteLocales[locale][field];
 if (!path) throw new Error(`Missing ${field} route for ${locale}.`);
 const alternates = field === "knowledgeBase" ? knowledgeBaseAlternates : contextLayerAlternates;
-const guide = documentationLink(locale, copy.guidePath);
+function linkedLabel(href: string, label: string) {
+  if (!href.startsWith("/")) return { href, hreflang: undefined, label };
+  const link = documentationLink(locale, href);
+  const qualified = link.hreflang === locale || !copy.englishLabel ? label : `${label} (${copy.englishLabel})`;
+  return { ...link, label: qualified };
+}
+
+const guide = linkedLabel(copy.guidePath, copy.guideLabel);
 const jsonLd = JSON.stringify({
   "@context": "https://schema.org",
   "@type": "FAQPage",
@@ -28,16 +35,13 @@ const jsonLd = JSON.stringify({
   })),
 });
 
-function sourceHref(href: string) {
-  return href.startsWith("/") ? documentationLink(locale, href) : { href, hreflang: undefined };
-}
 ---
 
 <SiteFrame title={copy.title} description={copy.description} path={path} locale={locale} alternates={alternates}>
   <Title type="h1" size="xl" family="brand">{copy.heading}</Title>
   <Text color="muted" className="lead">{copy.lead}</Text>
   <div class="site-actions">
-    <Link className="secondary" href={guide.href} hrefLang={guide.hreflang}>{copy.guideLabel}</Link>
+    <Link className="secondary" href={guide.href} hrefLang={guide.hreflang}>{guide.label}</Link>
   </div>
 
   <section class="site-section" aria-labelledby="short-answer-title">
@@ -84,11 +88,11 @@ function sourceHref(href: string) {
     <ul>
       {
         copy.sources.map((source) => {
-          const link = sourceHref(source.href);
+          const link = linkedLabel(source.href, source.label);
           return (
             <li>
               <Link href={link.href} hrefLang={link.hreflang}>
-                {source.label}
+                {link.label}
               </Link>
             </li>
           );
