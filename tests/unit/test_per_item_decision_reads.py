@@ -23,6 +23,7 @@ from server.core.per_item_scope import CensusClass, RequestFacts, resolve
 from server.memory.app import decision_mirror
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.record_identity import KEY_HEX
+from tests.unit.principals import acting_as, principal
 
 ORG, COLLECTION = "acme", "eng"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -44,6 +45,8 @@ SDK_TRUE = resolve(CensusClass.BULK, True, RequestFacts(op="memory.list", transp
 DEFAULT = resolve(CensusClass.BULK, None, RequestFacts(op="memory.list", transport="http"))
 # A read plan whose reads all answered.
 READ = {"failed": False, "unread": False}
+# The person a mirror cursor is issued to.
+MEMBER = principal(org=ORG, subject="x", service_account=False)
 
 
 @pytest.fixture(autouse=True)
@@ -976,9 +979,7 @@ async def test_a_page_reads_the_mirror_on_past_refused_decisions_it_took_whole(
     assert _mirror_position(cursor) == position
 
 
-def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters() -> None:
     """Fails when a list's mirror cursor shows its position, in its text or its length, or
     reads back for another caller (an operator of another org that shares a member's name
     included) or under other filters, where the position would tell how many decisions
@@ -989,35 +990,29 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
     from server.core.errors import ValidationError
     from server.memory.app import query
 
-    monkeypatch.setattr(
-        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
-    )
     asked = _list(prefix="decision:", mirror_cursor="")
-    near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
-    assert len(near) == len(far)
-    assert "000000000003" not in base64.urlsafe_b64decode(near).decode()
-    paged = asked.model_copy(update={"mirror_cursor": near, "limit": 7, "offset": 40})
-    assert query._mirror_position(paged) == 3
-    for other in ({"prefix": "notes/"}, {"contains": "acme"}, {"namespace": "ops"}):
+    with acting_as(MEMBER):
+        near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
+        assert len(near) == len(far)
+        assert "000000000003" not in base64.urlsafe_b64decode(near).decode()
+        paged = asked.model_copy(update={"mirror_cursor": near, "limit": 7, "offset": 40})
+        assert query._mirror_position(paged) == 3
+        for other in ({"prefix": "notes/"}, {"contains": "acme"}, {"namespace": "ops"}):
+            with pytest.raises(ValidationError):
+                query._mirror_position(asked.model_copy(update={"mirror_cursor": near, **other}))
         with pytest.raises(ValidationError):
-            query._mirror_position(asked.model_copy(update={"mirror_cursor": near, **other}))
-    with pytest.raises(ValidationError):
-        query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
-    member = SimpleNamespace(subject="r", wields_platform_admin=False)
-    monkeypatch.setattr(query, "current_auth", lambda: member)
-    with pytest.raises(ValidationError):
-        query._mirror_position(paged)
+            query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
+    with acting_as(principal(org=ORG, subject="r", service_account=False)):
+        with pytest.raises(ValidationError):
+            query._mirror_position(paged)
+        shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
     # In another org an operator is `platform:<subject>`, never the member sharing its name.
-    shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
-    operator = SimpleNamespace(subject="r", org="ops", wields_platform_admin=True)
-    monkeypatch.setattr(query, "current_auth", lambda: operator)
-    with pytest.raises(ValidationError):
+    operator = principal("platform_admin", org="ops", subject="r", service_account=False)
+    with acting_as(operator), pytest.raises(ValidationError):
         query._mirror_position(shared)
 
 
-def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field() -> None:
     """Fails when a field a later build adds to the list's input with a default changes
     what a mirror cursor is bound to: a pager whose pages land on the two builds of a
     rolling upgrade would be refused `bad_cursor` and start over. A value other than the
@@ -1029,17 +1024,17 @@ def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
     class NextBuild(MemoryListInput):
         newer_filter: str = ""
 
-    monkeypatch.setattr(
-        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
-    )
     asked = _list(prefix="decision:", mirror_cursor="")
     sent = asked.model_dump(exclude_unset=True)
-    older = query._mirror_cursor(asked, 3)
-    assert query._mirror_position(NextBuild(**sent | {"mirror_cursor": older})) == 3
-    newer = query._mirror_cursor(NextBuild(**sent), 5)
-    assert query._mirror_position(asked.model_copy(update={"mirror_cursor": newer})) == 5
-    with pytest.raises(ValidationError):
-        query._mirror_position(NextBuild(**sent | {"mirror_cursor": older, "newer_filter": "acme"}))
+    with acting_as(MEMBER):
+        older = query._mirror_cursor(asked, 3)
+        assert query._mirror_position(NextBuild(**sent | {"mirror_cursor": older})) == 3
+        newer = query._mirror_cursor(NextBuild(**sent), 5)
+        assert query._mirror_position(asked.model_copy(update={"mirror_cursor": newer})) == 5
+        with pytest.raises(ValidationError):
+            query._mirror_position(
+                NextBuild(**sent | {"mirror_cursor": older, "newer_filter": "acme"})
+            )
 
 
 async def test_a_dashboard_list_without_a_mirror_cursor_names_the_field_in_applied(

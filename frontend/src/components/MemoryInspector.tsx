@@ -1003,7 +1003,7 @@ export function MemoryInspector({
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
   // On a code namespace, a trunk or a branch's, the role is the repository's own, as the
-  // trunk's page reads it: an org or platform admin's own reach covers no repository.
+  // trunk's page reads it: an org admin's own reach covers no repository.
   const isCode = kindOf(identity.namespace, myNamespaces) === "code";
   const roleRead = useRoleRead(identity.org, identity.namespace, isCode);
   const showActions = !reading && detail?.found;

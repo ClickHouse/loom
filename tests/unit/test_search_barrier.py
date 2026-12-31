@@ -170,18 +170,6 @@ _CALLERS = [
         lambda: namespace_rollback.wait_published("o", "n", documents=True), id="rollback"
     ),
     pytest.param(lambda: past_time._admit("o", "n"), id="past_time"),
-    pytest.param(
-        lambda: blacklist_sweep.sweep_pattern(
-            org="o",
-            namespace="n",
-            pattern_id="p",
-            pattern="x",
-            pattern_type="substring",
-            scope="org",
-            ch=object(),
-        ),
-        id="blacklist_sweep",
-    ),
 ]
 
 
@@ -208,6 +196,25 @@ async def test_each_caller_waits_through_the_owed_deliveries_barrier(
         await caller()
     ((sql, _),) = fake.calls
     assert "loom.memory_deliveries" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_blacklist_sweep_reads_live_heads_without_waiting_for_delivery(fake: _PG) -> None:
+    """The sweep matches the authority's live rows, so it needs no published copy."""
+    result = await blacklist_sweep.sweep_pattern(
+        org="o",
+        namespace="n",
+        pattern_id="p",
+        pattern="x",
+        pattern_type="substring",
+        scope="org",
+        ch=object(),
+    )
+    assert result == blacklist_sweep.SweepResult("p", 0, 0, False)
+    ((sql, args),) = fake.calls
+    assert "FROM loom.memory_current" in sql
+    assert "c.org = $1" in sql and "c.row->>'tombstoned_at' IS NULL" in sql
+    assert args == ("o", blacklist_sweep.HEAD_PAGE)
 
 
 def _marked(monkeypatch: pytest.MonkeyPatch, marked: bool = True) -> None:

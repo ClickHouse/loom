@@ -116,7 +116,7 @@ from server.knowledge.domain.sections import (
     SectionLookup,
 )
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import Noted, TextOwner, noted, text_owner
+from server.knowledge.domain.text_owner import FIELD_NAMED_PATH, Noted, TextOwner, noted, text_owner
 from server.knowledge.store import document_anchors, documents, pg_documents
 from server.knowledge.store.documents import PageDocument
 from server.memory.domain import prompt_fence, provenance
@@ -750,15 +750,41 @@ def _item(v: CoveringRowView) -> Key:
     return (v.out.namespace, v.out.source_uri)
 
 
-def _masked_lines(masking: field_masking.PageMasking, key: Key, h: HookLines) -> HookLines:
+def _named(masking: field_masking.PageMasking | None, key: Key, location: str) -> str:
+    """`location` as a line composed around it names a section to the request: read as a
+    text that spells cleaned headings under the item stored at `key`, past the words that
+    name a copied repository's file by its field. The line itself is read by whole words,
+    as the words Loom adds to it and the markers of a fence spell no heading."""
+    if masking is None:
+        return location
+    # Loom's words for a copied repository's file spell no heading; `Noted.line` reads them.
+    words = FIELD_NAMED_PATH if location.startswith(FIELD_NAMED_PATH) else ""
+    return words + masking.text(key, location[len(words) :], cleaned=True)
+
+
+def _masked_lines(
+    masking: field_masking.PageMasking, v: CoveringRowView, location: str
+) -> HookLines:
+    """The row's lines masked under its item, composed around `location`, the row's as
+    the request reads it (`_named`), and around the section path the call of a pointer
+    names, each heading read the same way; then each line by whole words."""
+    key = _item(v)
+    # A repository document's pointer names its location and no section path.
+    called = v.noted.owner.kind != "repository"
+    path = [masking.text(key, p, cleaned=True) for p in v.out.section_path] if called else None
+    h = _hook_lines(v, location, path)
     return HookLines(*(masking.text(key, x) for x in (h.line, h.short_line, h.pointer, h.note)))
 
 
-def _hook_lines(v: CoveringRowView) -> HookLines:
+def _hook_lines(
+    v: CoveringRowView, location: str | None = None, section_path: Sequence[str] | None = None
+) -> HookLines:
+    """The row's lines, composed around its location and section path, or around
+    `location` and `section_path` where given: the two as the request reads them."""
     o = v.out
     lines = mark_notes.hook_row_lines(
         HookRow(
-            location=o.location,
+            location=o.location if location is None else location,
             owner=v.noted.owner,
             mode=v.write_mode,
             anchor_kind=o.anchor.kind,
@@ -766,7 +792,7 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
             actor=v.actor,
             namespace=o.namespace,
             source_uri=o.source_uri,
-            section_path=tuple(o.section_path),
+            section_path=tuple(o.section_path if section_path is None else section_path),
             # The note quotes a decision's text fenced on the line.
             served=tuple(mark_notes.fenced_decisions(m) for m in v.served),
             checks=v.checks,
@@ -835,12 +861,14 @@ def _code_mark(v: CoveringRowView) -> ServedMark | None:
     return own or next((m for m in code if m.demotes), code[0] if code else None)
 
 
-def _row_checkout(v: CoveringRowView, local_path: str) -> CheckoutLinesOut | None:
+def _row_checkout(v: CoveringRowView, local_path: str, location: str) -> CheckoutLinesOut | None:
+    """The checkout lines of the row's code mark, composed around `location`, the row's
+    as the request reads it (`_named`); None for a row with no checkout or no such mark."""
     mark = _code_mark(v)
     if not local_path or mark is None:
         return None
     out = marks_read.mark_out(v.document_marks, mark, owner=v.noted.owner, mode=v.write_mode)
-    return _checkout(v.out.location, mark, out.note, v.noted)
+    return _checkout(location, mark, out.note, v.noted)
 
 
 def _document_read(repo: Repository, path: str) -> Key | None:
@@ -851,28 +879,62 @@ def _document_read(repo: Repository, path: str) -> Key | None:
     return (repo.code_namespace, repo_documents.address(repo.repo_id, path))
 
 
-async def _document_marks(org: str, repo: Repository, key: Key | None) -> list[HookMarkRow]:
-    """Every open mark of the repository document read (`_document_read`), in text order;
-    [] for no document and for one that is not live."""
+async def _marked_document(org: str, repo: Repository, key: Key | None) -> _Doc | None:
+    """The repository document read (`_document_read`) when it holds an open mark; None
+    for no document, for one that is not live and for one with no open mark."""
     if key is None:
-        return []
+        return None
     # A mark's lines name the file the request read, as it sent it, so they fence no
     # path or title (`_mark_row` reads the document's own owner and title), only the
     # decision text a note quotes.
     doc = (await _read_page(org, repo, [key], fenced=False)).docs.get(key)
-    if doc is None or not doc.marks.marks:
-        return []
-    return [_mark_row(doc, m) for m in doc.marks.marks]
+    return doc if doc is not None and doc.marks.marks else None
 
 
-def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
+def _mark_rows(
+    doc: _Doc | None,
+    key: Key | None,
+    masking: field_masking.PageMasking | None,
+    replaced: _Replaced,
+) -> list[HookMarkRow]:
+    """Every open mark of the repository document read (`_marked_document`), stored at
+    `key`, in text order, each masked under it, its lines composed around its location
+    as the request reads it (`_named`); what the masking replaced in each is kept apart
+    in `replaced`."""
+    rows: list[HookMarkRow] = []
+    if doc is None or key is None:
+        return rows
+    for m in doc.marks.marks:
+        if masking is None:
+            rows.append(_mark_row(doc, m))
+            continue
+        before = masking.counts()
+        row = _mark_row(doc, m, _named(masking, key, _mark_location(doc, m)))
+        masking.model(key, row)
+        replaced.marks.append(masking.counts() - before)
+        rows.append(row)
+    return rows
+
+
+def _mark_location(doc: _Doc, m: ServedMark) -> str:
+    """How a line names the section of a mark of `doc`."""
+    return mark_notes.location(
+        doc.owner,
+        source_uri=doc.row["source_uri"],
+        title=doc.row["title"],
+        section_path=m.section_path,
+    )
+
+
+def _mark_row(doc: _Doc, m: ServedMark, named: str | None = None) -> HookMarkRow:
     """A mark's row: its lines quote a decision's text fenced on the line
     (`mark_notes.fenced_decisions`), and its `mark` serves the decision's fields, which a
-    reply that fences copied text fences as any `decision`'s."""
+    reply that fences copied text fences as any `decision`'s. Its lines are composed
+    around `named`, the mark's location as the request reads it (`_named`), or around
+    the location as stored."""
     row, owner, marks, mode = doc.row, doc.owner, doc.marks, doc.mode
-    location = mark_notes.location(
-        owner, source_uri=row["source_uri"], title=row["title"], section_path=m.section_path
-    )
+    location = _mark_location(doc, m)
+    named = location if named is None else named
     checks = [marks.checks[r] for r in m.repo_ids if r in marks.checks]
     quoted = mark_notes.fenced_decisions(m)
     note = mark_notes.hit_note([quoted], checks, owner=owner, mode=mode, draft_clears=False)
@@ -882,7 +944,7 @@ def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
         out.note if quoted is m else marks_read.open_note(marks, quoted, owner=owner, mode=mode)
     )
     line, short = _escaped(
-        [mark_notes.mark_line(location, note.lstrip()), mark_notes.short_line(location)]
+        [mark_notes.mark_line(named, note.lstrip()), mark_notes.short_line(named)]
     )
     sec = doc.sections.section(m.section_key) if doc.sections is not None else None
     return HookMarkRow(
@@ -895,7 +957,7 @@ def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
         line=line,
         short_line=short,
         mark=out,
-        checkout=_checkout(location, m, checkout_note),
+        checkout=_checkout(named, m, checkout_note),
     )
 
 
@@ -910,15 +972,20 @@ def _symbol_pairs(ans: CoveringAnswer, path: str) -> list[tuple[CoveringRowView,
     ]
 
 
-def _anchored_section(v: CoveringRowView, symbol: str) -> AnchoredSection:
-    o = v.out
+def _anchored_section(
+    v: CoveringRowView, symbol: str, masking: field_masking.PageMasking | None
+) -> AnchoredSection:
+    """The row as a section that describes `symbol`, masked under its item, its edit
+    lines composed around its location as the request reads it (`_named`)."""
+    o, key = v.out, _item(v)
+    named = _named(masking, key, o.location)
     edit, short = _escaped(
         [
-            v.noted.line(mark_notes.edit_line(o.location, symbol, v.noted.owner, v.write_mode)),
-            v.noted.line(mark_notes.edit_line_short(o.location, symbol)),
+            v.noted.line(mark_notes.edit_line(named, symbol, v.noted.owner, v.write_mode)),
+            v.noted.line(mark_notes.edit_line_short(named, symbol)),
         ]
     )
-    return AnchoredSection(
+    section = AnchoredSection(
         namespace=o.namespace,
         source_uri=o.source_uri,
         section=o.section,
@@ -932,6 +999,9 @@ def _anchored_section(v: CoveringRowView, symbol: str) -> AnchoredSection:
         edit_line=edit,
         edit_line_short=short,
     )
+    if masking is not None:
+        masking.model(key, section)
+    return section
 
 
 def _described(
@@ -965,10 +1035,11 @@ def _row_key(v: CoveringRowView) -> tuple[str, str, str]:
 
 async def _anchored_symbols(
     org: str, ans: CoveringAnswer, path: str
-) -> tuple[list[AnchoredSymbol], AnchoredMoreOut | None]:
-    """The symbols of `path` that the rows describe, in line order, each with its
-    sections and their edit lines, cut to `ANCHORED_PAIRS_MAX` pairs. Their lines are the
-    indexed head's, the version of `blob_sha`."""
+) -> tuple[list[tuple[AnchoredSymbol, list[CoveringRowView]]], AnchoredMoreOut | None]:
+    """The symbols of `path` that the rows describe, in line order, each with the rows
+    its sections are built from once the masking is read (`_anchored_section`), cut to
+    `ANCHORED_PAIRS_MAX` pairs. Their lines are the indexed head's, the version of
+    `blob_sha`."""
     repo, pairs = ans.repo, _symbol_pairs(ans, path)
     if repo is None or not pairs:
         return [], None
@@ -984,26 +1055,25 @@ async def _anchored_symbols(
     described = _described(pairs, defs, path)
     file = files.get(path)
     by_qn = {d.qualified_name: d for d in defs}
-    symbols: list[AnchoredSymbol] = []
+    symbols: list[tuple[AnchoredSymbol, list[CoveringRowView]]] = []
     left = ANCHORED_PAIRS_MAX
     for qn in sorted(described, key=lambda q: (by_qn[q].start_line, q)):
         if left <= 0:
             break
         rows = described[qn][: min(SECTIONS_PER_SYMBOL_MAX, left)]
         left -= len(rows)
-        d, symbol = by_qn[qn], anchor.local_name(qn, path)
-        symbols.append(
-            AnchoredSymbol(
-                symbol=symbol,
-                qualified_name=qn,
-                name=anchor.bare_name(qn),
-                start_line=d.start_line,
-                end_line=d.end_line,
-                blob_sha=file.blob_sha if file is not None else "",
-                indexed_commit=file.indexed_commit if file is not None else "",
-                sections=[_anchored_section(v, symbol) for v in rows],
-            )
+        d = by_qn[qn]
+        symbol = AnchoredSymbol(
+            symbol=anchor.local_name(qn, path),
+            qualified_name=qn,
+            name=anchor.bare_name(qn),
+            start_line=d.start_line,
+            end_line=d.end_line,
+            blob_sha=file.blob_sha if file is not None else "",
+            indexed_commit=file.indexed_commit if file is not None else "",
+            sections=[],
         )
+        symbols.append((symbol, rows))
     if not symbols:
         return [], None
     one, many = _escaped(
@@ -1041,6 +1111,7 @@ class _Rows:
 
     views: list[CoveringRowView]
     lines: list[HookLines]
+    named: list[str]  # each row's location as the request reads it (`_named`)
     text_at: int | None  # the row whose text is shown
     text: str  # its text; '' for none
     substituted: str  # the label above it when nearer rows are marked; ''
@@ -1065,8 +1136,10 @@ class _Replaced:
 
 
 def _hook_row(
-    v: CoveringRowView, h: HookLines, repo: Repository, *, text: str, label: str
+    v: CoveringRowView, h: HookLines, repo: Repository, *, text: str, label: str, named: str
 ) -> HookDocumentRow:
+    """The row with its lines `h`; its checkout lines are composed around `named`, its
+    location as the request reads it (`_named`)."""
     local = _local_path(v, repo)
     return HookDocumentRow(
         **dict(v.out),
@@ -1077,7 +1150,7 @@ def _hook_row(
         author_kind=marks_domain.actor_kind(v.actor),
         pointer=h.pointer,
         note=h.note,
-        checkout=_row_checkout(v, local),
+        checkout=_row_checkout(v, local, named),
         local_path=local,
     )
 
@@ -1110,7 +1183,7 @@ def _rows_part(
     for i in range(fit.rows_kept):
         v, h = rows.views[i], rows.lines[i]
         text, label = (rows.text, rows.substituted) if fit.text and i == rows.text_at else ("", "")
-        out.append(_hook_row(v, h, repo, text=text, label=label))
+        out.append(_hook_row(v, h, repo, text=text, label=label, named=rows.named[i]))
         shown = "\n".join(x for x in (label, text) if x)
         printed += _printed(h, nearest=i == 0, text=shown)
     if not out or total <= fit.rows_kept:
@@ -1238,7 +1311,7 @@ async def hook_documents(
         limit=CANDIDATES_MAX,
         client_host=client_host,
         # A Markdown file's marks read checks the head of its repository document
-        # (`_document_marks`): a lookup with no candidate leaves the heads to it.
+        # (`_marked_document`): a lookup with no candidate leaves the heads to it.
         heads_after=repo_documents.is_markdown(path),
     )
     found = ans.repo
@@ -1256,9 +1329,9 @@ async def hook_documents(
     )
     off = ans.checked is not None and ans.checked.documents_off
     read = _document_read(found, path)
-    (anchored, anchored_more), marks, text, repository_documents, masking = await asyncio.gather(
+    (described, anchored_more), marked, text, repository_documents, masking = await asyncio.gather(
         _anchored_symbols(org, ans, path),
-        _document_marks(org, found, read),
+        _marked_document(org, found, read),
         _section_text(org, views[text_at]) if text_at is not None else _no_text(),
         _repository_documents(org, found) if off else _none(),
         # Every row's item, as a symbol's sections may name rows the budget leaves out.
@@ -1266,36 +1339,33 @@ async def hook_documents(
             org, [(_item(v), v.out) for v in ans.rows], also=[read] if read else []
         ),
     )
-    label = ""
-    if text and text_at is not None:
-        shown = views[text_at].noted
-        if any(v.stale_text for v in views[:text_at]):
-            located = mark_notes.hook_substituted(views[text_at].out.location)
-            label = escape_invisible(shown.line(located))
-        text = shown.text(text)
+    # Masked before the budget fits them, so `rendered` and its tokens are the masked
+    # lines'; what each part replaced is kept apart, as only the parts the budget keeps
+    # are counted. Every line is composed around its location as the request reads it.
+    named = [v.out.location for v in views]
     replaced = _Replaced()
     if masking is not None:
-        # Masked before the budget fits them, so `rendered` and its tokens are the masked
-        # lines'; what each part replaced is kept apart, as only the parts the budget keeps
-        # are counted.
         for i, v in enumerate(views):
             before = masking.counts()
-            lines[i] = _masked_lines(masking, _item(v), lines[i])
+            named[i] = _named(masking, _item(v), v.out.location)
+            lines[i] = _masked_lines(masking, v, named[i])
             replaced.rows.append(masking.counts() - before)
-        if text_at is not None:
-            before, key = masking.counts(), _item(views[text_at])
+    label = ""
+    if text and text_at is not None:
+        shown = views[text_at]
+        if any(v.stale_text for v in views[:text_at]):
+            located = mark_notes.hook_substituted(named[text_at])
+            label = escape_invisible(shown.noted.line(located))
+        text = shown.noted.text(text)
+        if masking is not None:
+            before, key = masking.counts(), _item(shown)
             text, label = masking.text(key, text), masking.text(key, label)
             replaced.text = masking.counts() - before
-        if read is not None:
-            for m in marks:
-                before = masking.counts()
-                masking.model(read, m)
-                replaced.marks.append(masking.counts() - before)
-        for symbol in anchored:
-            for s in symbol.sections:
-                masking.model((s.namespace, s.source_uri), s)
+    marks = _mark_rows(marked, read, masking, replaced)
+    for symbol, rows in described:
+        symbol.sections = [_anchored_section(v, symbol.symbol, masking) for v in rows]
     part = _assemble(
-        _Rows(views, lines, text_at, text, label),
+        _Rows(views, lines, named, text_at, text, label),
         marks,
         found,
         path,
@@ -1310,7 +1380,7 @@ async def hook_documents(
         masking.record("for_file", left_out=replaced.left_out(part, text_at))
     return replace(
         part,
-        anchored=anchored,
+        anchored=[symbol for symbol, _ in described],
         anchored_more=anchored_more,
         repository_documents=repository_documents,
     )

@@ -134,6 +134,15 @@ CAPTURE_TURNS_MIGRATION: Final = 507
 # no user in the shadow, or in the target under a label that carries a removal, is refused
 # until every live build runs it.
 IMPORT_CHUNKS_MIGRATION: Final = 533
+# The migration that adds the label columns and `withheld` to the mark episodes
+# (schemas/migrations/539_document_mark_labels.sql). Its build stamps a derived shadow's
+# episodes with the label of the document version each describes and takes those a label
+# namespace's erasure reaches, so that erasure starts only once every live build runs it:
+# a saga an older build resumes would complete leaving them.
+EPISODE_LABEL_MIGRATION: Final = 539
+# A row's label columns: its label set id and its removals (`label_set_id`,
+# `reach_removed`).
+RowLabel = tuple[int, tuple[str, ...]]
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -185,8 +194,9 @@ DEPENDENT_TABLES: Final = frozenset(
 # the label scope; `carries_removals`, it holds text of its own and carries the removals
 # of its sources (`DEPENDENT_COLUMNS_DDL`), read through `where`. A row derived from heads
 # carries their removals and a `label_set_id` of 0, since a derivation never reads a shadow
-# row (`labels.derivable`); an item's links, facets and derivation record copy the owner
-# head's label columns, its set id included.
+# row (`labels.derivable`); an item's links, facets and derivation record copy their
+# head's label columns, its set id included, and a shadow document's mark episodes carry
+# those of the document version each describes.
 DerivedRule = Literal["resolves_source", "carries_removals"]
 # A derived table another plane adds registers here in its own change
 # (`tests/unit/test_derived_tables.py`).
@@ -244,6 +254,10 @@ DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
         # A link's target check: the link row's removals, and in `holder_removed` those of
         # the rows that hold its target, which decide per reader whether it resolves.
         "loom.link_target_checks": "carries_removals",
+        # A shadow document's mark episodes, each with the label columns of the document
+        # version it describes and `withheld` (`mark_writes.write_wave`); a target's carry
+        # 0 and [].
+        "loom.document_marks": "carries_removals",
     }
 )
 # The derived tables that carry `label_set_id` and `reach_removed`.
@@ -1133,8 +1147,9 @@ class LabelScope:
     shadow the loader read to the id of every set it loaded, and `kept` to those whose
     entries hold a kept entry, readable by the request or not: a keyed write never removes
     a version of one of them in passing (`server.memory.domain.labels.pair_of`), and a set
-    a shadow's `loaded` lacks is read by its id before a pair is split; a past-time read
-    leaves out the rows of those the request does not read (`unkept_and`). `org` and
+    a shadow's `loaded` lacks is read by its id before a pair is split; a past-time read,
+    and the list of deleted documents where it judges an address, leave out the rows of
+    those the request does not read (`unkept_and`). `org` and
     `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
     ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
     `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
@@ -1179,9 +1194,11 @@ class LabelScope:
     `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped` and `platform_access`,
     so `cache_key` leaves them out. `kept` decides one term beside the condition,
     `unkept_and`, which only the statements of a read of memory or of a document at a past
-    time add, and nothing caches what those answer (`memory.app.past_time`,
-    `memory.app.changes`, `knowledge.app.past_time`; a list, a search and an ask at a past
-    time take none of their caches), so no cached answer depends on it.
+    time and of the list of deleted documents (`knowledge.store.documents.list_deleted`,
+    which also binds `kept` itself for a request that reads no set of the shadow) add, and
+    nothing caches what those answer (`memory.app.past_time`, `memory.app.changes`,
+    `knowledge.app.past_time`; a list, a search and an ask at a past time take none of
+    their caches), so no cached answer depends on it.
     `kept_person_entries` maps a shadow to the kept person entries its readable sets carry,
     those read on the reader's own rows alone included, which those sets' ids fix: a read
     takes the caller's own kept rows only from a shadow whose sets hold its entry, or a
@@ -1359,6 +1376,29 @@ def without_requested(scope: LabelScope) -> LabelScope:
     reads beside the rows an answer serves (a namespace check, a finding's evidence, a
     code answer's lessons), which a request holder reads as any other reader does."""
     return replace(scope, requested={}) if scope.requested else scope
+
+
+def with_removals_of(scope: LabelScope, other: LabelScope) -> LabelScope:
+    """`scope` that also leaves out each row `other` leaves out by the removal entries it
+    carries: an entry either leaves unheld is unheld, while either reads the removals unread
+    so does the result, holding only the entries each unread one holds (`allowed`), and the
+    result is `removals_unverified` where either is. For a read in one principal's scope of
+    rows taken on another's authority, such as the source of a copy rule's run with nobody
+    present, which reads as the rule's owner reads too (`copy_rules._evaluate`). Of `other`
+    only the removal part is read: the shadows `scope` reads stay as they are."""
+    unheld = {
+        target: tuple(sorted({*scope.unheld.get(target, ()), *other.unheld.get(target, ())}))
+        for target in {*scope.unheld, *other.unheld}
+    }
+    unread = [s for s in (scope, other) if s.summary_unread]
+    allowed = frozenset.intersection(*(s.allowed for s in unread)) if unread else scope.allowed
+    return replace(
+        scope,
+        unheld=unheld,
+        summary_unread=bool(unread),
+        allowed=allowed,
+        removals_unverified=scope.removals_unverified or other.removals_unverified,
+    )
 
 
 def withheld_scope(scope: LabelScope) -> LabelScope:
@@ -2239,6 +2279,19 @@ def pg_key(
     return f"{col} = ANY({bind(_key_names(scope, own_actor, table, per_item))}::text[])"
 
 
+def pg_namespaces_with_key(
+    scope: LabelScope, bind: Callable[[Any], str], *, table: str = ""
+) -> str:
+    """`pg_namespaces` over a head's `row`, ANDed with the names alone (`pg_key`), both
+    rendered for one `table`: for a read of exact keys. The condition, with a readable
+    shadow, holds the namespace only inside an OR of a term per name, which Postgres does
+    not make the bound of a key's index lookup; the names, a term of their own, make each
+    key one lookup per name. They hold every name the condition admits, so the rows are
+    the condition's."""
+    condition = pg_namespaces(scope, bind, table=table)
+    return f"({pg_key(scope, bind, table=table)} AND {condition})"
+
+
 def admits(
     row: object,
     scope: LabelScope,
@@ -2739,6 +2792,13 @@ _ADMIN_TEXT = (
     "text a namespace's writers or admins write about it (guides, schema checks, suites, "
     "corrections, reviews, learnings); no write stores a read of another namespace there"
 )
+_REVIEW_QUEUE = (
+    "candidates a namespace's admins review: what its writers' sessions propose, the "
+    "definitions a model drafts from a gap's questions or from an upstream query log, the "
+    "live operations proposed from proven query shapes, and the answers the curator drafts "
+    "from shared documents that carry no label set and no removal, each answer served "
+    "where the request reads the document it cites"
+)
 _TASKS = (
     "work items agents hand one another in a namespace, listed to its members as tasks; no "
     "search or fetch serves them as content"
@@ -3010,7 +3070,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.datasets",
                 "loom.document_blobs",
                 "loom.document_drafts",
-                "loom.document_marks",
                 "loom.document_open_marks",
                 "loom.document_parses",
                 "loom.knowledge_held_items",
@@ -3075,12 +3134,12 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_suite_drafts",
                 "loom.knowledge_suite_results",
                 "loom.knowledge_suites",
-                "loom.learnings_queue",
                 "loom.learnings_supporters",
                 "loom.namespace_guides",
             ),
             _ADMIN_TEXT,
         ),
+        "loom.learnings_queue": _REVIEW_QUEUE,
         "loom.skill_reviews": (
             "a reviewer's approval of one skill revision: its name, revision and file hash, "
             "the reviewer and the time, no text; read only for a revision the skill's own "

@@ -57,7 +57,7 @@ from server.core.errors import LoomServerError, OverloadedError
 from server.core.naming import SENTINEL
 from server.identity.app.ontology_worklist import stale_terms
 from server.identity.app.request_scope import request_scope
-from server.identity.app.skill_worklist import waiting_drafts
+from server.identity.app.skill_worklist import stale_published_skills, waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
     accountable_people_needed,
@@ -140,6 +140,7 @@ from server.memory.domain.worklist import (
     PUBLICATION_DECLINED,
     PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
+    SKILL_EVIDENCE_CHANGED,
     STALE_SECTION,
     STALE_TERM,
     UPSTREAM_CHANGED,
@@ -556,6 +557,7 @@ LISTERS: dict[str, Lister] = {
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    SKILL_EVIDENCE_CHANGED: stale_published_skills,
     "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
@@ -600,6 +602,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "report",
         "review",
         "skill_draft",
+        SKILL_EVIDENCE_CHANGED,
         "suite_draft",
         "user_contradicted",
         STALE_SECTION,

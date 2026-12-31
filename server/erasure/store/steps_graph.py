@@ -770,9 +770,9 @@ async def tombstone_records_by_user(org: str, user_id: str, *, ch: _CHClient | N
 async def delete_ask_precedents_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The precedents asked in the namespace and those whose window names a memory row
-    of it: both quote the namespace's memories. No user axis, no soft-delete column →
-    ALTER DELETE."""
+    """The precedents asked in the namespace and those that list a row of it, a memory
+    row of their window or a ranked row their window leaves out. No user axis, no
+    soft-delete column → ALTER DELETE."""
     return await delete_scoped(
         "loom.memory_ask_precedents",
         org=org,
@@ -856,9 +856,9 @@ async def delete_llm_response_cache_by_user(
 async def delete_ask_precedents_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """Precedent answers whose window or citations held any of the user's keys, the key
-    of a summary built from them, or a current-state observation of either
-    (`observation:<key>`)."""
+    """Precedent answers that list any of the user's keys, the key of a summary built
+    from them, or a current-state observation of either (`observation:<key>`), for a
+    row of their window, a ranked row their window leaves out or a citation."""
     ch = ch or _default_client()
     total = 0
     for part in chunks(await user_listed_keys(org, user_id, ch=ch)):

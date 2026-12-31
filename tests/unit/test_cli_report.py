@@ -134,8 +134,8 @@ def test_open_flag_falls_back_when_browser_unavailable(
 def test_the_help_of_loom_report_names_loom_reports() -> None:
     """The CLI reference prints a help's first sentence, cut at 200 characters: the
     pointer to `loom reports` is inside it."""
-    from scripts.codegen.page_summary import first_sentence
     from server.cli.doctor import _REPORT_HELP
+    from server.core.sentence_cut import first_sentence
 
     assert "`loom reports`" in _REPORT_HELP
     assert len(_REPORT_HELP) <= 200
