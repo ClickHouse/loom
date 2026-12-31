@@ -3,9 +3,10 @@
 `audit.list`, `memory.auto_retirements`, a namespace snapshot's audit tail and an
 `erasure.export` audit section leave out the rows the caller's label scope does not admit,
 and the rows that name one document of a namespace whose rows that scope leaves out some of
-(`served`), `memory.auto_retirements` also the records whose every entry its read scope
-leaves out, and a person's export the rows that name the person only where the caller is
-not answered. A page reads on past the rows it leaves out until it holds its rows and one
+(`served`), `audit.mirror_purges` the first alone (`label_served`),
+`memory.auto_retirements` also the records whose every entry its read scope leaves out,
+and a person's export the rows that name the person only where the caller is not
+answered. A page reads on past the rows it leaves out until it holds its rows and one
 more served row, or the rows end (`fill`): a page is short only at the end of the rows or at
 a bound of the scan, and a run of rows left out at the end gives no page of its own. The
 cursor of the next page is sealed (`seal`), since at a bound it stands at the last row read,
@@ -93,13 +94,22 @@ def same_write(a: AuditRow, b: AuditRow) -> bool:
 
 async def served(org: str, rows: list[AuditRow]) -> list[AuditRow]:
     """The rows of `rows` the current request is served: those whose labels its label scope
-    admits (`audit_label.served`), but a row that names one document of its namespace by
-    its keyed hash where that scope of the namespace leaves a row out
+    admits (`label_served`), but a row that names one document of its namespace by its
+    keyed hash where that scope of the namespace leaves a row out
     (`removal_audit.documents_served`). Run inside `decided`, whose caller notes the rows
     it answers (`audit_label.answered`)."""
+    kept = await label_served(org, rows)
+    whole = await documents_served(org, [(r.event_type, r.namespace) for r in kept])
+    return [r for r, served in zip(kept, whole, strict=True) if served]
+
+
+async def label_served(org: str, rows: list[AuditRow]) -> list[AuditRow]:
+    """The rows of `rows` whose labels the current request's label scope admits
+    (`audit_label.served`). `audit.mirror_purges` serves these alone: a mirror's copy
+    carries its own access list and no label, and the op is a platform admin's, so no
+    label scope of a mirror decides its purge rows. Run inside `decided`, as `served`."""
     shown = await audit_label.served(org, [r.subject for r in rows])
-    named = await documents_served(org, [(r.event_type, r.namespace) for r in rows])
-    return [r for r, kept, whole in zip(rows, shown, named, strict=True) if kept and whole]
+    return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
 
 async def unseen[T](work: Coroutine[Any, Any, T]) -> T:

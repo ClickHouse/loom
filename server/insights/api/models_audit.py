@@ -177,5 +177,6 @@ class AuditListOutput(BaseModel):
     document_sha256_of: dict[str, str] | None = None
     # True for an `audit.list` document check whose caller's labels hide a row of the
     # namespace: the rows that name one document by its keyed hash are not served to it,
-    # so the check cannot answer and no row does not mean no deletion; false otherwise.
+    # so the check cannot answer and no row does not mean no deletion; false otherwise,
+    # and always from `audit.mirror_purges`, whose rows no label scope cuts.
     withheld: bool = False

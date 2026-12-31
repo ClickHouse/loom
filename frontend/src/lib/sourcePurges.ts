@@ -24,8 +24,9 @@ const copies = (n: number) => `${n.toLocaleString()} ${n === 1 ? "copy" : "copie
  *  (naming the holds the row names) and whether it ran past its due time. A receipt without
  *  `purged` (an earlier purge's) counts its removed copies less the deferred ones. The
  *  server answers `removed` null and no holds to a reader whose labels may hide a copy the
- *  purge counted, and to anyone but a namespace admin when the purge reached the namespace's
- *  mirror: the line then says the counts are withheld instead of reading as none. */
+ *  purge counted, and to anyone but a namespace admin when the purge could reach the
+ *  namespace's mirror: the line then says the counts are withheld instead of reading as
+ *  none. */
 export function sourcePurge(row: AuditEntry): SourcePurge {
   const s = parseAuditSubject(row.subject);
   const source = typeof s.source === "string" ? s.source : "";

@@ -646,20 +646,20 @@ async def test_the_leg_removes_then_purges_every_copy_and_files_the_receipt(
 
 
 @pytest.mark.parametrize("copies", [0, 1], ids=["walked", "counted"])
-async def test_the_receipt_says_mirrored_only_where_the_mirror_counted_a_copy(
+async def test_the_receipt_says_mirrored_wherever_its_walk_took_the_mirror(
     world: World, copies: int
 ) -> None:
     """Fails when the receipt of an entry whose walk took the namespace's mirror, as an
-    assigned source's takes the live mirror whatever it holds, says it counts a copy there
-    although the mirror held none, or does not say so where it held one: a mirrored
-    receipt's counts go to an admin alone."""
+    assigned source's takes the live mirror whatever it holds, says `mirrored` only where
+    the mirror held a copy: every reader of the receipt reads the key, its counts withheld
+    or not, so it would tell whether a copy that reader cannot read was there."""
     world.homes = (NS, MIRROR)
     await _queued(world, "drive/a")
     world.copies[MIRROR] = ["drive/b#s-1"][:copies]
     tally = await rp.run_leg(stop_at=1000.0)
     assert (tally.done, world.entry().homes) == (1, (NS, MIRROR))
     n = 1 + copies
-    assert world.receipts() == [_receipt(removed=n, purged=n, mirrored=bool(copies))]
+    assert world.receipts() == [_receipt(removed=n, purged=n, mirrored=True)]
 
 
 @pytest.mark.parametrize("row", ["gone", "reused"])

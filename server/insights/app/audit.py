@@ -682,18 +682,21 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
         ch=get_client(),
     )
     # Filled past the rows the caller is not served and sealed, as `handle_audit_list` pages.
+    # A mirror's copy carries its own access list and no label, and the role decides this
+    # op alone: no label scope of a mirror decides its purge rows, so a scope whose
+    # removals are unread drops none of them and a backup purge still finds each one.
     listing = list_scope(input, "audit.mirror_purges")
     before = audit_pages.opened(listing, input.cursor) if input.cursor else None
     page, after = await audit_pages.filled(
         input.org,
         read,
-        partial(audit_pages.served, input.org),
+        partial(audit_pages.label_served, input.org),
         audit_pages.first_writes(input.limit),
         before,
         size=input.limit,
     )
     matched = _matched_on(document, page) if document is not None else {}
-    rows = await _answered(input.org, page)
+    rows = await _answered(input.org, page, documents=False)
     _under_namespace(rows, held, input.namespace)
     next_cursor = audit_pages.seal(listing, after) if after is not None else None
     # Every row is a mirror's, whatever the projection.

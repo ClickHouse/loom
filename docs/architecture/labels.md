@@ -1710,9 +1710,10 @@ holds go with the counts. The dashboard's source purges list says such a receipt
 are withheld instead of reading them as none.
 
 A purge can also reach the namespace's mirror, where each copy carries its own access list
-and no label decides who reads it. The receipt says so (`mirrored`, true when a home other
-than the source's namespace counted a copy), and its counts and holds go only to an admin
-of the namespace whose scope leaves no row out, as the source list shows a mirrored
+and no label decides who reads it. The receipt says so (`mirrored`, true when the purge
+walked a home other than the source's namespace, decided from where a copy could be and
+never from whether one was, since every reader reads the key), and its counts and holds go
+only to an admin of the namespace whose scope leaves no row out, as the source list shows a mirrored
 source's revocation counts to the admin alone; anyone else is answered them as above. A
 receipt that does not say `mirrored: false`, which is every receipt an earlier build wrote,
 is answered so too (`removals.counts_mirror_copies`). The admin check is one a namespace
@@ -1728,9 +1729,11 @@ once the copy is gone, from its removal record, which holds no label. Such a row
 existence, its hash and how many there are tell of its copy, so every reader serves it only
 to a caller whose scope of the row's namespace leaves no row out
 (`removal_audit.documents_served`, decided as `counts_served` decides), beside the label
-filter: `audit.list`, `audit.mirror_purges`, an erasure export and a snapshot's audit tail
-leave it out otherwise, and read on past it as past a labelled row the caller is not
-served. A document check by day finds its documents in the day's `.removed` and
+filter: `audit.list`, an erasure export and a snapshot's audit tail leave it out
+otherwise, and read on past it as past a labelled row the caller is not served.
+`audit.mirror_purges` does not apply it: a mirror's copy carries its own access list and no
+label, and the op answers a platform admin alone, so a scope whose removals were not read
+does not empty the listing a backup purge reads (`audit_pages.label_served`). A document check by day finds its documents in the day's `.removed` and
 `.deferred` rows and answers each hash it matched on, so for such a caller it reads none of
 them and answers an empty page. A document check of either kind tells such a caller so:
 its answer says `withheld: true`, decided from the scope before any row is read, so it

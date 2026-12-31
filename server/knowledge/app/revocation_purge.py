@@ -675,12 +675,6 @@ async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: b
     began = utc_now()
     by_home = {home: await _state_counts(entry, home) for home in entry.homes}
     counts = sum(by_home.values(), Counter[str]())
-    # The receipt counts a copy in the namespace's mirror only where a home other than the
-    # namespace counted one: an assigned source walks the live mirror whether or not it
-    # holds a copy there (`mirrors.assigned_homes`).
-    mirrored = any(
-        home != entry.namespace and (n["purged"] or n["deferred"]) for home, n in by_home.items()
-    )
     if counts["removed"]:
         _left(tally, entry, "residue left", behind=written)
         return
@@ -714,7 +708,7 @@ async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: b
             done_at=utc_now().replace(microsecond=0),
         )
         if not await queue_store.receipt_filed(done):
-            await _receipt(done, mirrored=mirrored)
+            await _receipt(done)
         await queue_store.write(done)
     tally.done += 1
     _logged("done", done)
@@ -982,11 +976,15 @@ def _receipts_path(
     )
 
 
-async def _receipt(entry: Revocation, *, mirrored: bool) -> None:
+async def _receipt(entry: Revocation) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
-    read the audit log, naming the entry's removal cause and its mechanism, and whether
-    its counts count a copy in the namespace's mirror (`mirrored`). Raises when the row is
-    not written: the entry stays pending."""
+    read the audit log, naming the entry's removal cause and its mechanism, and whether its
+    counts may count a copy in the namespace's mirror (`mirrored`): whether it walked a home
+    other than the namespace, as the source's access and the namespace's mirror decide,
+    never whether a copy was there, which the key would tell a reader its counts are
+    withheld from. An assigned source's walk takes the live mirror whatever it holds
+    (`mirrors.assigned_homes`). Raises when the row is not written: the entry stays
+    pending."""
     assert entry.done_at is not None
     cause = entry.removal_cause
     subject = removals.receipt_subject(
@@ -998,7 +996,7 @@ async def _receipt(entry: Revocation, *, mirrored: bool) -> None:
         removed=entry.removed,
         deferred=entry.deferred,
         done_at=entry.done_at.isoformat(),
-        mirrored=mirrored,
+        mirrored=any(home != entry.namespace for home in entry.homes),
         learned_at=entry.learned_at.isoformat(),
         due_by=entry.due_by.isoformat(),
         late=entry.done_at > entry.due_by,

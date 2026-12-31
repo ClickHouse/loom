@@ -2122,12 +2122,14 @@ unfinished mutation held the leg back it can have purged some of the source's, i
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`), the holds that keep the deferrals it
-counted, and whether a home other than the namespace counted a copy (`mirrored`): an
-assigned source's walk takes the namespace's live mirror whether or not a copy is there.
-The counts and the holds take every copy the walk reached, so a reader whose labels may
-hide a row of the namespace reads them null, with no holds, and so does anyone but an admin
-of the namespace when they count a copy in the mirror, whose copies carry their own access
-lists, or when the receipt does not say `mirrored: false` ([reading labelled
+counted, and whether it walked a home other than the namespace (`mirrored`). That is
+decided from where a copy could be, never from whether one was, since every reader of the
+receipt reads the key: an assigned source's walk takes the namespace's live mirror whether
+or not a copy is there, so its receipt says `mirrored: true` wherever the namespace has
+one. The counts and the holds take every copy the walk reached, so a reader whose labels
+may hide a row of the namespace reads them null, with no holds, and so does anyone but an
+admin of the namespace when the receipt says `mirrored: true`, since a mirror's copies
+carry their own access lists, or does not say `mirrored: false` ([reading labelled
 rows](labels.md#reading-labelled-rows)). The receipt is filed and the entry written `done`
 under the sources lease, unless a home was added since the walk ended. A pass cut anywhere
 is run again whole: `privacy_remove` writes its records before its tombstones, the next
@@ -2160,7 +2162,7 @@ where the admin's labels hide no row of the namespace. A read narrowed to an aud
 answered throughout as a reader who is no admin is, so it names no hold. Once such a
 source's purge is done it leaves the list, and its receipt in the audit log names its
 counts and holds to a reader whose labels hide no row of the namespace, and, when the purge
-reached the namespace's mirror, only to such a reader who is an admin of the namespace
+could reach the namespace's mirror, only to such a reader who is an admin of the namespace
 ([reading labelled rows](labels.md#reading-labelled-rows)). The gauge
 `loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
 once the leg has run

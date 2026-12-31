@@ -203,15 +203,14 @@ async def _receipt(src: KnowledgeSource, ns: str, since: datetime, now: datetime
         counts = await removals_store.state_counts(
             src.org, ns, cause=CAUSE, source_name=src.name, since=since
         )
-        removed = counts.get("removed", 0) + counts.get("purged", 0)
-        deferred = counts.get("deferred", 0)
         await write_receipt(
             src,
             cause=CAUSE,
-            removed=removed,
-            deferred=deferred,
-            # Counts a copy in the mirror only where the mirror, its home, counted one.
-            mirrored=ns != src.namespace and removed + deferred > 0,
+            removed=counts.get("removed", 0) + counts.get("purged", 0),
+            deferred=counts.get("deferred", 0),
+            # Where its copies can be, never whether one was: the key is served to a reader
+            # its counts are withheld from.
+            mirrored=ns != src.namespace,
             actor=SYNC_WORKER_ACTOR,
             now=now,
         )
@@ -241,8 +240,8 @@ async def write_receipt(
 ) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
     read the audit log: the source, the cause, the records removed and deferred, whether
-    they count a copy in the namespace's mirror (`mirrored`), and when. Ids, names, counts
-    and times only. Raises when the row is not written."""
+    they may count a copy in the namespace's mirror (`mirrored`), and when. Ids, names,
+    counts and times only. Raises when the row is not written."""
     subject = removals.receipt_subject(
         source=src.name,
         source_id=src.source_id,

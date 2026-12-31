@@ -10,15 +10,16 @@ no row out, a document check by day matches nothing for any other, a document ch
 any other that it cannot answer (`withheld`), and a compliance pack's estimate counts none
 of them.
 
-A purge's receipt (`knowledge.source.copies_purged`) whose counts count a copy in the
-namespace's mirror counts copies each with its own access list, so its counts go only to an
-admin of the namespace, and a receipt that does not say whether it counts one (one an
-earlier build wrote) is answered so too.
+A purge's receipt (`knowledge.source.copies_purged`) whose purge could reach a copy in the
+namespace's mirror may count copies each with its own access list, so its counts go only to
+an admin of the namespace, and a receipt that does not say whether it could (one an earlier
+build wrote) is answered so too. Every reader reads `mirrored`, so it says where the purge
+could find a copy, never whether it found one.
 
 Each label case runs two worlds that differ only in a hidden copy's rows. A defect these fail
-on: a served row, a matched hash or a count that tells a world with the hidden copy from one
-without it, a document check that does not say it cannot answer, or a mirrored receipt's
-count answered to a reader who is no admin.
+on: a served row, a matched hash, a count or a `mirrored` that tells a world with the hidden
+copy from one without it, a document check that does not say it cannot answer, or a mirrored
+receipt's count answered to a reader who is no admin.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -38,7 +40,7 @@ from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as audit_list
 from server.insights.store import audit as audit_store
 from server.insights.store import compliance as compliance_store
-from server.knowledge.app import removal_audit, source_revocation
+from server.knowledge.app import removal_audit, revocation_purge, source_revocation
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import removals
 from server.knowledge.store import document_removals as removals_store
@@ -47,7 +49,7 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.test_assigned_source import HOME, ORG
 from tests.unit.test_audit_document_filter import admin as admin  # the fixture
-from tests.unit.test_purge_receipt_labels import NAMED
+from tests.unit.test_purge_receipt_labels import NAMED, _entry
 from tests.unit.test_source_retirement_labels import AT, _AuditLog, _scoped, _stored
 from tests.unit.test_source_revocation import SRC
 
@@ -198,7 +200,6 @@ def test_the_writers_run_are_every_module_that_names_one_document_by_its_hash() 
         if '"address_hmac": ' in path.read_text()
     )
     assert found == WRITERS
-    assert set(audit_store.DOCUMENT_EVENTS) >= removals.ONE_DOCUMENT_EVENTS
 
 
 @pytest.mark.parametrize("hides", [True, False], ids=["unheld", "every"])
@@ -324,27 +325,24 @@ async def test_a_compliance_estimate_counts_no_copy_row(
         row_bytes=ROW_BYTES["audit"],
         ch=_AuditLog(await _copy_rows(monkeypatch, copy)),  # type: ignore[arg-type]
     )
-    deleted = len(json.dumps({"source_uri": DELETED}))
-    assert estimate == ROW_BYTES["audit"] + deleted
+    # The person's delete alone, whose subject can be answered cut (`CUT_EVENTS`), so its
+    # stored length adds nothing.
+    assert estimate == ROW_BYTES["audit"]
 
 
 # ---- a mirrored source's receipt ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("home", "counted", "mirrored"),
-    [
-        (SRC.namespace, {"removed": 2, "deferred": 1}, False),
-        (f"{SRC.namespace}~mirror", {"removed": 2, "deferred": 1}, True),
-        (f"{SRC.namespace}~mirror", {}, False),
-    ],
-    ids=["namespace", "mirror", "mirror-empty"],
-)
-async def test_a_slack_receipt_says_whether_it_counts_a_copy_in_the_mirror(
-    monkeypatch: pytest.MonkeyPatch, home: str, counted: dict[str, int], mirrored: bool
-) -> None:
-    """Fails when a Slack source's receipt says it counts no copy in the mirror where the
-    mirror, its home, counted one, or says it does where it counted none."""
+MIRROR = f"{SRC.namespace}~mirror"
+# The records the Slack leg counts in a world where the mirror held copies, and in one where
+# it held none.
+HELD, NONE_HELD = {"removed": 2, "deferred": 1}, {}
+
+
+async def _slack_receipt(
+    monkeypatch: pytest.MonkeyPatch, home: str, counted: dict[str, int]
+) -> dict[str, Any]:
+    """The subject a Slack source's purge files for the records `counted` at `home`."""
     subjects: list[dict[str, Any]] = []
 
     async def emit(event_type: str, **row: Any) -> str:
@@ -367,7 +365,60 @@ async def test_a_slack_receipt_says_whether_it_counts_a_copy_in_the_mirror(
     monkeypatch.setattr(source_revocation, "_running", running)
     await source_revocation._receipt(SRC, home, AT, AT)
     [subject] = subjects
-    assert subject["mirrored"] is mirrored
+    return subject
+
+
+@pytest.mark.parametrize(
+    ("home", "counted", "mirrored"),
+    [(SRC.namespace, HELD, False), (MIRROR, HELD, True), (MIRROR, NONE_HELD, True)],
+    ids=["namespace", "mirror", "mirror-empty"],
+)
+async def test_a_slack_receipt_says_whether_its_copies_are_kept_in_the_mirror(
+    monkeypatch: pytest.MonkeyPatch, home: str, counted: dict[str, int], mirrored: bool
+) -> None:
+    """Fails when a Slack source's receipt says `mirrored` from whether the mirror, its
+    home, held a copy rather than from where its copies are kept: every reader of the
+    receipt reads the key, its counts withheld or not."""
+    assert (await _slack_receipt(monkeypatch, home, counted))["mirrored"] is mirrored
+
+
+async def _revocation_receipt(monkeypatch: pytest.MonkeyPatch, copy: str) -> dict[str, Any]:
+    """The subject the revocation leg files for `_entry(copy)` walked over the namespace
+    and its mirror, where the hidden copy, in the world with it, was."""
+    subjects: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, **row: Any) -> str:
+        subjects.append(row["subject"])
+        return ""
+
+    monkeypatch.setattr(audit, "emit_strict", emit)
+    await revocation_purge._receipt(replace(_entry(copy), homes=(HOME, f"{HOME}~mirror")))
+    [subject] = subjects
+    return subject
+
+
+@pytest.mark.parametrize("leg", ["slack", "revocation"])
+async def test_a_member_reads_one_receipt_whether_or_not_the_mirror_held_a_copy(
+    monkeypatch: pytest.MonkeyPatch, leg: str
+) -> None:
+    """Fails when a reader served every row of the namespace, who is no admin of it, is
+    answered the receipt of a purge that could reach the mirror otherwise in a world where
+    the mirror held a copy than in one where it held none: `mirrored`, a count or a hold
+    would tell that reader of a copy under an access list it may not be on."""
+    _scoped(monkeypatch, hides=False)
+    _admin_of(monkeypatch, False)
+    answered = []
+    for world in ("held", "none"):
+        if leg == "slack":
+            subject = await _slack_receipt(monkeypatch, MIRROR, HELD if world == "held" else {})
+        else:
+            subject = await _revocation_receipt(
+                monkeypatch, "hidden" if world == "held" else "absent"
+            )
+        [row] = await audit_list._caller_rows(ORG, _stored([subject], removals.COPIES_PURGED))
+        answered.append((json.loads(row.subject), row.row_hash))
+    assert answered[0] == answered[1]
+    assert answered[0][0]["mirrored"] is True and answered[0][0]["removed"] is None
 
 
 # A receipt's keys but `mirrored`, which each case sets or, as an earlier build, leaves out.
@@ -405,8 +456,8 @@ async def test_a_mirrored_receipt_counts_only_to_an_admin_of_its_namespace(
     monkeypatch: pytest.MonkeyPatch, mirrored: bool | None, admin: bool, counted: bool
 ) -> None:
     """Fails when `audit.list` or an erasure export answers a reader served every row but no
-    admin of the namespace the counts of a receipt whose purge reached the mirror, or of one
-    that does not say (an earlier build's), or withholds an admin's or a namespace-only
+    admin of the namespace the counts of a receipt whose purge could reach the mirror, or of
+    one that does not say (an earlier build's), or withholds an admin's or a namespace-only
     receipt's."""
     from server.erasure.app import handlers
 

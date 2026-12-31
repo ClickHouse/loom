@@ -22,8 +22,9 @@ import pytest
 from loom import cli_audit
 
 from server.auth import authz
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.errors import AuthInsufficientError, CursorInvalidError, ValidationError
+from server.core.label_scope import LabelScope
 from server.insights.api.models_audit import (
     AuditListInput,
     AuditListOutput,
@@ -330,6 +331,34 @@ async def test_a_platform_admin_reads_the_mirrors_purges_under_the_namespace(
     assert [s.get("older_versions", False) for s in whole].count(True) == 1
     answer = out.model_dump_json()
     assert not any(name in answer for name in (MIRROR, FORGOTTEN, OTHERS))
+
+
+@needs_clickhouse
+async def test_a_scope_whose_removals_are_unread_drops_no_mirror_purge(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the platform admin's listing, which a purge of backups kept outside Loom
+    reads, answers fewer rows, or a check of one document none, under a label scope whose
+    removals were not read (`summary_unread`, lasting for an org past
+    `label_removals_max`): no label governs a mirror's copy, so no label scope of a mirror
+    decides its purge rows, and the check is never `withheld`."""
+
+    async def unread(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, summary_unread=True)
+
+    monkeypatch.setattr(label_scope, "_loader", unread)
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS)
+        )
+    expected = [
+        {**_stored(store, mirror, uri), "namespace": NS, "mirror": True}
+        for mirror, uri in ((MIRROR, MIRRORED), (MIRROR, REWRITTEN), (FORGOTTEN, OLD_COPY))
+    ]
+    assert _answered(out) == _by_hash(expected)
+    checked = await _mirror_check(MIRRORED)
+    assert _purged_hmacs(checked) == [address_hmac(ORG, MIRROR, MIRRORED)]
+    assert checked.withheld is False
 
 
 @needs_clickhouse

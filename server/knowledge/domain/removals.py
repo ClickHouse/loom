@@ -317,12 +317,14 @@ def receipt_subject(
 ) -> dict[str, Any]:
     """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
     was decided, the records removed and deferred, when no live copy was left, and whether
-    the purge reached a copy in the namespace's mirror (`mirrored`), always; each of the
-    other keys only when given, so every purge's row has one shape and an unset key never
-    reads as null. Ids, names, counts and times only. The counts and the holds take every
-    copy the purge reached, so a reader whose labels may hide one of them is answered
+    the purge could reach a copy in the namespace's mirror (`mirrored`), always; each of
+    the other keys only when given, so every purge's row has one shape and an unset key
+    never reads as null. Ids, names, counts and times only. The counts and the holds take
+    every copy the purge reached, so a reader whose labels may hide one of them is answered
     neither (`uncounted`), and neither is anyone but an admin of the namespace where one
-    was in the mirror, under its own access list (`counts_mirror_copies`)."""
+    could be in the mirror, under its own access list (`counts_mirror_copies`).
+    `mirrored`, which every reader is answered, says where the purge could find a copy,
+    never whether it found one."""
     subject: dict[str, Any] = {
         "source": source,
         "source_id": source_id,
@@ -358,7 +360,7 @@ LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
 REMOVAL_COUNTS: Final = ("documents_pending", "documents_on_hold")
 RECEIPT_COUNTS: Final = ("removed", "deferred", "purged")
 RECEIPT_HOLDS: Final = "hold_ids"
-# The receipt's key that says whether its purge reached a copy in the namespace's mirror.
+# The receipt's key that says whether its purge could reach a copy in the namespace's mirror.
 RECEIPT_MIRRORED: Final = "mirrored"
 # The audit rows that each name one document of their namespace by the keyed hash of its
 # address (`address_hmac`, an earlier build's `address_sha256`), which a document check
@@ -379,9 +381,9 @@ ONE_DOCUMENT_EVENTS: Final = frozenset(
 
 def counts_mirror_copies(event_type: str, subject: str) -> bool:
     """Whether an audit row's stored subject is a purge's receipt that may count a copy in
-    the namespace's mirror, whose access list is the copy's own: one that says it reached
-    the mirror, and one that does not say `mirrored: false`, as an earlier build wrote
-    every receipt. False for any other row."""
+    the namespace's mirror, whose access list is the copy's own: one that says it could
+    reach the mirror, and one that does not say `mirrored: false`, as an earlier build
+    wrote every receipt. False for any other row."""
     if event_type != COPIES_PURGED:
         return False
     try:
