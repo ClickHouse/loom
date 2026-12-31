@@ -1741,10 +1741,19 @@ differing paths are read (`definitions_complete` says when more differ).
 ## First build
 
 `code.first_build` takes a commit `sha` or a merged PR's `pr_number` and answers which CI
-build first carried it. It needs the linked tracker's `version_history` table: a run
-naming the sha is exact; otherwise the bases of the runs after the merge are checked on
-the mirror (`git merge-base --is-ancestor`, at most ten) for the earliest descendant, and
-the answer is a lower bound.
+build first carried it. The linked tracker must list the repository used for PR history
+in `repos`. For a GitHub entry whose remote names a different repository, the remote
+decides. A binding on Loom's store uses the spelling of its item addresses. An external
+tracker keeps the exact repository spelling.
+A standard namespace reads `version_history`. A restricted namespace reads
+`version_history_private` and must also list the repository in `audience.containers`.
+Both read only runs whose [`repo` column](../tracker/record-contract.md) names the
+indexed repository. Without that column or the required scope, the build lookup answers
+`unknown` with `tracker_unavailable`.
+
+A run naming the sha is exact. Otherwise Loom checks the bases of the runs after the
+merge on the mirror (`git merge-base --is-ancestor`, at most ten) for the earliest
+descendant, and the answer is a lower bound.
 
 When no run names the commit and no base descends from it, the builds of the PR's own
 head answer, with the cause `pr_not_merged` unless the commit is known to be merged: the

@@ -50,6 +50,8 @@ class _CH:
         self.reads: list[dict[str, Any]] = []
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any] | None]] = []
         self.tags: list[str] = []
+        # (tenant key, quota key) of each insert
+        self.keys: list[tuple[str, str]] = []
         self.fail_reads = fail_reads
 
     async def query_one(
@@ -64,10 +66,12 @@ class _CH:
     async def insert(
         self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
     ) -> None:
-        from server.core.ch import current_query_tag
+        from server.core import tenant_pool
+        from server.core.ch import current_query_tag, quota_key_var
 
         self.inserts.append((table, rows, settings))
         self.tags.append(current_query_tag())
+        self.keys.append((tenant_pool.current_key(), quota_key_var.get()))
         for r in rows:
             self.rows[(r["model"], r["key"])] = {
                 "text": r["text"],
@@ -120,6 +124,29 @@ async def test_miss_calls_the_provider_and_writes_the_row_under_its_model() -> N
     assert (row["text"], row["tokens_in"], row["tokens_out"]) == ("A [k1].", 1200, 80)
     assert lc.stats()["misses"] == 1
     assert ch.tags == [lc.PUT_QUERY_TAG]  # the detached put names itself in the query log
+
+
+@pytest.mark.asyncio
+async def test_the_write_counts_under_the_requests_tenant_key_and_sends_no_quota_key() -> None:
+    """The write runs in a task with none of the request's context but its keys: it
+    counts in the pools' tenant reserve under the request's org. Fails when it counts
+    under `-`: the writes of every org would then share the slots the tenant reserve leaves
+    one key. It sends no quota key, so every caller's writes share one async-insert
+    buffer."""
+    from server.core import tenant_pool
+    from server.core.ch import set_quota_key
+
+    ch = _CH()
+    c = CachedLLMClient(_Inner(), org="o", namespace="n", ch=ch, table="loom.t")
+
+    async def request() -> None:
+        tenant_pool.set_key("o")
+        set_quota_key("o:alice")
+        await c.complete("sys", "user", max_tokens=600)
+        await _settle()
+
+    await asyncio.create_task(request())
+    assert ch.keys == [("o", "")]
 
 
 @pytest.mark.asyncio

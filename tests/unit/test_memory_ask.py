@@ -602,6 +602,52 @@ async def test_a_past_time_answer_holds_an_unattested_external_hit_out(
     assert [h.memory_key for h in alone.results] == ["web"]
 
 
+async def test_a_past_time_answer_reads_the_recount_and_personalize_of_its_own_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.ask at another time reads `recount` and `personalize` of its own request,
+    after any other ask of the task. With `recount=False` an answer the server would
+    recount keeps the model's own number, and with it unset or `True` the server recounts
+    it. With `personalize=False` a recommendation question gets no instruction to answer
+    from the user's recorded preferences first, and with it unset it gets one. Fails when
+    the past-time ask reads either switch from anything but its own request, or reads an
+    unset switch as the ask before it left it."""
+    import server.memory.app.ask.handler as handler
+    from server.core.past_time import Instants
+    from server.memory.app.ask import past_time
+
+    hit = _hit("m0", excerpt="a vase, a clock and a lamp")
+    found = SimpleNamespace(results=[hit], abstain_reason="", coverage=None)
+    # The model lists three items that qualify and counts two.
+    items = ["- vase [m0] — qualifies", "- clock [m0] — qualifies", "- lamp [m0] — qualifies"]
+    llm = _FakeLLM("\n".join(["ITEMS:", *items, "ANSWER: 2 antiques [m0]"]))
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return found
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return llm, None, None, None, False, 0.0
+
+    async def first_line(**request: Any) -> str:
+        out = await past_time.ask_at(_input(**request), instants)
+        return out.answer.splitlines()[0]
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+    instants = Instants(clock="record", record_ns=1_767_571_200_000_000_000)
+    count = "what is the total number of antiques I own"
+    recounted = "3 antiques [m0] (recounted from the listed items)"
+    assert await first_line(query=count, recount=False) == "2 antiques [m0]"
+    assert await first_line(query=count) == recounted
+    assert await first_line(query=count, recount=True) == recounted
+    llm._text = "Try the noodle bar [m0]."
+    suggestion = "can you suggest a restaurant for dinner"
+    await first_line(query=suggestion, personalize=False)
+    assert "RECOMMENDATION question" not in llm.calls[-1][0]
+    await first_line(query=suggestion)
+    assert "RECOMMENDATION question" in llm.calls[-1][0]
+
+
 async def test_synthesis_without_markers_cites_all_grounding(ask_env) -> None:
     ask_env.llm = _FakeLLM("Blue, and sushi.")  # no [key] markers emitted
     ask_env.search_output = _search_output(

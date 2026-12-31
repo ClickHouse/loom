@@ -71,7 +71,7 @@ jobs:
           package-manager-cache: false
       - name: node --test (plugin suite)
         # These suites start hook subprocesses with their own deadlines.
-        run: node --test --test-concurrency=2 integrations/claude-code-plugin/tests/*.test.mjs
+        run: sh integrations/claude-code-plugin/tests/platforms.sh --test-concurrency=2
       - name: node --test (grep shim)
         if: ${{ !cancelled() }}
         run: node --test integrations/grep-shim/tests/*.test.mjs
@@ -84,7 +84,8 @@ jobs:
           root=$(npm root --prefix .github/agent-clis)
           exe=''
           if [ "$RUNNER_OS" = Windows ]; then root=$(cygpath -m "$root"); exe=.exe; fi
-          codex=$(ls "$root"/@openai/codex-*/vendor/*/bin/codex$exe | head -1)
+          set -- "$root"/@openai/codex-*/vendor/*/bin/codex"$exe"
+          codex=$1
           test -n "$codex" && test -x "$codex" || { echo "The locked native agent executable is missing" >&2; exit 1; }
           echo "CLAUDE_BIN=$root/@anthropic-ai/claude-code/bin/claude.exe" >> "$GITHUB_ENV"
           echo "CODEX_BIN=$codex" >> "$GITHUB_ENV"
@@ -159,14 +160,15 @@ jobs:
             npm ci --prefix /tmp/repo/.github/agent-clis --ignore-scripts --no-fund --no-audit >/dev/null
             node /tmp/repo/scripts/code-toolchains/bind-native.cjs /tmp/repo/.github/agent-clis claude
             root=$(npm root --prefix /tmp/repo/.github/agent-clis)
-            codex=$(ls "$root"/@openai/codex-linux-*/vendor/*/bin/codex | head -1)
+            set -- "$root"/@openai/codex-linux-*/vendor/*/bin/codex
+            codex=$1
             test -n "$codex" && test -x "$codex" || { echo "The locked native agent executable is missing" >&2; exit 1; }
             su node -s /bin/sh -c "
               set -e
               cd /tmp/repo
               git config --global user.email ci@example.com
               git config --global user.name ci
-              node --test integrations/claude-code-plugin/tests/*.test.mjs
+              sh integrations/claude-code-plugin/tests/platforms.sh
               node --test integrations/grep-shim/tests/*.test.mjs
               node integrations/claude-code-plugin/tests/e2e/agent-session.mjs claude --bin $root/@anthropic-ai/claude-code/bin/claude.exe --expect-tool Bash
               node integrations/claude-code-plugin/tests/e2e/agent-session.mjs codex --bin $codex

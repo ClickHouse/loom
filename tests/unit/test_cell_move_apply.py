@@ -36,6 +36,9 @@ from server.cli import cell_move_apply as apply
 from server.cli._proc import Terminated
 from server.core import org_registry
 
+# The content leg, which `test_cell_move_content.py` tests, finds no content.
+pytestmark = pytest.mark.usefixtures("no_cell_move_content")
+
 MOVE = cell_move_copy.Move("m" * 32, "o" * 32, "x")
 
 

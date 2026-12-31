@@ -15,7 +15,7 @@ from server.llm import endpoint_posture
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
-from server.memory.app.search.verdict import gate_order
+from server.memory.app.search.verdict import _gate_top_sim, gate_order
 from server.memory.domain.context_block import seat_promoted
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import hit_row_key, hit_sort_key
@@ -71,7 +71,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
     retrievals skip."""
     input = ctx.input
     final_hits = ctx.final_hits
-    _iter_top_sim = (1.0 - gate_order(final_hits)[0].distance) if final_hits else 0.0
+    _iter_top_sim = _gate_top_sim(gate_order(final_hits)) or 0.0
     if not (
         getattr(input, "recipe", "") == "quality"
         and 0.35 <= _iter_top_sim <= 0.65
