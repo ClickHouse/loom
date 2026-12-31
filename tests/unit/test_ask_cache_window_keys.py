@@ -6,18 +6,19 @@ own, as its leg read them: a chunk hit names the memory its passage was cut from
 session digest the memories it compressed and a derived aggregate the memories whose
 derived facts it lists (`derived_from`, which a search serves). The note on code that
 moved, a hit of the ask's pool that no response serves, names memories by key in its
-lines and lists their keys beside its own the same way (`derived_from`). An entity
-summary restates memory rows its stored row keeps no key of, and keeps its call outside
-the cache. The ask publishes one list once its window is settled, the keys of the pool
-and of every ranked row outside it, and each model call that follows stores it: a
-synthesis, whose prompt stands for the ranked rows it leaves out with one line, the deep
-pass's selector, whose prompt prints every candidate, the premise check and the
-consistency judge. A call that prints memory rows while the ask has published no key
-runs outside the cache. A precedent lists each hit under its own key alone, so no answer
-is stored as one when a hit of its window quotes or names a memory whose key no hit of
-the window has, or keeps its call outside the cache. A precedent lists the ranked rows
-its window leaves out beside its hits, as the cache rows do, and the read that serves it
-compares none of them."""
+lines and lists their keys beside its own the same way (`derived_from`). A superseded
+hit is listed also under the row that replaced it (`superseded_by`), which its line
+names. An entity summary restates memory rows its stored row keeps no key of, and keeps
+its call outside the cache. The ask publishes one list once its window is settled, the
+keys of the pool and of every ranked row outside it, and each model call that follows
+stores it: a synthesis, whose prompt stands for the ranked rows it leaves out with one
+line, the deep pass's selector, whose prompt prints every candidate, the premise check
+and the consistency judge. A call that prints memory rows while the ask has published no
+key runs outside the cache. A precedent lists each hit under its own key alone, so no
+answer is stored as one when a hit of its window quotes or names a memory whose key no
+hit of the window has, or keeps its call outside the cache. A precedent lists the ranked
+rows its window leaves out beside its hits, as the cache rows do, and the read that
+serves it compares none of them."""
 
 from __future__ import annotations
 
@@ -243,6 +244,16 @@ def _dated(key: str, text: str, day: str) -> _MemorySearchHit:
     return hit
 
 
+def _replaced(key: str, text: str, by: str) -> _MemorySearchHit:
+    """A superseded row as the search serves it to an ask that includes superseded rows:
+    it names the row that replaced it (`superseded_by`) and when."""
+    hit = _hit(key, excerpt=text)
+    hit.status = "superseded"
+    hit.superseded_by = by
+    hit.superseded_at = "2026-01-05 00:00:00"
+    return hit
+
+
 async def _window(kind: str) -> list[Any]:
     """The hits the search serves an ask of `kind`."""
     if kind == "observation":
@@ -332,6 +343,12 @@ async def test_a_delete_by_the_memorys_key_finds_the_row_written_from_its_hit(
     await _ask(precedents=False)
     await settle()
     [row] = cache.rows.values()
+    await _redaction_deletes_by(row, memory_key)
+
+
+async def _redaction_deletes_by(row: dict[str, Any], memory_key: str) -> None:
+    """`row`, a cache row as an ask stored it, put in the cache table: `memory.redact`'s
+    delete selects it for `memory_key` and not for a key it does not list."""
     table = _StatefulLocalCH(clickhouse_local.ddl("llm_response_cache"))
     await table.execute(
         _INSERT_ROW,
@@ -1092,12 +1109,13 @@ async def _by_listed_keys(ch: Any, keys: list[str]) -> int:
     )
 
 
-async def _by_purged_key(ch: Any, namespace: str) -> int:
-    """The predicate of a decision purge's precedent delete, for the key `m3` purged in
-    `namespace`, counted and sent as `_by_listed_keys` sends its own."""
+async def _by_purged_key(ch: Any, namespace: str, keys: tuple[str, ...] = ("m3",)) -> int:
+    """The predicate of a decision purge's precedent delete, for `keys` (the key `m3`
+    when none is given) purged in `namespace`, counted and sent as `_by_listed_keys`
+    sends its own."""
     [where] = [where for table, where in decision_purge._AFTER_GRAPH if table == _PRECEDENTS]
     return await mutations.delete_scoped(
-        _PRECEDENTS, org="o", scope_where=where, params={"ns": namespace, "keys": ["m3"]}, ch=ch
+        _PRECEDENTS, org="o", scope_where=where, params={"ns": namespace, "keys": list(keys)}, ch=ch
     )
 
 
@@ -1193,6 +1211,159 @@ async def test_a_precedent_that_lists_its_window_alone_is_served(
     assert _listed(row) == (["ns", "ns"], ["m1", "m2"], [H1, H2])
     again = await _ask()
     assert again.source == "precedent" and len(prec_env.llm.calls) == 1
+
+
+def _beside_a_replaced_row() -> list[Any]:
+    """The memory row an answer cites, then the superseded row `m2`, which names `m7` as
+    the row that replaced it. No hit has the key `m7`."""
+    return [_hit("m1", excerpt="favorite color: blue"), _replaced("m2", "lives in Oslo", "m7")]
+
+
+# The line a synthesis prompt prints for the superseded row `m2`, from its key to the start
+# of its fence.
+_REPLACED_LINE = "[m2] (semantic) [superseded 2026-01-05; replaced by m7] <<memory m2 "
+
+
+@pytest.mark.asyncio
+async def test_a_cache_row_lists_the_row_that_replaced_a_superseded_hit(
+    prec_env: Any, cache: _Cache
+) -> None:
+    """An ask that includes superseded rows ranks one, and its line names the row that
+    replaced it by key. The cache row lists that key beside the keys of the window's two
+    rows. Fails when a superseded hit is listed under its own key alone."""
+    prec_env.hits = _beside_a_replaced_row()
+    out = await _ask(include_superseded=True, precedents=False)
+    await settle()
+    assert out.source == "synthesized"
+    [(_system, user)] = prec_env.llm.calls
+    assert _REPLACED_LINE in user
+    [row] = cache.rows.values()
+    assert (row["text"], row["window_keys"]) == (ANSWER, ["m1", "m2", "m7"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_no_precedent_is_stored_over_a_superseded_hit_whose_successor_no_window_hit_is_keyed_by(
+    prec_env: Any,
+) -> None:
+    """A precedent lists each hit of its window under the hit's own key alone, and the
+    line of a superseded hit names the row that replaced it. In a window where no hit has
+    that row's key the answer is served and stored as no precedent, as for a chunk whose
+    parent memory no hit of the window is keyed by, and the same ask sent again is
+    synthesized again. Fails when a superseded hit is listed under its own key alone."""
+    prec_env.hits = _beside_a_replaced_row()
+    degradations.begin()
+    out = await _ask(include_superseded=True)
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert _REPLACED_LINE in user
+    assert prec_env.inserts == []
+    again = await _ask(include_superseded=True)
+    assert again.source == "synthesized" and len(prec_env.llm.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_is_stored_when_the_window_holds_the_row_that_replaced_a_hit(
+    prec_env: Any,
+) -> None:
+    """The same window with the row `m7` as its third hit: the precedent lists the row
+    that replaced `m2` under its own key, with its content hash, and the same ask sent
+    again is served from it with no model call. Fails when a superseded hit keeps an
+    answer out of the precedents whatever its window holds."""
+    prec_env.hits = [*_beside_a_replaced_row(), _hit("m7", excerpt="lives in Bergen")]
+    prec_env.hashes["m7"] = "c" * 64
+    out = await _ask(include_superseded=True)
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (["ns"] * 3, ["m1", "m2", "m7"], [H1, H2, "c" * 64])
+    again = await _ask(include_superseded=True)
+    assert again.source == "precedent" and len(prec_env.llm.calls) == 1
+
+
+def _a_replaced_row_past_the_window(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search ranks four rows and the window takes the first two. The third is
+    superseded and names `m7` as the row that replaced it; no hit has the key `m7`."""
+    _four_ranked_rows(env, monkeypatch)
+    env.hits[2] = _replaced("m3", "painted the hallway teal", "m7")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_lists_the_row_that_replaced_a_superseded_hit_past_its_window(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A superseded row ranked past the window is one of the rows the prompt's one line
+    stands for. The precedent lists it under its own key and under the key of the row
+    that replaced it, both under `named` with the namespace the superseded row is stored
+    in, as it lists the memories such a row quotes, and the cache row lists the same
+    keys. Fails when a row outside the window is listed without the row that replaced
+    it."""
+    _a_replaced_row_past_the_window(prec_env, monkeypatch)
+    degradations.begin()
+    out = await _ask(include_superseded=True)
+    await settle()
+    assert out.source == "synthesized"
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert "keys: m3, m4." in user and "painted the hallway teal" not in user
+    [row] = cache.rows.values()
+    assert row["window_keys"] == ["m1", "m2", "m3", "m4", "m7"]
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["ns"] * 5,
+        ["m1", "m2", "m3", "m4", "m7"],
+        [H1, H2, NAMED, NAMED, NAMED],
+    )
+
+
+def test_the_row_that_replaced_a_hit_past_the_window_is_listed_under_the_hits_namespace() -> None:
+    """A superseded row the window leaves out is stored in the namespace `b`, and the ask
+    reads `ns`: its key and the key of the row that replaced it are both listed under
+    `b`. Fails when the row that replaced it is listed under the request's namespace."""
+    row = _stored_in(_replaced("m3", "painted the hallway teal", "m7"), "b")
+    assert synthesis._listed_outside([row], "ns") == [("b", "m3"), ("b", "m7")]
+
+
+# Each delete that selects a precedent by a key it lists, for the key `m7` in `ns`.
+_BY_THE_SUCCESSOR: dict[str, Any] = {
+    "decision_purge": lambda ch: _by_purged_key(ch, "ns", ("m7",)),
+    "redaction": lambda ch: _by_redaction(ch, "m7"),
+    "user_erasure": lambda ch: _by_listed_keys(ch, ["m7"]),
+}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
+@pytest.mark.parametrize("delete", sorted(_BY_THE_SUCCESSOR))
+async def test_a_delete_by_the_key_of_the_row_that_replaced_a_hit_finds_the_cache_row_and_the_precedent(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, delete: str
+) -> None:
+    """The precedent an ask stored over four ranked rows, the third superseded and past
+    the window, put in the precedents table as stored: `memory.redact`'s delete, the key
+    predicate of a `user_id` erasure's precedent steps and the predicate of a decision
+    purge's precedent delete each select it by the key of the row that replaced the
+    superseded row. The cache row an ask stored over a window that holds a superseded
+    row, put in the cache table as stored, is selected by `memory.redact`'s delete for
+    that key and not for a key it does not list; a decision purge sends no statement on
+    the cache table. Fails when a superseded hit is listed under its own key alone."""
+    if delete == "redaction":
+        prec_env.hits = _beside_a_replaced_row()
+        await _ask(include_superseded=True, precedents=False)
+        await settle()
+        [row] = cache.rows.values()
+        await _redaction_deletes_by(row, "m7")
+    _a_replaced_row_past_the_window(prec_env, monkeypatch)
+    await _ask(include_superseded=True)
+    [stored] = prec_env.inserts
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_ask_precedents"))
+    await ch.insert(_PRECEDENTS, [stored])
+    [listed] = await ch.query_all(f"SELECT window_keys FROM {_PRECEDENTS}")
+    assert listed == {"window_keys": ["m1", "m2", "m3", "m4", "m7"]}
+    assert await _BY_THE_SUCCESSOR[delete](ch) == 1
+    assert await ch.query_all(f"SELECT precedent_key FROM {_PRECEDENTS}") == []
 
 
 # The text of the five memories an ask over code ranks. `m4` holds a code link whose code
