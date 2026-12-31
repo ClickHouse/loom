@@ -15,6 +15,7 @@ the file). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -23,6 +24,7 @@ import httpx
 import pytest
 
 from server.core import pg
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._proven import (  # noqa: F401 — fixture reuse
@@ -184,8 +186,10 @@ async def test_a_users_erasure_removes_the_records_they_alone_wrote(
 
     async with _in_process.stores() as ch:
         e = await _ana_erased(ch, control_plane_url, mint_test_token, held_sources)
-        residue = e.answer["residue"]
-        assert not {k: n for k, n in residue.items() if k.startswith("proven_query:")}
+        erasure_counts.withheld(e.answer)
+        erasure_id = e.answer["erasure_id"]
+        census = await asyncio.to_thread(erasure_counts.ledger_census, None, erasure_id)
+        assert not {k: n for k, n in census.items() if k.startswith("proven_query:") and n}
 
         after = await _history(ch, e.org, [*e.own, e.revised, *e.bos])
         assert not set(e.own) & set(after), after

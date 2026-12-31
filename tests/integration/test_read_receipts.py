@@ -29,6 +29,7 @@ import pytest_asyncio
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
+from tests.integration import _erasure_counts as erasure_counts  # noqa: E402
 from tests.integration._eventually import eventually, overrides_adopted  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -311,6 +312,9 @@ async def _locked_since_indexed(agent: Any, ch: Any) -> tuple[int, str]:
     ns, key = agent.namespace, "backup_window"
     await agent.memory.set(key, FIRST, memory_type="semantic", wait_for_verdict=True)
     written = await _stored(ch, ns, key)
+    # The search document can land after the memory row. Lock only once it exists.
+    indexed = await _stored(ch, ns, key, table="loom.memory_embeddings")
+    assert indexed == written
     await _read(agent, "memory.lock", memory_key=key, **LOCK)
 
     async def locked() -> tuple[int, str] | None:
@@ -1066,8 +1070,7 @@ async def test_a_namespace_erasure_removes_the_namespaces_receipts(
 
     result = await admin.erasure.request_namespace(erased, requester="ops@example.com")
     assert result["status"] == "completed"
-    steps = {s["step"]: s for s in result["steps"]}
-    assert steps["read_receipts.delete"]["rows_affected"] >= 2
+    assert _receipts_deleted(ch_client, result) >= 2
     assert _receipts(ch_client, erased) == []
     assert {r["kind"] for r in _receipts(ch_client, kept)} == {"memory", "document"}
 
@@ -1100,8 +1103,7 @@ async def test_a_user_erasure_removes_the_reads_the_user_made(
 
     result = await admin.erasure.request_user_id(erased, requester="ops@example.com")
     assert result["status"] == "completed"
-    steps = {s["step"]: s for s in result["steps"]}
-    assert steps["read_receipts.delete"]["rows_affected"] >= 2
+    assert _receipts_deleted(ch_client, result) >= 2
     assert _receipts(ch_client, ns, user_id=erased) == []
     assert sorted(r["item_key"] for r in _receipts(ch_client, ns, user_id=kept)) == sorted(
         [f"editor_{kept}", uri]
@@ -1143,15 +1145,25 @@ async def test_a_user_erasure_removes_the_reads_made_under_the_users_token(
 
     result = await admin.erasure.request_user_id(erased, requester="ops@example.com")
     assert result["status"] == "completed"
-    assert _receipts_deleted(result) >= 1
+    assert _receipts_deleted(ch_client, result) >= 1
     assert _receipts(ch_client, ns, request_id=read[erased][0]) == []
     assert [r["actor"] for r in _receipts(ch_client, ns, request_id=read[kept][0])] == [kept]
 
 
-def _receipts_deleted(result: dict[str, Any]) -> int:
-    """How many receipts a completed erasure's last run deleted."""
-    steps = {s["step"]: s for s in result["steps"]}
+def _receipts_deleted(ch_client: Any, result: dict[str, Any]) -> int:
+    """How many receipts a completed erasure's last run deleted, as its audit row keeps the
+    count its receipt withholds."""
+    erasure_counts.withheld(result)
+    steps, _ = erasure_counts.kept(ch_client, result["erasure_id"])
     return int(steps["read_receipts.delete"]["rows_affected"])
+
+
+def _residue_stores(ch_client: Any, result: dict[str, Any]) -> set[str]:
+    """The stores an erasure's census found rows in, as its ledger row keeps them: its
+    receipt withholds them."""
+    erasure_counts.withheld(result)
+    census = erasure_counts.ledger_census(ch_client, result["erasure_id"])
+    return {store for store, rows in census.items() if rows}
 
 
 @pytest.mark.slow
@@ -1190,15 +1202,15 @@ async def test_a_user_who_keeps_reading_is_still_erased(
         finally:
             erased.set()
             made = await reader
-        if result["status"] != "completed":  # a failed run lists its residue and no steps
-            assert set(result["residue"]) == {"loom.read_receipts"}, result
+        if result["status"] != "completed":  # a failed run's census found rows, no steps ran
+            assert _residue_stores(ch_client, result) == {"loom.read_receipts"}, result
 
             async def erased_again() -> dict[str, Any] | None:
                 """One more run, recorded at a later second: its result once it completes."""
                 again = await admin.erasure.request_user_id(user, requester="ops@example.com")
                 if again["status"] == "completed":
                     return again
-                assert set(again["residue"]) == {"loom.read_receipts"}, again
+                assert _residue_stores(ch_client, again) == {"loom.read_receipts"}, again
                 return None
 
             # The reads have stopped. The process that served the last one has sent every
@@ -1211,8 +1223,8 @@ async def test_a_user_who_keeps_reading_is_still_erased(
         await _read(a, "knowledge.get", request_id=after, source_uri=uri, user_id=user)
 
     assert made
-    assert (result["status"], result["residue_count"]) == ("completed", 0)
-    assert _receipts_deleted(result) >= 1
+    assert result["status"] == "completed", result
+    assert _receipts_deleted(ch_client, result) >= 1
     # the read made before the erasure is gone; one made after it is the user's new activity
     [kept] = await _landed(ch_client, ns, request_id=after)
     assert kept["user_id"] == user

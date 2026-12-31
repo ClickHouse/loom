@@ -1730,6 +1730,7 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
 
 
 def test_bound_graph_profile_reuses_the_operation_router() -> None:
+    from server.code.api.models_search import CodeSearchInput
     from server.transport.mcp_op import DESCRIPTOR
     from server.transport.mcp_primer import _coding_instructions
     from server.transport.mcp_schemas import resolve_schema_profile
@@ -1748,6 +1749,28 @@ def test_bound_graph_profile_reuses_the_operation_router() -> None:
         assert tool["annotations"] == DESCRIPTOR["annotations"]
         assert "code.context_pack" in tool["description"]
         assert "code.read" in tool["description"]
+        # The graph listing has no individual search tool or field descriptions.
+        examples = [
+            json.loads(line) for line in tool["description"].splitlines() if line.startswith("{")
+        ]
+        assert examples[0] == {"op": "code.context_pack", "arguments": {}}
+        search = next(example for example in examples if example["op"] == "code.search")
+        assert "locations" in tool["description"]
+        assert "behavior" in tool["description"]
+        routed, refusal = mcp_op.route(
+            {"method": "tools/call", "params": {"name": tool["name"], "arguments": search}},
+            toolset="coding",
+            schema_profile="graph",
+            auth=None,
+        )
+        assert refusal is None
+        assert routed["params"]["name"] == "loom_code_search"
+        request = OPS["code.search"].input_model.model_validate(
+            {"org": "acme", "namespace": "code-repo", **routed["params"]["arguments"]}
+        )
+        assert isinstance(request, CodeSearchInput)
+        assert request.bodies == "auto"
+        assert request.query
         assert "loom_op" in _coding_instructions("coding", schema_profile="graph")
         assert len(_listing("coding", False, "compact")) > 1
         assert _listing("assistant", False, "graph") == _listing("assistant", False, "compact")

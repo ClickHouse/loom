@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.copy_rules import (
     MAX_SERVED_DAYS,
@@ -119,6 +120,7 @@ async def _selected(conditions: dict[str, Any]) -> list[str]:
             rule_id="runbooks",
             now=NOW,
             scope=WHOLE_NAMESPACE,
+            label=LabelScope(targets=(SOURCE,)),
             limit=100,
             ch=LocalCH(*_SETUP),
         )
@@ -215,6 +217,7 @@ async def test_the_read_stops_at_its_limit() -> None:
         rule_id="runbooks",
         now=NOW,
         scope=WHOLE_NAMESPACE,
+        label=LabelScope(targets=(SOURCE,)),
         limit=2,
         ch=LocalCH(*_SETUP),
     )
@@ -334,6 +337,7 @@ async def test_served_to_selects_the_content_enough_readers_were_served() -> Non
             rule_id="runbooks",
             now=NOW,
             scope=WHOLE_NAMESPACE,
+            label=LabelScope(targets=(SOURCE,)),
             limit=100,
             ch=local,
         )

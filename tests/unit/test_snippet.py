@@ -5,7 +5,6 @@ ends on whitespace and never inside a `\\r\\n` pair."""
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -14,6 +13,7 @@ import pytest
 from server.knowledge.domain.snippet import Window, window
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
 from server.memory.domain.recall import query_tokens
+from tests._inner_run import run_inner
 from tests.fixtures.read_surface import WHOLE_ID_NEEDLE
 
 _WORDS = "lorem ipsum dolor sit amet "
@@ -27,9 +27,8 @@ sys.modules["server.core.bm25"] = None
 from server.memory.domain.excerpt import query_snippet
 assert query_snippet("short note", (), 40) == "short note"
 """
-    subprocess.run(
-        [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2], check=True
-    )
+    done = run_inner([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2])
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_memory_snippet_keeps_the_code_lines_with_the_most_distinct_terms():

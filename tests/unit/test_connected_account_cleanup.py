@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 
 from server.auth.reader_identity import ReaderIdentity
+from server.core import ch
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.app import connected_accounts as erasure_accounts
 from server.erasure.store import census
@@ -190,6 +191,26 @@ async def test_disconnect_queues_source_retirement_before_inactivation_and_remot
     assert order == ["retire", "purge", "source"]
     ((_, cause, learned_at),) = world.purges
     assert cause == "credential_revoked" and learned_at.tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_gives_the_request_its_own_query_tag_back(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Fails when the disconnect or its stop sets a query tag of its own for the rest of the
+    request: its statements and every later one of the request would lose the request id."""
+    world = _World(monkeypatch)
+    tags = []
+
+    async def put(account: ConnectedAccount, **kw: Any):
+        tags.append(ch.current_query_tag())
+        await world.put(account, **kw)
+
+    monkeypatch.setattr(connections.store, "put", put)
+    with ch.query_tag("connection.disconnect r-1"):
+        await connections.disconnect("team", "person", "gdrive")
+        assert ch.current_query_tag() == "connection.disconnect r-1"
+    assert tags and all(tag.startswith("connection.disconnect r-1 ") for tag in tags)
 
 
 @pytest.mark.asyncio

@@ -363,7 +363,9 @@ def _queue_detached(org: str, rows: list[dict[str, Any]], embedder: Any) -> None
 
         register_deferred_task(
             detached_task(
-                queue_profile_reembed(org, rows, embedder=embedder), name="loom-profile-reembed"
+                queue_profile_reembed(org, rows, embedder=embedder),
+                name="loom-profile-reembed",
+                keep_keys=True,
             )
         )
     except Exception as e:  # noqa: BLE001 — a missed heal costs one more stale read
@@ -451,12 +453,15 @@ async def reembed_after_write(org: str, ident: Ident, *, ch: Any = None) -> int:
 
 
 def schedule_reembed_after_write(org: str, ident: Ident) -> None:
-    """`reembed_after_write`, detached: the profile write never waits on it."""
+    """`reembed_after_write`, detached with the write's keys: the profile write never
+    waits on it."""
     try:
         from server.core.background import detached_task, register_deferred_task
 
         register_deferred_task(
-            detached_task(reembed_after_write(org, ident), name="loom-profile-reembed-write")
+            detached_task(
+                reembed_after_write(org, ident), name="loom-profile-reembed-write", keep_keys=True
+            )
         )
     except Exception as e:  # noqa: BLE001 — a missed stub costs one stale read, then heals
         log.debug("profile re-embed not scheduled: %s", e)

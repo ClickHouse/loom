@@ -273,9 +273,10 @@ def undecoded_for_off(
     decode (`unread`, as `stored_controls` raised it), for the one write taken over such a
     row: `off`, which restricts whatever the row's other controls hold, stored with them
     as read (`write_disclosure_off`). None when the read failed, and when the row stores an
-    option this build does not write, which is another build's to change."""
+    option this build does not write, which is another build's to change. The row is one
+    of `src`'s id: a row of another id decodes as the defaults and raises nothing."""
     row = unread.row
-    if row is None or str(row.get("source_id") or "") != src.source_id:
+    if row is None:
         return None
     held = stored_disclosure(row, src.source_id)
     return None if held is None else (held, row)
@@ -1367,7 +1368,7 @@ async def plan_store_check(
     for part in ch_params.chunks(sorted(found)):
         live |= set(
             await sources_store.copies_named(
-                src.org, src.namespace, part, tag=domain.source_tag(src.name)
+                src.org, src.namespace, part, tag=domain.source_tag(src.name), scope=None
             )
         )
     after = replace(before, follow_store=True)

@@ -29,6 +29,7 @@ import pytest_asyncio
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
+from tests.integration import _erasure_counts as erasure_counts  # noqa: E402
 from tests.integration._eventually import eventually, overrides_adopted  # noqa: E402
 from tests.integration._resources import past_rate_limit, unique_org  # noqa: E402
 from tests.integration.test_read_receipts import (  # noqa: E402
@@ -457,9 +458,12 @@ async def admin(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[A
         yield a
 
 
-def _deleted(result: dict[str, Any]) -> int:
+def _deleted(ch_client: Any, result: dict[str, Any]) -> int:
+    """The receipts a completed erasure deleted, as its audit row keeps the count its
+    receipt withholds."""
     assert result["status"] == "completed", result
-    steps = {s["step"]: s for s in result["steps"]}
+    erasure_counts.withheld(result)
+    steps, _ = erasure_counts.kept(ch_client, result["erasure_id"])
     return int(steps["read_receipts.delete"]["rows_affected"])
 
 
@@ -487,7 +491,12 @@ async def test_a_readers_erasure_deletes_that_readers_passage_receipts(
         rows = await _answer_rows(ch_client, ns, rid)
         assert _passages(rows) == [_passage(hit)] and {r["user_id"] for r in rows} == {user}
 
-    assert _deleted(await admin.erasure.request_user_id(erased, requester="ops@example.com")) >= 1
+    assert (
+        _deleted(
+            ch_client, await admin.erasure.request_user_id(erased, requester="ops@example.com")
+        )
+        >= 1
+    )
     assert _rows(ch_client, ns, user_id=erased) == []
     assert _passages(_rows(ch_client, ns, request_id=asked[kept])) == [_passage(hit)]
 
@@ -517,7 +526,12 @@ async def test_a_namespace_erasure_deletes_passage_receipts_filed_under_it_by_an
         )
     assert _passages(await _answer_rows(ch_client, other, rid)) == [_passage(hit)]
 
-    assert _deleted(await admin.erasure.request_namespace(other, requester="ops@example.com")) >= 1
+    assert (
+        _deleted(
+            ch_client, await admin.erasure.request_namespace(other, requester="ops@example.com")
+        )
+        >= 1
+    )
     assert _rows(ch_client, other) == []
     assert [r["item_key"] for r in _rows(ch_client, home, request_id=rid)] == ["leave_policy"]
 
@@ -783,7 +797,12 @@ async def test_a_readers_erasure_deletes_the_passage_receipts_of_an_ask(
         rows = await _answer_rows(ch_client, ns, rid)
         assert _passages(rows) == [_passage(hit)] and {r["user_id"] for r in rows} == {user}
 
-    assert _deleted(await admin.erasure.request_user_id(erased, requester="ops@example.com")) >= 2
+    assert (
+        _deleted(
+            ch_client, await admin.erasure.request_user_id(erased, requester="ops@example.com")
+        )
+        >= 2
+    )
     assert _rows(ch_client, ns, user_id=erased) == []
     assert _passages(_rows(ch_client, ns, request_id=asked[kept])) == [_passage(hit)]
 

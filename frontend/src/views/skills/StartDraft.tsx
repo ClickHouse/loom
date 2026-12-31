@@ -11,7 +11,7 @@ import {
   type MemoryDetail,
   type MemoryListResponse,
 } from "../../api";
-import type { CuratorFindings } from "../../api/curator";
+import type { CuratorFinding, CuratorFindings } from "../../api/curator";
 import { Alert, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -202,28 +202,38 @@ export function usePinnedDraftStart(identity: Identity, pinned: number | null): 
   });
 }
 
+/** A finding that names the agent, user and session holding its key; a server one release
+ *  behind can leave them out. */
+type WithWriter = CuratorFinding & { agent: string; user_id: string; session_id: string };
+const namesWriter = (f: CuratorFinding): f is WithWriter =>
+  f.agent != null && f.user_id != null && f.session_id != null;
+
 /** The start on a card of findings: the facts it lists, once each, in the order listed.
- *  Read each memory by id to check its sensitivity and that it still has the listed
- *  key and writer. The read omits high-sensitivity values. */
+ *  Read each memory by id to check its sensitivity and that it still has the key and writer
+ *  of a finding of that id. The read omits high-sensitivity values. */
 export function useFindingsDraftStart(identity: Scope, section: CuratorFindings | null | undefined): DraftStart {
   const listed = !section || section.unavailable ? [] : section.items;
   return useDraftStart(identity, listed.length === 0 ? "No listed fact to start from." : null, async (signal) => {
-    // A fact can be listed under more than one reason.
-    const facts = [...new Map(listed.map((f) => [f.memory_id, f])).values()];
+    // A fact can be listed under more than one reason, and a pin once for each copy of its
+    // id, such as a restored copy at another key: a read by id serves one of them.
+    const facts = new Map<string, CuratorFinding[]>();
+    for (const f of listed) facts.set(f.memory_id, [...(facts.get(f.memory_id) ?? []), f]);
     const candidates: Candidate[] = [];
-    for (const fact of facts) {
+    for (const [id, findings] of facts) {
+      const named = findings[0].memory_key;
       try {
-        const { agent, user_id, session_id } = fact;
-        if (agent == null || user_id == null || session_id == null) return unread(fact.memory_key);
-        const row = await getMemoryById(identity.org, fact.memory_id, { omit_high_value: true, signal });
+        if (!findings.every(namesWriter)) return unread(named);
+        const row = await getMemoryById(identity.org, id, { omit_high_value: true, signal });
+        // The id must answer in the namespace, at the key and writer of one of its findings.
         if (
-          !matchesMemoryId(row, identity.namespace, fact.memory_id, fact.memory_key, agent) ||
-          !sameMemoryOwner(row, { user_id, session_id })
+          !findings.some(
+            (f) => matchesMemoryId(row, identity.namespace, id, f.memory_key, f.agent) && sameMemoryOwner(row, f),
+          )
         )
-          return unread(fact.memory_key);
+          return unread(named);
         candidates.push({ key: row.memory_key, userId: row.user_id, sensitivity: row.sensitivity, id: row.memory_id });
       } catch (e) {
-        return unread(fact.memory_key, e);
+        return unread(named, e);
       }
     }
     return { candidates };
