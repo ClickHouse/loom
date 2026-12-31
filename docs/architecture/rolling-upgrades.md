@@ -32556,23 +32556,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the request. A rollback needs no step. `tests/unit/test_links_read.py`,
       `tests/unit/test_marks_read.py` and `tests/unit/test_check_rules.py` check N's
       side; the mixed-version gate does not check this rule.
-1238. **The checks of the pages built from a document and of the documents resting on a
-      decision keep what they note only up to the last row the answer stands on** (no
-      migration, no setting, no wire field; no stored row changes shape;
-      `link_targets.notes_held`, `links_read.derived_into`,
-      `resting_documents._known_resting`). N gives back what those checks note, the
-      check an idempotent call's stored answer records, the `namespace.platform_access`
-      pair and the audience's cut that marks the reply's coverage, only for the rows read
-      up to the page that proves `derived_into_more` or the 1,000th resting document
-      counted, or for every row read when the answer holds fewer. N-1 keeps them for every
-      row its reads checked, so where rows the caller may not read make a read go past
-      that row, N-1 can leave audit rows, recorded checks and coverage cuts of namespaces
-      N leaves alone. While both serve, those follow the build that served the request of
-      `knowledge.inspect`, `decision.record`, `decision.outcome` and `memory.backlinks`. A
-      rollback needs no step. `tests/unit/test_links_read.py` and
-      `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
-      not check this rule.
-
 1238. **The worklist's, the recall-echo check's and capture expiry's scans of a namespace
       hold the request's store figures back, and a recall echo names only a key the
       caller is served** (no migration, no setting, no stored form, no wire field;
@@ -32872,6 +32855,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py`,
       `tests/unit/test_source_worker_put_batch.py` and
       `source_worker/tests/test_sync_batches.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1249. **The checks of the pages built from a document and of the documents resting on a
+      decision keep what they note only up to the last row the answer stands on** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `link_targets.notes_held`, `links_read.derived_into`,
+      `resting_documents._known_resting`). N gives back what those checks note, the
+      check an idempotent call's stored answer records, the `namespace.platform_access`
+      pair and the audience's cut that marks the reply's coverage, only for the rows read
+      up to the page that proves `derived_into_more` or the 1,000th resting document
+      counted, or for every row read when the answer holds fewer. N-1 keeps them for every
+      row its reads checked, so where rows the caller may not read make a read go past
+      that row, N-1 can leave audit rows, recorded checks and coverage cuts of namespaces
+      N leaves alone. While both serve, those follow the build that served the request of
+      `knowledge.inspect`, `decision.record`, `decision.outcome` and `memory.backlinks`. A
+      rollback needs no step. `tests/unit/test_links_read.py` and
+      `tests/unit/test_resting_documents.py` check N's side; the mixed-version gate does
       not check this rule.
 
 ## What checks them
