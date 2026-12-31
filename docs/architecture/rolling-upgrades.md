@@ -34319,7 +34319,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_held_now.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1296. **`knowledge.source.list` counts an admin grant it could not verify as the server's
+1304. **`knowledge.source.list` counts an admin grant it could not verify as the server's
       failure** (no migration, no setting, no stored form, no wire field;
       `sources._WorkerViewer.list_admin`). On a request not narrowed to an audience, N
       checks the caller's admin grant on the namespace a list names before any of its
