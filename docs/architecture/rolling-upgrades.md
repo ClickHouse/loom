@@ -32815,21 +32815,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`head_unpublished`, or the 409 of a moved head) whichever reader the head serves.
       Both builds refuse over a head the caller is served, and over any such head at an
       address with a live document the caller is served under the target, where the same
-      call without the head deletes the document: that residual stays on N. The dataset
-      cleanup of a served deleted head deleted again below a head the caller is not served
-      reads the dataset ids at the address only up to the version it retires
-      (`datasets._ids`; see the rule below on a `knowledge.delete` served no document), so
-      that head's catalog row adds no statement. N holds back the statement count, rows
-      and bytes read of every `knowledge.bulk_delete` request in an org that may hold a
-      labelled row, from its first statement, a refusal of its hold check before the
-      claims included: its `Server-Timing` carries no `ch` or `pg` part and its ledger row
-      no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
-      sends them, so the figures it reports still grow with a head at an address that the
-      caller is not served, live or deleted. Where both builds answer, they delete the
-      same live documents, judge the same served ones and file one record under the target
-      that names every address. So during the upgrade a call over such a head answers by
-      the build that serves it. A rollback needs no step, and the upgrade needs no
-      operator step. `tests/unit/test_bulk_document_writes_labelled.py` and
+      call without the head deletes the document: that residual stays on N. So does the
+      dataset cleanup of a served deleted head deleted again below a head the caller is
+      not served, which reads every dataset id at the address with no version bound
+      (`datasets._ids`) and sends more statements where ClickHouse holds that head's
+      catalog row. N holds back the statement count, rows and bytes read of every
+      `knowledge.bulk_delete` request in an org that may hold a labelled row, from its
+      first statement, a refusal of its hold check before the claims included: its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 sends them, so the
+      figures it reports still grow with a head at an address that the caller is not
+      served, live or deleted. Where both builds answer, they delete the same live
+      documents, judge the same served ones and file one record under the target that
+      names every address. So during the upgrade a call over such a head answers by the
+      build that serves it. A rollback needs no step, and the upgrade needs no operator
+      step. `tests/unit/test_bulk_document_writes_labelled.py` and
       `tests/unit/test_knowledge_write_unpublished_head.py` check N's side; the
       mixed-version gate does not check this rule.
 
@@ -35103,7 +35103,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
         version's catalog row names is in N-1's read alone: where it is the only one, N-1
         also reads the snapshots to keep and sends the two deletes, which N does not, and
         N-1 deletes that dataset's rows up to the retired version that no catalog row
-        names, which N leaves to the delete of that later version.
+        names, which N leaves to the delete of that later version. So from N the dataset
+        cleanup of `knowledge.bulk_delete` over a served deleted head deleted again below
+        a head the caller is not served also reads the dataset ids only up to the version
+        it retires, and that head's catalog row adds no statement: the residual that the
+        rule above on `knowledge.bulk_delete` over a head its caller is not served names,
+        a read of every dataset id at the address and more statements where ClickHouse
+        holds that head's catalog row, holds for N-1 alone.
 
       So during the upgrade the same call answers and counts by the build that serves
       it. Both builds read and write the same rows. A rollback needs no step.
