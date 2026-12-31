@@ -991,8 +991,8 @@ source runs none.
   `loom.knowledge.revalidation` counts the outcomes by kind
   ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
-  `log_comment` with ` knowledge.revalidation` appended as its third word, so
-  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `log_comment` with ` knowledge.revalidation` appended as its fourth word, so
+  `splitByChar(' ', log_comment)[4] = 'knowledge.revalidation'` finds them in
   `system.query_log`, a statement digest or call site appended after it included
   ([query attribution](clickhouse.md#query-attribution)).
 
@@ -2958,9 +2958,10 @@ other kinds read every copy each turn: a `linear` turn of projects lists every d
 and retires on every complete listing, a `notion` turn reads its copies before it lists, and a
 mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
 are decision statements: they decide what is absent, the room left and what is
-unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
-`log_comment`, whose id is the `request_id` of the turn's ledger row that names the
-source, so `system.query_log` gives the rows a turn read, per source; its start's carry
+unchanged. Each turn's statements carry `worker.<worker>.turn st_<id> <call tag>` as
+their `log_comment`, whose id and call tag are the `request_id` and `call_tag` of the
+turn's ledger row that names the source, so `system.query_log` gives the rows a turn read,
+per source; its start's carry
 `worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
 starts, whose marker names no source id. A mirrored turn's carry none: it runs as
 private work, which sends each of its statements with an empty `log_comment`.
@@ -3913,7 +3914,8 @@ list that names it do, and no caller is an administrator of a mirrored source (e
 3), whose private channels are hidden. A request narrowed to an audience has no
 administrator: an update answers a chat source's channels and items as a list does, as to
 a reader who is no administrator, a confirmation names in `confirmed` and
-`proposed_channels` the channels that view shows, and its audit row names no other channel
+`proposed_channels` the channels that view shows, its audit row names no other channel,
+and a refusal of the update names a channel only by the id the call sent
 ([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
 ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
 the view, and the transport adds and removes nothing.
@@ -5567,13 +5569,15 @@ answers, counts and facets judge an observed copy alike:
 - A bot under a person's delegation reads as that person (`reader_subject`); a bot on its
   own and a service token hold no presenter row and read nothing.
 - `ReadPlan.unpresented` lists, for a plan that read its sources and a caller who could
-  present (`source_access.could_present`: a primary sign-in session, or a token that
-  reads as its creator, held by no bot and acting for nobody), each observed source
-  whose row of theirs is neither presenting nor waiting. The search renderer adds a
-  `connect_to_read` note for each that the search's source filter selects
-  (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every search path
-  and its fallback carry the notes beside the other producers'. A re-prepare from a
-  pinned snapshot reads the observed sources' collections too, so the notes stay.
+  present (`source_access.could_present`: in its own org, and there a primary sign-in
+  session or a token that reads as its creator, held by no bot and acting for nobody),
+  each observed source whose row of theirs is neither presenting nor waiting. An operator
+  reading another org's namespace through a platform grant gets no note:
+  `knowledge.source.presenter_set` takes its person in the token's own org alone. The
+  search renderer adds a `connect_to_read` note for each that the search's source filter
+  selects (`knowledge_search.connect_notes`, through `CoverageNotes.add`), so every
+  search path and its fallback carry the notes beside the other producers'. A re-prepare
+  from a pinned snapshot reads the observed sources' collections too, so the notes stay.
 
 An observed source's listing pass builds a cover (`source_covering.cover_for`) of the
 tenant its options keep and hands it to `observed_listing.run_pass`, binding none, so the
@@ -5875,7 +5879,8 @@ An update changes `backfill_days` with no new `read_from`, so every channel's fl
 by the difference. A wider window changes the notice and needs `members_notified`, as an
 added channel does; without it the call answers the notice and every kept readable
 channel, the followed ones read included, with the probed ones in `detail.channels`, and
-writes nothing. A changed window writes the row's config and the state's `slack_config`
+writes nothing; on a request narrowed to an audience `detail.channels` holds the ids the
+call sent alone. A changed window writes the row's config and the state's `slack_config`
 copy. One that moves a channel's floor down, a followed one's included (`_deepens`: a
 wider window, unless a retention no longer than the held window keeps every floor at its
 cut-off) also writes a full sync request, so every channel's next walk lists down to the

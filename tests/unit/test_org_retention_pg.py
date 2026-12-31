@@ -215,7 +215,7 @@ def _serve_set(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(retention_admission, "admit", admit)
     monkeypatch.setattr(retention_admission, "applies_by", applies_by)
     monkeypatch.setattr(org_retention, "one_org", lambda org: None)
-    monkeypatch.setattr(org_retention, "caller", lambda _org: ("admin", None))
+    monkeypatch.setattr(org_retention, "caller", lambda _org: "admin")
     monkeypatch.setattr(org_retention, "get_client", lambda: NO_CH)
     return admitted
 

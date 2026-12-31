@@ -44,7 +44,8 @@ of the exported namespaces alone. The rows' text is loaded at most `speaker_adde
 rows at a time, and no more than the page has room for until a chunk serves nothing: the
 next then doubles, up to `speaker_added.PAGE`, past that room. Of a document only the
 passages are kept. A namespace of the request the record no longer holds is
-`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`)
+`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`),
+for a namespace admin from the exported namespaces' rows and the account registry alone,
 and carried by its cursors. The person's upstream ids are answered as hashes with their
 steps, never in clear, and the fixed words of the requester's view close the export, the
 same bytes whatever the person holds.
@@ -187,17 +188,22 @@ async def person(org: str, scope_value: str, caller: AuthInfo | None) -> Person:
     )
 
 
-async def loom_users(org: str, scope: SpeakerScope) -> tuple[str, ...]:
+async def loom_users(p: Person) -> tuple[str, ...]:
     """The person's Loom user ids: each email a Loom principal holds
     (`aliases.held_by_loom_principal`), as the user id its rows are written under
     (`aliases.canonical_subject`: an account's login handle where a verified email ties
-    one). A false answer reads the org's whole ledger, so an export reads them on its
-    first page alone. A directory or principal check that cannot be read raises: the
-    export never guesses who is a Loom user."""
+    one). An org-wide export asks of the whole org, whose ledger a false answer reads
+    whole, so an export reads them on its first page alone. Any other asks as an
+    administrator of the exported namespaces can tell: an account, or a grant or a request
+    row of those namespaces; a grant or a request row of a namespace it does not
+    administer makes no Loom user of the person, so neither the read receipts it serves
+    nor the request's figures depend on one. A directory or principal check that cannot
+    be read raises: the export never guesses who is a Loom user."""
+    within = None if p.org_wide else p.namespaces
     users: list[str] = []
-    for email in dict.fromkeys(scope.emails):
-        if await aliases.held_by_loom_principal(org, email):
-            users.append(await aliases.canonical_subject(org, email))
+    for email in dict.fromkeys(p.scope.emails):
+        if await aliases.held_by_loom_principal(p.org, email, namespaces=within):
+            users.append(await aliases.canonical_subject(p.org, email))
     return tuple(dict.fromkeys(users))
 
 

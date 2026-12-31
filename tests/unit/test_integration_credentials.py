@@ -1,4 +1,6 @@
-"""Integration credentials remain usable when a suite outlasts one token."""
+"""Integration credentials remain usable when a suite outlasts one token. The inner run
+that shows it is bounded, and one that runs past the bound fails with its output so far
+(`tests/_inner_run.py`)."""
 
 from __future__ import annotations
 
@@ -7,8 +9,11 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+
+from tests._inner_run import INNER_TIMEOUT_S, run_inner
 
 
 @pytest.mark.parametrize("provided", [False, True])
@@ -83,15 +88,73 @@ def test_later():
         env["LOOM_API_KEY"] = env["PROVIDED_TOKEN"]
     else:
         env.pop("LOOM_API_KEY", None)
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--tb=short"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = run_inner([sys.executable, "-m", "pytest", "-q", "--tb=short"], cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "shown"),
+    [
+        (b"collected 2 items\n", b"a warning\n", "collected 2 items\na warning\n"),
+        ("collected 2 items\n", None, "collected 2 items\n"),
+        (None, None, ""),
+    ],
+    ids=["bytes", "text", "nothing"],
+)
+def test_a_child_run_past_its_bound_fails_the_case_with_its_output_so_far(
+    monkeypatch: pytest.MonkeyPatch, stdout: Any, stderr: Any, shown: str
+) -> None:
+    """What `subprocess.run` raises for a child that runs past its bound holds the output
+    read so far: bytes even from a child opened as text, and None for a stream with none."""
+    asked: dict[str, Any] = {}
+
+    def expired(argv: list[str], **kwargs: Any) -> None:
+        asked.update(kwargs)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=stdout, stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", expired)
+    with pytest.raises(pytest.fail.Exception) as failed:
+        run_inner(["child"], cwd="its-directory")
+    assert asked == {
+        "capture_output": True,
+        "text": True,
+        "check": False,
+        "timeout": INNER_TIMEOUT_S,
+        "cwd": "its-directory",
+    }
+    assert failed.value.msg == (
+        f"the child process ran past its bound of {INNER_TIMEOUT_S} s; its output so far:\n{shown}"
+    )
+    assert failed.value.__context__ is None
+
+
+_WAITS = "import threading; threading.Event().wait()"
+_WRITES_AND_WAITS = (
+    "import sys, threading; sys.stdout.write('one line\\n'); sys.stdout.flush(); "
+    "threading.Event().wait()"
+)
+
+
+@pytest.mark.parametrize(
+    ("program", "bound_s", "wrote"),
+    [(_WAITS, 0.2, [""]), (_WRITES_AND_WAITS, 1.0, ["", "one line\n"])],
+    ids=["silent", "one_line"],
+)
+def test_a_real_child_past_its_bound_fails_the_case_with_what_it_wrote(
+    monkeypatch: pytest.MonkeyPatch, program: str, bound_s: float, wrote: list[str]
+) -> None:
+    """The streams of a real expired run, on this interpreter: None for a child that wrote
+    nothing, bytes for one that wrote. Whether the one line is there when the bound passes
+    rests on how fast the child started, so the text with it and the text without it are
+    both right, and a text that holds `b'...'` or `None` is not. The failure carries no
+    expired run as its context."""
+    monkeypatch.setattr("tests._inner_run.INNER_TIMEOUT_S", bound_s)
+    with pytest.raises(pytest.fail.Exception) as failed:
+        # No site import: the child reaches its first line as fast as it can.
+        run_inner([sys.executable, "-S", "-c", program])
+    head = f"the child process ran past its bound of {bound_s} s; its output so far:\n"
+    assert failed.value.msg in [head + text for text in wrote]
+    assert failed.value.__context__ is None
 
 
 @pytest.mark.parametrize("provided", [False, True])

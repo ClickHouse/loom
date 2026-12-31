@@ -113,6 +113,7 @@ from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     is_content_hash,
     records_of_versions,
+    same_text,
 )
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
@@ -122,7 +123,7 @@ from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import operator_edges as operator_edges_repo
 from server.memory.store import protection_gate, record_query
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -1145,11 +1146,14 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     """Scrub the text of a historical memory version in place, and every
     derived copy of it (see `memory_repo.redaction` for the columns).
 
-    Refuses the live head — the caller must memory.delete first, so this
-    audit-time op can't silently lose live data. A lock on the memory's key, under
-    either of its names, or on a profile key built from it, refuses the whole redact.
-    A version the caller's label scope of its target does not admit is scrubbed all
-    the same and answered as a missing one, with no announcement.
+    Refuses the live head: the caller must memory.delete first, so this audit-time op
+    scrubs no live version. It deletes the operands stated beside the redacted text at
+    the key and those stored with no content hash, the live head's among the latter,
+    unless the live head still holds the redacted text (`redaction.derived_fact_scrub`),
+    and logs how many. A lock on the memory's key, under either of its names, or on a
+    profile key built from it, refuses the whole redact. A version the caller's label
+    scope of its target does not admit is scrubbed all the same and answered as a missing
+    one, with no announcement.
     """
     import server.memory.store as memory_repo
 
@@ -1364,18 +1368,24 @@ async def _scrub_version(
     now = naive_utc_now()
     reason_blob = reason[:512]
     by_blob = redacted_by[:128]
+    at_key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
+    # The operands stated beside the redacted text go first, unless the head read with
+    # the refusals still serves that text, whose operands they then are: a failure here
+    # stamps nothing, and no answer cached after the deletes below reads one of them.
+    if not _head_holds_text(target, heads.by_name().get(target.namespace)):
+        await purge_operands(at_key, target.content_sha256, memory_id, version)
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
     copies = await memory_repo.redact_versions(
-        (
-            org,
-            target.namespace,
-            target.agent,
-            target.user_id,
-            target.session_id,
-            target.memory_key,
-        ),
+        at_key,
         memory_id,
         version,
         when=now,
@@ -1421,7 +1431,7 @@ async def _scrub_version(
     # Drop the link and kind suggestions bound to the redacted version, which quote or
     # paraphrase its text, unless the live head still serves that text (a pin, a touch or
     # a kind adoption copied it there).
-    if target.content_sha256 != _live_sha(head_now):
+    if not _head_holds_text(target, head_now):
         from server.memory.app import link_suggestions
 
         await link_suggestions.scrub_redacted(
@@ -1705,6 +1715,31 @@ async def _scrub_shared_copies(
 
 def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
+
+
+async def purge_operands(key: IdentityKey, sha: str, memory_id: str, version: int) -> None:
+    """Delete the operands stated beside the text of content hash `sha` at `key` and those
+    stored there with no content hash (`redaction.derived_fact_scrub`), and log how many:
+    the first write of a scrub of `version` of the memory `memory_id`, so a failure of it
+    stamps nothing."""
+    import server.memory.store as memory_repo
+
+    facts = await memory_repo.purge_derived_facts(key, sha)
+    if facts:
+        log.info(
+            "memory.redact deleted %d derived facts of memory %s version %d in %s/%s",
+            facts,
+            memory_id,
+            version,
+            key[0],
+            key[1],
+        )
+
+
+def _head_holds_text(target: HistoryTarget, head: MemoryRow | None) -> bool:
+    """Whether the key's live `head` holds the text of the redacted `target`, under
+    whichever memory id (`redaction_lineage.same_text`)."""
+    return same_text(target.content_sha256, _live_sha(head))
 
 
 def _drafts_head(target: HistoryTarget, heads: Mapping[str, MemoryRow]) -> MemoryRow | None:

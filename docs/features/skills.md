@@ -133,6 +133,14 @@ A session does not ask for a skill it has not heard of. Every [context pack](uni
 
 A session with a token narrowed to one user or one session is listed nothing. [Skill packages](../architecture/skills.md#the-session-listing) gives the order, the cost and what holds across a rolling upgrade.
 
+### Tell two skills apart in the listing
+
+A session picks which skill to load from its listing line alone, which carries only the first 96 characters of `description`. When two skills in a namespace share those first 96 characters — or carry reworded descriptions with the same meaning — sessions pick between them at random.
+
+`skill.check` and `skill.save` report the finding `description_close` when a draft's listing description matches another published, listed skill of the namespace (or a built-in skill), either in the same words after the instruction sync's normalization or past the calibration's close cut (`instruction_close_threshold`). The message names the other skill and says when the two descriptions only differ after the 96-character cut. A skill is never compared with its own earlier revisions, and the finding never names a skill in a namespace the caller cannot list.
+
+The finding refuses nothing. Move what distinguishes the skill into the first 96 characters of `description`, merge the overlapping skills, or archive the older one. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` print the finding, and the dashboard lists it under **Worth a look** with a link to this section.
+
 ## Operations by surface
 
 | Operation                                                      | What it does                                          | HTTP                    | MCP                                | SDKs                  | CLI                                                                   | Dashboard                  |

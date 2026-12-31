@@ -457,6 +457,43 @@ async def test_a_current_version_supersedes_at_its_said_time_with_its_people(
     assert people_tags(people) == ["decision:owner:pk-ben", "decision:maker:pk-ana"]
 
 
+async def test_a_current_version_over_a_stored_category_its_field_refuses_tags_no_category(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a current version builds its row's tags from a value it keeps from the
+    decision's current record that its field refuses: the row is then tagged with a
+    category the record stores `absent`. The record is restated before the tags are
+    built, so the write gets that field left out and no category tag, and the fields its
+    source states as stated."""
+    from server.memory.app import write as write_mod
+
+    seen: list[dict[str, Any]] = []
+
+    async def write_decision(**kw: Any) -> Any:
+        seen.append(kw)
+        return decision.WrittenDecision("rid-v2", {}, kw["payload"])
+
+    monkeypatch.setattr(decision, "_write_decision", write_decision)
+    monkeypatch.setattr(write_mod, "served_sha256", lambda row: "sha-read")
+    row = SimpleNamespace(
+        org="o",
+        namespace="ns",
+        memory_key=KEY,
+        memory_id=MID,
+        tags=[],
+        entities=[],
+        source_class="derived",
+    )
+    stored = json.loads(reads_record("v1")) | {"category": "design\ud800", "scope": "a\ud800b"}
+    writer = WriterRecord(*ME, json.dumps(stored), _at(1), "derived", "rec-1", 1)
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=False)
+    (kw,) = seen
+    assert (kw["payload"]["category"], kw["payload"]["scope"]) == (None, None)
+    assert kw["payload"]["outcome"] == "Spill at half the limit"
+    assert [t for t in kw["tags"] if t.startswith("decision:category")] == []
+    assert kw["tags"][0] == "decision"
+
+
 async def _version_class(
     monkeypatch: pytest.MonkeyPatch,
     *,

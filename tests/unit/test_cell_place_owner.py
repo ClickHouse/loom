@@ -10,6 +10,7 @@ import pytest
 
 from server.cli import cell_control
 from server.core import pg
+from tests._inner_run import run_inner
 from tests.unit.test_cell_attach import FakeConn
 
 # Owner closes here run under sub-second budgets: a 0.04 s phase, a 0.2 s exit, a 0.1 s opening.
@@ -180,7 +181,6 @@ async def test_public_close_defers_repeated_signals_until_acknowledged_within_or
 @pytest.mark.parametrize("stage", ["opening", "initial", "directory", "transaction", "close"])
 @pytest.mark.parametrize("kind", ["SystemExit", "KeyboardInterrupt"])
 async def test_placement_fatal_stays_inside_owner_until_public_close(stage, kind):
-    import subprocess
     import sys
     import textwrap
 
@@ -189,9 +189,10 @@ async def test_placement_fatal_stays_inside_owner_until_public_close(stage, kind
         import argparse, asyncio, sys
         import asyncpg
         import httpx
-        from server.cli import cell_place
+        from server.cli import cell_control, cell_place
         from server.core import pg
         from server.settings import settings
+        from tests.unit.clock_fake import ManualClock, idle_time
         settings.pg_dsn = "postgres://not-connected"
         stage, kind = sys.argv[1:]
         original = (SystemExit if kind == 'SystemExit' else KeyboardInterrupt)('original')
@@ -221,6 +222,11 @@ async def test_placement_fatal_stays_inside_owner_until_public_close(stage, kind
         async def directory(*args):
             if stage == 'directory': raise original
         async def held(c): return True
+        # The loop and the owner's deadlines on a manual clock that moves only while every
+        # task waits: the interpreter's start and the imports spend none of it, and a wait
+        # for a phase's end or for the exit allowance (6 s and more) moves it there at once.
+        clock = ManualClock(t=1000.0)
+        pg.time = cell_control.time = clock
         async def main():
             asyncpg.connect = connect
             pg._check_deployment = initialize
@@ -230,26 +236,24 @@ async def test_placement_fatal_stays_inside_owner_until_public_close(stage, kind
             cell_place.apg.lock_held = held
             cell_place._identity = identity
             cell_place._directory = directory
+            started = clock()
             try:
                 await cell_place.place(argparse.Namespace(cell='first', org='acme'), httpx.URL('http://router'))
             except BaseException as error:
                 assert error is original, (type(error).__name__, events)
                 assert events.count('close') == 1, events
+                assert clock() - started < 5, (clock() - started, events)
                 await asyncio.sleep(0)
                 print('original-after-public-close')
                 return
             raise AssertionError('fatal became success')
-        asyncio.run(main())
+        async def on_clock():
+            with idle_time(asyncio.get_running_loop(), clock):
+                await main()
+        asyncio.run(on_clock())
         """
     )
-    result = await asyncio.to_thread(
-        subprocess.run,
-        [sys.executable, "-c", program, stage, kind],
-        text=True,
-        capture_output=True,
-        timeout=5,
-        check=False,
-    )
+    result = await asyncio.to_thread(run_inner, [sys.executable, "-c", program, stage, kind])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "original-after-public-close" in result.stdout
 
