@@ -180,6 +180,7 @@ def lexical_sql(
     *,
     synonyms: Synonyms | None = None,
     room: int = 0,
+    owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> str:
     """The lexical leg over `ns_ids` of one shard: the planner's reads of the namespaces
     there (`TermRead`) in one scan, a range of each (namespace, term): the whole reads of a
@@ -190,8 +191,9 @@ def lexical_sql(
     term's best postings in each of its namespaces, as many as the largest limit. Each
     posting is kept only when its namespace's bitmap in the statement (`_r<i>`, in `ns_ids`
     order) holds its group index, and scored by BM25 with the scope's statistics; the best
-    `keep` chunk versions a group index are kept. A chunk under two group indexes after a
-    permission change is two rows with one score. With the glossary leg's `synonyms`
+    `keep` chunk versions a group index are kept, of the documents the shard owns of a
+    namespace of `owned` (`vector_codes.owned_term`). A chunk under two group indexes
+    after a permission change is two rows with one score. With the glossary leg's `synonyms`
     (`_glossary_sql`), the best `room` that the names alone found come apart. Values bound
     in `params`."""
     params.update(
@@ -204,7 +206,8 @@ def lexical_sql(
         "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
         "term, term_count, chunk_length"
     )
-    where = f"org_id = {{org_id:UInt64}} AND {vector_codes.readable_term(ns_ids)}"
+    mine = vector_codes.owned_term(params, owned or {}, "doc_key8")
+    where = f"org_id = {{org_id:UInt64}} AND {vector_codes.readable_term(ns_ids)}{mine}"
     on_shard = set(ns_ids)
     whole: dict[int, list[int]] = {}
     cut: dict[int, list[_Cut]] = {}
@@ -254,7 +257,7 @@ def lexical_sql(
         params.update(x_limited=sorted(limited), x_limit=max(limited.values()))
         readable = vector_codes.readable_term(ns_ids, {ns for ns, _ in limited})
         read.append(
-            f"SELECT {columns} FROM postings WHERE org_id = {{org_id:UInt64}} AND {readable} "
+            f"SELECT {columns} FROM postings WHERE org_id = {{org_id:UInt64}} AND {readable}{mine} "
             "AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} "
             "ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term"
         )
@@ -344,6 +347,7 @@ def candidate_sql(
     synonyms: Synonyms | None = None,
     room: int = 0,
     org_lists: Sequence[int] | None = None,
+    owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The candidate statement of one shard over the scope's namespaces `ns_ids` there: the
     caller's readable bitmap of each, computed once; the vector leg over `slices` (none: the
@@ -351,8 +355,9 @@ def candidate_sql(
     `org_lists` when given (`vector_codes.leg_parts`); the lexical leg's `reads`, its best
     `lexical` chunk versions and, with the glossary leg's `synonyms`, its best `room` the
     names alone found (no reads, or `after` given: none); each namespace's `placement` row;
-    and the bitmaps' counts of each namespace's rows and of the caller's readable ones. A
-    follow-up below a shard's bound (`after`) reads the vector leg alone. Its text, its
+    and the bitmaps' counts of each namespace's rows and of the caller's readable ones. Both
+    legs keep only the documents the shard owns of a namespace of `owned`, one spread over
+    shards. A follow-up below a shard's bound (`after`) reads the vector leg alone. Its text, its
     values and the settings it runs with beside the candidate settings
     (`vector_codes.LegParts.settings`)."""
     params: dict[str, Any] = {"org_id": org_id}
@@ -369,6 +374,7 @@ def candidate_sql(
             coarse=coarse,
             after=after,
             org_lists=org_lists,
+            owned=owned,
         )
         params.update(parts.params)
         items += parts.items
@@ -389,7 +395,7 @@ def candidate_sql(
         arms.append(f"SELECT {vector} FROM ({parts.scan} SETTINGS {_settings(ch.SHARD_SCAN_READ)})")
     if reads and after is None:
         found = lexical_sql(
-            params, ns_ids, reads, idfs, avgdl, lexical, synonyms=synonyms, room=room
+            params, ns_ids, reads, idfs, avgdl, lexical, synonyms=synonyms, room=room, owned=owned
         )
         values = {
             "kind": str(_LEXICAL),

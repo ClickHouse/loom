@@ -68,6 +68,8 @@ def _admin(
         roles=["admin"],
         subject=subject,
         is_service_account=False,
+        first_party=True,
+        session_id=f"s-{uuid.uuid4().hex}",
     )
     return token, subject
 

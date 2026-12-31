@@ -45,7 +45,7 @@ from server.core.hashing import valid_unicode
 from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
-from server.core.principals import COLLECTION_PREFIX, personal_name, subject_in
+from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
@@ -157,7 +157,11 @@ from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import audit_pages, export_receipts
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
-from server.memory.app.copy_rule_audit import readable_names, scoped_ledger_row
+from server.memory.app.copy_rule_audit import (
+    counted_sources,
+    readable_names,
+    scoped_ledger_row,
+)
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit, degradations
@@ -937,6 +941,7 @@ async def _as_answered(
         ),
     )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
+    counted = await counted_sources(org, events, readable, op="erasure.export")
     # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
     reads_counts = auth_context.current_auth() is None
     audited = [
@@ -950,6 +955,7 @@ async def _as_answered(
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
                 names_admins=str(r.get("namespace")) in admin_of,
+                counted_sources=counted,
                 reads_counts=reads_counts,
             ),
         }
@@ -1293,7 +1299,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
     scope = export_pages.cursor_scope(
-        subject_in(auth, input.org) if auth is not None else "",
+        auth_context.caller_in(input.org),
         input.org,
         input.scope_type,
         input.scope_value,
@@ -1312,12 +1318,13 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         )
     subjects: tuple[tuple[str, str], ...] = ((input.scope_type, input.scope_value),)
     if person is not None:
-        # Resolving who is a Loom user can read the org's whole ledger: the first page
-        # does, and its cursors carry the answer.
+        # Resolving who is a Loom user can read the org's whole ledger, or the exported
+        # namespaces' for a namespace admin: the first page does, and its cursors carry the
+        # answer.
         if cursor is not None:
             loom_users = cursor.user_ids
         else:
-            loom_users = await person_export.loom_users(input.org, person.scope)
+            loom_users = await person_export.loom_users(person)
         person = replace(person, loom_users=loom_users)
         # The per-user sections are an org-wide requester's alone, read with its view,
         # and only for a person who is a Loom user.

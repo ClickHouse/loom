@@ -36,6 +36,7 @@ from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, KeptCH, LocalCH, ddl
+from tests.unit.grant_maps import install_grant_map
 from tests.unit.nesting_transports import wire
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -105,6 +106,7 @@ def handler_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Recording]:
         return []
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
+    install_grant_map(monkeypatch, _GRANTS)
     monkeypatch.setattr(sharing, "readable", _no_collection)
     monkeypatch.setattr(settings, "restricted_serve", True)
     nc.reset()

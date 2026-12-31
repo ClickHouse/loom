@@ -25,6 +25,7 @@ from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import content_search
+from server.llm.embedding_route import Reads
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -111,7 +112,8 @@ async def test_each_answer_asks_the_page_lexical_weight_and_depth_of_knowledge_s
     asked: list[dict[str, Any]] = []
 
     async def search(org, namespaces, query, principals, **kw) -> Any:
-        vector = await content_embedding.documents_vector(query, "prefix:2:m")
+        reads = Reads.of(org, namespaces)
+        vector = await content_embedding.documents_vector(query, "prefix:2:m", reads=reads)
         asked.append(
             {
                 "org": org,
@@ -518,7 +520,7 @@ async def test_each_document_is_written_once_to_each_way_the_lists_trained_first
     assert embedder.queries == ["first query"]
 
 
-async def test_the_stack_is_registered_once_and_refused_under_other_services(
+async def test_a_stack_is_registered_once_per_database_and_refused_under_other_services(
     monkeypatch,
 ) -> None:
     warehouses: dict[str, content_directory.Warehouse] = {}
@@ -570,3 +572,30 @@ async def test_the_stack_is_registered_once_and_refused_under_other_services(
         with pytest.raises(SystemExit, match=why):
             await answers.stack(other)
     assert len(shards) == 17
+    # Another database is a stack of its own on the same services, at its own target size.
+    beside = await answers.stack(load.Stack("w:1", "s:1", "db2", 1 << 30))
+    assert beside == list(range(117, 134))
+    assert [(shards[s].database, shards[s].target_bytes) for s in beside] == [
+        (f"db2_{i}", 1 << 30) for i in range(17)
+    ]
+    assert await answers.stack(stack) == first
+    with pytest.raises(SystemExit, match=f"not {1 << 30}"):
+        await answers.stack(load.Stack("w:1", "s:1", "db", 1 << 30))
+    with pytest.raises(SystemExit, match=f"not {1 << 40}"):
+        await answers.stack(load.Stack("w:1", "s:1", "db2", 1 << 40))
+    with pytest.raises(SystemExit, match="not w:2 and s:1"):
+        await answers.stack(load.Stack("w:2", "s:1", "db3", 1 << 40))
+    assert len(shards) == 34
+
+
+async def test_a_set_named_twice_is_refused_before_anything_is_read(monkeypatch, tmp_path) -> None:
+    def read_set(name, report, data_dir) -> Any:
+        raise AssertionError(f"{name} was read")
+
+    monkeypatch.setattr(answers, "read_set", read_set)
+    monkeypatch.setattr(answers.pg, "enabled", lambda: True)
+    named = ["scifact=a.json", "nfcorpus=b.json", "scifact=c.json", "nfcorpus=d.json"]
+    argv = [a for n in named for a in ("--set", n)] + ["--out", str(tmp_path / "out.json")]
+
+    with pytest.raises(SystemExit, match="^--set names each set once: scifact, nfcorpus$"):
+        await answers.run(answers.parser().parse_args(argv))

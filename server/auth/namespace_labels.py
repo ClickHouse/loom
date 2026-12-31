@@ -119,7 +119,7 @@ from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
 from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
 from server.core.ttl_cache import TtlCache
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -869,7 +869,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         request_work.platform_access_held() as admitted,
         _items_memo_apart() if apart else nullcontext(),
     ):
-        found = await _scope(auth, org, targets, await _removals(org))
+        found = await _scope(_gate(auth, org), org, targets, await _removals(org))
         if targets is not None:
             found = await _with_shadows(org, found)
         if loads is not None and apart:
@@ -994,17 +994,50 @@ async def _removals(org: str) -> _Removals:
     return _Removals(removals)
 
 
+async def principal_scope(
+    org: str, target: str, principals: Sequence[AuthorizationClaims]
+) -> LabelScope:
+    """What a principal that no request carries reads of `target`'s own rows, its grants
+    read under each of `principals` (a copy rule's owner in a run with nobody present,
+    `copy_rule_standing.owner_scope`): the rows of `target` less each one that carries an
+    entry whose rule lapsed and whose namespace the gate admits none of them to now
+    (`_gate_reads`), at the incarnation the entry names, and, while the org's removals
+    are unread or past their bound, every row that carries one. An answer the gate could
+    not verify holds nothing; it and unread removals make the scope
+    `removals_unverified`. It holds no shadow's label set, so it reads no shadow row."""
+
+    async def reads(namespace: str) -> bool | None:
+        unverified = False
+        for principal in principals:
+            verdict = await _gate_reads(principal, org, namespace)
+            if verdict:
+                return True
+            unverified = unverified or verdict is None
+        return None if unverified else False
+
+    return await _scope(reads, org, (target,), await _removals(org))
+
+
+def _gate(auth: AuthInfo, org: str) -> Callable[[str], Awaitable[bool | None]]:
+    """`_gate_reads` of the request's principal `auth` in `org`, by namespace."""
+
+    async def reads(namespace: str) -> bool | None:
+        return await _gate_reads(auth, org, namespace)
+
+    return reads
+
+
 async def _scope(
-    auth: AuthInfo,
+    reads: Callable[[str], Awaitable[bool | None]],
     org: str,
     targets: tuple[str, ...] | None,
     removals: _Removals,
 ) -> LabelScope:
     """The scope over `targets` under the org's `removals`, every row carrying one hidden
     where they could not be read or the org holds more than `label_removals_max`. An entry
-    whose rule lapsed is held only by a caller the gate admits to its namespace now
-    (`_gate_reads`), at the incarnation the entry names; an answer the gate could not
-    verify holds nothing. Either failure, and not the bound, makes the scope
+    whose rule lapsed is held only by a reader the gate admits to its namespace now
+    (`reads`, asked once a namespace), at the incarnation the entry names; an answer the
+    gate could not verify holds nothing. Either failure, and not the bound, makes the scope
     `removals_unverified`."""
     from server.auth.fail_closed import note_answered_unverified
 
@@ -1030,7 +1063,7 @@ async def _scope(
                 continue
             if r.incarnation == facts.incarnations.get(r.namespace, 0):
                 if r.namespace not in readable:
-                    verdict = await _gate_reads(auth, org, r.namespace)
+                    verdict = await reads(r.namespace)
                     if verdict is None:
                         # A row hidden because the grant could not be read is the server's.
                         note_answered_unverified()
@@ -1044,15 +1077,16 @@ async def _scope(
     return LabelScope(targets=targets, unheld=unheld, removals_unverified=unverified)
 
 
-async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
-    """Whether the gate admits `auth`, the request's principal, to `namespace` at viewer,
-    as `authz.row_reach` admits without the working rule: its caller's own check, the
-    request's audience, then the namespace's default label. None where the caller's own
-    check refused unverified, or the caller's reach of a label namespace could not be
-    verified and its own check refused none; False for any other refusal. Nothing is noted
-    withheld: a namespace a read only holds an entry for is no namespace the read left
-    out."""
+async def _gate_reads(auth: AuthorizationClaims, org: str, namespace: str) -> bool | None:
+    """Whether the gate admits `auth`, the request's principal or one a reader names
+    (`principal_scope`), to `namespace` at viewer, as `authz.row_reach` admits without the
+    working rule: its own check, the request's audience, then the namespace's default
+    label. None where the own check refused unverified, or the reach of a label namespace
+    could not be verified and the own check refused none; False for any other refusal.
+    Nothing is noted withheld: a namespace a read only holds an entry for is no namespace
+    the read left out."""
     from server.auth import authz
+    from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
     reads = await _caller_reads(auth, org, namespace)
@@ -1064,7 +1098,8 @@ async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
     holding = await _holding(auth, org, labels) if labels else "yes"
     if holding != "yes":
         return None if holding == "unverified" else False
-    authz.note_admitted(auth, org, namespace, Role.VIEWER)
+    if isinstance(auth, AuthInfo):
+        authz.note_admitted(auth, org, namespace, Role.VIEWER)
     return True
 
 
@@ -1817,7 +1852,7 @@ async def scope_with_items(
     )
     try:
         with code_entries_once(), label_scope.counting_items(), narrowed:
-            removals = await _scope(auth, org, names, await _removals(org))
+            removals = await _scope(_gate(auth, org), org, names, await _removals(org))
             return await _with_shadows(org, removals, check_items=True)
     except Exception as e:  # noqa: BLE001 — an unread grant counts no row
         log.warning("label scope of org %s unread: %s", log_value(org), error_summary(e))
@@ -2361,6 +2396,37 @@ async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
     return scope
 
 
+async def each_scope_apart(org: str, targets: Iterable[str]) -> dict[str, LabelScope]:
+    """The request's scope over each of `targets` alone (`label_scope.scope`), for a check
+    that keeps the rows each one admits and serves none of them, which rows the caller may
+    not read can bring into the request: the documents that declare the replaces edges
+    naming a write's documents (`link_targets.replacing`). The builds run in one
+    `judged_apart` block, so what they and their takes note stays there, a read of a
+    mirror their item checks make included. A target whose build raised
+    `LabelStateUnavailable`, heard a check it could not verify
+    (`fail_closed.noting_unverified`) or left label state unread (`shadows_unread`) has
+    no scope here, so its rows count as hidden, and the request is marked unverified once
+    the builds end, as it fails closed. That mark, and the time a cold build spends on
+    its label state and item checks, can depend on a target only a row the caller may not
+    read brought in. A request with no principal reads each target's plain filter."""
+    scopes: dict[str, LabelScope] = {}
+    unverified = False
+    with judged_apart():
+        for target in sorted(set(targets)):
+            try:
+                scope, heard = await fail_closed.noting_unverified(label_scope.scope(org, [target]))
+            except LabelStateUnavailable:
+                unverified = True
+                continue
+            if heard or scope.shadows_unread:
+                unverified = True
+                continue
+            scopes[target] = scope
+    if unverified:
+        fail_closed.note_answered_unverified()
+    return scopes
+
+
 @asynccontextmanager
 async def citing(
     org: str, namespace: str, cited: Sequence[Mapping[str, Any]]
@@ -2491,6 +2557,44 @@ def _apart_from_request() -> Iterator[None]:
         per_item_scope.limits_apart(),
     ):
         yield
+
+
+@contextmanager
+def judged_apart() -> Iterator[None]:
+    """Inside the block, the label scopes a read builds and takes keep nothing on the
+    request: they are built in memos of their own (`_scopes_in`) and apart from it
+    (`_apart_from_request`), and what a read under them notes stays in the block: the
+    platform grants that admitted their checks (`request_work.platform_access_held`), the
+    rows they leave out, the counts of them a bound or a failed read left incomplete, the
+    limits they name and the reads of limits their item checks make
+    (`per_item_scope.deciding`), the marks their audience cut leaves on an open count
+    (`reach.counting_uncounted`), the mark of a read of a mirror their item checks make
+    (`request_work.mirror_marks_unnoted`) and a `degraded` entry they note
+    (`degradations.scoped`). For a read of rows that only rows the caller may not read
+    bring into the request and of which nothing but what decides that is served, such as
+    the label check of a document's replacers (`links_read._replacers`): a later read of
+    the request that serves a row of such a namespace builds its scope again and notes
+    what it notes, and the answer's count covers none of the block's rows. A check that
+    could not verify still marks the answer the server's once the block ends
+    (`fail_closed.keeping_unverified`), as it fails closed."""
+    with fail_closed.keeping_unverified(
+        _apart_from_request(),
+        _scopes_in({}, GateChecks()),
+        request_work.platform_access_held(),
+        per_item_scope.deciding(serves_nothing=True),
+        reach.counting_uncounted(_unmarked, _unnoted),
+        request_work.mirror_marks_unnoted(),
+        degradations.scoped(),
+    ):
+        yield
+
+
+def _unmarked() -> None:
+    """An open count's mark, kept by no count (`judged_apart`)."""
+
+
+def _unnoted(shadows: frozenset[str]) -> None:
+    """An open count's withheld shadows, kept by no count (`judged_apart`)."""
 
 
 async def _unloaded_sets(org: str, shadow: str, ids: frozenset[int]) -> tuple[ShadowSet, ...]:

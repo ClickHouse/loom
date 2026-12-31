@@ -54,6 +54,7 @@ from unittest import mock
 import numpy as np
 
 from bench import content_scale_corpus as corpus
+from bench import content_scale_rig as rig
 from bench.content_scale_gates import NEIGHBOUR_COUNTS
 from server.core import ch, content_directory, content_placement, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -769,7 +770,7 @@ def answered_embeds(by_text: Mapping[str, list[float]]) -> Iterator[None]:
     """A search's query embed answered, in this process, with the vector `by_text` holds for
     its text; a text it holds none of loses its search's vector leg."""
 
-    async def documents_vector(text: str, model: str) -> list[float] | None:
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float] | None:
         return by_text.get(text)
 
     with mock.patch.object(content_embedding, "documents_vector", documents_vector):
@@ -783,7 +784,14 @@ def search_of(
 
     async def run() -> content_search.ContentAnswer:
         return await content_search.search(
-            ORG, list(namespaces), text, caller, limit=10, whole_org=whole_org, early=early
+            ORG,
+            list(namespaces),
+            text,
+            caller,
+            limit=10,
+            lexical_weight=rig.LEXICAL_WEIGHT,
+            whole_org=whole_org,
+            early=early,
         )
 
     return run

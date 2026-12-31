@@ -11,13 +11,22 @@ it. A summary lives at its transcript's address with the last path segment
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
+
+from server.knowledge.domain.marks import WORKER_ACTOR
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
 # The revision suffix of a copy read from a meeting transcript.
 MEETING_REVISION = "#meeting"
 SUMMARY_FORMAT = "meeting_summary"
 SUMMARY_SEGMENT, TRANSCRIPT_SEGMENT = "meeting_summary", "recordings"
+# Who writes a summary's `derived_from` edges with no one's choice in it: the sync, and the
+# anchor worker, which only observes an edge's source again. Any other actor of an edge's
+# newest version is taken for a choice of the summary's sources. It can also be an erasure, or
+# whoever wrote the transcript, whose write observes the edge: both leave the edges as they are.
+LINK_PASSES = (SYNC_WORKER_ACTOR, WORKER_ACTOR)
 SUMMARY_CHARS = 200_000  # not a setting: a summary longer than this is cut at a paragraph
 
 
@@ -64,6 +73,34 @@ def clean(markdown: str) -> str:
     return text[: cut if cut > 0 else SUMMARY_CHARS].rstrip()
 
 
+def link_settled(
+    edges: Iterable[Mapping[str, Any]],
+    transcript: tuple[str, str],
+    revision: int,
+    *,
+    recent: bool,
+) -> bool:
+    """Whether a summary built from `revision` of `transcript` (namespace, address) is to
+    keep the `derived_from` edges it has, `edges` being the newest version of each, ended
+    ones included: one links that revision or a later one, where a person's confirm moves
+    it; one links another source, which the sync never sends; someone else wrote or ended
+    one (LINK_PASSES), a choice that stays also where the sync's later write of the summary
+    failed to replace it; or none is live and the text is not `recent`, so the purge may
+    have taken one a person ended. `store.summaries_unlinked` decides the same in SQL."""
+    behind = False
+    for e in edges:
+        if e["actor"] not in LINK_PASSES:
+            return True
+        if e["tombstoned_at"] is not None:
+            continue
+        if (e["target_namespace"], e["target_uri"]) != transcript:
+            return True
+        if int(e["target_revision"]) >= revision:
+            return True
+        behind = True
+    return not (behind or recent)
+
+
 def orphaned(copies: Sequence[Mapping[str, str]], skip: Collection[str]) -> list[str]:
     """The addresses of the summaries among a source's live `copies` whose transcript
     address holds none of them, in address order. `skip`: addresses a turn wrote or
@@ -102,12 +139,14 @@ def moved(copies: Sequence[Mapping[str, str]], skip: Collection[str]) -> list[di
 
 
 __all__ = [
+    "LINK_PASSES",
     "MEETING_REVISION",
     "SUMMARY_CHARS",
     "SUMMARY_FORMAT",
     "SUMMARY_SEGMENT",
     "TRANSCRIPT_SEGMENT",
     "clean",
+    "link_settled",
     "meeting_id_metadata",
     "moved",
     "orphaned",

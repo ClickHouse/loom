@@ -1553,6 +1553,7 @@ def test_cursor_wrap_survives_the_actual_supervisor_handoff(
             success=True,
             partial=context,
             state=state,
+            next_wait=60.0,
         )
 
     asyncio.run(run())

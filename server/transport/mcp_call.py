@@ -1596,6 +1596,16 @@ def _validated_input(
     ):
         input_obj.example_context_lines = 0
     if isinstance(input_obj, CodeSearchInput) and search_reply_is_places(arguments):
+        from server.transport.code_lean import _places_budget
+        from server.transport.code_place_source import public_spelling
+
+        if (
+            not input_obj.cursor
+            and not input_obj.splits_audience()
+            and not input_obj.bodies
+            and _places_budget(arguments)
+        ):
+            input_obj._public_spelling = public_spelling(input_obj.query)
         # The call's budget bounds the places. The op's own would elide the bodies
         # their matching lines come from.
         input_obj.token_budget = 0
