@@ -33814,7 +33814,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1274. **A `curator.status` call decides its store figures before its first read, whichever
+1285. **A `curator.status` call decides its store figures before its first read, whichever
       sections it asks for** (no migration, no setting, no stored form, no wire field;
       `request_work.scope_and_withhold` in `curator_status.handle_curator_status`). N holds
       back the statement count, rows and bytes read of every call under a scope whose
