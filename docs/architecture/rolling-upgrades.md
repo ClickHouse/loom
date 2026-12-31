@@ -33250,8 +33250,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1263. **`/v1/me/sharing-summary` refuses a token that reads below the whole namespace**
       (no migration, no setting, no wire field; no stored row changes). N answers a token
       pinned to a user (`read_user_id`), or whose `read_scope` is `own_user` or
-      `own_session`, 403 `AUTH_INSUFFICIENT` with `reason: narrowed` before any statement
-      (`me_callers.whole_namespace_caller`). N-1 answers such a token the write, recall and
+      `own_session`, 403 `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any
+      call or served row (`me_callers.whole_namespace_caller`). N-1 answers such a token the write, recall and
       served counts of every user and session in the caller's namespaces, and its ledger
       row keeps the statement figures of those reads. While both serve, the same request
       may be answered on N-1 and refused on N. A token that reads the whole namespace, the

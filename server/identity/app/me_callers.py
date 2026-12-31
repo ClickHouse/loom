@@ -206,12 +206,14 @@ async def whole_namespace_caller(request: Request) -> tuple[str, str]:
     """`caller_identity` for a route whose answer counts every user's and session's rows
     of the caller's namespaces. A token that reads below the whole namespace (pinned to a
     user, or narrowed to its user or session; one whose scope does not resolve counts:
-    `request_read_narrowed`) is refused 403 `AUTH_INSUFFICIENT` with `reason: narrowed`
-    before any statement of the route, as the op gate refuses such a token
-    `namespace.summary` and `agents.connected`, which count those rows. Any other token
-    is bound as the request's caller (`context.set_current_auth`), as the op transports
-    bind theirs, so the labels the route reads under are the caller's: no transport binds
-    a caller-API route's caller, and a request with none bound reads every row."""
+    `request_read_narrowed`) is refused before any statement of the route. The op gate
+    refuses such a token the ops that count those rows (`namespace.summary`,
+    `agents.connected`); this route answers 403 `AUTH_INSUFFICIENT` with
+    `reason: narrowed`, as the assistant does, so a client words it as a refusal of the
+    token, not of a role. Any other token is bound as the request's caller
+    (`context.set_current_auth`), as the op transports bind theirs, so the labels the
+    route reads under are the caller's: no transport binds a caller-API route's caller,
+    and a request with none bound reads every row."""
     from server.auth.context import set_current_auth
 
     info, subject, org = await _verified_caller(request)

@@ -493,7 +493,7 @@ than `namespace`:
   it does not name is refused. The caller API's `/v1/me/sharing-summary` counts every
   user's and session's calls and served memories in the caller's namespaces, as
   `namespace.summary` and `agents.connected` do, so it answers such a token 403
-  `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads anything.
+  `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any call or served row.
 
 ## Agent-written rows and the shared layer
 
