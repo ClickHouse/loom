@@ -645,6 +645,107 @@ async def test_the_checks_before_writes_leave_out_a_key_the_apply_leaves(
     assert [h.identity[-1] for h in held] == (["back", "kept_back"] if whole else ["kept_back"])
 
 
+@pytest.mark.parametrize("scope", [_HIDES, _HOLDS], ids=["unheld", "held"])
+async def test_a_shadow_key_is_held_over_a_namespace_row_of_its_key_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
+) -> None:
+    """`notes/k` of the shadow goes back to its text then, which a required suite holds,
+    and the namespace holds a live row of the same key, unchanged since the instant, that
+    carries the removal and serves that text. Fails when, for a caller who does not hold
+    the removal, `held`, `held_total`, the 409 of an apply, its message or the reads the
+    request counts differ from those of a namespace without that row: whether the key is
+    held would tell the caller whether a row it does not read serves the text. Fails too
+    when, for a caller who holds the removal, the key is held or not set back: the commit
+    takes a row of the shadow whose text the namespace serves."""
+    key = f"{_PREFIX}k"
+    seen = []
+    for hidden in (False, True):
+        world = _World(monkeypatch, scope)
+        world.required = True
+        world.changed(_SHADOW, key, _MINE)
+        if hidden:
+            row = _carries(_row(_NS, key, 250, world.at[_SHADOW, key].value))
+            world.at[_NS, key] = world.heads[_NS, key] = row
+        out = await _rollback(dry_run=True)
+        refused: Any = None
+        try:
+            await _rollback(dry_run=False)
+        except ChecksRequiredError as e:
+            refused = (e.message, e.extra)
+        seen.append((_answer(out), refused, world.counted(), world.applied))
+    if scope is _HIDES:
+        assert seen[0] == seen[1]
+    answer, refused, _, applied = seen[1]
+    if scope is _HIDES:
+        assert ([h["memory_key"] for h in answer["held"]], answer["held_total"]) == ([key], 1)
+        assert refused is not None
+        assert applied == []
+    else:
+        assert (answer["held"], answer["held_total"], refused) == ([], 0, None)
+        assert applied == [(_SHADOW, [key], True)]
+
+
+def _unread_by_the_change_read(monkeypatch: pytest.MonkeyPatch, world: _World, head: Any) -> None:
+    """`head` written over the namespace's head of its key, which the change read does not
+    find: it finds the head it was written over."""
+    key = (_NS, head.memory_key)
+    published, world.heads[key] = world.heads[key], head
+    changes = store.rollback_change_rows
+
+    async def _published(*a: Any, **k: Any) -> Any:
+        world.heads[key] = published
+        try:
+            return await changes(*a, **k)
+        finally:
+            world.heads[key] = head
+
+    monkeypatch.setattr(store, "rollback_change_rows", _published)
+
+
+async def _authority_holds(org: str, namespace: str, read: list) -> dict:
+    """The versions `read` as the Postgres authority holds them: unchanged."""
+    return {(str(h.memory_id), h.version): h for h in read}
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["written-since-the-plan", "unpublished"])
+async def test_the_suite_hold_of_a_dry_run_counts_no_read_by_a_head_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A dry run naming `notes/k`, a key of the namespace a required suite covers, whose
+    version then the caller reads. Its live row is one the caller reads, or one the change
+    read did not find that carries the removal: on ClickHouse written after that read, or
+    under Postgres a revision ClickHouse has not published, which the suite hold reads from
+    the authority. Fails when the reads the request counts, the store parts of
+    `Server-Timing` or the ledger row's statement columns differ between the two: the hold
+    leaves that key out and reads no suite for it, so the counts would tell the caller a row
+    it does not read was written."""
+    from server.observability.event_args import request_work_columns
+
+    key = f"{_PREFIX}k"
+    if postgres:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_memory, "revisions_at", _authority_holds)
+    seen = []
+    for moved in (False, True):
+        world = _World(monkeypatch, _HIDES)
+        world.required = True
+        world.changed(_NS, key)
+        if moved:
+            since = _row(_NS, key, 301, f"{key} since").model_copy(
+                update={"memory_id": "22222222-2222-2222-2222-222222222222"}
+            )
+            _unread_by_the_change_read(monkeypatch, world, _carries(since))
+        try:
+            work = request_work.begin()
+            await _rollback(dry_run=True, memory_keys=[key])
+            counted = (request_work_columns(work), request_work.store_parts_withheld())
+        finally:
+            request_work._current.set(None)
+        seen.append((world.counted(), counted))
+    assert seen[0] == seen[1]
+    assert ("suite", _NS) not in seen[1][0]
+
+
 async def test_a_key_of_the_namespace_that_comes_into_the_callers_reads_is_counted_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2601,8 +2601,10 @@ of a name whose rows it may not read each version the scope admits, judged by it
 label and removals (`store.earliest_readable_version`). The reads that judge such a name's
 rows pass over rows the caller does not read, so they run as private work under the op's
 name, the reads that judge which keys the sample may name among them, which read the head
-of a key that comes into the caller's reads (`namespace_rollback.readable`): no statement,
-`Server-Timing` part or span of the request depends on those rows. An applied rollback
+of a key that comes into the caller's reads (`namespace_rollback.readable`), and the suite
+hold's reads of such a name's covered keys, which leave out a head written since the plan
+(`namespace_rollback.held_by_suite`): no statement, `Server-Timing` part or span of the
+request depends on those rows. An applied rollback
 leaves its statements' count and bytes out of `Server-Timing` and its ledger row's
 statement figures out too (`request_work.withhold_store_parts`): the apply reads each
 key's head again by identity as it writes, whatever label a head written since the plan
@@ -2653,7 +2655,12 @@ it under `skipped_already_gone`, as it does a head written between the plan and 
 (`namespace_rollback.apply_rollback`). The checks before any write and the suite hold
 leave such a key out too (`namespace_rollback.refuse_before_writes`,
 `namespace_rollback.held_by_suite`), so neither a refusal, `held_total` nor what they name
-follows that head. The write checks each head again, under its fences on ClickHouse as the
+follows that head. The commit compares a row of the shadow with the namespace's head of its
+key too, and takes a row whose text that head serves. The call's suite hold makes that
+compare only over a head the caller reads: one a removal it does not hold hides counts as
+serving other text, so the key is held and the apply answers 409 `CHECKS_REQUIRED` before
+any write, where the commit would have taken the row, rather than `held` telling the caller
+what that head serves. The write checks each head again, under its fences on ClickHouse as the
 Postgres commit does. A live version written back over a head deleted after the apply read
 it, or a head protected since, has the batch written again from a fresh read on either
 authority, which leaves that key. Any other head written after that read refuses the batch

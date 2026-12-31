@@ -262,16 +262,25 @@ def left_past(rows: Sequence[Mapping[str, Any]], limit: int) -> bool:
     return len(rows) > limit and bounded(rows[limit])
 
 
-async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch: Any) -> list[Held]:
+async def held_by_suite(
+    org: str, namespace: str, plan: svc.RollbackPlan, *, ch: Any, apart: bool = False
+) -> list[Held]:
     """The keys of `plan` a required regression suite holds, in plan order: each
     reinstated version that would serve text its key does not serve now, with no
     satisfied results for that text at the suite's current revision. Read before the
     first write, so a rollback with a held key writes nothing. A plan that reinstates
     nothing reads no suite; a namespace with no required suite costs the one cover read.
-    Only the historical rows and heads of the covered keys are read, a slice at a time. Of a
-    name whose rows the caller may not read whole, a key whose head is no longer the one the
-    plan read is not judged: the apply leaves it (`apply_rollback`), so what is held does not
-    follow that head. Suites that cannot be read raise 503: a plan that cannot say what is
+    Only the historical rows and heads of the covered keys are read, a slice at a time.
+
+    Of a name whose rows the caller may not read whole, a key whose head is no longer the
+    one the plan read is not judged: the apply leaves it (`apply_rollback`), so what is held
+    does not follow that head. The call's check of the shadow compares a row with the
+    namespace's head of its key only when the caller reads that head; one it does not read
+    counts as serving other text, so the key is held, where the commit would take the row,
+    rather than the answer telling the caller what that head serves. The pass's check
+    (`apart`) compares every head: what it holds reaches no answer. These reads run as
+    private work (`_unseen`), so what a dry run counts does not depend on a head the caller
+    does not read. Suites that cannot be read raise 503: a plan that cannot say what is
     held is not answered."""
     if not plan.reinstate:
         return []
@@ -285,18 +294,24 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
         return []
     covered = [a for a in plan.reinstate if cover.covers(a.memory_key)]
     exact = bool(covered) and await leaves_out(org, namespace)
+    reads: Callable[[store.MemoryRow], bool] | None = None
+    if exact and not apart:
+        scope = await label_scope.scope(org, [naming.target_of(namespace)])
+        reads = functools.partial(_admitted, scope)
     # The apply stamps its own time; the stamp is no part of the content the suites judge.
     stamp = naive_utc_now()
     held: list[Held] = []
-    for start in range(0, len(covered), _INSERT_BATCH):
-        reinstated, _ = await _unmoved_reinstated(
-            org, namespace, covered[start : start + _INSERT_BATCH], exact=exact, ch=ch
-        )
-        held += await suite_holds.held_now(
-            [_reinstate_row(h, head, stamp) for h, head in reinstated],
-            {store.identity_key(head): head for _, head in reinstated},
-            ch=ch,
-        )
+    with _unseen() if exact else contextlib.nullcontext():
+        for start in range(0, len(covered), _INSERT_BATCH):
+            reinstated, _ = await _unmoved_reinstated(
+                org, namespace, covered[start : start + _INSERT_BATCH], exact=exact, ch=ch
+            )
+            held += await suite_holds.held_now(
+                [_reinstate_row(h, head, stamp) for h, head in reinstated],
+                {store.identity_key(head): head for _, head in reinstated},
+                ch=ch,
+                reads=reads,
+            )
     return held
 
 
@@ -1431,7 +1446,7 @@ async def _unrefused(
 
     if not plan.reinstate:
         return [], {}
-    refused = {h.identity for h in await held_by_suite(org, name, plan, ch=ch)}
+    refused = {h.identity for h in await held_by_suite(org, name, plan, ch=ch, apart=True)}
     policy = await blacklist_guard.capture_policy(org)
     for start in range(0, len(plan.reinstate), _INSERT_BATCH):
         pairs = await _reinstated_in_plan_order(

@@ -29727,12 +29727,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       included, is left and counted under `skipped_already_gone`, and the checks before
       any write and the suite hold leave it out; on ClickHouse N's write checks those
       heads again under its fences, so a head written after the apply read it answers 503
-      `ADMISSION_CONTENDED`, but for one deleted under a live version written back, which
-      has the batch written again and the key left, as under Postgres. N-1 reinstates over
-      such a head, judges it in its suite hold, and on ClickHouse writes over a head
-      written after its read. The task after the answer writes the namespace's keys whose
-      head the caller does not read before the shadow's. An applied call of such a caller
-      marks its ledger row as one that touched a labelled row. Under the Postgres
+      `ADMISSION_CONTENDED`, but for one protected since, or deleted under a live version
+      written back, which has the batch written again and the key left, as under
+      Postgres. N's suite hold compares a row of the shadow with the namespace's head of
+      its key only when the caller reads that head, and holds the key otherwise. N-1
+      reinstates over such a head, judges it in its suite hold, compares a row of the
+      shadow with a namespace head the caller does not read, and on ClickHouse writes over
+      a head written after its read. The task after the answer writes the namespace's keys
+      whose head the caller does not read before the shadow's. An applied call of such a
+      caller marks its ledger row as one that touched a labelled row. Under the Postgres
       authority N's call waits for a name the caller reads whole at its barrier and, of
       the other names, for the revisions whose journal row its scope admits or is not
       found, read in one statement of at most 1,000 rows, owed deliveries and delivery
