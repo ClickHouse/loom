@@ -34258,7 +34258,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_stewardship_target_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1299. **`knowledge.source.list` counts `held_now` for a namespace admin alone** (no
+1302. **`knowledge.source.list` counts `held_now` for a namespace admin alone** (no
       migration, no setting, no stored form; the field's answer changes;
       `sources._count_held` asks `_WorkerViewer.admin_in` before it loads the scope). On N,
       a caller who is not an admin of the namespace, or whose request an audience narrows,
