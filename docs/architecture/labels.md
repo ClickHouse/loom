@@ -3876,6 +3876,22 @@ reads the label columns of the memory rows it exports, so its row carries the en
 `high` row there that carries a removal. A subject whose rows carry no label stores no
 `row_labels`.
 
+The rows Loom writes one per document it removes, defers, purges or rewrites
+(`knowledge.document.removed`, `.deferred`, `.purged`, `.rewritten`) name the document by
+`address_hmac` alone and store no `row_labels`: their writers read no label of the copy,
+which can be a source's copy stored under its upload's label with a removal. The audit
+readers serve such a row only to a caller whose label scope leaves no row of the namespace
+it is filed under out (`LabelScope.leaves_out`, `audit_pages.documents_served`), and no
+row of one document filed under a shadow. The scope decides for every such row of the
+namespace, never the row: nothing in it tells whether its document is one the scope
+leaves out. A read of one namespace (`audit.list` with `namespace`, a snapshot's audit
+tail) leaves them out in its statement before any row is read; the readers across
+namespaces (`audit.list` without one, the compliance pack's audit section, an
+`erasure.export` audit section) leave them out row by row, and the answer takes the scope
+that let one in again, so what it admitted is noted for the run's record. The document
+check by day reads no hash for such a caller, and the compliance pack's size estimate
+counts none of them for any caller, as it counts no labelled row.
+
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the

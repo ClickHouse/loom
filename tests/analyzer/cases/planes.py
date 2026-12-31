@@ -1955,7 +1955,9 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     the source rows and the sync states' copies are read from Postgres, which this drive
     answers with none)."""
     from server.core import pg_cursors
+    from server.insights.domain.compliance import Window
     from server.insights.store import audit as A
+    from server.insights.store import compliance
     from server.knowledge.store import pg_sources
     from server.knowledge.store import sources as S
 
@@ -1966,6 +1968,10 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
     document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
     await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    # A reader whose label scope leaves a row of the namespace out: no row of one document.
+    await A.list_page(ORG, **scope, per_document=False, limit=101, ch=ch)
+    window = Window(_DT - _dt.timedelta(days=1), _DT)
+    await compliance.audit_estimate(ORG, **scope, window=window, row_bytes=200, ch=ch)
     mirrors = {
         "scope_where": " AND namespace IN {mirrors:Array(String)}",
         "scope_params": {"mirrors": ["acl-" + "a" * 24]},

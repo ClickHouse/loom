@@ -31070,6 +31070,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_memory_record_write_validation.py` check N's side; the
       mixed-version gate does not check this rule.
 
+1182. **An audit row of one document's removal, deferral, purge or rewrite goes only to a
+      reader whose label scope leaves no row of its namespace out** (no migration, no
+      setting, no stored form, no wire field; `audit_pages.documents_served`). On N,
+      `audit.list` with or without `namespace`, the audit tail of `namespace.snapshot` and
+      the audit section of `erasure.export` serve a `knowledge.document.removed`,
+      `.deferred`, `.purged` or `.rewritten` row only to a caller whose label scope of the
+      namespace the row is filed under leaves no row out, and a read of one namespace
+      leaves those rows out in its statement. N's document check by `document_source` and
+      `document_day` reads no hash for such a caller and answers no row, and N's compliance
+      pack estimate counts none of those rows for any caller. N-1 serves them to every
+      reader of the namespace, answers the day's hashes, and counts them in the estimate.
+      While both serve, one listing can answer those rows or not by the replica that
+      serves it. Both builds write the same rows, so a rollback needs no step, and no
+      operator step is needed. `tests/unit/test_document_rows_labels.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

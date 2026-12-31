@@ -643,6 +643,13 @@ collection: it is listed only to a caller the decision's own check admits, on it
 under no audience, as the decision is read, while the decision governs from the item the
 row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
+A row of one document's removal, deferral, purge or rewrite (`knowledge.document.*`)
+carries no label, though the document can be a copy the caller's labels leave out, so the
+same readers list it only to a caller whose label scope leaves no row of its namespace out
+([checking whether a document was deleted](../memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+A read of one namespace leaves those rows out in its statement, decided from the scope
+before any row is read, so its pages read none of them past; a read across the org leaves
+them out row by row, by the namespace each is filed under.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

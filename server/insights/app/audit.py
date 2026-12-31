@@ -66,7 +66,7 @@ async def audit_rows_for_request(
         return (await audit_pages.served(org, rows))[:limit]
 
     rows = await audit_pages.decided(decide())
-    await audit_label.answered(org, (r.subject for r in rows))
+    await audit_pages.answered(org, map(audit_pages.judged, rows))
     return rows
 
 
@@ -129,12 +129,14 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
     """The newest `n` rows of `namespace` the caller's label scope admits, newest first,
     read on past the rows it leaves out (`audit_pages.filled`): fewer only when the
     namespace holds fewer or the read reached its bound, so how many it answers tells
-    nothing of those left out."""
+    nothing of those left out. Its rows of one document only where the scope leaves no row
+    of the namespace out, decided before any row is read (`audit_pages.documents_served`)."""
     read = partial(
         audit_repo.list_page,
         org,
         scope_where=" AND namespace = {ns:String}",
         scope_params={"ns": namespace},
+        per_document=bool(await audit_pages.documents_served(org, [namespace])),
         ch=ch,
     )
 
@@ -264,11 +266,15 @@ async def _document_match(input: AuditListInput, ns: str) -> audit_repo.Document
     rows on. `document` takes each address the value may name (`_addresses_of`). A day
     takes the hashes its `.removed` and `.deferred` rows name, MAX_DAY_DOCUMENTS
     documents at most, with the keyed hash this computes from each sha256 among them
-    (`sha256_hmac`), paired with it."""
+    (`sha256_hmac`), paired with it; none, reading no row, for a caller not served the
+    namespace's rows of one document (`audit_pages.documents_served`), since those rows
+    may name a copy its label scope leaves out."""
     if input.document is not None:
         addresses = await _addresses_of(input.org, ns, input.document)
         return _match_of(input.org, addresses, (ns,), addresses)
     assert input.document_source is not None and input.document_day is not None
+    if not await audit_pages.documents_served(input.org, [ns]):
+        return audit_repo.DocumentMatch([], [], [], {})
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
     # A document's rows name it in two forms at most, so twice the cap in hashes holds the
@@ -339,15 +345,17 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
-    when the caller's label scope admits its label (`audit_label.served`), a copy's source
-    name, and a copy rule run's source counts, only to a caller who reads that source, the
-    namespaces of a changed default label, the namespace at the other end of a document
-    move, the namespaces a declassification dropped, the namespace a restored snapshot
-    was taken from and the namespace of a forked procedure's original only to one who
-    reads them, the namespaces an account's, a token's or a consent's row lists as held
-    only as the caller's read of the whole org shows them, beside the namespace the row
-    is filed under, and a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to.
+    when the caller's label scope admits its label (`audit_label.served`), a row of one
+    document only where that scope leaves no row of its namespace out
+    (`audit_pages.documents_served`), a copy's source name, and a copy rule run's source
+    counts, only to a caller who reads that source, the namespaces of a changed default
+    label, the namespace at the other end of a document move, the namespaces a
+    declassification dropped, the namespace a restored snapshot was taken from and the
+    namespace of a forked procedure's original only to one who reads them, the
+    namespaces an account's, a token's or a consent's row lists as held only as the
+    caller's read of the whole org shows them, beside the namespace the row is filed
+    under, and a repository group edit's members, or a trunk access change's branches,
+    only to one `code.repos` lists them to.
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
     share one depends on the rows left out: the label filter runs as a page's does
@@ -357,7 +365,7 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     rows alone, keep their platform-access rows and handler checks. A check that could not
     be made still marks the request."""
     served = await audit_pages.decided(audit_pages.served(org, page))
-    await audit_label.answered(org, (r.subject for r in served))
+    await audit_pages.answered(org, map(audit_pages.judged, served))
     return await audit_pages.unseen(_answered(org, served, notes=False))
 
 
@@ -523,6 +531,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ch = get_client()
     scope_where = ""
     params: dict[str, Any] = {}
+    per_document = True
     if input.namespace:
         # The op sets skip_namespace_authz so the org-wide read reaches the
         # handler; a named namespace takes the gate here, as a read of it would
@@ -535,6 +544,10 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
         await gate_row("audit.list")
+        # Its rows of one document only to a caller whose label scope leaves no row of it
+        # out, decided before any row is read: an org-wide read cuts them row by row
+        # (`audit_pages.served`).
+        per_document = bool(await audit_pages.documents_served(input.org, [input.namespace]))
         params["ns"] = input.namespace
         # The org layer's vocabulary rows beside the namespace's own: the namespace
         # inherits the org's terms, so their history is part of its own.
@@ -581,6 +594,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         until=input.until,
         document=document,
         term=ontology_term,
+        per_document=per_document,
         ch=ch,
     )
     listing = list_scope(input, "audit.list")

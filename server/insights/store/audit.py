@@ -116,6 +116,18 @@ DOCUMENT_EVENTS = (
     "knowledge.document.rewritten",
     "erasure.hold_wait.finished",
 )
+# The rows Loom writes one per document it removed, deferred, purged or rewritten. Each
+# names its document by `address_hmac` alone and carries no label (`audit_label.FIELD`),
+# though the document may be a copy the reader's label scope leaves out: a source's copy
+# is stored in its namespace under its upload's label, which can carry a removal entry.
+# So a reader is served them only where its scope of their namespace leaves no row out
+# (`audit_pages.documents_served`).
+PER_DOCUMENT_EVENTS = (
+    "knowledge.document.removed",
+    "knowledge.document.deferred",
+    "knowledge.document.purged",
+    "knowledge.document.rewritten",
+)
 _DOCUMENT_MATCH = (
     " AND event_type IN {doc_events:Array(String)}"
     " AND (JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}"
@@ -249,6 +261,7 @@ async def list_page(
     purged: DocumentMatch | None = None,
     term: tuple[str, str | None] | None = None,
     reasons: Sequence[str] = (),
+    per_document: bool = True,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[AuditRow]:
@@ -267,7 +280,7 @@ async def list_page(
     `knowledge.document.purged` row's two fields (`_purge_match`). `term` = (kind,
     name or None) keeps only the ONTOLOGY_EVENTS rows of terms of that kind, of that exact
     name when given, that are no dry run. `reasons` keeps only the rows whose subject's
-    `reason` is one of them."""
+    `reason` is one of them. `per_document` false leaves out the PER_DOCUMENT_EVENTS rows."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
@@ -321,6 +334,9 @@ async def list_page(
     if reasons:
         where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
         params["reasons"] = list(reasons)
+    if not per_document:
+        where += " AND event_type NOT IN {per_document_events:Array(String)}"
+        params["per_document_events"] = list(PER_DOCUMENT_EVENTS)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,

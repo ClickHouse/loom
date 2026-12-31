@@ -260,7 +260,9 @@ async def test_server_timing_is_the_same_with_or_without_rows_left_out(
     Every read of a page, its first included, runs as private work, so its counted parts
     are the same whether the page read past rows left out or not: here the hidden rows sit
     among the page's first rows, which a counted first read would show in its rows and
-    bytes. A page that counted its first read fails here."""
+    bytes. The one load counted is the caller's label scope of the namespace, taken before
+    any read to decide whether the page reads its rows of one document, which the fixture
+    notes as one statement of one row. A page that counted its first read fails here."""
     from server.transport.http import server_timing_header
 
     shown = [_row(n, hidden=False) for n in (7, 4)]
@@ -275,7 +277,7 @@ async def test_server_timing_is_the_same_with_or_without_rows_left_out(
             request_work._current.set(None)
         assert [r.request_id for r in page.rows] == ["shown-read-0007", "shown-read-0004"]
         assert page.next_cursor is None and store.reads
-        assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (0, 0, 0)
+        assert (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes) == (1, 1, 100)
     assert headers[0] == headers[1] == "app;dur=0, handler;dur=0"
 
 
