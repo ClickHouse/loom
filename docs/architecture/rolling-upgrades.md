@@ -33385,7 +33385,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1175. **A document rule resolves its address under the caller's label scope** (no
+1268. **A document rule resolves its address under the caller's label scope** (no
       migration, no setting, no wire field; no stored row changes shape;
       `source_set_rules._resolve_documents`, `sources.document_addresses_in`). Of a
       source whose copies live in its namespace, `knowledge.source.set_rules` on N
