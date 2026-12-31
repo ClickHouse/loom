@@ -31466,6 +31466,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_report_reads_work.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1197. **A decision's claims and outcome digests are computed over any text** (no
+      migration, setting or wire field; the answer differs by build). N computes the
+      digest of a record whose scenario, outcome, reasoning, alternatives or realized
+      outcome holds half of a surrogate pair, which UTF-8 does not encode, where N-1
+      answers an error wherever it would compute one: a `decision.record` over such a
+      record, a `decision.outcome` of one, and the reads and drafts that compare a
+      document's decisions. The digest of every other text is the same on both builds, so
+      an edge either build stored compares equal on the other. A digest N stores for such
+      a text is 32 hex like any other; N-1 reads the edge and answers that error where it
+      would compute the digest to compare. `tests/unit/test_decision_digest.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
