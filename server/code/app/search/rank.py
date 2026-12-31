@@ -18,6 +18,7 @@ from server.code.app.search.priors import (
     _apply_kind_prior,
     _apply_outcome_boost,
     _catalogue_penalty,
+    _function_report,
     _generated_penalty,
     _kind_prior_table,
     _noise_path,
@@ -34,6 +35,7 @@ from server.code.app.search.stem_files import (
 )
 from server.code.app.search.window import _diversify
 from server.code.app.spans import code_span, span_attrs
+from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -164,6 +166,7 @@ async def _rank_units(
         for row in (*(row for row, _ in fused), *st.definition_rows)
     }
 
+    kind_table = _kind_prior_table(kind_prior)
     stems = {}
     if (
         ranked
@@ -175,6 +178,7 @@ async def _rank_units(
         and not rerank_plan[0]
         and connectivity == "off"
         and not exclude_unit_ids
+        and not _function_report(kind_table, code_tokens(query))
     ):
         stems = await stem_definitions(repo, org, ns, st, query)
         include_definitions(stems, ranked, symbol_ids_of)
@@ -208,7 +212,6 @@ async def _rank_units(
     # skipped when the query names a file or asks about tests; structural phrasing ("the
     # class that ...") prefers the named kind. Under `functions_first` a long question is
     # ranked functions first, unless the rerank seam below has a reranker to call.
-    kind_table = _kind_prior_table(kind_prior)
     kind_explain = ""
     if kind_table is not None:
         ranked, kind_explain = _apply_kind_prior(

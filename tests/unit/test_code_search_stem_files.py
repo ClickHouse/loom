@@ -182,3 +182,18 @@ async def test_package_lookup_keeps_the_file_lookup_timeout(
     assert result.units
     assert "file definitions cut at the deadline" in result.partial_reason
     assert "package entries skipped" in result.partial_reason
+
+
+@pytest.mark.parametrize("present", [True, False])
+async def test_matching_class_respects_functions_first(
+    monkeypatch: pytest.MonkeyPatch, present: bool
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 4)
+    repo = _Source("src/Parse.java", present=present)
+    result = await _results(repo, kind_prior="functions_first")
+    assert repo.reads == 0
+    assert any(unit.path == repo.path for unit in result.units) == present
+    if present:
+        assert "kind_prior=functions_first:moved" in result.score_explanation
+    assert result.units[0].kind == "function"
