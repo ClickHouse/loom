@@ -808,9 +808,9 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A decision a rerun cannot split stays readable to the whole namespace once the
-    copies retire. Fails when the switch's note leaves one out or its reason, or names one
-    a rerun of the split takes again, or one left `unrecorded`, which rows of the mirror
-    decide."""
+    copies retire. Fails when the switch's note leaves out one the collection's own rows
+    leave for a person, or its reason, or names one a rerun of the split takes again, or
+    one left `refused` or `unrecorded`, which rows of the mirror decide."""
     _assign()
     left = {
         "decision:b": "refused",
@@ -831,7 +831,7 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
         asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
     assert [str(n) for n in noted] == [
         "knowledge.source.worker_assign: decisions_left "
-        "(edited: decision:a, decision:d; refused: decision:b; unread: decision:e)"
+        "(edited: decision:a, decision:d; unread: decision:e)"
     ]
 
 

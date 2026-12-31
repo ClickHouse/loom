@@ -163,7 +163,11 @@ def test_activation_reads_the_guides_and_pins_the_member_took_up(shared: Shared)
     )
     shared.ok(shared.owner, "memory.pin", {**team, "memory_key": "clock", "value": pin})
     home = {"namespace": shared.home, "agent": "setup"}
-    shared.ok(shared.member, "memory.set", {**home, "memory_key": "recent", "value": recent})
+    shared.ok(
+        shared.member,
+        "memory.set",
+        {**home, "memory_key": "recent", "value": recent, "labels": []},
+    )
     shared.ok(shared.member, "memory.pin", {**home, "memory_key": "check", "value": home_pin})
 
     def activate() -> str:

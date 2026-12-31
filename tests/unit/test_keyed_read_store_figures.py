@@ -78,7 +78,7 @@ from server.memory.app import records as records_app
 from server.memory.app import update as memory_update
 from server.memory.app.decision_trust import RowTrust
 from server.memory.store import past_time as past_time_store
-from server.memory.store import pg_memory, pg_records, records
+from server.memory.store import pg_memory, pg_records, reads, records
 from server.memory.store.reads import kind_heads_for_write
 from server.memory.store.rows import IdHead
 from server.observability import audit, degradations
@@ -213,6 +213,22 @@ async def test_a_read_at_keys_under_the_plain_filter_keeps_its_figures(
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize(
+    ("scope", "held"),
+    [(LEAVES_REMOVED_OUT, True), (READS_A_SET, False), (PLAIN, False)],
+    ids=["leaves removed rows out", "reads a set", "plain"],
+)
+async def test_a_read_of_a_namespaces_own_heads_holds_its_figures_back_where_it_can_leave_one(
+    scope: LabelScope, held: bool, scope_of: Callable[[LabelScope], None]
+) -> None:
+    """`own_heads_by_ids` reads no shadow row (`label_scope.without_shadows`): a scope that
+    leaves removed rows of the namespace out holds the figures back, and one whose only
+    rows to leave out are a shadow's reads none of them and keeps them."""
+    scope_of(scope)
+    assert await _withheld(lambda ch: memory_repo.own_heads_by_ids(ORG, NS, [MID], ch=ch)) is held
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
 async def test_a_read_under_a_shadows_own_name_holds_its_figures_back() -> None:
     """A scope of the shadow's own name reads every row there, whatever set it carries."""
     in_shadow = memory_repo.Identity(org=ORG, namespace=SHADOW, agent="a")
@@ -288,6 +304,7 @@ WRITE_READS: dict[str, Read] = {
         ORG, NS, "schema", "k", ch=ch
     ),
     "heads_by_ids_for_write": lambda ch: memory_repo.heads_by_ids_for_write(ORG, NS, [MID], ch=ch),
+    "settling_heads_by_ids": lambda ch: reads.settling_heads_by_ids(ORG, NS, [MID], ch=ch),
     "kind_heads_for_write": lambda ch: kind_heads_for_write(ORG, NS, ["k"], ch=ch),
     "label_heads_by_identity_keys": lambda ch: memory_repo.label_heads_by_identity_keys(
         [(ORG, NS, "a", "-", "-", "k")], ch=ch
