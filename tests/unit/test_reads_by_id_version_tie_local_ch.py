@@ -6,7 +6,8 @@ live versions and the statuses. A newer row under either name answers before an 
 and an undeleted one before a deleted one where the read serves both. A newer row of the
 shadow under a label set the reader does not hold answers only where the read tests no
 label condition and its caller judges the row: the key of an id, a declared list's heads.
-`test_corrections.py` holds the fold of the newest live versions."""
+An id under two keys of the namespace, one of them deleted since, answers by its live key.
+`test_corrections.py` holds the picked entries the newest live versions leave out."""
 
 from __future__ import annotations
 
@@ -31,13 +32,16 @@ UNHELD_SET, UNHELD_ENTRY = 8, f"{TARGET}#2"
 # `TIED`: both names hold it at one version. `AHEAD`: the shadow holds the newer version.
 # `GONE`: the namespace's own row is the newer one and deleted, the shadow's is live.
 # `UNREAD`: the shadow holds the newer version, under the set the reader does not hold.
-TIED, AHEAD, GONE, UNREAD = (str(uuid.UUID(int=i)) for i in (1, 2, 3, 12))
+# `MOVED`: the namespace holds it under two keys, as its restore into itself under another
+# agent leaves an id, and the key it was first written under is deleted since: that key's
+# tombstone is the id's newest version.
+TIED, AHEAD, GONE, UNREAD, MOVED = (str(uuid.UUID(int=i)) for i in (1, 2, 3, 12, 13))
 # Each at one version under both names, the namespace's own a `high` row past its
 # retention. Eight of them: a statement that names no order for an id's two rows returns
 # them in the engine's own, which differs from one id to the next.
 LAPSED = tuple(str(uuid.UUID(int=i)) for i in range(4, 12))
 # Each id under a key of its own: the table keeps one row a key.
-_KEY = {TIED: "tied", AHEAD: "ahead", GONE: "gone", UNREAD: "unread"} | {
+_KEY = {TIED: "tied", AHEAD: "ahead", GONE: "gone", UNREAD: "unread", MOVED: "moved"} | {
     mid: f"lapsed-{n}" for n, mid in enumerate(LAPSED)
 }
 _COLUMNS = (
@@ -57,16 +61,18 @@ def _values(
     lapsed: bool = False,
     deleted: bool = False,
     label_set: int = LABEL_SET,
+    agent: str = "",
 ) -> str:
     """One version of the id as SQL values: the namespace's own row under agent `a` with
     the status `conflicted`, its shadow's under agent `b` with the status `active` and
-    `label_set`, by default the set the reader reads."""
+    `label_set`, by default the set the reader reads. `agent` names another agent, so
+    another key."""
     own = namespace == TARGET
-    agent, status = ("a", "conflicted") if own else ("b", "active")
+    writer, status = ("a", "conflicted") if own else ("b", "active")
     retention = "'high', now() - INTERVAL 1 HOUR" if lapsed else "'', NULL"
     return (
-        f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{_KEY[mid]}', '{mid}', 'fact', 'v',"
-        f" '{status}', {version}, {0 if own else label_set}, {retention},"
+        f"('{ORG}', '{namespace}', '{agent or writer}', '-', '-', '{_KEY[mid]}', '{mid}',"
+        f" 'fact', 'v', '{status}', {version}, {0 if own else label_set}, {retention},"
         f" {'now()' if deleted else 'NULL'})"
     )
 
@@ -93,6 +99,8 @@ _ROWS = {
         _values(AHEAD, TARGET, 4),
         _values(GONE, TARGET, 6, deleted=True),
         _values(UNREAD, TARGET, 4),
+        _values(MOVED, TARGET, 9, deleted=True),
+        _values(MOVED, TARGET, 5, agent="c"),
         *(_values(mid, TARGET, 3, lapsed=True) for mid in LAPSED),
     ],
 }
@@ -113,7 +121,8 @@ _DOCUMENTS = {
 @pytest.fixture(scope="module", params=["shadow first", "namespace first"])
 def db(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
     """The rows of each name in an insert of their own, in either order, so the two rows of
-    an id or of a source sit in two parts; the history holds the same versions."""
+    an id or of a source sit in two parts, except `MOVED`'s, both the namespace's, which
+    share one; the history holds the same versions."""
     kept = KeptCH(
         tmp_path_factory.mktemp("version-tie"),
         ddl("memory"),
@@ -306,8 +315,9 @@ async def test_the_newest_live_version_is_that_of_the_row_a_read_by_id_picks(db:
     to nobody, so the id is absent, and the live row of `GONE` is its shadow's. Fails when
     the statement names no order for the two names' rows of an id: where the shadow's row
     comes back first it is the one kept, and answers for that id of `LAPSED`. Fails when
-    the pick comes before the label condition: the condition then leaves out the shadow's
-    version, and `UNREAD` is absent."""
+    the statement keeps both rows: the shadow's then answers for each id of `LAPSED`, whose
+    own the read leaves out. Fails when the pick comes before the label condition: the
+    condition then leaves out the shadow's version, and `UNREAD` is absent."""
     found = await reads.versions_by_ids(
         ORG,
         TARGET,
@@ -342,3 +352,41 @@ async def test_the_statuses_hold_one_entry_an_id(db: KeptCH) -> None:
             *((mid, "conflicted", True) for mid in LAPSED),
         ]
     )
+
+
+async def test_the_statuses_answer_by_the_live_key_of_an_id_under_two_keys(db: KeptCH) -> None:
+    """A read by id finds `MOVED` under its live key, and the statuses answer with that
+    key's row. Fails when the statement judges an id by its newest version under any key
+    of a name: that version is the deleted key's tombstone, and the id reads `deleted`."""
+    row = await reads.get_by_id(
+        MOVED,
+        scope=WHOLE_NAMESPACE,
+        org=ORG,
+        namespace=TARGET,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert row is not None and (row.agent, row.version) == ("c", 5)
+    found = await reads.statuses_by_ids(
+        ORG,
+        TARGET,
+        [MOVED],
+        scope=WHOLE_NAMESPACE,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert [(r["memory_id"], r["status"]) for r in found] == [(MOVED, "conflicted")]
+
+
+async def test_the_newest_live_version_is_that_of_the_live_key_of_an_id_under_two_keys(
+    db: KeptCH,
+) -> None:
+    """The newest live version of `MOVED` is its live key's, the version of the row a read
+    by id finds. Fails when the statement judges an id by its newest version under any key
+    of a name: that version is the deleted key's tombstone, and the id is absent."""
+    found = await reads.versions_by_ids(
+        ORG,
+        TARGET,
+        [MOVED],
+        scope=WHOLE_NAMESPACE,
+        ch=db,  # type: ignore[arg-type]
+    )
+    assert found == {MOVED: 5}
