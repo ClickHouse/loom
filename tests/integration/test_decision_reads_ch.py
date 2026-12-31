@@ -443,7 +443,8 @@ async def test_a_rewrite_queues_no_mutation_and_the_record_time_history_keeps_th
 async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_table(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a scrub leaves a lower row of one of its records in a record table or a
+    """Fails when a scrub leaves a lower row of one of its records in a record table, but the
+    copy of its new row at the version it was first written at (`delete_below`), or a
     conflict row naming one, sends more than one delete a table for 50 records, or refuses
     to empty a required field."""
     key = await _decide(org, f"Which region serves Europe {uuid.uuid4().hex[:6]}")
@@ -496,14 +497,19 @@ async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_tab
     top = stored[closed[0]]["version"]
     params = {"org": org, "ns": NS, "ids": closed, "top": top}
     for table in RECORD_TABLES:
-        assert (
-            await _count(
-                f"loom.{table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
-                " AND record_id IN {ids:Array(UUID)} AND version < {top:UInt64}",
-                params,
+        lower = (
+            f"loom.{table} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND record_id IN {ids:Array(UUID)} AND version < {top:UInt64}"
+        )
+        # The history keeps one copy a record, which holds the scrubbed text alone.
+        kept = len(closed) if table == "memory_record_versions" else 0
+        assert await _count(lower, params) == kept, table
+        if kept:
+            copies = await client.query_all(f"SELECT record_id, record_json FROM {lower}", params)
+            assert {str(c["record_id"]) for c in copies} == set(closed)
+            assert all(
+                c["record_json"] == stored[str(c["record_id"])]["record_json"] for c in copies
             )
-            == 0
-        ), table
     assert (
         await _count(
             "loom.memory_record_conflicts WHERE org = {org:String} AND namespace = {ns:String}",
