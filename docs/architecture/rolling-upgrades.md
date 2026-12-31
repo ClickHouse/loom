@@ -34099,7 +34099,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1291. **`memory.record.query` at a past time leaves the records an erasure's fence holds
+1296. **`memory.record.query` at a past time leaves the records an erasure's fence holds
       out before its `LIMIT`** (no migration, setting, stored form or wire field;
       `past_time.unfenced_read`, `record_query._build_record_query_at`). While a user
       erasure, or an erasure of a person's words whose decision reach covers the
