@@ -786,21 +786,33 @@ on the version it is served or on another version of its row the caller's labels
 record names: a review of a person's kept version folds for a reader of that version, not for every reader of the
 revision they share from it, which keeps its text. A share or a relabel writes that revision with the kept version's
 attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
-version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
-`decision.review` answers is folded the same way, and a person whose earlier confirm folds for no reader has their next
-one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds
-where the attestation columns still name them too: the confirmation readers fold from those columns stands on no
-record their read holds, at most a confirm or an upgrade record stored on a version they do not read, so it is no
-repeat, and their withdraw takes back the record behind it. A withdraw that folds for no reader (one an older build
-recorded, or one made on a version the caller no longer reads) leaves the confirmation or mark it took back standing in
-their reads, a mark on a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes
-back that record. A mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status:
-the decision reads `rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs,
-and a namespace admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set
-the caller does not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search,
-`context.pack`'s included, leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A
-passage hit is still served with its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the
-confirmation is folded from the head.
+version's confirmer. On such a decision a review record that names no version folds for no reader. The `verified_by` and
+`verified_at` a review writes, which every reader of the revision is served, are projected from the records made on the
+revision's own row at its label set alone, on versions that carry no removal entry the revision does not, so no later
+review writes the kept version's confirmer there, and a review that changes what those records project replaces the
+columns a share carried. The `confirmation` `decision.review` answers is folded the same way, and a person whose earlier
+confirm folds for no reader, or only on their own kept version, has their next one recorded, by `decision.review`,
+`memory.verify` or `stewardship.review`, rather than taken as a repeat. That holds where the attestation columns still
+name them too: the confirmation readers fold from those columns stands on no record their read holds, at most a confirm
+or an upgrade record stored on a version they do not read, so it is no repeat, and their withdraw takes back the record
+behind it. A revoke, or a steward's correction request or request for evidence, clears only a confirmation the caller's
+reads fold, and the record limit (422 `review_history_full`) counts only the records the caller reads, except for a
+withdraw that would reopen the decision. Past the limit among every record of the decision, a review and the background
+leg write from the records every reader of the revision reads, and neither reopens the decision or moves its sources
+back to live, since a mark the caller cannot read may hold it rejected: a withdraw that would reopen it there is refused
+422 `review_history_full`. Its status there moves only towards `rejected`: a mark taken there is final, since its
+maker's withdraw would reopen the decision, and the leg can reject the decision over a mark among those records whose
+withdraw is not among them (made on a version under another label set or carrying a removal entry the revision does not,
+on another row key, or by an older build). A withdraw that folds for no reader (one an older build recorded, or one made
+on a version the caller no longer reads) leaves the confirmation or mark it took back standing in their reads, a mark on
+a decision that withdraw reopened included: its maker is offered the withdraw again, and it takes back that record. A
+mark that folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads
+`rejected` with no `marked_wrong`, and no withdraw reopens it: its marker's finds no mark of theirs, and a namespace
+admin's takes back no mark the admin cannot read. When a decision's head has since moved to a label set the caller does
+not read, `memory.related` and `memory.timeline` serve it without them, and a fresh search, `context.pack`'s included,
+leaves out a fact or anchor hit whose head it cannot read, as one whose head is gone. A passage hit is still served with
+its `origin` and people fields, and its `confirmation` reads `unconfirmed`, since the confirmation is folded from the
+head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |

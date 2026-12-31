@@ -1690,9 +1690,10 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 must never bring back what an erasure reached. An erasure leaves its own marks: it stamps
 every chunk of its scope, a deleted document's too, and supersedes a live row in place.
 Restore also reads the erasure ledger for an erasure that may reach the document and had
-not finished when the document was written: of its namespace, of a namespace list naming
-it, or of the user who wrote the restored revision (of any user, for the live leftovers of
-a cut-off restore, which no signature ties to a writer).
+not finished when the document was written: of its namespace (the target's, for a
+document a labelled write stored in the target's derived shadow), of a namespace list
+naming it, or of the user who wrote the restored revision (of any user, for the live
+leftovers of a cut-off restore, which no signature ties to a writer).
 
 It reads the ledger before writing the row and again after: when the second read finds an
 erasure, it takes back what it wrote, and it does the same when anything fails once it

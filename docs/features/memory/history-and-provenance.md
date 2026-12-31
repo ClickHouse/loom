@@ -930,12 +930,18 @@ stored case-folded.
 An attestation made before review records were kept, by a server build that writes
 none, or restored by `namespace.restore`, reads `confirmed` at once: a read folds it as
 an `upgrade` record of the attestation's actor, and the `decision_cascade` worker stores
-that record. A decision holds at most 500 records; past that, `memory.verify` and
-`decision.review` answer 422 `review_history_full` and the decision reads `unconfirmed`. Record it again with
-`decision.record` to review it. A read that could not fold a decision's records names
-`decision_trust: review_records_unread` (or `review_records_over_cap`, past the limit)
-in `degraded` and serves it `unconfirmed`; the dashboard and `loom review show` then say
-the decision's reviews could not be read instead of labelling it.
+that record. A decision holds at most 500 records; past that, `memory.verify`,
+`stewardship.review` and `decision.review` answer 422 `review_history_full` and the
+decision reads `unconfirmed`. For a decision stored in its namespace's derived shadow,
+the limit counts the records the caller reads: past 500 of every record of the decision
+but not of those, a review is taken and folded from the records every reader of the
+decision reads, except a withdraw that would reopen it, which answers 422
+`review_history_full`; the decision's status there moves only towards `rejected`. Record
+it again with `decision.record` to review it. A read that could not fold a decision's
+records names `decision_trust: review_records_unread` (or `review_records_over_cap`,
+past the limit) in `degraded` and serves it `unconfirmed`; the dashboard and
+`loom review show` then say the decision's reviews could not be read instead of
+labelling it.
 
 A review writes its record, then what the records ask of the decision: its status, its
 quote's edges and the attestation. When a later write fails, a retry finishes it (a

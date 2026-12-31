@@ -932,8 +932,24 @@ class MemorySetInput(
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
-    # its label is audited as the bulk op.
+    # its label is audited as the bulk op, a revision handed to memory.set as its own.
     _audited_as: str = PrivateAttr(default="memory.set")
+    # Not on the wire: for a revision of the version the write is served that memory.update
+    # or memory.update_by_id hands to memory.set (`update._revise_apart`), the (memory id,
+    # version) it read and drew its unsent fields from; None for any other write. The write
+    # is held to that version from its read to its commit (`held_to_read`) and refused when
+    # the version it is served is another one or none (`write._refuse_moved_revision`). It
+    # keeps a revision's meaning: the version's expiry stays unless `clear_expiry` (its
+    # `revive`), with no type retention or sensitive retention window started, and a
+    # restatement of another row is stored as that row's duplicate, not skipped
+    # (`update.status_columns`).
+    _revises: tuple[str, int] | None = PrivateAttr(default=None)
+    # Not on the wire: the columns such a revision stores as a revision in place stores
+    # them, set over the ones memory.set derives for a new text (`update._apart_columns`).
+    _kept_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # Not on the wire: the code concepts the row stores, a revision's (`_revises`); a
+    # memory.set of its own stores none.
+    _concepts: list[str] = PrivateAttr(default_factory=list)
     # The user the request named, before a label that names a person filed the row under
     # that person (`labels.file_under_person`, `write._kept_beside`).
     _asked_user: str = PrivateAttr(default="")
@@ -954,6 +970,13 @@ class MemorySetInput(
         """The namespaces the write's label names, under a row's own name for them, so a
         refusal reads them of an input as of a version row."""
         return self._label.entries if self._label is not None else ()
+
+    @property
+    def held_to_read(self) -> bool:
+        """Whether the write is held to the version it read, from its read under the key's
+        write lock to its commit: a conditional write (`if_match_sha256`) and a revision
+        memory.set writes for memory.update or memory.update_by_id (`_revises`)."""
+        return bool(self.if_match_sha256 or self._revises is not None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -2190,6 +2213,11 @@ class MemoryUpdateByIdInput(DisclosureFields):
     # entity (`write_notes.for_writes`), which the revision stores; None when it sent none
     # or its namespace's vocabulary is unread or accepts no type.
     _types: dict[str, str] | None = PrivateAttr(default=None)
+    # Not on the wire: the label the writer's reads give a revision that sends content
+    # (`write.revision_label`), joined with the label of the head the version is written
+    # over, which the insert refuses once it moved; None for one that sends none and for
+    # an in-process caller's.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryUpdateByIdOutput(PerItemRow, DisclosureAnswer):
@@ -2360,6 +2388,8 @@ class MemoryUpdateInput(BaseModel):
     entity_types: EntityTypes | None = entity_types_field()
     # Not on the wire: as MemoryUpdateByIdInput's.
     _types: dict[str, str] | None = PrivateAttr(default=None)
+    # Not on the wire: as MemoryUpdateByIdInput's.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryUpdateCandidate(BaseModel):
@@ -2443,6 +2473,9 @@ class MemoryAmendInput(BaseModel):
     # Content hash the current text must still carry, else 409 PRECONDITION_FAILED;
     # unset skips the check.
     if_match_sha256: str | None = None
+    # Not on the wire: the label the writer's reads give the correction
+    # (`write.revision_label`), which its receipt names.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
     @field_validator("source_trace")
     @classmethod

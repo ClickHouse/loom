@@ -16,7 +16,7 @@ import anyio
 import anyio.lowlevel
 import pytest
 
-from server.core import governance_journal, label_scope, pg, shielded
+from server.core import governance_journal, label_scope, naming, pg, shielded
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
 from server.core.governance_journal import GovernanceBypass
 from server.core.label_scope import LabelScope
@@ -77,7 +77,10 @@ _LIST = [{"scope_type": "namespace_list", "scope_value": json.dumps({"namespaces
 
 class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, doc: DocumentRow | None) -> None:
+        # The rows each read of the address finds, under the target and under its derived
+        # shadow (the last one repeats).
         self.reads = [doc]
+        self.shadow_reads: list[DocumentRow | None] = [None]
         self.inserted: list[dict[str, Any]] = []
         self.unretired: list[tuple[list[int], datetime]] = []
         self.retired: list[int] = [41]
@@ -127,8 +130,9 @@ class _World:
             assert event_type == "knowledge.restore"
             w.notes.append(subject)
 
-        async def get_one(*_a: Any, **_k: Any) -> DocumentRow | None:
-            return w.reads[0] if len(w.reads) == 1 else w.reads.pop(0)
+        async def get_one(_org: str, namespace: str, *_a: Any, **_k: Any) -> DocumentRow | None:
+            reads = w.shadow_reads if naming.is_shadow(namespace) else w.reads
+            return reads[0] if len(reads) == 1 else reads.pop(0)
 
         async def insert_one(row: dict[str, Any], *, over: int, **_: Any) -> None:
             if w.insert_error is not None:
