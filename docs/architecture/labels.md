@@ -1342,7 +1342,12 @@ label, which read no document.
 `loom.document_label_heads` holds one row a document: its key, version, revision,
 deletion, ingestion time, writer and label columns, as its view
 (`document_label_heads_mv`) copies them inside every insert into `loom.documents`, and
-`FINAL` keeps the newest. It has no partition key, so the two statements read the granules
+`FINAL` keeps the newest. The rows `loom.documents` held before the view existed reach it
+once: the copy migration after the table's copies them at boot, and where the migration
+runner refuses that copy as too large, `loom document-label-heads-fill` copies them first
+([upgrades](../operations/upgrades.md#rollback)). Each leaves out a row whose address,
+by its 64-bit hash, the table holds at its version or a later one, so a rerun copies
+nothing twice. It has no partition key, so the two statements read the granules
 of the held addresses there, whatever months the document's versions were written in, and
 no more rows than the namespace's documents; `loom.documents`, partitioned by month, would
 cost a granule of every partition for each address. No view sees a delete or an update in
@@ -1371,9 +1376,13 @@ what is left:
 
 `tests/unit/test_document_label_heads.py` holds every function that deletes
 `loom.documents` rows, and every update in place of them the statement corpus holds, to
-one of these. A held value whose document has no row there is
-left out of both, which fails closed: under the Postgres authority a document not yet
-published to `loom.documents`, and the user's erasure above.
+one of these. A held value whose document has no row there is left out of both, which
+fails closed: under the Postgres authority a document not yet published to
+`loom.documents`; the user's erasure above; a document the copy left out because its
+address's hash matched another address held at a later version, until its next write;
+and a document written while `loom erasure-re-verify --resume` deletes the head rows an
+erasure left, which that delete, binding the rows it read as staying, can take with
+them.
 
 Each of these reads takes that scope, and holds the store figures back by it and the org
 (`documents.judged_scope`), before its first read of the held rows: a release or a purge

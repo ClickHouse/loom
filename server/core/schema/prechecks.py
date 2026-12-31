@@ -208,13 +208,17 @@ def session_backfill_fits(ch: Client) -> None:
 # No read of a document's label head names org ''.
 LABEL_HEADS_COPIED = "copied"
 # The most loom.documents rows the document_label_heads_copy migration takes on at boot:
-# half of the 19.6 million rows clickhouse-local, held to two CPUs, copied in 24 s, so
-# about 12 s, a twentieth of its statement's max_execution_time, and 450 MB, half of a
-# rerun's 885 MB. A busy server several times slower still copies them inside it.
+# half of the 19.6 million rows clickhouse-local, held to two CPUs, copied in 22.6 to
+# 24.1 s over three runs: by the slowest, about 12 s, a twentieth of its statement's
+# max_execution_time, and 450 MB, half of a rerun's 885 MB. A busy server several times
+# slower still copies them inside it.
 LABEL_HEADS_COPY_MAX_ROWS = 10_000_000  # not a setting: a measured bound
 # Minutes `loom document-label-heads-fill` takes per 100M rows of loom.documents:
-# clickhouse-local, held to two CPUs, took 4.4 for rows spread over 36 months. Each month
-# reads its namespace's rows of loom.document_label_heads again, so more months take longer.
+# clickhouse-local, held to two CPUs, took 3.4 for rows spread over 36 months, one
+# namespace of 14 million a month at a time. Each such month reads its namespace's rows of
+# loom.document_label_heads again, so more months take longer. Small namespaces share a
+# statement, thousands of them each: 960,000 rows in 20,000 namespaces took 7 statements
+# and 3 s, where one a namespace and month would have taken about 3 hours.
 LABEL_HEADS_FILL_MIN_PER_100M = 10  # not a setting: a measured rate
 
 

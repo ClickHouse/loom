@@ -30000,7 +30000,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       later one. Past ten million rows of `loom.documents`, the precheck
       `document_label_heads_copy` refuses N's boot before the copy and N-1 keeps serving,
       reading nothing of the table, until `loom document-label-heads-fill` with N's CLI
-      copied the rows a namespace and month at a time and wrote the marker the copy reads.
+      copied the rows, small namespaces together and a large one a month at a time, and
+      wrote the marker the copy reads.
       No view sees a delete. N writes an address's row again from the newest row left
       after each delete of a document's newest rows at known addresses
       (`document_label_heads.refresh`: a document purge, a purge of named revisions; a
@@ -30022,10 +30023,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `document_label_heads.delete`. A release leg N-1 runs leaves the heads of the
       documents it deletes, whichever build completed the saga. Once N serves alone,
       `loom erasure-re-verify --completed-since <the rollout's start> --resume` finds each
-      such saga, by its steps or by a wait of its in `loom.erasure_hold_waits` that
-      finished since that time, and deletes the head rows of its scope whose document
-      holds no row at that version, beside the documents a legal hold keeps; without
-      `--resume` it counts them. An address with no row there keeps none of its held
+      such saga by its steps, and each such release by its waits in
+      `loom.erasure_hold_waits` that finished since that time, which are kept 90 days
+      after the release whether or not the saga's ledger row still is, and deletes the
+      head rows of the saga's scope, or at the released addresses (a user's alone for a
+      user's erasure), whose document holds no row at that version, beside the documents
+      a legal hold keeps; without `--resume` it counts them. An address with no row there keeps none of its held
       values for a reader whose labels hide rows of the namespace, which fails closed.
       N-1 reads nothing of the table. A rollback leaves the table and its view in place;
       the view keeps writing rows, N-1 deletes none, and once N serves again the same

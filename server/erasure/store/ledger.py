@@ -232,40 +232,6 @@ async def list_completed_requests(
     return cast("list[LedgerRow]", rows)
 
 
-async def list_released_requests(
-    *,
-    since: datetime,
-    org: str | None = None,
-    ch: _CHClient | None = None,
-) -> list[LedgerRow]:
-    """Sagas the ledger holds as `completed` with a document a legal hold kept whose
-    release ran (`loom.erasure_hold_waits` `done`) at or after `since` (naive UTC), whatever
-    their census time: `loom erasure-re-verify --completed-since` looks in their scope for
-    the label heads a release leg run by a build without their step left."""
-    ch = ch or _default_client()
-    of_org = " AND org = {org:String}" if org else ""
-    released = (
-        "SELECT erasure_id FROM loom.erasure_hold_waits FINAL "
-        f"WHERE state = 'done' AND finished_at >= {{since:DateTime64(3)}}{of_org}"
-    )
-    where = f"status = 'completed' AND id IN ({released}) AND {LIVE_LEDGER}{of_org}"
-    params: dict[str, Any] = {"since": since, **({"org": org} if org else {})}
-    with sequential_reads():
-        rows = await ch.query_all(
-            f"""
-            SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge,
-                   mirror_marked, reference, detail,
-                   attempts, steps_completed, requested_at, failure_reason, completed_at,
-                   residue_count, residue, verified_at, census
-            FROM loom.erasure_requests FINAL
-            WHERE {where}
-            ORDER BY requested_at
-            """,
-            params=params,
-        )
-    return cast("list[LedgerRow]", rows)
-
-
 async def fetch_request_status(
     erasure_id: str,
     *,

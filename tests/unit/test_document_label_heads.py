@@ -5,11 +5,12 @@ which no view sees, and none where it holds none, and a restore that takes itsel
 leaves no head where it is cut off; the copy migration and `fill` copy the rows stored
 before the view once each, and nothing once the fill's marker is there; and a user's
 erasure, the rows an older build's erasure stamped, a saga that completed without the
-heads' own step and a release of held documents by a build without it leave no head of
-the erased rows. Without the binary: every delete of `loom.documents` writes the heads
-again, or is erasure, whose step or bound takes them too, or says why it leaves them; no
-update in place rewrites a column the heads copy but `superseded_at`; and the copy
-migration is refused at boot past its measured bound."""
+heads' own step and a release of held documents by a build without it, found by its hold
+waits, leave no head of the erased rows. Without the binary: every delete of
+`loom.documents` writes the heads again, or is erasure, whose step or bound takes them
+too, or says why it leaves them; no update in place rewrites a column the heads copy but
+`superseded_at`; `fill` copies small namespaces together and a large one a month at a
+time; and the copy migration is refused at boot past its measured bound."""
 
 from __future__ import annotations
 
@@ -27,9 +28,7 @@ from server.cli import hygiene
 from server.core.schema import prechecks
 from server.core.schema.migrate import _unnumbered
 from server.erasure.app import saga_steps
-from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store import census, stamped, steps_graph, steps_held, steps_memory
-from server.erasure.store import ledger as erasure_ledger
 from server.knowledge.domain import label_heads
 from server.knowledge.store import document_label_heads, restore
 from tests.unit import clickhouse_local
@@ -378,128 +377,147 @@ def test_re_verify_deletes_the_heads_a_saga_completed_without_their_step_left(
     assert f"deleted {found}; left 0" in out
 
 
+_SINCE = datetime(2026, 1, 2, 3, 4, 5)
+_AFTER, _BEFORE = "'2026-01-02 04:00:00'", "'2026-01-02 02:00:00'"
+_RELEASE_USER = "00000000-0000-0000-0000-0000000004e2"
+_RELEASE_NS = "00000000-0000-0000-0000-0000000004e3"
+
+
+async def _wait(
+    ch: clickhouse_local.KeptCH,
+    erasure_id: str,
+    namespace: str,
+    uri: str,
+    scope_type: str,
+    *,
+    user_id: str = "-",
+    state: str = "done",
+    finished: str = _AFTER,
+    org: str = "acme",
+) -> None:
+    """A hold wait of `uri`, its release finished at `finished` (`done`) or not yet."""
+    at = "NULL" if state == "waiting" else finished
+    await ch.execute(
+        "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri, scope_type,"
+        f" user_id, state, finished_at, version) VALUES ('{org}', '{namespace}', '{erasure_id}',"
+        f" '{uri}', '{scope_type}', '{user_id}', '{state}', {at}, 1)"
+    )
+
+
 @_LOCAL
-def test_re_verify_deletes_the_heads_a_release_by_a_build_without_their_step_left(
+def test_re_verify_deletes_the_heads_a_release_left_after_its_ledger_row_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `loom erasure-re-verify --completed-since` passes a saga whose census
-    ran before the time and whose held documents a build with no
-    `document_label_heads.delete` step released since: this build completed the saga, so
-    its steps name the heads' step, and the release leg deleted the user's documents and
-    left their heads. The check runs whatever the steps: it counts them and, with
-    `--resume`, deletes them, keeping the head of `doc://d`, written since, and another
-    writer's."""
+    """Fails when `loom erasure-re-verify --completed-since` finds the label heads a
+    release of held documents left by its saga's ledger row, which expires 90 days after
+    the request while a hold outlasts it: the ledger holds no row, and the hold waits are
+    what is left. A build without the heads' step released a user's `doc://a` and
+    `doc://b` in `team`, deleting the user's rows and leaving their heads, and a
+    namespace erasure's `doc://x` and `doc://v` in `other`, whose `doc://v` was written
+    again since. The check counts the heads whose rows are gone and, with `--resume`,
+    deletes them, keeping another writer's head at `doc://a` (merges held off),
+    `doc://v`'s new head, and the heads of a wait released before the time (`doc://z`)
+    and of one still waiting (`doc://w`)."""
     monkeypatch.setattr(saga_steps, "beside_holds", _beside)
-    row = {
-        "id": ERASURE, "org": "acme", "scope_type": "user_id", "scope_value": "u1",
-        "requested_at": datetime(2026, 1, 2, 3, 4, 5),
-        "steps_completed": ["documents.tombstone", saga_steps.LABEL_HEADS_STEP],
-    }  # fmt: skip
-
-    async def scenario() -> tuple[int, int, list[dict[str, Any]]]:
-        ch = _client(tmp_path)
-        await _write(ch, _WRITERS)
-        await _merged(ch)
-        await steps_memory.delete_documents_by_user("acme", "u1", ch=ch)
-        await _write(ch, (("doc://d", 11, "u1"),))
-        counted = await hygiene._re_verify_released(ch, row, resume=False)
-        after = await hygiene._re_verify_released(ch, row, resume=True)
-        return counted, after, await ch.query_all(_STORED)
-
-    assert asyncio.run(scenario()) == (
-        1,
-        0,
-        _stored(("doc://c", 7, "u2"), ("doc://d", 11, "u1")),
-    )
-    out = capsys.readouterr().out
-    assert "completed; held documents released since" in out
-    assert "label heads an erasure without their step left: 2\n" in out
-    assert "deleted 2; left 0" in out
-
-
-def test_re_verify_takes_the_sagas_whose_held_documents_were_released_since(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when `--completed-since` checks only the sagas whose census ran since: a saga
-    whose held documents were released since and whose census ran before gets the label
-    heads' check alone, and one in both lists the whole check once, its heads checked
-    whatever its steps."""
-    since = datetime(2026, 1, 2, 3, 4, 5)
-    both = {"id": "e1", "org": "acme", "scope_type": "namespace", "scope_value": "team"}
-    late = {**both, "id": "e2"}
-    checked: list[tuple[str, str, bool]] = []
-
-    async def completed(**_: Any) -> list[dict[str, Any]]:
-        return [both]
-
-    async def released(**kw: Any) -> list[dict[str, Any]]:
-        assert kw["since"] == since
-        return [both, late]
-
-    async def whole(_ch: Any, row: Any, *, resume: bool, released: bool = False) -> int:
-        checked.append(("whole", row["id"], released))
-        return 0
-
-    async def heads(_ch: Any, row: Any, *, resume: bool) -> int:
-        checked.append(("heads", row["id"], resume))
-        return 1
 
     async def gauges(**_: Any) -> dict[str, int]:
         return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
-    monkeypatch.setattr(erasure_ledger, "list_completed_requests", completed)
-    monkeypatch.setattr(erasure_ledger, "list_released_requests", released)
-    monkeypatch.setattr(hygiene, "_re_verify_completed", whole)
-    monkeypatch.setattr(hygiene, "_re_verify_released", heads)
     monkeypatch.setattr("server.erasure.store.health.integrity_counts", gauges)
     args = argparse.Namespace(
-        purge=False, completed_since=since, skip_external=False, org="", id=None,
-        orphan_graph=False, resume=True,
+        purge=False, completed_since=_SINCE, skip_external=False, org="", id=None,
+        orphan_graph=False, resume=False,
     )  # fmt: skip
-    assert asyncio.run(hygiene._re_verify_run(None, args)) == 1
-    assert checked == [("whole", "e1", True), ("heads", "e2", True)]
-    assert "1 saga(s) whose held documents were released since" in capsys.readouterr().out
+    stored = (
+        f"SELECT namespace, source_uri, version, user_id FROM {HEADS}"
+        " ORDER BY namespace, source_uri, version"
+    )
+
+    async def scenario() -> tuple[int, int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        ch.create(
+            clickhouse_local.ddl("erasure_requests"), clickhouse_local.ddl("erasure_hold_waits")
+        )
+        await ch.execute(
+            f"ALTER TABLE {HEADS} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+        )
+        await _write(ch, _WRITERS)
+        for uri, version in (("doc://x", 7), ("doc://v", 7), ("doc://z", 7), ("doc://w", 7)):
+            await ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id)"
+                f" VALUES ('acme', 'other', '{uri}', {version}, 'u3')"
+            )
+        for uri in ("doc://a", "doc://b"):
+            await _wait(ch, _RELEASE_USER, "team", uri, "user_id", user_id="u1")
+        for uri in ("doc://x", "doc://v"):
+            await _wait(ch, _RELEASE_NS, "other", uri, "namespace")
+        await _wait(ch, _RELEASE_NS, "other", "doc://z", "namespace", finished=_BEFORE)
+        await _wait(ch, _RELEASE_NS, "other", "doc://w", "namespace", state="waiting")
+        # the releases, by a build without the heads' step
+        await ch.execute(
+            "DELETE FROM loom.documents WHERE (namespace = 'team' AND user_id = 'u1'"
+            " AND source_uri IN ('doc://a', 'doc://b')) OR (namespace = 'other'"
+            " AND source_uri IN ('doc://x', 'doc://v', 'doc://z'))"
+        )
+        await ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, version, user_id)"
+            " VALUES ('acme', 'other', 'doc://v', 8, 'u3')"
+        )
+        counted = await hygiene._re_verify_run(ch, args)
+        args.resume = True
+        resumed = await hygiene._re_verify_run(ch, args)
+        return counted, resumed, await ch.query_all(stored)
+
+    counted, resumed, heads = asyncio.run(scenario())
+    assert (counted, resumed) == (1, 0)
+    assert heads == [
+        {"namespace": ns, "source_uri": u, "version": v, "user_id": w}
+        for ns, u, v, w in (
+            ("other", "doc://v", 8, "u3"),
+            ("other", "doc://w", 7, "u3"),
+            ("other", "doc://z", 7, "u3"),
+            ("team", "doc://a", 7, "u2"),
+            ("team", "doc://c", 7, "u2"),
+        )
+    ]
+    out = capsys.readouterr().out
+    assert f"{_RELEASE_NS} acme/other: label heads a release left: 2\n" in out
+    assert f"{_RELEASE_USER} acme/team (a user's): label heads a release left: 2\n" in out
+    assert out.count("label heads a release left: deleted 2; left 0") == 2
 
 
 @_LOCAL
-def test_the_released_sagas_are_those_whose_held_documents_left_since(tmp_path: Path) -> None:
-    """Fails when `list_released_requests` takes a saga by anything but a wait of its
-    written `done` at or after the time: of the completed sagas, `e1`'s wait finished
-    since, `e2`'s before, `e3`'s still waits and `e5` is another org's; `e4` failed."""
-    ids = {f"e{i}": f"00000000-0000-0000-0000-00000000000{i}" for i in range(1, 6)}
-    since = datetime(2026, 1, 2, 3, 4, 5)
-    after, before = "'2026-01-02 04:00:00'", "'2026-01-02 02:00:00'"
-    waits = (
-        ("acme", "e1", "done", after),
-        ("acme", "e2", "done", before),
-        ("acme", "e3", "waiting", "NULL"),
-        ("acme", "e4", "done", after),
-        ("other", "e5", "done", after),
-    )
+def test_the_released_waits_are_the_done_rows_of_document_scopes_since(tmp_path: Path) -> None:
+    """Fails when `released_since` takes a wait by anything but its release finishing at
+    or after the time in a scope whose release deletes document rows, or when its pages
+    skip or repeat a row: of `acme`'s waits, `doc://a` and `doc://b` finished since,
+    `doc://c` before, `doc://d` still waits and `doc://e` is a speaker's; `other`'s
+    `doc://f` finished since."""
+    from server.erasure.store import hold_waits as waits_store
 
-    async def scenario() -> tuple[list[str], list[str]]:
-        ch = clickhouse_local.KeptCH(
-            tmp_path,
-            clickhouse_local.ddl("erasure_requests"),
-            clickhouse_local.ddl("erasure_hold_waits"),
-        )
-        for org, name, state, finished in waits:
-            status = "failed" if name == "e4" else "completed"
-            await ch.execute(
-                "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value,"
-                f" status, version) VALUES ('{ids[name]}', '{org}', 'namespace', 'team',"
-                f" '{status}', 1)"
-            )
-            await ch.execute(
-                "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri,"
-                f" scope_type, state, finished_at, version) VALUES ('{org}', 'team',"
-                f" '{ids[name]}', 'doc://a', 'namespace', '{state}', {finished}, 1)"
-            )
-        of_acme = await erasure_ledger.list_released_requests(since=since, org="acme", ch=ch)
-        of_all = await erasure_ledger.list_released_requests(since=since, ch=ch)
-        return [str(r["id"]) for r in of_acme], sorted(str(r["id"]) for r in of_all)
+    async def scenario() -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("erasure_hold_waits"))
+        await _wait(ch, _RELEASE_USER, "team", "doc://a", "user_id", user_id="u1")
+        await _wait(ch, _RELEASE_NS, "team", "doc://b", "namespace_list")
+        await _wait(ch, _RELEASE_NS, "team", "doc://c", "namespace", finished=_BEFORE)
+        await _wait(ch, _RELEASE_NS, "team", "doc://d", "namespace", state="waiting")
+        await _wait(ch, _RELEASE_NS, "team", "doc://e", "speaker")
+        await _wait(ch, _RELEASE_NS, "team", "doc://f", "namespace", org="other")
+        paged: list[tuple[str, str]] = []
+        after = None
+        while True:
+            page = await waits_store.released_since(_SINCE, after=after, limit=1, ch=ch)
+            if not page:
+                break
+            paged += [(str(r["org"]), str(r["source_uri"])) for r in page]
+            r = page[-1]
+            after = (str(r["org"]), str(r["namespace"]), str(r["erasure_id"]), str(r["source_uri"]))
+        of_acme = await waits_store.released_since(_SINCE, org="acme", limit=10, ch=ch)
+        return paged, [(str(r["org"]), str(r["source_uri"])) for r in of_acme]
 
-    assert asyncio.run(scenario()) == ([ids["e1"]], [ids["e1"], ids["e5"]])
+    paged, of_acme = asyncio.run(scenario())
+    assert paged == [("acme", "doc://a"), ("acme", "doc://b"), ("other", "doc://f")]
+    assert of_acme == [("acme", "doc://a"), ("acme", "doc://b")]
 
 
 # The deletes of `loom.documents` rows that write no label head again, each with why the
@@ -531,9 +549,23 @@ _NOT_REFRESHED = {
 }
 
 
+def _heads_call(node: ast.AST) -> str | None:
+    """The name of the `document_label_heads` function `node` calls, if it calls one."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "document_label_heads"
+    ):
+        return node.func.attr
+    return None
+
+
 def _refreshes(site: str) -> bool:
     """Whether a site's function writes the heads again: calls `document_label_heads`'s
-    `refresh`, or its `rewrite` after its `clear`."""
+    `refresh`, or its `clear` before the statement that deletes `loom.documents` rows and
+    its `rewrite` after it, so that a run cut off between them leaves no head of a row
+    gone."""
     module, name = site.split(":")
     tree = ast.parse((ROOT / (module.replace(".", "/") + ".py")).read_text())
     (fn,) = [
@@ -541,18 +573,28 @@ def _refreshes(site: str) -> bool:
         for n in ast.walk(tree)
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
     ]
-    return any(
-        isinstance(c, ast.Call)
-        and isinstance(c.func, ast.Attribute)
-        and c.func.attr in ("refresh", "rewrite")
-        and isinstance(c.func.value, ast.Name)
-        and c.func.value.id == "document_label_heads"
-        for c in ast.walk(fn)
+    called = [
+        (n.lineno, _heads_call(n))
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and _heads_call(n)
+    ]
+    if any(c == "refresh" for _, c in called):
+        return True
+    deletes = [
+        n.lineno
+        for n in ast.walk(fn)
+        if isinstance(n, (ast.Constant, ast.JoinedStr))
+        and "DELETE FROM loom.documents " in ast.unparse(n)
+    ]
+    if not deletes:
+        return False
+    return any(c == "clear" and at < min(deletes) for at, c in called) and any(
+        c == "rewrite" and at > max(deletes) for at, c in called
     )
 
 
 def test_every_delete_of_the_documents_refreshes_the_heads_or_says_why_not() -> None:
-    """Fails when a function that deletes or rewrites `loom.documents` rows neither
+    """Fails when a function that deletes `loom.documents` rows neither
     writes the label heads again nor names its reason here, or when a reason names a
     function that no longer does either."""
     sites = {s for s, found in _sites().items() if "loom.documents" in found.targets}
@@ -600,23 +642,47 @@ def _assigned(head: str) -> tuple[set[str], bool]:
     return columns, end is not None
 
 
+def _scrub_statements() -> list[str]:
+    """The statements the people scrub of `loom.documents` sends, rendered as the corpus
+    renders them, masked."""
+    from server.core.ch_statement_text import masked_statement
+    from server.erasure.store import steps_living_documents as living
+    from tests.analyzer import corpus
+    from tests.analyzer.cases import erasure as erasure_cases
+    from tests.analyzer.cases._common import ORG
+
+    async def drive(ch: Any, _: dict[str, Any]) -> None:
+        await living.scrub_document_people(ORG, ["alice"], ch=ch)
+
+    case = corpus.Case("scrub", living.__name__, drive, {}, rows=erasure_cases._ROWS)
+    run = asyncio.run(corpus.run_case(case))
+    return [m for m in (masked_statement(r.sql) for r in run.rendered) if _UPDATE.search(m)]
+
+
 def test_no_update_in_place_of_the_documents_rewrites_a_column_a_head_copies_but_one() -> None:
     """Fails when a statement of the corpus (`tests/analyzer/shapes.txt`) rewrites in
     place a column of `loom.documents` a label head copies (`label_heads.COLUMNS`) other
     than `superseded_at`: no view sees an update, so the head keeps the old value, which
     for a label column fails open. A head the corpus cut off before its `WHERE` is the
-    people scrub's, which assigns `PERSON_COLUMNS` alone."""
+    first 200 characters of a statement of the people scrub, whose columns are read from
+    the whole statement."""
     copied = {c.strip() for c in label_heads.COLUMNS.split(",")}
     lines = (ROOT / "tests" / "analyzer" / "shapes.txt").read_text().splitlines()
     heads = [line.split("\t", 1)[1] for line in lines if line and not line.startswith("#")]
-    updates = [h for h in heads if _UPDATE.match(h)]
+    updates = [h for h in heads if _UPDATE.search(h)]
     assert updates
+    scrubs = _scrub_statements()
+    assert scrubs
     rewritten: set[str] = set()
     for head in updates:
         columns, whole = _assigned(head)
         if not whole:
-            assert columns and columns <= set(PERSON_COLUMNS), head
-            columns = set(PERSON_COLUMNS)
+            whole_statements = [s for s in scrubs if s[:200].rstrip() == head]
+            assert whole_statements, f"cut off, and no statement of the people scrub: {head}"
+            for full in whole_statements:
+                columns, whole = _assigned(full)
+                assert whole and columns, full
+                rewritten |= columns & copied
         rewritten |= columns & copied
     assert rewritten == set(_REWRITTEN_IN_PLACE)
 
@@ -686,16 +752,31 @@ def test_the_copy_migration_copies_each_head_once_and_nothing_once_marked(
 
 
 @_LOCAL
-def test_the_fill_copies_each_month_once_then_marks_the_table(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("limit", "batches"), [(None, 1), (3, 3)], ids=["whole namespaces", "a month at a time"]
+)
+def test_the_fill_copies_each_row_once_then_marks_the_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int | None, batches: int
+) -> None:
     """Fails when `fill` (`loom document-label-heads-fill`) leaves a row stored before the
     view uncopied, copies a row the table holds at its version or a later one, or ends
     without the marker the copy migration reads: rows of two months, one copied already,
-    and `doc://a`'s later version in the later month. A second run copies nothing."""
+    and `doc://a`'s later version in the later month, copied with another org's
+    namespace of the same name and an older `doc://a` in one statement or, with the
+    first namespace past the batch bound, a month at a time. A second run copies
+    nothing."""
+    if limit is not None:
+        monkeypatch.setattr(document_label_heads, "FILL_BATCH_ROWS", limit)
     months = (
-        ("doc://a", 7, "2026-01-05"),
-        ("doc://b", 7, "2026-01-06"),
-        ("doc://a", 9, "2026-02-05"),
-        ("doc://c", 7, "2026-02-06"),
+        ("acme", "doc://a", 7, "2026-01-05"),
+        ("acme", "doc://b", 7, "2026-01-06"),
+        ("acme", "doc://a", 9, "2026-02-05"),
+        ("acme", "doc://c", 7, "2026-02-06"),
+        ("other", "doc://a", 5, "2026-01-05"),
+    )
+    held = (
+        f"SELECT org, source_uri, version FROM {HEADS} WHERE org != ''"
+        " ORDER BY org, source_uri, version"
     )
     said: list[str] = []
 
@@ -704,28 +785,71 @@ def test_the_fill_copies_each_month_once_then_marks_the_table(tmp_path: Path) ->
         await ch.execute(
             f"ALTER TABLE {HEADS} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
         )
-        for uri, version, day in months:
+        for org, uri, version, day in months:
             await ch.execute(
                 "INSERT INTO loom.documents (org, namespace, source_uri, version, ingested_at)"
-                f" VALUES ('acme', 'team', '{uri}', {version}, toDateTime('{day} 00:00:00'))"
+                f" VALUES ('{org}', 'team', '{uri}', {version}, toDateTime('{day} 00:00:00'))"
             )
         # The view's rows of all but `doc://b`'s lost: as the rows stored before it.
         await ch.execute(f"DELETE FROM {HEADS} WHERE source_uri != 'doc://b'")
         await document_label_heads.fill(ch, progress=said.append)
-        first = await ch.query_all(_HELD)
+        first = await ch.query_all(held)
         await document_label_heads.fill(ch, progress=said.append)
         marker = await ch.query_one(
             f"SELECT count() AS n FROM {HEADS} WHERE org = '' AND namespace = ''"
             " AND source_uri = {c:String}",
             {"c": prechecks.LABEL_HEADS_COPIED},
         )
-        return first, await ch.query_all(_HELD), int(marker["n"])
+        return first, await ch.query_all(held), int(marker["n"])
 
     first, second, marked = asyncio.run(scenario())
-    every = _held(("doc://a", 7), ("doc://a", 9), ("doc://b", 7), ("doc://c", 7))
+    # One statement writes one block, in which the engine keeps `doc://a`'s version 9 alone.
+    older = (("acme", "doc://a", 7),) if batches > 1 else ()
+    every = [
+        {"org": o, "source_uri": u, "version": v}
+        for o, u, v in (
+            *older,
+            ("acme", "doc://a", 9),
+            ("acme", "doc://b", 7),
+            ("acme", "doc://c", 7),
+            ("other", "doc://a", 5),
+        )
+    ]
     assert (first, second) == (every, every)
     assert marked >= 1
-    assert said == ["1/2 namespace months", "2/2 namespace months"] * 2
+    assert said == [f"{k}/{batches} batches" for k in range(1, batches + 1)] * 2
+
+
+def _place(org: str, namespace: str, month: int, n: int) -> dict[str, Any]:
+    return {"org": org, "namespace": namespace, "month": month, "n": n}
+
+
+def test_the_fill_groups_small_namespaces_and_splits_a_large_one_by_month() -> None:
+    """Fails when a statement of `fill` takes more rows than the bound where a namespace
+    holds no more, more pairs than one parameter carries, or a large namespace other than
+    a month at a time: `a` and `b` (4 rows together) share one, `c` would pass 5, `big`
+    (7 rows) goes a month at a time, and another org's `d` joins `c`."""
+    places = [
+        _place("acme", "a", 202601, 1),
+        _place("acme", "a", 202602, 1),
+        _place("acme", "b", 202601, 2),
+        _place("acme", "big", 202601, 3),
+        _place("acme", "big", 202602, 4),
+        _place("acme", "c", 202602, 2),
+        _place("other", "d", 202601, 1),
+    ]
+    FB = document_label_heads.FillBatch
+    assert document_label_heads.fill_batches(places, limit=5) == [
+        FB([("acme", "a"), ("acme", "b")], None, 4),
+        FB([("acme", "big")], 202601, 3),
+        FB([("acme", "big")], 202602, 4),
+        FB([("acme", "c"), ("other", "d")], None, 3),
+    ]
+    wide = ["a" * 40_000, "b" * 40_000]
+    apart = document_label_heads.fill_batches(
+        [_place("acme", ns, 202601, 1) for ns in wide], limit=5
+    )
+    assert [b.spaces for b in apart] == [[("acme", wide[0])], [("acme", wide[1])]]
 
 
 class _Server:

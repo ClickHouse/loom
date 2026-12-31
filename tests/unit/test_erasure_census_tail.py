@@ -1193,7 +1193,7 @@ def _no_living_documents(monkeypatch) -> None:
 def _no_lineage_edges(monkeypatch) -> None:
     """The scope holds no lineage edge written before the census, no clustered copy
     whose centroids were named before it, and no label head of a document row it
-    deleted; no saga's held documents were released since."""
+    deleted; no held document's release finished since."""
     from server.knowledge.app import vector_ivf_maintenance
 
     async def none_counted(org, st, sv, *, verified_at, ch=None):
@@ -1205,12 +1205,12 @@ def _no_lineage_edges(monkeypatch) -> None:
     async def no_heads(org, scope_type, scope, *, ch=None):
         return 0
 
-    async def none_released(*, since, org=None, ch=None):
+    async def none_released(since, *, org=None, after=None, limit, ch=None):
         return []
 
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
     monkeypatch.setattr(memory_steps, "label_heads_left", no_heads)
-    monkeypatch.setattr(erasure_ledger, "list_released_requests", none_released)
+    monkeypatch.setattr("server.erasure.store.hold_waits.released_since", none_released)
     monkeypatch.setattr(vector_ivf_maintenance, "count_stale", none_named)
     monkeypatch.setattr(vector_ivf_maintenance, "reverify", none_named)
 

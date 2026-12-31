@@ -4499,6 +4499,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["docs"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The hold waits whose release finished since: the addresses whose heads it checks.
+    "hold waits released since": lambda c: hold_waits.released_since(
+        datetime(2026, 1, 2),
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The label heads a release left at those addresses, counted, then deleted.
+    "label heads a release left": lambda c: steps_memory.label_heads_left_at(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        user_id="alice",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads a release left, deleted": lambda c: steps_memory.delete_label_heads_left_at(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The fill copies what the heads do not hold yet, and its marker records the copy done.
     "label heads a fill copies": lambda c: document_label_heads.fill(
         c,  # type: ignore[arg-type]

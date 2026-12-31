@@ -1,11 +1,13 @@
 """Statements of `loom.erasure_hold_waits`: the documents an erasure skipped because a legal
 hold covered them, `waiting` until the release leg runs the erasure's steps for them, then
 `done`, and deleted by whole key 90 days after they finished. Every statement filters on
-the `(org, namespace)` prefix or a bound erasure id, and binds its values."""
+the `(org, namespace)` prefix or a bound erasure id, but the scans of every org's rows
+that page by the key (`waiting_versions`, `released_since`), and binds its values."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch_params, governance_journal
@@ -226,6 +228,49 @@ async def waiting_versions(*, days: int, ch: _CHClient | None = None) -> dict[tu
         if len(rows) < WAIT_KEYS_PAGE:
             return out
         after = (str(rows[-1]["org"]), str(rows[-1]["namespace"]))
+
+
+# The scope types whose release runs an erasure's document steps, which delete rows of
+# `loom.documents` (`server.erasure.app.hold_waits.RELEASE_RUNNERS`).
+DOCUMENT_SCOPES: Final = ("namespace", "namespace_list", "user_id")
+
+
+async def released_since(
+    since: datetime,
+    *,
+    org: str | None = None,
+    after: tuple[str, str, str, str] | None = None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The rows of `DOCUMENT_SCOPES` whose release finished (`done`) at or after `since`
+    (naive UTC), of one org or of every org, in key order after `after`
+    (org, namespace, erasure_id, source_uri), at most `limit`: their key, scope type and
+    user. A row stays 90 days after it finished, past its saga's ledger row, which it
+    does not read. As a decision, sequentially consistent: the answer picks what
+    `loom erasure-re-verify` deletes."""
+    where = (
+        "state = 'done' AND finished_at >= {since:DateTime64(3)} "
+        "AND scope_type IN {scopes:Array(String)}"
+    )
+    params: dict[str, Any] = {"since": since, "scopes": list(DOCUMENT_SCOPES), "n": limit}
+    if org:
+        where += " AND org = {org:String}"
+        params["org"] = org
+    if after:
+        where += (
+            " AND (org, namespace, erasure_id, source_uri) > "
+            "({a_org:String}, {a_ns:String}, {a_id:UUID}, {a_uri:String})"
+        )
+        params |= {"a_org": after[0], "a_ns": after[1], "a_id": after[2], "a_uri": after[3]}
+    with sequential_reads(), decision_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT org, namespace, erasure_id, source_uri, scope_type, user_id "
+            f"FROM {TABLE} FINAL WHERE {where} "
+            "ORDER BY org, namespace, erasure_id, source_uri LIMIT {n:UInt32}",
+            params,
+        )
+    return _texts(rows)
 
 
 async def hold_counts(

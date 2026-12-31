@@ -16,8 +16,9 @@ newest version. No view sees a delete or an update in place:
   versions older than one that stays, and refreshes nothing.
 - An erasure deletes the head rows of its scope in a step of its own after the documents
   step (`document_label_heads.delete`); `loom erasure-re-verify --completed-since` finds
-  a saga that completed without it, and `--purge` deletes the head rows an older
-  build's erasure stamped with the documents' (`stamped.STAMPED`). A document whose
+  a saga that completed without it, and a release of held documents a build without it
+  ran by its hold waits, and `--purge` deletes the head rows an older build's erasure
+  stamped with the documents' (`stamped.STAMPED`). A document whose
   newest row a user's erasure took is judged by another writer's older head row while
   this table holds it unmerged, and has no head once a merge dropped that row, until its
   next write.
@@ -39,13 +40,14 @@ reads (`prechecks.LABEL_HEADS_COPIED`)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
-from typing import Final
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final
 
 from server.core import ch_params, governance_journal
 from server.core.ch import decision_reads, query_tag, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
-from server.core.schema.prechecks import LABEL_HEADS_COPIED
+from server.core.schema.prechecks import LABEL_HEADS_COPIED, LABEL_HEADS_COPY_MAX_ROWS
 from server.knowledge.domain.label_heads import COLUMNS, TABLE
 
 _AT = "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
@@ -117,58 +119,128 @@ async def refresh(
     )
 
 
-# The (org, namespace, month) of every row `loom.documents` holds, the month its partition's.
+# The rows `loom.documents` holds in each (org, namespace, month), the month its
+# partition's, in that order.
 _PLACES = (
-    "SELECT org, namespace, toYYYYMM(ingested_at) AS month FROM loom.documents "
-    "GROUP BY org, namespace, month ORDER BY org, namespace, month"
+    "SELECT org, namespace, toYYYYMM(ingested_at) AS month, count() AS n "
+    "FROM loom.documents GROUP BY org, namespace, month ORDER BY org, namespace, month"
 )
-_PLACE = (
+_D_COLUMNS: Final = ", ".join(f"d.{c}" for c in COLUMNS.split(", "))
+_SPACES = "(d.org, d.namespace) IN {spaces:Array(Tuple(String, String))}"
+_MONTH = (
     "d.org = {org:String} AND d.namespace = {ns:String} "
     "AND toYYYYMM(d.ingested_at) = {month:UInt32}"
 )
-# One (org, namespace, month)'s rows of `loom.documents` whose address this table does not
-# hold at their version or a later one, copied as the copy migration copies them: without
-# FINAL, one insert thread, 64 MiB blocks and two read threads. The newest version held is
-# read at the month's addresses alone, from every month's rows of the namespace here: a
-# later version of an older month's document lives in a later month of
-# `loom.documents`.
-FILL_COPY: Final = (
-    f"INSERT INTO {TABLE} ({COLUMNS}) SELECT "
-    + ", ".join(f"d.{c}" for c in COLUMNS.split(", "))
-    + " FROM loom.documents AS d LEFT ANY JOIN (SELECT cityHash64(source_uri) AS address, "
-    f"max(version) AS newest FROM {TABLE} WHERE org = {{org:String}} "
-    "AND namespace = {ns:String} AND cityHash64(source_uri) IN "
-    f"(SELECT cityHash64(d.source_uri) FROM loom.documents AS d WHERE {_PLACE}) "
-    "GROUP BY address) AS h ON cityHash64(d.source_uri) = h.address "
-    f"WHERE {_PLACE} AND (h.newest IS NULL OR d.version > h.newest) "
-    "SETTINGS max_threads = 2, max_insert_threads = 1, min_insert_block_size_bytes = 67108864, "
-    "join_use_nulls = 1"
+
+
+def _fill_copy(place: str, held: str) -> str:
+    """The rows of `loom.documents` at `place` (a condition on `d`) whose address this
+    table does not hold at their version or a later one, copied as the copy migration
+    copies them: without FINAL, one insert thread, 64 MiB blocks and two read threads.
+    The newest version held is read from this table's rows at `held`."""
+    return (
+        f"INSERT INTO {TABLE} ({COLUMNS}) SELECT {_D_COLUMNS} FROM loom.documents AS d "
+        "LEFT ANY JOIN (SELECT cityHash64(org, namespace, source_uri) AS address, "
+        f"max(version) AS newest FROM {TABLE} WHERE {held} GROUP BY address) AS h "
+        "ON cityHash64(d.org, d.namespace, d.source_uri) = h.address "
+        f"WHERE {place} AND (h.newest IS NULL OR d.version > h.newest) "
+        "SETTINGS max_threads = 2, max_insert_threads = 1, "
+        "min_insert_block_size_bytes = 67108864, join_use_nulls = 1"
+    )
+
+
+# Whole namespaces, of any orgs: every row of theirs here.
+FILL_SPACES: Final = _fill_copy(
+    _SPACES, "(org, namespace) IN {spaces:Array(Tuple(String, String))}"
 )
+# One month of one namespace: its rows here at the month's addresses alone, from every
+# month, since a later version of an older month's document lives in a later month of
+# `loom.documents`.
+FILL_MONTH: Final = _fill_copy(
+    _MONTH,
+    "org = {org:String} AND namespace = {ns:String} AND cityHash64(org, namespace, "
+    "source_uri) IN (SELECT cityHash64(d.org, d.namespace, d.source_uri) "
+    f"FROM loom.documents AS d WHERE {_MONTH})",
+)
+# The most rows of `loom.documents` one statement of `fill` copies, where a namespace
+# holds no more: the copy migration's bound, which it copies in one statement too.
+FILL_BATCH_ROWS: Final = LABEL_HEADS_COPY_MAX_ROWS
+
+
+@dataclass
+class FillBatch:
+    """One statement of `fill`: whole namespaces (`month` None), or one month of one
+    namespace, as (org, namespace) pairs, and the rows `loom.documents` holds there."""
+
+    spaces: list[tuple[str, str]]
+    month: int | None
+    rows: int
+
+
+def fill_batches(places: Sequence[Mapping[str, Any]], *, limit: int) -> list[FillBatch]:
+    """The statements of `fill` for `places` (`_PLACES`, in key order): whole namespaces,
+    of any orgs, whose rows together are at most `limit` and whose pairs one parameter
+    carries, and each month apart of a namespace of more rows than `limit`. A statement
+    costs tens of milliseconds whatever it copies, so a deployment of many small
+    namespaces takes a few statements, not one a namespace and month."""
+    spaces: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    for p in places:
+        key = (str(p["org"]), str(p["namespace"]))
+        spaces.setdefault(key, []).append((int(p["month"]), int(p["n"])))
+    out: list[FillBatch] = []
+    open_: FillBatch | None = None
+    width = 0  # the bytes of `open_`'s pairs as one parameter renders them
+    for space, months in spaces.items():
+        rows = sum(n for _, n in months)
+        if rows > limit:
+            out += [FillBatch([space], month, n) for month, n in months]
+            continue
+        wide = ch_params.rendered_width(space)
+        if (
+            open_ is not None
+            and open_.rows + rows <= limit
+            and width + wide <= ch_params.FIELD_BYTES
+        ):
+            open_.spaces.append(space)
+            open_.rows += rows
+            width += wide
+            continue
+        open_, width = FillBatch([space], None, rows), wide
+        out.append(open_)
+    return out
+
+
 _MARK: Final = (
     f"INSERT INTO {TABLE} (org, namespace, source_uri, version) "
     "VALUES ('', '', {copied:String}, 0)"
 )
-# Each (org, namespace, month)'s copy runs under this deadline, which ClickHouse enforces:
-# clickhouse-local, held to two CPUs, copied about 380,000 rows a second.
+# Each batch's copy runs under this deadline, which ClickHouse enforces: clickhouse-local,
+# held to two CPUs, copied about 500,000 rows a second, so a batch of `FILL_BATCH_ROWS`
+# in about 20 s.
 FILL_TIMEOUT_S: Final = 3600  # not a setting: a bound on one CLI statement, not on serving
 
 
 async def fill(ch: _CHClient | None = None, *, progress: Callable[[str], None] = print) -> int:
-    """Copy every row of `loom.documents` this table does not hold, one (org, namespace,
-    month) at a time, then write the marker row the copy migration reads
-    (`LABEL_HEADS_COPIED`), with which it copies nothing and is recorded. A killed run
-    resumes: a row whose address this table holds at its version or a later one,
-    copied or written since through the view, is left out, by the address's hash, which a
-    collision would leave uncopied, its document's held values left out, which fails
-    closed. The rows written."""
+    """Copy every row of `loom.documents` this table does not hold, a batch at a time
+    (`fill_batches`: small namespaces together, a large one a month at a time), then
+    write the marker row the copy migration reads (`LABEL_HEADS_COPIED`), with which it
+    copies nothing and is recorded. A killed run resumes: a row whose address this table
+    holds at its version or a later one, copied or written since through the view, is
+    left out, by the address's hash, which a collision would leave uncopied, its
+    document's held values left out, which fails closed. The rows written."""
     client = ch or _default_client()
     with query_tag("knowledge.label_heads.fill"), decision_reads(), sequential_reads():
-        places = await client.query_all(_PLACES)
+        batches = fill_batches(await client.query_all(_PLACES), limit=FILL_BATCH_ROWS)
         written = 0
-        for k, place in enumerate(places, 1):
-            params = {"org": place["org"], "ns": place["namespace"], "month": place["month"]}
+        for k, b in enumerate(batches, 1):
+            params: dict[str, Any]
+            if b.month is None:
+                sql, params = FILL_SPACES, {"spaces": b.spaces}
+            else:
+                ((org, ns),) = b.spaces
+                sql, params = FILL_MONTH, {"org": org, "ns": ns, "month": b.month}
             with statement_timeout(FILL_TIMEOUT_S):
-                written += int(await client.execute(FILL_COPY, params, dedup=False) or 0)
-            progress(f"{k}/{len(places)} namespace months")
+                written += int(await client.execute(sql, params, dedup=False) or 0)
+            progress(f"{k}/{len(batches)} batches")
         await client.execute(_MARK, {"copied": LABEL_HEADS_COPIED})
     return written

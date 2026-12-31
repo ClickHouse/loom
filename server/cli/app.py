@@ -309,10 +309,11 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
     p_heads = sub.add_parser(
         "document-label-heads-fill",
-        help="Copy the rows of loom.documents into loom.document_label_heads, one "
-        "namespace and month at a time, then write the mark the document_label_heads_copy "
-        "migration reads, where that migration refused to copy them at boot. A row already "
-        "copied is left out, so a stopped run resumes where it stopped.",
+        help="Copy the rows of loom.documents into loom.document_label_heads, small "
+        "namespaces together and a large one a month at a time, then write the mark the "
+        "document_label_heads_copy migration reads, where that migration refused to copy "
+        "them at boot. A row already copied is left out, so a stopped run resumes where it "
+        "stopped.",
     )
     p_heads.set_defaults(func=_cmd_document_label_heads_fill)
 

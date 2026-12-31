@@ -2782,6 +2782,86 @@ async def delete_label_heads_left(
                 return deleted
 
 
+def _heads_at(user_id: str | None) -> str:
+    """The namespace's label head rows at `{uris}`, the user's alone for `user_id`."""
+    return "namespace = {ns:String} AND source_uri IN {uris:Array(String)}" + (
+        " AND user_id = {uid:String}" if user_id else ""
+    )
+
+
+# A label head row at `{uris}` whose document holds no row at that version.
+_HEAD_GONE: Final = (
+    "(source_uri, version) NOT IN (SELECT source_uri, version FROM loom.documents "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)})"
+)
+
+
+async def label_heads_left_at(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    user_id: str | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many label head rows of the namespace's documents at `source_uris` (the
+    user's alone, for `user_id`) have no row of their document at that version in
+    `loom.documents`: what a release of held documents by a build with no
+    `document_label_heads.delete` step left. Read as a decision, sequentially
+    consistent, as `label_heads_left`."""
+    client = ch or _default_client()
+    n = 0
+    for part in chunks(sorted(set(source_uris))):
+        params = {"org": org, "ns": namespace, "uris": part}
+        if user_id:
+            params["uid"] = user_id
+        with sequential_reads(), decision_reads():
+            row = await client.query_one(
+                f"SELECT count() AS n FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
+                f"AND {_heads_at(user_id)} AND {_HEAD_GONE}",
+                params=params,
+            )
+        n += int((row or {}).get("n") or 0)
+    return n
+
+
+async def delete_label_heads_left_at(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    user_id: str | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """Delete the rows `label_heads_left_at` counts: for each part of `source_uris` one
+    parameter carries, the keys of its rows left are read and bound, so no delete holds
+    a subquery, which a replicated table refuses. Every statement is a decision, its
+    reads sequentially consistent. The rows deleted."""
+    client = ch or _default_client()
+    deleted = 0
+    for part in chunks(sorted(set(source_uris))):
+        params: dict[str, Any] = {"ns": namespace, "uris": part}
+        if user_id:
+            params["uid"] = user_id
+        with sequential_reads(), decision_reads():
+            rows = await client.query_all(
+                "SELECT DISTINCT cityHash64(source_uri, version) AS k "
+                f"FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
+                f"AND {_heads_at(user_id)} AND {_HEAD_GONE}",
+                params={"org": org, **params},
+            )
+            for keys in chunks(sorted(int(r["k"]) for r in rows)):
+                deleted += await delete_scoped(
+                    LABEL_HEADS_TABLE,
+                    org=org,
+                    scope_where=f"{_heads_at(user_id)} "
+                    "AND cityHash64(source_uri, version) IN {keys:Array(UInt64)}",
+                    params={**params, "keys": keys},
+                    ch=client,
+                )
+    return deleted
+
+
 _Original = tuple[str, str]  # (namespace, sha)
 
 # The (namespace, sha256) of every original the user wrote that no other writer's

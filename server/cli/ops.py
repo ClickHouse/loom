@@ -725,8 +725,9 @@ def _cmd_lexical_stats_rebuild(args: argparse.Namespace) -> int:
 
 def _cmd_document_label_heads_fill(args: argparse.Namespace) -> int:
     """Copy the rows of `loom.documents` into `loom.document_label_heads` where the copy
-    migration refused to at boot (`prechecks.label_heads_copy_fits`), one namespace and
-    month at a time, and write the mark that migration reads."""
+    migration refused to at boot (`prechecks.label_heads_copy_fits`), a batch of
+    namespaces or a month of a large one at a time, and write the mark that migration
+    reads."""
     from server.knowledge.store import document_label_heads
 
     async def _fill(ch: Any) -> int:
