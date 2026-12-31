@@ -1090,6 +1090,7 @@ async def handle_decision_record(
     key: str | None = None,
     scope: Scope | None = None,
     origin_item: str = "",
+    on_row: Callable[[Mapping[str, Any]], object] = lambda _row: None,
 ) -> DecisionRecordOutput:
     """Record a decision. The transport passes `input` alone, and the server works out how
     the answer came from the call (`record_provenance`) and how each people field it
@@ -1102,8 +1103,9 @@ async def handle_decision_record(
     that derived the decision from stored rows for no request passes the `label` it
     computed for them (`_write_decision`). The extractor passes the `key` it derived for
     the decision, its `scope` (a per-item document's list origin in the namespace's mirror)
-    and, for a per-item decision, the item it was mined from (`origin_item`); none is a
-    wire field. A new per-item decision whose key the collection holds takes a
+    and, for a per-item decision, the item it was mined from (`origin_item`), and takes
+    the memory row the write stored (`on_row`) for the audit row it writes itself; none is
+    a wire field. A new per-item decision whose key the collection holds takes a
     disambiguated one, where a later record of it revises it (`recorded_key`); a decision
     of the whole collection, as every wire call's is, takes its key whatever a mirror
     holds."""
@@ -1176,6 +1178,7 @@ async def handle_decision_record(
         op="decision.record",
     )
     written = await _record(input, key, payload, tags, entities, label, prior)
+    on_row(written.row)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
     failed = await link_structural(

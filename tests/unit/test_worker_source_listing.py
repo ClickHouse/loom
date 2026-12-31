@@ -48,7 +48,8 @@ GENERATION = 2**60 + 1
 @pytest.fixture(autouse=True)
 def _no_admin_grant_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # The other reads that ask the admin grant are tested in their own files, so the
-    # grants these tests count are the worker entry's.
+    # grants these tests count are the list's own admin read, which comes first, and the
+    # worker entry's.
     monkeypatch.setattr(
         source_ops.catalog_admin,
         "cards_of",
@@ -160,11 +161,14 @@ class _Seen:
     # Whether the list's and the inspect's request was marked as serving a mirror.
     list_marked: bool
     inspect_marked: bool
+    # Whether the list's request counts as the server's failure.
+    list_unverified: bool
 
 
 def _no_rates(monkeypatch: pytest.MonkeyPatch) -> None:
     """The budget reads, which ask the admin grant and are tested in
-    test_source_rate_views.py: none here, so `grants` counts the worker entry's alone."""
+    test_source_rate_views.py: none here, so `grants` counts the list's own admin read
+    and the worker entry's."""
     monkeypatch.setattr(source_ops, "_list_rates", AsyncMock(return_value={}))
     monkeypatch.setattr(source_ops, "_fill_rate", AsyncMock())
 
@@ -217,7 +221,13 @@ def _seen(
                     KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=entry.name)
                 )
                 seen.append(
-                    _Seen(entry, inspected, listing.mirror_marked, inspecting.mirror_marked)
+                    _Seen(
+                        entry,
+                        inspected,
+                        listing.mirror_marked,
+                        inspecting.mirror_marked,
+                        listing.answered_unverified,
+                    )
                 )
             return seen
 
@@ -297,8 +307,11 @@ def test_a_registration_shows_its_binding_to_its_operators_and_its_account_to_it
     assert (seen.list_marked, seen.inspect_marked) == (private, private)
     dumped = seen.listed.model_dump_json()
     assert "urn:page" not in dumped and "approval" not in dumped
-    # The grant reads decide only what the listing shows.
-    assert all(hides is False for _, hides in caller.grants)
+    # The list reads the admin grant first, and one it could not verify counts as the
+    # server's failure; every other grant read decides only what the answer shows.
+    assert caller.grants[0] == (Role.ADMIN, True)
+    assert all(hides is False for _, hides in caller.grants[1:])
+    assert seen.list_unverified is (caller.grant_error is not None)
 
 
 _HINTED = "2026-01-01T00:05:00+00:00"
@@ -337,7 +350,8 @@ def test_the_time_of_an_early_refresh_is_answered_to_the_registrations_operators
 
 @pytest.mark.parametrize(
     ("caller", "grants"),
-    [(_Caller(), [Role.ADMIN]), (_Caller(subject=OWNER), [Role.WRITER])],
+    # The list reads the admin grant first, whatever the namespace holds.
+    [(_Caller(), [Role.ADMIN]), (_Caller(subject=OWNER), [Role.ADMIN, Role.WRITER])],
     ids=["reader", "owner"],
 )
 def test_a_listing_reads_the_callers_standing_once_for_every_registration(
@@ -409,7 +423,8 @@ def test_any_other_source_has_no_worker_entry_and_asks_no_standing_for_one(
     )
     caller = _Caller(admin=True, subject=OWNER)
     seen = _seen(monkeypatch, [native, _assigned()], caller)
-    assert caller.grants == [] and caller.own.await_count == 0
+    # Only the list's own admin read, which it asks whatever the namespace holds.
+    assert caller.grants == [(Role.ADMIN, True)] and caller.own.await_count == 0
     for each in seen:
         assert each.listed.worker is None and each.inspected.worker is None
         assert not each.list_marked and not each.inspect_marked

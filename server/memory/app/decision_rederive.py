@@ -383,12 +383,15 @@ async def queue(
     await store.write(org, rows)
 
 
-async def after_purge(org: str, key: MemoryKey, q: Queueing, cause: str, now: datetime) -> None:
+async def after_purge(
+    org: str, key: MemoryKey, q: Queueing, cause: str, now: datetime, *, head: object | None
+) -> None:
     """Once the removal's pass purged what its plan purges: each version `q.purged` names
     noted purged with why, so the removal's receipt counts it, and each version queued
     released to the worker, its next try `now`. Until then the worker leaves it (`queue`),
     so it never states a version again before the memory versions that held the removed
-    words are redacted. The caller holds the decision's review lease."""
+    words are redacted. The caller holds the decision's review lease. The receipt carries
+    the label of `head`, the decision's row the pass read (`_receipt`)."""
     stored = await _of_removal(org, key, q.removal_id)
     ended = _ending(key, q, cause, stored, q.purged)
     released = [
@@ -397,21 +400,24 @@ async def after_purge(org: str, key: MemoryKey, q: Queueing, cause: str, now: da
         if (d := stored.get(rid)) is not None and d.state == PENDING and not d.released
     ]
     await store.write(org, [*ended, *released])
-    await _receipt(org, key, q.removal_id, ended)
+    await _receipt(org, key, q.removal_id, ended, head=head)
 
 
-async def purged_whole(org: str, key: MemoryKey, q: Queueing, cause: str) -> None:
+async def purged_whole(
+    org: str, key: MemoryKey, q: Queueing, cause: str, *, head: object | None
+) -> None:
     """The versions of `q` once the delete of the whole decision took it out of every
     read, so the removal's receipt counts them: each version `q.purged` names noted
     purged with why, each queued one as gone (`GONE`), and each one never queued, the
     decision gone whole before any write (no version left, or a lock), as `DELETED`, which
     takes no room under the removal's cap. Written with no lease, as the worker ends a row
-    of a decision gone: no read serves the decision, and no try starts on it."""
+    of a decision gone: no read serves the decision, and no try starts on it. The receipt
+    carries the label of `head`, the decision's row the pass read (`_receipt`)."""
     stored = await _of_removal(org, key, q.removal_id)
     left = {rid: GONE if rid in stored else DELETED for rid in q.sources}
     ended = _ending(key, q, cause, stored, {**left, **q.purged})
     await store.write(org, ended)
-    await _receipt(org, key, q.removal_id, ended)
+    await _receipt(org, key, q.removal_id, ended, head=head)
 
 
 async def _of_removal(org: str, key: MemoryKey, removal_id: str) -> dict[str, Rederivation]:
@@ -593,9 +599,7 @@ async def _rederive(
         "rederived_from": sources_text({e.address for e in edges}),
     }
     try:
-        await _write_back(
-            org, row, stored.version, restated, move_row=head.value == "", label=label
-        )
+        await _write_back(org, row, stored.version, restated, label=label, head=head)
     except _MOVED as e:
         raise _Stop(WRITE) from e
     except Exception as e:
@@ -613,13 +617,14 @@ async def _write_back(
     read_version: int,
     restated: Mapping[str, Any],
     *,
-    move_row: bool,
     label: LabelSet | None,
+    head: MemoryRow,
 ) -> None:
     """The restated record written in place over the record version read, its record id
     and every other field kept (no scrub, so the decision schema checks the write), and
-    the memory row moved to it with `label` when `move_row`. A record moved since the
-    read raises PreconditionFailedError."""
+    the memory row moved to it with `label` when `head`, the decision's row the worker
+    read, stands empty; the settle's audit row carries the label of `head`. A record moved
+    since the read raises PreconditionFailedError."""
     namespace, memory_key = row.key[0], row.key[4]
     change = {row.record_id: RecordChange(dict(restated), read_version=read_version)}
     with pipeline_actor(SYNC_WORKER_ACTOR):
@@ -628,7 +633,7 @@ async def _write_back(
                 f"decision {memory_key!r} changed while its version was stated again"
             )
         await decision_current.retire_versions(
-            org, namespace, memory_key, (), move_row=move_row, label=label
+            org, namespace, memory_key, (), move_row=head.value == "", label=label, row=head
         )
 
 
@@ -833,12 +838,19 @@ _RECEIPT_ACTIONS: Final = {DONE: "rederived", MOVED: "rederive_moved"}
 
 
 async def _receipt(
-    org: str, key: MemoryKey, removal_id: str, ended: Sequence[Rederivation]
+    org: str,
+    key: MemoryKey,
+    removal_id: str,
+    ended: Sequence[Rederivation],
+    *,
+    head: object | None = None,
 ) -> None:
     """The audit row of each version that ended (`decision.version`), with the removal's
     counts as its rows hold them now: the versions stated again, purged and still
     pending, and what the calls cost; and one `loom.decision.rederive` each, by its
-    state."""
+    state. With `head`, the decision's row a removal's pass or a narrowing read without
+    noting it, each row carries its label (`decision_current.audit_version`); the
+    worker's own receipts take the note its read of the head left (`_head`)."""
     if not ended:
         return
     with own_write_reads():
@@ -859,6 +871,7 @@ async def _receipt(
                 "decision_versions_pending": counts.pending,
                 "decision_rederive_usd": round(counts.spent_usd, 6),
             },
+            row=head,
         )
 
 
@@ -949,7 +962,7 @@ async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan)
         return False
     try:
         with pipeline_actor(SYNC_WORKER_ACTOR):
-            await decision_purge.settle_versions(org, key, plan)
+            await decision_purge.settle_versions(org, key, plan, row=head)
             await decision_purge.purge_versions(org, key, plan)
     except (LoomServerError, HTTPException) as e:
         if decision_current.row_refusal(e) is None:

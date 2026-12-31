@@ -486,11 +486,16 @@ _QUERY = "quarterly plan goals"
 # The statements over memory rows that serve none of them, so they read the namespace by
 # its names alone.
 _NAMES_ONLY = (
-    # The list's change watermark, the namespace's newest version (`reads.namespace_version`).
-    "SELECT max(version) AS v FROM loom.memory ",
     # Key match's pre-check: whether any key of the namespace could match the query
     # (`key_match_precheck_sql`). The arm's own read of the rows tests the removals.
     "SELECT 1 AS any_key FROM ",
+)
+# The list's change watermark, the newest version among the namespace's rows the request
+# reads (`reads.namespace_version`): it serves no row, and still tests the removals, so a
+# write to a row hidden from the reader does not move it.
+_WATERMARK = re.compile(
+    r"SELECT max\(version\) AS v\s+FROM loom\.memory\s+"
+    r"WHERE org = \{org:String\} AND namespace = \{ns:String\}"
 )
 
 
@@ -637,6 +642,12 @@ def _selects(ch_client: Any, calls: dict[str, httpx.Response]) -> dict[str, list
     return out
 
 
+def _watermark_tests(selects: dict[str, list[str]], test: re.Pattern[str]) -> bool:
+    """Whether the list read its change watermark, and every such read carries `test`."""
+    found = [q for q in selects["memory.list"] if _WATERMARK.search(q)]
+    return bool(found) and all(test.search(q) for q in found)
+
+
 def _untested(selects: dict[str, list[str]], test: re.Pattern[str]) -> dict[str, list[str]]:
     """Per call, the statements over a memory table that do not carry `test`."""
     out = {
@@ -730,7 +741,9 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     assert all(not {_KEY, _RETIRED} & keys for keys in served.values()), served
     assert _total(calls) == total - 2
     assert served["memory.owner_report"] == served["memory.owner_report.org"] == {"live:0"}
-    assert not _untested(_selects(ch_client, calls), _REMOVALS_TERM)
+    selects = _selects(ch_client, calls)
+    assert not _untested(selects, _REMOVALS_TERM)
+    assert _watermark_tests(selects, _REMOVALS_TERM)
 
     # A reader who holds it reads the memory, under the plain filter.
     calls = _memory_calls(control_plane_url, holding, org, target)
@@ -792,7 +805,9 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     assert all(_KEY not in keys for keys in served.values()), served
     assert _total(calls) == total - 2
     assert served["memory.owner_report"] == served["memory.owner_report.org"] == {"live:0"}
-    assert not _untested(_selects(ch_client, calls), _UNREAD_TERM)
+    selects = _selects(ch_client, calls)
+    assert not _untested(selects, _UNREAD_TERM)
+    assert _watermark_tests(selects, _UNREAD_TERM)
 
 
 def _keyed_calls(

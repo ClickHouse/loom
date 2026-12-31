@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 
 import pydantic
 
-from server.auth import authz, machines, reach
+from server.auth import authz, fail_closed, machines, reach
 from server.auth.context import caller_in, current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
@@ -2026,27 +2026,34 @@ async def _fill_access_counts(
         entry.access_stale = stale.get(s.source_id, 0)
 
 
-# The budget shape of a source list whose request holds its store figures back
+# The budget shape of an admin's source list whose request holds its store figures back
 # (OP_SHAPE_BUDGETS_P99_MS).
 HELD_LABELS_SHAPE: Final = "held_labels"
 
 
 async def _count_held(
-    org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
+    org: str,
+    namespace: str,
+    found: list[KnowledgeSource],
+    entries: list[KnowledgeSourceEntry],
+    *,
+    admin: Callable[[], Awaitable[bool]],
 ) -> None:
     """Set `held_now` of every listed namespace source to the values its documents hold
-    aside, counted to one past a held list's page: one grouped statement for the list.
-    It counts no value of a document whose newest row the caller's labels hide, as the
-    held list lists none (`held_items.held_counts`). The statement reads past those
-    values, so the request's store figures are held back before it by the caller's scope
-    and the org (`documents.judged_scope`). Where they are held back, the request is
-    priced as the `held_labels` shape, since the count may then read its documents'
-    labels: noted by the hold, not by whether the scope leaves a row out, the shape tells
-    nothing the hold hides. A mirrored source's stays None: its held list leaves out the
-    documents a reader may not read, and a count would tell of them. A failed read, the
-    scope's included, and a count past its rows budget leave every one None."""
+    aside, counted to one past a held list's page: one grouped statement for the list,
+    sent only for a namespace `admin`, who alone may list them (`knowledge.source.held`).
+    Any other caller costs no statement and is answered None. It counts no value of a
+    document whose newest row the caller's labels hide, as the held list lists none
+    (`held_items.held_counts`). The statement reads past those values, so the request's
+    store figures are held back before it by the caller's scope and the org
+    (`documents.judged_scope`). Where they are held back, the request is priced as the
+    `held_labels` shape, since the count may then read its documents' labels: noted by
+    the hold, not by whether the scope leaves a row out, the shape tells nothing the hold
+    hides. A mirrored source's stays None: its held list leaves out the documents a reader
+    may not read, and a count would tell of them. A failed read, the scope's included,
+    and a count past its rows budget leave every one None."""
     names = [s.name for s in found if s.access == domain.NAMESPACE_ACCESS]
-    if not names:
+    if not names or not await admin():
         return
     try:
         scope = await documents_repo.judged_scope(org, namespace)
@@ -2103,22 +2110,29 @@ class _WorkerViewer:
     """Who the caller is to a namespace's sources: a namespace administrator, which no
     request narrowed to an audience is, or a worker registration's canonical owner who
     still writes there. Each grant and the caller's subject are read at most once per
-    request, and only once a source needs them."""
+    request, and only once a source needs them, except the admin grant a list reads
+    first (`list_admin`)."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
         self._roles: dict[tuple[str, str, Role], bool] = {}
 
-    async def _role(self, org: str, namespace: str, role: Role) -> bool:
+    async def _role(self, org: str, namespace: str, role: Role, *, marks: bool = False) -> bool:
+        """Whether the caller holds `role` on the namespace; False where the grant is
+        refused or could not be verified. With `marks`, a grant that could not be verified
+        also counts the answer as the server's failure, through the private work around
+        the read (`keeping_unverified`); without it, the read decides only what the answer
+        shows."""
         key = (org, namespace, role)
         if key not in self._roles:
-            with private_work():
+            with fail_closed.keeping_unverified(private_work()) if marks else private_work():
                 try:
-                    # What an answer shows; a refusal here refuses nothing the caller asked.
                     self._roles[key] = await authz.row_in_scope(
-                        org, namespace, role, hides_answer=False
+                        org, namespace, role, hides_answer=marks
                     )
                 except Exception:  # noqa: BLE001 — an unverifiable grant shows nothing
+                    if marks:
+                        fail_closed.note_answered_unverified()
                     self._roles[key] = False
         return self._roles[key]
 
@@ -2127,6 +2141,14 @@ class _WorkerViewer:
 
     async def admin_in(self, org: str, namespace: str) -> bool:
         return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN)
+
+    async def list_admin(self, org: str, namespace: str) -> bool:
+        """`admin_in` of the namespace a list names, read before any of its sources asks,
+        whatever the namespace holds: a grant that could not be verified shows no field
+        only an admin is shown and counts the answer as the server's failure, as
+        `live.source.list` counts it. Asked later, the mark would depend on which rows
+        asked, some of them hidden from the caller."""
+        return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN, marks=True)
 
     async def owner(self, src: KnowledgeSource) -> bool:
         if await self._caller.owner() != (src.org, src.owner_subject):
@@ -2401,6 +2423,8 @@ async def handle_knowledge_source_list(
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
+    # Read and cached first, so its mark depends only on the token and the namespace named.
+    await viewer.list_admin(input.org, input.namespace)
     now = utc_now()
     titles: dict[str, str | None] = {}
     # Before the entries: a Slack source's notice names its retention and reaction.
@@ -2503,7 +2527,13 @@ async def handle_knowledge_source_list(
     await _fill_access_counts(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
-    await _count_held(input.org, input.namespace, found, entries)
+    await _count_held(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        admin=lambda: viewer.admin_in(input.org, input.namespace),
+    )
     mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail, cards.contracts)
     await legal_holds.fill_sources(input.org, input.namespace, entries)

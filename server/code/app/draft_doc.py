@@ -53,7 +53,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.hashing import sha256_document_text
+from server.core.hashing import as_valid_unicode, sha256_document_text
 from server.core.listed_names import quoted_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy
@@ -660,8 +660,9 @@ async def _decisions(call: _Call, scope: Scope) -> tuple[tuple[DecisionLine, ...
 
 
 def _line(text: str, limit: int) -> str:
-    """One line of at most `limit` characters, cut with an ellipsis."""
-    one = " ".join(text.split())
+    """One line of at most `limit` characters, cut with an ellipsis, as text UTF-8
+    encodes: half of a surrogate pair, which a record's JSON can hold, reads `?`."""
+    one = " ".join(as_valid_unicode(text).split())
     return one if len(one) <= limit else one[: limit - 1].rstrip() + "…"
 
 
