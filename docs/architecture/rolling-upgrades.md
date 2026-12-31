@@ -31514,9 +31514,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N retired stays retired on N-1 and its turns are still erased. N reads a link's
       liveness from its latest version, so a link written again after its tombstone is live
       for N's every reader and retirement; N-1's `memory.evidence`, source passages and
-      `memory.backlinks` count read it as gone, while its search evidence count, which judges
-      a link by its latest row, and its deep pass serve it, as before. A rollback needs no
-      step and no operator step is needed. `tests/unit/test_declassified_evidence_links.py`,
+      `memory.backlinks` `evidence_count` read it as gone until a merge keeps only its latest
+      version, while its search evidence count, which judges a link by its latest row, and
+      its deep pass serve it, as before. A rollback needs no step and no operator step is
+      needed. `tests/unit/test_declassified_evidence_links.py`,
       `tests/unit/test_label_storage_rows.py` and `tests/unit/test_copy_rule_run.py` check
       N's side; the mixed-version gate does not check this rule.
 

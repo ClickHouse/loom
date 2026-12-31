@@ -107,7 +107,7 @@ _LIVE_LINKS = """
 """
 # Those of the links' evidence ids that name a turn stored in the shadow, in any version.
 # A link carries neither the user nor the session its turn is stored under, so the read
-# goes by the ids alone, through the `evidence_id_bloom` skip index (migration 533).
+# goes by the ids alone, through the `evidence_id_bloom` skip index.
 _STORED_TURNS = """
     SELECT DISTINCT toString(evidence_id) AS eid
     FROM loom.memory_evidence
