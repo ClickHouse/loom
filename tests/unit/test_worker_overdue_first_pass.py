@@ -271,14 +271,14 @@ async def test_the_first_pass_waits_the_wait_the_last_pass_chose(
             "interval",
         ),
         # A behind wait lowered from 600 to 30, below the interval, leaves the interval as
-        # the bound, so the pass is due.
+        # the bound, so the pass waits the rest of the interval.
         (
             WorkerSpec("w", 60.0, AsyncMock(), behind_interval_seconds=30.0),
             60.0,
             600.0,
-            100.0,
-            0.0,
-            "overdue",
+            40.0,
+            20.0,
+            "interval",
         ),
         # An idle wait under an idle interval shorter than the interval is within the
         # interval, so the interval bounds it, not the idle interval lowered from 30 to 10.
