@@ -21,10 +21,11 @@ leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its
 serves, so access that ends before it is sent refuses it. A search with `expand` reads
 those of every hit it serves at once, at depth 1 (`expand`).
 
-The statements that read the items a read starts from (`seed_refs`), the items a
-search's hits are stored at (`_placed`) and its pages (`node_links`) count in no part of
-the request's work (`uncounted`): their rows and bytes follow rows the reader may not
-read, which the checks drop after the read.
+The statements that read the items a read starts from (`seed_refs`), the item at an
+address a read names with no check (`address_keys`), the items a search's hits are stored
+at (`_placed`) and its pages (`node_links`) count in no part of the request's work
+(`uncounted`): their rows and bytes follow rows the reader may not read, which the checks
+drop after the read.
 """
 
 from __future__ import annotations
@@ -408,17 +409,19 @@ def _keys(org: str, forms: Iterable[str]) -> dict[int, str]:
     return out
 
 
+def _own_keys(org: str, ref: SeedRef) -> dict[int, str]:
+    """The keys of `ref`'s address and of the stored forms of it, in order."""
+    return _keys(org, (ref.address, *document_addresses(ref.address), *_stored_decision(ref)))
+
+
 async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
-    """`refs`, each with the keys it is linked by: those of its address and of the stored
-    forms of it, then those of the addresses its aliases name it by: the aliases it
-    asserts whose canonical address is its stored one or, for a mirrored copy, its
-    `address` without the suffix. One alias read serves every item a form field holds; an
-    item at an address no link can name keeps no key. For refs no check admitted, such as
-    the issue a closure reads the links at, whose alias read reads the aliases of whatever
-    item is stored at their address, a caller runs it uncounted (`uncounted`)."""
-    own = [
-        _keys(org, (r.address, *document_addresses(r.address), *_stored_decision(r))) for r in refs
-    ]
+    """`refs`, items a check admitted, each with the keys it is linked by: those of its
+    address and of the stored forms of it, then those of the addresses its aliases name
+    it by: the aliases it asserts whose canonical address is its stored one or, for a
+    mirrored copy, its `address` without the suffix. One alias read serves every item a
+    form field holds; an item at an address no link can name keeps no key. An address no
+    check admitted an item at takes `address_keys`."""
+    own = [_own_keys(org, r) for r in refs]
     names: dict[Address, set[str]] = {}
     for r, keys in zip(refs, own, strict=True):
         if keys:
@@ -432,6 +435,23 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
         else r
         for r, keys in zip(refs, own, strict=True)
     ]
+
+
+async def address_keys(scope: LinkScope, refs: Sequence[SeedRef]) -> list[SeedRef]:
+    """`refs`, addresses a read names with no check of an item there, such as the issue a
+    closure or a bisect reads the links at, each with the keys it is linked by: those
+    `with_keys` gives the item stored at it when the reader may read that item live (a
+    head read and `visible` with `named`, as `seed_refs` checks the items a call names),
+    else those of its address and of the stored forms of it alone. So an item the reader
+    may not read, a deleted one or none adds no alias to the keys, and with them to the
+    links a read counts as the address's. The heads are read and checked uncounted in the
+    request (`uncounted`): a hidden item's head is read before the check refuses it. The
+    alias read of the items admitted counts as the request's own; with no item admitted
+    it sends no statement."""
+    _, seen = await uncounted(_named_heads(scope, {_at(r) for r in refs}))
+    admitted = [r for r in refs if _at(r) in seen]
+    held = {_at(r): r for r in await with_keys(scope.org, admitted)}
+    return [held.get(_at(r)) or replace(r, keys=tuple(_own_keys(scope.org, r))) for r in refs]
 
 
 def _at(ref: SeedRef) -> Address:
@@ -876,30 +896,35 @@ async def visible(
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
-    the caller's reach (`link_targets.readable`) and its label scope's admission, and
-    maps to None: a derived shadow's row is reached through its target, the namespace a
-    grant names and a reply shows (the gate refuses every caller a shadow), and the label
-    scope alone judges the row itself. A mirrored copy needs the plan's check of its
-    access list, which admits nothing when the plan could not be read, and maps to its
-    admission, the proof an answer that serves the copy retains. A copy the caller did
-    not name is kept only where search and listing show it to the reader
-    (`ReadPlan.discoverable`); with `named`, the rows are items the caller names by
-    address, and a copy among them needs the read check alone, as a read by address does.
-    The plan confirms the copies kept and asks no source about another. A deleted copy is
-    never read."""
+    its label scope's admission and the caller's reach (`link_targets.readable_rows`),
+    and maps to None: a derived shadow's row is reached through its target, the namespace
+    a grant names and a reply shows (the gate refuses every caller a shadow), and the
+    label scope alone judges the row itself. The reach is asked only for the rows the
+    label scope admits, so a row it drops runs no gate check and no read of its
+    namespace's withheld copies. `link_targets.readable_rows` keeps what a check notes, a
+    platform grant's `namespace.platform_access` audit row, a check the stored answer of
+    an idempotent call records and the audience's cut, only for a namespace with a row
+    the withheld-copies read keeps, so a withheld row leaves none of them. A mirrored
+    copy needs the plan's check of its access list, which admits nothing when the plan
+    could not be read, and maps to its admission, the proof an answer that serves the
+    copy retains. A copy the caller did not name is kept only where search and listing
+    show it to the reader (`ReadPlan.discoverable`); with `named`, the rows are items the
+    caller names by address, and a copy among them needs the read check alone, as a read
+    by address does. The plan confirms the copies kept and asks no source about another.
+    A deleted copy is never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]
-    ordinary = [r for r in rows if r["namespace"] not in scope.mirrors]
+    ordinary = [
+        r
+        for r in rows
+        if r["namespace"] not in scope.mirrors and label_scope.admits(r, scope.labels)
+    ]
     copies = [_address(r) for r in rows if r["namespace"] in scope.mirrors]
     out: dict[Address, Admitted | None] = {}
     if ordinary:
-        reach = await link_targets.readable(org, {_reached(r) for r in ordinary})
-        out |= {
-            _address(r): None
-            for r in ordinary
-            if _reached(r) in reach and label_scope.admits(r, scope.labels)
-        }
+        reach = await link_targets.readable_rows(org, {_reached(r) for r in ordinary})
+        out |= {_address(r): None for r in ordinary if _reached(r) in reach}
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
         # A copy the caller did not name is listed as search and listing list it, before

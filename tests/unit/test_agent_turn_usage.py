@@ -241,9 +241,10 @@ def test_agent_summary_groups_and_totals_from_the_ledger() -> None:
     captured: dict[str, Any] = {}
 
     class _CH:
-        async def query_all(self, sql, params=None):
+        async def query_all(self, sql, params=None, settings=None):
             captured["sql"] = sql
             captured["params"] = params
+            captured["settings"] = settings
             return [
                 {
                     "model": "claude-fable-5-1",
@@ -282,6 +283,8 @@ def test_agent_summary_groups_and_totals_from_the_ledger() -> None:
             )
         )
     assert "FROM loom.agent_turn_usage FINAL" in captured["sql"]
+    # FINAL reads no skip index without it (`reserved_namespace_minmax`).
+    assert captured["settings"] == {"use_skip_indexes_if_final": 1}
     assert "GROUP BY model" in captured["sql"] and "consumer = {consumer:String}" in captured["sql"]
     assert captured["params"]["ns"] == "n" and captured["params"]["consumer"] == "claude-code"
     assert [r.model for r in out.rows] == ["claude-fable-5-1", "mystery"]
@@ -402,7 +405,7 @@ def _summary(group_by: list[str], rows: list[dict[str, Any]]) -> tuple[str, Any]
     captured: dict[str, str] = {}
 
     class _CH:
-        async def query_all(self, sql, params=None):
+        async def query_all(self, sql, params=None, settings=None):
             captured["sql"] = sql
             return rows
 
