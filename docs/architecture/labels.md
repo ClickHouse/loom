@@ -1352,8 +1352,8 @@ the count read past a hidden document's held rows and its row to leave them out.
 such a row from none. Three channels still depend on the reads a hidden row adds: the
 request's time (`app` and `handler` in `Server-Timing`, `latency_ms` on the ledger row),
 the ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak`, and whether the list's
-page or the count passes its rows budget, which counts the namespace's document rows,
-hidden ones included.
+page or the count passes its rows budget, which counts the held rows and the namespace's
+document rows, hidden ones included.
 
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only

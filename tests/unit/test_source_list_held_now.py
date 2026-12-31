@@ -9,11 +9,14 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import sources
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.observability import degradations
+from server.observability.budget_shape import budget_shape_var, current_budget_shape
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.held_items_world import mirrored, source
 
 
@@ -104,6 +107,34 @@ async def test_a_scope_that_fails_to_load_leaves_held_now_null_and_sends_no_coun
     assert entries[0].sync.held_now is None
     assert degradations.current() == ["knowledge.source.list: held_counts_unread (ConnectionError)"]
     assert client.statements == []
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["figures held", "figures kept"])
+async def test_a_list_whose_figures_are_held_is_priced_as_the_held_labels_shape(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Fails when a list whose count may read its documents' labels is held to the plain
+    list's budget, or when the shape follows anything but the hold of the store figures,
+    which is decided before the count and tells nothing the hold hides."""
+
+    async def judged_scope(org: str, namespace: str) -> LabelScope:
+        if held:
+            request_work.withhold_store_parts()
+        return LabelScope(targets=(namespace,))
+
+    async def counts(*_: Any, **__: Any) -> dict[str, int]:
+        return {"wiki": 1}
+
+    monkeypatch.setattr(documents_repo, "judged_scope", judged_scope)
+    monkeypatch.setattr(sources.held_store, "held_counts", counts)
+    token = budget_shape_var.set("")
+    try:
+        with request_work.bind(request_work.RequestWork()):
+            await sources._count_held("acme", "docs", [source()], [_Entry()])  # type: ignore[arg-type]
+        assert current_budget_shape() == ("held_labels" if held else "")
+        assert "held_labels" in OP_SHAPE_BUDGETS_P99_MS["knowledge.source.list"]
+    finally:
+        budget_shape_var.reset(token)
 
 
 class _Sync:

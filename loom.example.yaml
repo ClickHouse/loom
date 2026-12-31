@@ -5867,9 +5867,8 @@ settings:
   # the dry run's hash still confirms. [live]
   # knowledge_source_reads_as_count_max_rows_to_read: 5000000
 
-  # Rows one statement of a source's held list, or of the held values' count of
-  # knowledge.source.list, may read where the caller's labels hide documents of the
-  # namespace; past it the list is refused (422 held_list_too_large), held_now is null.
+  # Rows a held list's page or held_now's count may read where labels hide documents of
+  # the namespace; past it the list answers 422 held_list_too_large and held_now null.
   # [live]
   # knowledge_source_held_max_rows_to_read: 5000000
 

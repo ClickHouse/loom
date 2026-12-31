@@ -447,9 +447,9 @@ operation.
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard's **Documents → Sources**, where a source's **Held (N)** link (or
-  **Held values…** in a mirrored source's row menu) lists each held value masked and
-  releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
-  namespace admin lets a credential back in ([held values](#held-values)).
+  **Held values…** in the row menu of a source with no count) lists each held value
+  masked and releases or purges it; `loom sources held` (the SDK CLI). Not served over
+  MCP: only a namespace admin lets a credential back in ([held values](#held-values)).
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
   in the dashboard, a source's Edit items, which also changes a Slack source's backfill
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
@@ -10848,8 +10848,9 @@ the sealing root, so with none set a write that would hold a value answers 422
 A namespace admin lists the values a source's documents hold, and releases or purges each
 one, with `knowledge.source.held`: in **Documents → Sources**, from a
 source's **Held (N)** link (shown while `knowledge.source.list` answers a `held_now`
-above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --name
-<source>`. Over HTTP only; MCP does not serve it.
+above 0, "Held (200+)" past 200), from **Held values…** in the row menu of a source whose
+`held_now` is null (a mirrored source, or one whose count was not read), or with `loom
+sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not serve it.
 
 - `action: "list"` (the default) answers up to 200 `items` and a `next_cursor` for the
   next page. An item names its document (`source_uri`, `title`), the value's `kind`, the
@@ -10864,10 +10865,10 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   authority a document is judged by its row in ClickHouse until its newer head is
   published: one the newer head hides still fills the list's pages, though none of its
   values is listed, and one the newer head makes readable lists none of its values. Where
-  labels hide documents of the namespace from the admin, each page's read also reads
-  their labels, at most `knowledge_source_held_max_rows_to_read` rows (5,000,000 by
-  default); past it the list answers 422 `SCOPE_TOO_LARGE` with `reason`
-  `held_list_too_large` and lists nothing. On a mirrored source the list holds what the
+  labels hide documents of the namespace from the admin, each page's read also reads the
+  labels of the documents at the held addresses, at most
+  `knowledge_source_held_max_rows_to_read` rows (5,000,000 by default); past it the list
+  answers 422 `SCOPE_TOO_LARGE` with `reason` `held_list_too_large` and lists nothing. On a mirrored source the list holds what the
   admin may read when it is sent, and a list that held a document's values, sent again
   with the same idempotency key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
