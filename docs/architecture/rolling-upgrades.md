@@ -30374,20 +30374,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_reached_erase.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1159. **A read of a document's marks at a derived shadow's address holds the request's
-      store figures back under a scope whose condition reads a label column, and under the
-      plain filter where the org may hold a labelled row** (no migration, no setting, no
-      stored form, no wire field; `document_marks.open_reads` and `history_reads` call
-      `request_work.withhold_store_parts_under`). N holds back the statement count, rows and
-      bytes read of a request that reads a page's open marks or a history's episodes at the
-      address of a document stored in a derived shadow: `knowledge.get`,
-      `knowledge.outline`, `knowledge.search`, `knowledge.list`, `knowledge.synthesize`,
-      `knowledge.inspect` and `memory.for_file` among them. Its `Server-Timing` carries no
-      `ch` or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
-      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
-      the figures N-1 reports for such a request still grow with the episodes and open rows
-      a document of a set the caller does not read left at the address. Both builds answer
-      the same body and write the same rows. A rollback needs no step.
+1160. **A read of a document's marks at its address holds the request's store figures back
+      under a scope whose condition reads a label column, and under the plain filter where
+      the org may hold a labelled row** (no migration, no setting, no stored form, no wire
+      field; `document_marks.open_reads` and `history_reads` call
+      `request_work.withhold_store_parts_under` or `withhold_store_parts_in`, and
+      `links_read.derived_from` reads the open marks of every document it lists). N holds
+      back the statement count, rows and bytes read of a request that reads a page's open
+      marks or a history's episodes, at a shadow's address under a scope that reads a label
+      column, and at any address in an org that may hold a labelled row: `knowledge.get`,
+      `knowledge.outline`, `knowledge.search`, `knowledge.list`, `knowledge.covering`,
+      `knowledge.synthesize`, `knowledge.inspect` and `memory.for_file` among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them. It
+      reads no episode at a shadow's address and serves every open row there, as the rule
+      that serves a shadow document's mark episodes to the readers of its version says,
+      which also says where the two builds' answers differ. So while both builds serve, the
+      figures N-1 reports for such a request still grow with the open rows a document of a
+      set the caller does not read left in the shadow, at the shadow's address or at a
+      target's beside it. N's `knowledge.inspect` reads the open marks of a listed document
+      whose edge read found no edge, a statement N-1 does not send. Both builds write the
+      same rows. A rollback needs no step.
       `tests/unit/test_shadow_mark_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 

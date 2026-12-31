@@ -683,7 +683,10 @@ async def open_reads(
     the episodes of the same documents); a target's are read whole. The statement reads
     every open row and episode at a shadow's address, those of a document of a set the
     caller does not read too, so with a shadow among `docs` the request holds its store
-    figures back by the scope and the org (`request_work.withhold_store_parts_under`)."""
+    figures back by the scope and the org (`request_work.withhold_store_parts_under`).
+    With none it reads under the plain filter, whose granule at the edge of a target's
+    rows can hold rows of a derived shadow sorted beside it, so it holds them back where
+    the org may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     wanted = sorted(set(docs))
     if not wanted:
         return {}
@@ -694,6 +697,8 @@ async def open_reads(
         await request_work.withhold_store_parts_under(org, scope)
         within = "(namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
         admitted = served_open_rows(scope, shadows, params, prefix="so", within=within)
+    else:
+        await request_work.withhold_store_parts_in(org)
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -868,14 +873,14 @@ async def history_reads(
     describes, so one of a set the reader does not read, one withheld, or one a build that
     wrote no label wrote, is neither served nor counted against `limit`; the target's own
     for a target. The condition binds the name, so the statement reads a prefix of the
-    episode key: at a shadow's address it reads the episodes of every document there, so
-    the request holds its store figures back by the scope and the org
-    (`request_work.withhold_store_parts_under`)."""
+    episode key, and the request holds its store figures back by the condition's scope
+    and the org (`request_work.withhold_store_parts_under`): at a shadow's address the
+    statement reads the episodes of every document there, and a granule at the edge of a
+    target's rows can hold rows of a derived shadow sorted beside it."""
     scope = await label_scope.scope(org, [naming.target_of(namespace)])
     shadow = naming.is_shadow(namespace)
-    if shadow:
-        await request_work.withhold_store_parts_under(org, scope)
     held = scope if shadow else label_scope.without_shadows(scope)
+    await request_work.withhold_store_parts_under(org, held)
     params: dict[str, Any] = {"org": org, "uri": source_uri, "limit": int(limit)}
     names = label_scope.namespaces_sql(held, params, shadows_only=shadow)
     rows = await (ch or _default_client()).query_all(
