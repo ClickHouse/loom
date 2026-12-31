@@ -33791,7 +33791,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that reads N's refusal writes at a key that holds no such row (`memory.set` under a
       type of no kind and without the `decision` tag, `memory.move` to another key,
       `memory.copy_to` or `memory.cross_promote` under another `target_key`) or, for an
-      op other than a move or a copy of a row stored apart, from a call that reads none of
+      op other than a copy, or a move of a row stored apart, from a call that reads none of
       the label and is served no labelled version of the key. Neither build stores
       anything new, and each reads the rows the other stores, so a rollback needs no step.
       `tests/unit/test_label_one_version.py`, `tests/unit/test_labelled_row_rewrites.py`
