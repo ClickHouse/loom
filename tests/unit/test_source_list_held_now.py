@@ -74,8 +74,11 @@ async def test_a_caller_who_is_not_an_admin_is_answered_null_and_costs_no_statem
     its list loads a label scope for the count, sends the count or is priced as the
     `held_labels` shape, though its request holds its store figures back for another read."""
 
-    async def judged_scope(*_: Any, **__: Any) -> LabelScope:
-        raise AssertionError("no scope for a caller who is not an admin")
+    loads: list[str] = []
+
+    async def judged_scope(org: str, namespace: str) -> LabelScope:
+        loads.append(namespace)
+        return LabelScope(targets=(namespace,))
 
     client = Client([{"source_name": "wiki", "n": 3}])
     monkeypatch.setattr(documents_repo, "judged_scope", judged_scope)
@@ -92,7 +95,7 @@ async def test_a_caller_who_is_not_an_admin_is_answered_null_and_costs_no_statem
     finally:
         budget_shape_var.reset(token)
     assert [e.sync.held_now for e in entries] == [None, None]
-    assert (client.statements, degradations.current()) == ([], [])
+    assert (loads, client.statements, degradations.current()) == ([], [], [])
 
 
 async def test_a_list_of_mirrored_sources_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
