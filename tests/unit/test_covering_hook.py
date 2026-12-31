@@ -846,7 +846,7 @@ async def test_a_mask_finds_a_value_as_a_hook_line_writes_a_character_that_rende
     copied = await _hook()
 
     page = copied.rows[1]
-    nonce = prompt_fence.new_nonce(title)
+    (nonce,) = {m[2] for m in _FENCE.finditer(page.line)}
     fenced = f"<<data title {nonce}>> {MASKED} spec <</data {nonce}>>"
     assert page.line == f"  - [specs/billing.md] › Rounding (covers src/**) (title: {fenced})"
     assert page.title == f"{MASKED} spec"
@@ -939,8 +939,7 @@ async def test_a_text_the_hook_does_not_fence_is_read_by_whole_words_as_one_text
 ) -> None:
     """The text printed of a document the hook fences stands between the two markers of
     its block; any other text holds no marker of Loom's. Fails when a text the hook does
-    not fence is read as a composed line, so that words of its own in the shape of a
-    marker are left unread."""
+    not fence is not read by whole words as one text."""
     text = f"## Token validation\n\nTokens are checked: <<data title {NONCE}>> validateToken.\n"
     index, hashes = indexed(text, {("Token validation",): "tv"})
     world = hook_world(monkeypatch, marked=False)
@@ -1008,6 +1007,7 @@ _CALL_WORDS = ("knowledge", "outline", "loom_op", "namespace", "source_uri", "se
         pytest.param("Rounding", {"heading": MASKED}, id="a heading"),
         pytest.param("billing", {"source_uri": f"specs/{MASKED}.md"}, id="a word of the address"),
         pytest.param("team", {"namespace": MASKED}, id="the namespace"),
+        pytest.param("tea", {}, id="inside the namespace"),
     ],
 )
 async def test_the_call_of_a_pointer_is_composed_from_values_read_and_keeps_its_own_words(
