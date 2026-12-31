@@ -54,7 +54,8 @@ describe("DeleteOrg", () => {
     fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acme" } });
     fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: " moving off " } });
     fireEvent.click(remove);
-    await waitFor(() => expect(api.deleteOrg).toHaveBeenCalledWith("acme", false, "moving off"));
+    // An org admin's panel shows no row, so its delete names no version.
+    await waitFor(() => expect(api.deleteOrg).toHaveBeenCalledWith("acme", false, "moving off", undefined));
     const shown = await screen.findByRole("dialog", { name: "Deletion receipt for acme" });
     expect(within(shown).getByText(RECEIPT)).toBeInTheDocument();
     expect(within(shown).getByText(/mailed to your sign-in address too/)).toBeInTheDocument();
