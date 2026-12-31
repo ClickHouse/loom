@@ -16,7 +16,6 @@ moment once each ran."""
 from __future__ import annotations
 
 import asyncio
-import subprocess
 import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -32,6 +31,7 @@ from server.memory.app import kind_status
 from server.memory.domain.record_kinds import STATUS_BY as BY
 from server.memory.store import lifecycle, pg_memory, refusals
 from server.memory.store.rows import identity_key
+from tests._inner_run import run_inner
 from tests.unit.copy_fakes import unlabelled_copies
 from tests.unit.memory_rows import memory_head, projection_row
 from tests.unit.memory_store import pair_read_from
@@ -216,7 +216,8 @@ def test_importing_the_registry_registers_the_hook() -> None:
         "from server.memory.store import lifecycle\n"
         "assert lifecycle._experiment_hook is kind_status._heard\n"
     )
-    subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, check=True)
+    done = run_inner([sys.executable, "-c", code], cwd=REPO_ROOT)
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_hook_writes_as_the_requests_principal(monkeypatch: pytest.MonkeyPatch) -> None:
