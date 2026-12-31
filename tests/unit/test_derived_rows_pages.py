@@ -9,8 +9,9 @@ A defect these fail on: a read capped at one page (the rows past it never judged
 scrubbed), a page that restarts from the first row (a loop or a duplicate), a cursor
 taken from a column out of the sort order (a row skipped), a statement per row, a
 decided row read to its end, a census statement per key or one that loses the pairing
-of a key and its bound, or a read of the documents built from the items whose cursor the
-primary index cannot prune or that runs on past its limit."""
+of a key and its bound, a paged read whose cursor the primary index cannot prune, or a
+read of the documents built from the items or of the memory edges into them that runs on
+past its limit."""
 
 from __future__ import annotations
 
@@ -21,9 +22,10 @@ from typing import Any
 from server.erasure.store import derived_rows
 from server.knowledge.domain.document_links import REVERSE_IN_ORDER, target_key
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import ddl
 
 ORG = "acme"
-OTHER = ("meetings", "zoom://acme/b")
+OTHER = ("meetings", "meeting://acme/b")
 
 
 class PagedCH:
@@ -97,7 +99,7 @@ async def test_a_documents_read_starts_past_its_cursor_in_key_order_on_one_threa
     fixed) across every key it binds, so a read of several items takes the settings as a
     read of one does."""
     ch = RecordingCH(strict=False)
-    for items in ([("meetings", "zoom://acme/a")], [("meetings", "zoom://acme/a"), OTHER]):
+    for items in ([("meetings", "meeting://acme/a")], [("meetings", "meeting://acme/a"), OTHER]):
         await derived_rows.documents_from(ORG, items, ch=ch)  # type: ignore[arg-type]
     assert [len(s.params["keys"]) for s in ch.calls] == [1, 2]
     for s in ch.calls:
@@ -114,6 +116,52 @@ async def test_a_documents_read_starts_past_its_cursor_in_key_order_on_one_threa
         ) in sql
         assert not re.search(r"\(target_namespace, target_key, namespace, source_uri\)\s*>", sql)
         assert [s.params[f"a{i}"] for i in range(4)] == ["", 0, "", ""]
+
+
+async def test_every_other_paged_read_starts_past_its_cursor_column_by_column() -> None:
+    """Fails when the links, memory edges or labelled rows read compares its cursor as a
+    tuple, which the primary index does not prune, so each read reads every row of its
+    range before the cursor. The memory edges read orders by `loom.operator_edges`' sort
+    key past the org and runs on one thread in blocks of one granule of that table; the
+    links read (an order past its table's sort key) and the labelled read (two tables'
+    rows merged under DISTINCT) sort what they read and keep their threads."""
+    ch = RecordingCH(strict=False)
+    await derived_rows.links_into(ORG, [("wiki", "wiki://acme/notes")], ["mirror"], ch=ch)  # type: ignore[arg-type]
+    await derived_rows.memory_edges(ORG, ["meeting://acme/planning"], ch=ch)  # type: ignore[arg-type]
+    await derived_rows.labelled_keys(ORG, [("wiki~derived", 41)], ch=ch)  # type: ignore[arg-type]
+    links, edges, labelled = (" ".join(s.sql.split()) for s in ch.calls)
+    assert (
+        "(namespace > {a0:String} OR (namespace = {a0:String} AND (source_uri > {a1:String}"
+        " OR (source_uri = {a1:String} AND (target_namespace > {a2:String}"
+        " OR (target_namespace = {a2:String} AND target_uri > {a3:String}))))))"
+    ) in links
+    assert (
+        "(namespace > {a0:String} OR (namespace = {a0:String} AND (from_key > {a1:String}"
+        " OR (from_key = {a1:String} AND to_key > {a2:String}))))"
+    ) in edges
+    assert labelled.count("(memory_key = {a4:String} AND label_set_id > {a5:UInt64})") == 2
+    for sql in (links, edges, labelled):
+        assert not re.search(r"\)\s*>\s*\{after:", sql)
+    assert edges.endswith(
+        "ORDER BY namespace, from_key, to_key LIMIT {lim:UInt32}" + derived_rows._EDGES_IN_ORDER
+    )
+    assert "SETTINGS" not in links and "SETTINGS" not in labelled
+    starts = [[s.params.get(f"a{i}") for i in range(6)] for s in ch.calls]
+    assert starts == [
+        ["", "", "", "", None, None],
+        ["", "", "", None, None, None],
+        ["", "", "", "", "", 0],
+    ]
+
+
+def test_the_memory_edges_read_merges_in_blocks_smaller_than_a_granule_of_its_table() -> None:
+    """Fails when the read's block reaches a granule of `loom.operator_edges`: in blocks of
+    a whole granule, a read whose `to_key` filter keeps few rows of each granule reads on
+    through several more granules of each part past its limit."""
+    block = re.search(r"max_block_size = (\d+)", derived_rows._EDGES_IN_ORDER)
+    granule = re.findall(r"index_granularity = (\d+)", ddl("operator_edges"))
+    assert block is not None and len(granule) == 1
+    assert int(block[1]) < int(granule[0])
 
 
 async def test_every_memory_edge_into_an_item_is_read_past_the_first_page() -> None:

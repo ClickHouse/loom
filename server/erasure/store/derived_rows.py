@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -123,11 +123,6 @@ _DOCUMENTS_FROM = f"""
 """
 
 
-def _tuple_after(at: tuple[Any, ...]) -> dict[str, Any]:
-    """The cursor of a statement that compares it as one tuple, `{after:Tuple(...)}`."""
-    return {"after": at}
-
-
 async def _paged(
     ch: _CHClient,
     sql: str,
@@ -136,17 +131,17 @@ async def _paged(
     after: tuple[Any, ...],
     last: Any,
     limit: int,
-    *,
-    bind: Callable[[tuple[Any, ...]], dict[str, Any]] = _tuple_after,
 ) -> list[dict[str, Any]]:
     """Every row of a keyset read, `params[key]` bound a slice at a time and each slice
     read `limit` rows a page from `after`, the next page from `last(row)` of the page's
-    last row, each cursor bound as `bind` names it: no row is left past a cap."""
+    last row, bound column by column (`after_key_params`): no row is left past a cap."""
     out: list[dict[str, Any]] = []
     for part in chunks(params[key]):
         at = after
         while True:
-            rows = await ch.query_all(sql, params | {key: part, "lim": limit} | bind(at))
+            rows = await ch.query_all(
+                sql, params | {key: part, "lim": limit} | after_key_params(at)
+            )
             out += rows
             if len(rows) < limit:
                 break
@@ -164,9 +159,9 @@ async def documents_from(
     """Every live `derived_from` edge naming one of `items` ((namespace, address) of the
     person's items), read `limit` a page: each document built from an item, in any
     namespace of the org. An edge whose key matches no item (a collision) names
-    nothing. Each read reads the edges it takes and up to four granules of each part
-    around them (`_DOCUMENTS_FROM`), so the reads of an item's edges read them once, plus
-    those granules per read."""
+    nothing. Each read reads the granules holding the edges it takes, plus up to four of
+    each part around each item's edges (`_DOCUMENTS_FROM`), so the reads of an item's
+    edges read them once, plus those granules per read."""
     keyed = {(ns, target_key(org, ns, uri)): (ns, uri) for ns, uri in items}
     if not keyed:
         return []
@@ -183,7 +178,6 @@ async def documents_from(
             str(r["source_uri"]),
         ),
         limit,
-        bind=after_key_params,
     )
     out: list[DocumentLink] = []
     for r in rows:
@@ -193,17 +187,22 @@ async def documents_from(
     return sorted(set(out), key=lambda d: (d.namespace, d.source_uri, d.item_uri))
 
 
-# Point ranges of the sort key's prefix, a page at a time from `after`.
-_LINKS_INTO = """
+# Point ranges of the sort key's prefix, a page at a time past the cursor, compared column
+# by column so the primary index reads only the range past it. Its order runs past the
+# sort key's prefix (`kind`, `edge_id` come before the target there) and DISTINCT sorts
+# it, so a read sorts what it reads and keeps its threads.
+_LINKS_AFTER = after_key_sql(
+    ("namespace", "source_uri", "target_namespace", "target_uri"), ("String",) * 4
+)
+_LINKS_INTO = f"""
     SELECT DISTINCT namespace, source_uri, target_namespace, target_uri
     FROM loom.document_links FINAL
-    WHERE org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL
-      AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}
-      AND target_namespace IN {mirrors:Array(String)}
-      AND (namespace, source_uri, target_namespace, target_uri)
-          > {after:Tuple(String, String, String, String)}
+    WHERE org = {{org:String}} AND kind = 'derived_from' AND tombstoned_at IS NULL
+      AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
+      AND target_namespace IN {{mirrors:Array(String)}}
+      AND {_LINKS_AFTER}
     ORDER BY namespace, source_uri, target_namespace, target_uri
-    LIMIT {lim:UInt32}
+    LIMIT {{lim:UInt32}}
 """
 
 
@@ -244,17 +243,25 @@ async def links_into(
     return [DocumentLink(*link(r)) for r in rows]
 
 
-# `to_key` has a bloom index; a run reflection's edge is not a derivation of the row. In
-# the sort key's order, a page at a time from `after`.
-_MEMORY_EDGES = """
+# One thread in blocks smaller than a granule of `loom.operator_edges` (index_granularity
+# 8192): a FINAL read in that table's key order then stops within a few granules of each
+# part past its LIMIT. On its threads it would read every granule past the cursor that the
+# `to_key` index keeps, and in blocks of a whole granule, several more granules of each
+# part, as its `to_key` filter keeps few rows of each.
+_EDGES_IN_ORDER: Final = " SETTINGS max_threads = 1, max_block_size = 1024"
+# `to_key` has a bloom index; a run reflection's edge is not a derivation of the row. A
+# page at a time past the cursor, compared column by column so the primary index reads only
+# the range past it, in the order of the sort key's prefix past the org: under
+# `_EDGES_IN_ORDER` a read stops near its LIMIT.
+_MEMORY_EDGES = f"""
     SELECT DISTINCT namespace, from_key, to_key
     FROM loom.operator_edges FINAL
-    WHERE org = {org:String} AND relation = 'derived_from' AND tombstoned_at IS NULL
-      AND to_key IN {uris:Array(String)}
+    WHERE org = {{org:String}} AND relation = 'derived_from' AND tombstoned_at IS NULL
+      AND to_key IN {{uris:Array(String)}}
       AND from_key != concat('reflection:', run_id)
-      AND (namespace, from_key, to_key) > {after:Tuple(String, String, String)}
+      AND {after_key_sql(("namespace", "from_key", "to_key"), ("String",) * 3)}
     ORDER BY namespace, from_key, to_key
-    LIMIT {lim:UInt32}
+    LIMIT {{lim:UInt32}}{_EDGES_IN_ORDER}
 """
 
 
@@ -262,7 +269,10 @@ async def memory_edges(
     org: str, uris: Sequence[str], *, limit: int = FOUND_PAGE, ch: _CHClient | None = None
 ) -> list[MemoryEdge]:
     """Every live `derived_from` edge into one of `uris` (the person's item addresses),
-    from a memory key of any namespace of the org, read `limit` a page."""
+    from a memory key of any namespace of the org, read `limit` a page. Each read reads on
+    from its cursor until it holds `limit` edges, through the granules the `to_key` index
+    keeps, plus a few granules of each part (`_MEMORY_EDGES`), so the reads together read
+    those granules once, plus a few per read."""
     if not uris:
         return []
     rows = await _paged(
@@ -281,15 +291,19 @@ async def memory_edges(
 
 
 # The rows of the shadows asked any stored version of which carries one of the label sets
-# asked, by key and label set, in the sort key's order a page at a time from `after`: the
-# versions history keeps, which no merge drops, and the heads beside them. Neither sort key
-# holds `label_set_id`: each table's `label_set_bloom` index keeps the read to the granules
-# holding the sets asked.
+# asked, by key and label set, in the sort key's order a page at a time past the cursor,
+# compared column by column so each table's primary index reads only the range past its
+# key: the versions history keeps, which no merge drops, and the heads beside them.
+# Neither sort key holds `label_set_id`: each table's `label_set_bloom` index keeps the
+# read to the granules holding the sets asked. The two tables' rows are merged and sorted
+# under DISTINCT, so a read keeps its threads.
 _LABELLED_AT = (
-    "org = {org:String} AND namespace IN {shadows:Array(String)}"
-    " AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))}"
-    " AND (namespace, agent, user_id, session_id, memory_key, label_set_id)"
-    " > {after:Tuple(String, String, String, String, String, UInt64)}"
+    "org = {org:String} AND namespace IN {shadows:Array(String)} AND (namespace, label_set_id)"
+    " IN {sets:Array(Tuple(String, UInt64))} AND "
+    + after_key_sql(
+        ("namespace", "agent", "user_id", "session_id", "memory_key", "label_set_id"),
+        ("String",) * 5 + ("UInt64",),
+    )
 )
 _LABELLED_KEYS = f"""
     SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, label_set_id
@@ -328,7 +342,7 @@ async def labelled_keys(
             with sequential_reads():
                 rows = await client.query_all(
                     _LABELLED_KEYS,
-                    params | {"after": after, "lim": limit},
+                    params | after_key_params(after) | {"lim": limit},
                     settings=decision_settings(),
                 )
             found = [(_key_of(r), int(r["label_set_id"])) for r in rows]

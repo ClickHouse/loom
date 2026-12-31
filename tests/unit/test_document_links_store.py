@@ -172,10 +172,11 @@ def test_a_reverse_read_merges_in_blocks_of_one_granule_of_the_reverse_table() -
 
 
 @pytest.mark.asyncio
-async def test_only_a_reverse_read_of_one_target_key_runs_on_one_thread() -> None:
-    """Fails when a reverse read of several target keys runs on one thread: it reads every
-    row of each past its cursor however it runs, so one thread only slows it. A keys read
-    and a resting read of one key take the settings, of two keys neither does."""
+async def test_a_keys_or_resting_read_of_several_target_keys_keeps_its_threads() -> None:
+    """Fails when a keys read (LIMIT BY each target key) or a resting read (its rows sorted
+    by document) of several target keys runs on one thread: either reads every row of each
+    key past its cursor however it runs, so one thread only slows it. Each of them takes
+    the settings for one key, for two neither does."""
     ch = RecordingCH(strict=False)
     one, two = [(NS, SOURCE)], [(NS, SOURCE), (NS, "kb/other.md")]
     decisions = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
