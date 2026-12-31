@@ -3193,9 +3193,11 @@ namespace, a restore on each shard as on any, and the residue census reads every
 directory row names. A user erasure, and the hold release leg's run of its waits, read on
 each shard only the documents of its buckets there, so from the flip they read the moved
 documents' heads and holds on the target alone, and the writer copies the step's heads to
-the source copy (`content_writer._send_to_source_copies`). A target lost before the split's
-drop is claimed sets the moved buckets back on the source (`content_restore.set_back`),
-which stays `active` for the rest.
+the source copy (`content_writer._send_to_source_copies`). Each page reads the directory row
+again after its reads and before its writes: a flip since fails the step, or the run, which
+runs again on the row as it is then. A target lost before the split's drop is claimed sets
+the moved buckets back on the source (`content_restore.set_back`), which stays `active` for
+the rest.
 
 Between the flip and the source's drop and recount:
 

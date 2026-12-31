@@ -113,9 +113,8 @@ async def _erase_user_on(
 ) -> int:
     by_id = {e.ns_id: e for e in entries}
     shard = await content_directory.writer_client(shard_id)
-    # Between a split's flip and its drop the source copy still holds the moved buckets'
-    # rows, which take no write but an erasure's from the flip on: only the shard that owns
-    # a document decides by its heads, and the writer copies the step's heads to the source
+    # Only the shard that owns a document decides by its heads (`Entry.owned`); the writer
+    # copies the step's heads to a split's source copy
     # (`content_writer._send_to_source_copies`).
     owned = content_directory.owned_keys(entries, shard_id)
     holds: dict[int, content_holds.Holds] = {}
@@ -162,6 +161,8 @@ async def _erase_versions(
         named = await shard_holds.named(
             shard, entry.org_id, entry.ns_id, holds.shard, {v.doc_key for v in versions}
         )
+    # After the page's reads and before its writes, so what it read was the owner's.
+    await _check_unmoved(entry)
     waits = _waits(entry, versions, named, user_id, erasure)
     changes = [_user_entry(v) for v in versions if v.doc_key not in named]
     # A version refused would stay unerased, and a wait refused would never run: the step
@@ -173,6 +174,22 @@ async def _erase_versions(
                 retry_after_s=5,
             )
     return len(changes)
+
+
+async def _check_unmoved(entry: Entry) -> None:
+    """BackendUnavailableError when `entry`'s namespace is no longer on the shards and at
+    the generation the step read it: a shard a flip since took documents from no longer
+    decides them (`Entry.owned`), so the step runs again on the row as it is now. A row
+    renumbered or gone since is the namespace step's."""
+    placed = (entry.shards, entry.generation)
+    for now in await content_directory.org_entries(entry.org, [entry.namespace]):
+        if now.ns_id == entry.ns_id and (now.shards, now.generation) != placed:
+            raise BackendUnavailableError(
+                f"content namespace {quoted_name(entry.namespace)} moved while an erasure "
+                "read it: the erasure runs again",
+                reason="namespace_moved",
+                retry_after_s=1,
+            )
 
 
 def _waits(
@@ -229,13 +246,12 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     at random and round once. Every pass reads the waits a hold still names again: a fixed
     order never reaches what comes after those that outlast its time, and a drawn order has
     each namespace before one whose waits outlast the pass in half the passes."""
-    entries: dict[str, dict[int, Entry]] = {}
     for shard_id in _drawn_order(await content_directory.serving_shards()):
         if time.monotonic() >= stop_at:
             result.left = True
             return
         try:
-            await _finish_shard(shard_id, entries, result, stop_at)
+            await _finish_shard(shard_id, result, stop_at)
         except Exception as e:  # noqa: BLE001 — one shard's failure leaves the rest to run
             pass_context.note_failure(e, "content hold waits shard")
             log.warning("content erasure: waits on shard %d left: %s", shard_id, e)
@@ -252,14 +268,12 @@ def _drawn_order[T](items: Sequence[T]) -> list[T]:
     return order
 
 
-async def _finish_shard(
-    shard_id: int,
-    entries: dict[str, dict[int, Entry]],
-    result: content_holds.Released,
-    stop_at: float,
-) -> None:
-    """`finish_waits` on shard `shard_id`, `entries` caching each org's directory rows."""
+async def _finish_shard(shard_id: int, result: content_holds.Released, stop_at: float) -> None:
+    """`finish_waits` on shard `shard_id`, with each org's directory rows read once for the
+    shard. A namespace on none of the shard's buckets, such as a whole move's source copy
+    until its drop, keeps its waits there for the shard that holds it."""
     c = await content_directory.writer_client(shard_id)
+    entries: dict[str, dict[int, Entry]] = {}
     for listed in _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63))):
         if time.monotonic() >= stop_at:
             result.left = True
@@ -268,7 +282,7 @@ async def _finish_shard(
         if org not in entries:
             entries[org] = {e.ns_id: e for e in await content_directory.org_entries(org)}
         entry = entries[org].get(listed.ns_id)
-        if entry is None or entry.state != "active":
+        if entry is None or entry.state != "active" or shard_id not in entry.shard_ids():
             continue
         try:
             await _finish_on(entry, shard_id, c, result, stop_at, listed)
@@ -306,8 +320,8 @@ async def _finish_on(
         waits = await shard_holds.waiting(
             c, entry.org_id, entry.ns_id, page, after=after, upto=upto
         )
-        # A move's source copy keeps the moved buckets' waits until its drop: the target,
-        # which holds their newest heads and a copy of the waits, runs them.
+        # A split's source copy keeps the moved buckets' waits: the shard that owns a
+        # document runs its waits (`Entry.owned`).
         mine = [w for w in waits if entry.shard_of(w.doc_key) == shard_id]
         still = await shard_holds.named(
             c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in mine}

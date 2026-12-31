@@ -1043,8 +1043,7 @@ def readable_term(ns_ids: Sequence[int], among: Collection[int] | None = None) -
 def owned_term(params: dict[str, Any], owned: Mapping[int, tuple[int, int]], key8: str) -> str:
     """' AND' the term that keeps a row of a namespace of `owned` only when its document's
     key, whose first 8 bytes `key8` reads, is in the range the shard owns of it
-    (`content_directory.owned_keys`); '' for none. Between a split's flip and its drop the
-    source shard still holds the moved buckets' rows. Values bound in `params`."""
+    (`content_directory.owned_keys`); '' for none. Values bound in `params`."""
     if not owned:
         return ""
     ns = sorted(owned)

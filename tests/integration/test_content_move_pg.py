@@ -30,7 +30,8 @@ them, a narrowed document admits the same callers on the target, and once its dr
 claimed a restore of the target does not set it back; each shard a split spans comes back
 from its backup with its buckets alone; an erasure of a spread namespace reaches every shard
 it spans; and a user erasure between a split's flip and its drop, and the release leg's run
-of its waits, decide each moved document on the target
+of its waits, decide each moved document on the target, a step that read the directory
+before the flip by running again
 (docs/architecture/content-shards.md#a-namespace-larger-than-a-shard)."""
 
 from __future__ import annotations
@@ -1975,3 +1976,57 @@ async def test_a_user_erasure_in_a_splits_window_decides_each_moved_document_on_
     assert await _finish() == 0
     assert await _newest_state(target, split, waited) == "live"
     assert await _waits(source, split) == {(1, doc_address(waited)): 0}
+
+
+async def test_a_user_erasure_that_read_the_directory_before_a_splits_flip_runs_again(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user step that read the namespace's row before a split's flip and pages after it
+    reads the moved documents' heads and tags on the source copy, as they were at the flip.
+    Its page reads the row again before it writes, fails, and runs again on the row as it
+    is now: a version another writer changed on the target stays, and so does one a hold
+    names by a tag it took there."""
+    org = unique_org("cm-split-reread")
+    source, target = shards.pooled
+    await directory_cases.place(org, "docs", source)
+    await cw.change_buckets(org, "docs", 2)
+    entry = await _now(org, "docs")
+    retaken, retagged, ended = _in_bucket(1, 2, "moved", 3)
+    writes = [_write(entry, u, f"bob's {u}", "bob") for u in (retaken, retagged, ended)]
+    assert await cw.submit(entry, writes) == [None] * 3
+
+    async def pending(_run: Any, _backup: str) -> str:
+        return "a complete backup of the target shard that started after the flip"
+
+    monkeypatch.setattr(content_move, "_backed_up", pending)
+    assert (await content_move.move(org, "docs", target, buckets=(1, 1))).step == "flipped"
+    split = await _now(org, "docs")
+    legal = source_tag("legal")
+    for uri, head in ((retaken, {"user_id": "ann"}), (retagged, {"tags": [legal]})):
+        current = await _current(target, split, uri)
+        over = cb.Read(current.content_version, current.head_version)
+        meta = Entry(uri, Op.METADATA, over=over, content_version=over.content_version, head=head)
+        assert await cw.submit(split, [meta]) == [None]
+    await _place(org, 1, Target("source", "legal"))
+
+    # The step's read of the org's rows is the one before the flip.
+    read = content_directory.org_entries
+    before = [entry]
+
+    async def org_entries(org: str, namespaces: Any = None) -> list[content_directory.Entry]:
+        if namespaces is None and before:
+            return [before.pop()]
+        return await read(org, namespaces)
+
+    monkeypatch.setattr(content_directory, "org_entries", org_entries)
+    with pytest.raises(BackendUnavailableError) as e:
+        await content_erasure.erase_user(org, "bob", ["bob"], saga=str(uuid.uuid4()))
+    assert e.value.extra["reason"] == "namespace_moved"
+    for uri in (retaken, retagged, ended):
+        assert await _newest_state(target, split, uri) == "live"
+    assert await _waits(target, split) == {}
+
+    assert await content_erasure.erase_user(org, "bob", ["bob"], saga=str(uuid.uuid4())) == 1
+    states = {u: await _newest_state(target, split, u) for u in (retaken, retagged, ended)}
+    assert states == {retaken: "live", retagged: "live", ended: "erased"}
+    assert await _waits(target, split) == {(1, doc_address(retagged)): 0}

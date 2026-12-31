@@ -163,8 +163,9 @@ class Entry:
         """The first 8 bytes of the document keys whose bucket `shard` holds, as the least
         and the greatest (`bucket_keys`), for a namespace spread over shards; None for one
         on a single shard, which owns every key, or on none of `shard`. Between a split's
-        flip and its drop, the source shard still holds the moved buckets' rows, which no
-        read of it serves."""
+        flip and its drop the source copy keeps the moved buckets' rows as they were at the
+        flip (only erasure heads reach it after): no read of it serves them, and only the
+        shard that owns a document decides by its heads."""
         found = [r for r in self.shards if r.shard == shard]
         if len(self.shards) == 1 or not found:
             return None
