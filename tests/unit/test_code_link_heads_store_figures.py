@@ -31,7 +31,7 @@ from __future__ import annotations
 import dataclasses
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,18 +75,19 @@ Read = Callable[[], Awaitable[Any]]
 
 
 @pytest.fixture
-def scope_of(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[LabelScope], None]]:
-    """Install a loader whose scope of NS is the one given, on the targets asked. Every
-    read here is of rows of NS or its shadow, so once installed each scope a test loads
-    must be of ORG and NS alone: a read that decides its hold by another namespace list
-    (the stored shadow's name, a repository, nothing) fails the test, whichever scope it
-    is given."""
+def scope_of(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
+    """Install a loader whose scope of NS is the one given, on the targets asked. Once
+    installed, the scopes a test loads must be of ORG and exactly the target lists named
+    (NS alone unless given; sorted, as `label_scope.scope` hands them over): a read that
+    decides its hold by another namespace list (the stored shadow's name, a repository,
+    the request's namespace in place of its hits', nothing) fails the test, whichever
+    scope it is given."""
     asked: list[tuple[str, tuple[str, ...] | None]] = []
-    installed = False
+    expected: set[tuple[str, tuple[str, ...]]] | None = None
 
-    def install(found: LabelScope) -> None:
-        nonlocal installed
-        installed = True
+    def install(found: LabelScope, targets: Iterable[tuple[str, ...]] = ((NS,),)) -> None:
+        nonlocal expected
+        expected = {(ORG, t) for t in targets}
 
         async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
             asked.append((org, targets))
@@ -95,8 +96,8 @@ def scope_of(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[LabelScope],
         monkeypatch.setattr(label_scope, "_loader", load)
 
     yield install
-    if installed:
-        assert asked and set(asked) == {(ORG, (NS,))}, asked
+    if expected is not None:
+        assert set(asked) == expected, asked
 
 
 @pytest.fixture
@@ -461,15 +462,23 @@ async def _readable_code(org: str, namespaces: set[str]) -> set[str]:
 _REQUEST = SimpleNamespace(org=ORG, namespace=NS)
 
 
+# A second namespace the request searches, whose hit holds no link.
+NS_OTHER = "ops"
+
+
 def _search_hits() -> Read:
-    """`memory.search`'s annotation of a hit read from the memory's own row."""
-    hit = SimpleNamespace(
-        namespace=NS, memory_key="k", _row_identity=("a", "-", "-"), content_excerpt="retry"
-    )
+    """`memory.search`'s annotation of hits read from the memories' own rows, of NS and of
+    another namespace searched."""
+    hits = [
+        SimpleNamespace(
+            namespace=ns, memory_key="k", _row_identity=("a", "-", "-"), content_excerpt="retry"
+        )
+        for ns in (NS, NS_OTHER)
+    ]
 
     async def read() -> list[dict[str, Any]]:
-        await code_link_reads.annotate_hits(_REQUEST, [hit])
-        return [vars(hit)]
+        await code_link_reads.annotate_hits(_REQUEST, hits)
+        return [vars(h) for h in hits]
 
     return read
 
@@ -492,19 +501,30 @@ def _ask_grounding() -> Read:
     """`memory.ask`'s grounding note of the hits the search did not annotate."""
     from server.memory.app import code_grounding
 
-    hit = SimpleNamespace(
-        namespace=NS, memory_key="k", memory_type="fact", _row_identity=("a", "-", "-")
-    )
-    hit._code_links = None
-    return lambda: code_grounding._annotate_stale_code_memories([hit], _REQUEST)
+    hits = [
+        SimpleNamespace(
+            namespace=ns,
+            memory_key="k",
+            memory_type="fact",
+            _row_identity=("a", "-", "-"),
+            _code_links=None,
+        )
+        for ns in (NS, NS_OTHER)
+    ]
+    return lambda: code_grounding._annotate_stale_code_memories(hits, _REQUEST)
 
 
-# Each reader of the hits' links (`code_links.live_links`), and the statements it sends once
-# that read finds a link: the heads, and for the annotation the namespaces' policies too.
-HIT_READERS: dict[str, tuple[Callable[[], Read], int]] = {
-    "memory.search annotation": (_search_hits, 3),
-    "context.pack startup listing": (_startup_listing, 3),
-    "memory.ask grounding": (_ask_grounding, 2),
+# The scopes a request loads whose hits are of NS and NS_OTHER: the link read's, of the
+# hits' targets, and the heads read's, of the targets of the links it found, in NS.
+_TWO_NAMESPACES = (tuple(sorted((NS, NS_OTHER))), (NS,))
+
+# Each reader of the hits' links (`code_links.live_links`), the statements it sends once
+# that read finds a link (the heads, and for the annotation the namespaces' policies too),
+# and the target lists of the scopes it loads.
+HIT_READERS: dict[str, tuple[Callable[[], Read], int, tuple[tuple[str, ...], ...]]] = {
+    "memory.search annotation": (_search_hits, 3, _TWO_NAMESPACES),
+    "context.pack startup listing": (_startup_listing, 3, ((NS,),)),
+    "memory.ask grounding": (_ask_grounding, 2, _TWO_NAMESPACES),
 }
 
 
@@ -531,7 +551,7 @@ async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
     scope: LabelScope,
     possible: bool,
     monkeypatch: pytest.MonkeyPatch,
-    scope_of: Callable[[LabelScope], None],
+    scope_of: Callable[..., None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """The link read at the hits' identities finds, in one world, a link the answer leaves
@@ -539,9 +559,9 @@ async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
     link at the hits' memory keys, a shadow's among them, so the request decides its
     figures by the scope of the hits' targets and the org before it: both worlds answer
     the same body, `Server-Timing` and ledger row, with no store figures."""
-    scope_of(scope)
+    make, statements, targets = HIT_READERS[name]
+    scope_of(scope, targets)
     org_labels(possible)
-    make, statements = HIT_READERS[name]
     figures = {}
     for found in (None, HIT_LINKS[link]):
         ch = _hit_world(monkeypatch, found)
@@ -555,14 +575,14 @@ async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
 async def test_in_an_org_that_holds_no_labelled_row_the_hit_annotation_keeps_its_figures(
     name: str,
     monkeypatch: pytest.MonkeyPatch,
-    scope_of: Callable[[LabelScope], None],
+    scope_of: Callable[..., None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """The request holds nothing back there, so the link read and the reads after it
     count."""
-    scope_of(PLAIN)
+    make, statements, targets = HIT_READERS[name]
+    scope_of(PLAIN, targets)
     asked = org_labels(False)
-    make, statements = HIT_READERS[name]
     _hit_world(monkeypatch, HIT_LINKS["the link of another memory at the identity"])
     _, timing, ledger = await _figures(make())
     assert "ch;" in timing and ledger["out_ch_statements"] == str(statements)

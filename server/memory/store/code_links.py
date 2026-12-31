@@ -1271,7 +1271,7 @@ async def live_links(
     caller may not read, or of another memory id at the identity), on which the reads after
     it run. So the request holds its store figures back by the scope of the identities'
     targets and the org first (`_held_scope`), whatever the read finds. In an org that
-    holds no labelled row that holds nothing back, and those figures still follow those
+    holds no labelled row the hold keeps nothing back, and the figures still follow those
     links."""
     if not idents:
         return []
