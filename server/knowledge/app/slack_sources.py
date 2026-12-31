@@ -1653,7 +1653,9 @@ async def _confirm(
     (`expected_notice_sha256`), without the attestation (with the notice to post), and
     when a channel no longer waits: another admin confirmed it, a pattern no longer
     matches it or the app left it. A source that holds a propose item waits for its gate
-    too: an older build's turn would clear an offer's confirmation."""
+    too: an older build's turn would clear an offer's confirmation. The answer of a request
+    narrowed to an audience names in `confirmed` and `proposed_channels` the channels its
+    view shows."""
     proposing = propose_item(src.items) is not None
     await source_gates.require_fleet(
         SLACK_NAME_RULES_MIGRATION if proposing else SLACK_FOLLOW_MIGRATION
@@ -1746,8 +1748,9 @@ async def _confirm(
         config={},
         repo=fresh.repo,
         **source_ops.options_shown(fresh),
-        confirmed=ids,
-        proposed_channels=proposed,
+        # A request narrowed to an audience is told of the channels its view shows.
+        confirmed=source_items_view.audience_ids(ids, view),
+        proposed_channels=source_items_view.audience_ids(proposed, view),
         channels=source_items_view.apply_channels(stored, view),
         backfill_days=backfill,
         read_floor_days=slack_domain.read_floor_days(backfill, retention),
@@ -1867,8 +1870,8 @@ async def update(
     the window, answers the notice and writes nothing. Turning mining on waits for every
     live process to hold unmined the read channels whose members were not told of it; its
     answer lists them with the notice to post, and says so (`hint`). On a request narrowed
-    to an audience the probe names and counts, and the hint is decided over, the channels
-    its view shows."""
+    to an audience the probe names and counts, a confirmation names, and the hint is
+    decided over, the channels its view shows."""
     if input.confirm_channels:
         return await _confirm(src, input)
     require_private_unchanged(input)

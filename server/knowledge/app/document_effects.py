@@ -25,11 +25,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
-from typing import Final
 
 from server.core import audit_label
 from server.core.background import bounded_gather
@@ -495,6 +494,10 @@ class EndedLineage:
 
     edges: tuple[LinkRow, ...] = ()
 
+    def without(self, source_uris: Collection[str]) -> EndedLineage:
+        """These edges but those of the documents at `source_uris`."""
+        return EndedLineage(tuple(e for e in self.edges if e["source_uri"] not in source_uris))
+
     async def take_back(self) -> None:
         """Each edge live again, a version above the one the end wrote, with its identity
         and actor, as private work. A failure is logged and leaves them ended: the caller
@@ -509,40 +512,50 @@ class EndedLineage:
             log.warning("derived_from edges a write ended stay ended: %s", type(e).__name__)
 
 
-NOTHING_ENDED: Final = EndedLineage()
-
-
-async def end_left_behind(prior: DocumentRow, *, actor: str) -> EndedLineage:
-    """End what `prior`, a deleted document its writer is not served, left at its address,
-    under the address's claim, which the caller holds, right before that writer's row is
-    stored there (`writes.commit_text`): its delete's effects again, which a delete whose
-    effects were deferred or are still to publish has not written (its live anchors and
-    parse record tombstoned, its open marks closed, its replaces and rests_on edges
-    ended), and its derived_from edges, which a delete leaves live and inert for a
-    restore. The new document then holds none of its edges or marks. Each version keeps
-    `prior`'s identity and names `actor`. Its statements run as private work, so the
-    request's counted work, spans and metrics leave them out, and its logs come after
-    it. Any failure raises: nothing is stored over state the new document would take,
-    and the derived_from edges it may have ended are taken back. Returns those edges,
-    which a row that then does not land takes back too."""
-    ctx = replace(
-        WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
-        links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
-    )
+async def end_left_behind(priors: Sequence[DocumentRow], *, actor: str) -> EndedLineage:
+    """End what each of `priors`, deleted documents of one org their writer is not
+    served, left at its address, under the addresses' claims, which the caller holds,
+    right before that writer's rows are stored there (`writes.commit_text`, a bulk
+    write's batch): its delete's effects again, which a delete whose effects were deferred
+    or are still to publish has not written (its live anchors and parse record
+    tombstoned, its open marks closed, its replaces and rests_on edges ended), and its
+    derived_from edges, which a delete leaves live and inert for a restore. The new
+    documents then hold none of their edges or marks. One wave ends them all: one read of
+    their parse records and open marks, their plans made a few at a time, one plan of
+    their edges and one insert per table. Each version keeps its document's identity and
+    names `actor`. Its statements run as private work, so the request's counted work,
+    spans and metrics leave them out, and its logs come after it. Any failure raises:
+    nothing is stored over state a new document would take, and the derived_from edges it
+    may have ended are taken back. Returns those edges, which rows that then do not land
+    take back too."""
+    ctxs = [
+        replace(
+            WriteContext.deleted(prior, route="knowledge.delete", actor=actor),
+            links=LinkPlan(derived_from=()),  # names no source: every derived_from edge ends
+        )
+        for prior in priors
+    ]
+    if not ctxs:
+        return EndedLineage()
     at = naive_utc_now_ms()
     with private_work(logs_after=True), op_named():
-        wave = await WaveReads.read([(ctx.org, ctx.namespace, ctx.source_uri)])
-        plan = await _plan(ctx, at, None, wave)
-        links = LinkWave(ctx.org, at)
-        # No open mark: the delete plan closes them, as a delete's own effects do.
-        await link_effects.plan_links(links, [ctx.item(plan)], {}, links_open=wave.links_open)
+        wave = await WaveReads.read([(c.org, c.namespace, c.source_uri) for c in ctxs])
+        plans = await bounded_gather(EFFECTS_CONCURRENCY, [_plan(c, at, None, wave) for c in ctxs])
+        links = LinkWave(ctxs[0].org, at)
+        # No open mark: the delete plans close them, as a delete's own effects do.
+        await link_effects.plan_links(
+            links,
+            [c.item(p) for c, p in zip(ctxs, plans, strict=True)],
+            {},
+            links_open=wave.links_open,
+        )
         edges = links.to_plan()
     ended = EndedLineage(
         tuple(r for r in edges.links if r["kind"] == "derived_from" and r["tombstoned_at"])
     )
     try:
         with private_work(logs_after=True), op_named():
-            await anchoring.write_plans([plan], links=edges)
+            await anchoring.write_plans(plans, links=edges)
     except BaseException:  # re-raised: the write stores nothing, so the edges come back
         if ended.edges:
             # Under the claim to its end, however often the request is cancelled.

@@ -72,7 +72,7 @@ from typing import Any, Final, Protocol
 from server.auth import namespace_labels, reach
 from server.core import per_item_scope, request_work
 from server.core.ch import get_client
-from server.core.diagnostics import codes_only, private_work
+from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name
 from server.knowledge.app import coverage_tally, mirrors, source_access, source_documents
@@ -120,7 +120,7 @@ async def item_mirrors(org: str, collections: Iterable[str]) -> dict[str, str]:
     if not names or not await decision_gates.per_item_ready():
         return {}
     found = await mirrors.single_live_mirrors(org, names)
-    if found and not codes_only():
+    if found:
         request_work.withhold_store_parts()
     return found
 
@@ -133,9 +133,9 @@ async def item_mirror(org: str, collection: str) -> str:
     if is_mirror_name(collection) or not await decision_gates.per_item_ready():
         return ""
     mirror = await mirrors.single_live_mirror(org, collection)
-    # A private check, such as the one for an audit row, must not reveal that
-    # it ran by changing which diagnostics the outer request returns.
-    if mirror and not codes_only():
+    # A private check, such as the one for an audit row, withholds nothing
+    # (`request_work.withhold_store_parts`).
+    if mirror:
         request_work.withhold_store_parts()
     return mirror
 

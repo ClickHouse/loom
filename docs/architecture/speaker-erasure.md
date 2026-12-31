@@ -743,6 +743,17 @@ namespace. The same reconcile publishes or deletes the head, and the erasure com
 when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume`
 does once recovery has stopped retrying it.
 
+Under either authority a removal the funnel refuses for a document written or deleted
+after the removal read it fails its step with `SpeakerDocumentsWrittenSince`, in the same
+steps: the removal's delete tombstones an address only at the version the removal read
+([removal records](decision-lineage.md#removal-records)), and under the Postgres authority
+the removal is refused before it writes a record over a head a write committed after its
+read. The same rows name the step and that kind, and the server log names the namespace.
+No reconcile applies: the recovery worker runs the step again, or
+`loom erasure-re-verify --id <id> --resume` does once recovery has stopped retrying it,
+and the step reads the address again and decides on what it reads there then. A step that
+fails with either kind counts as one of the erasure's five attempts.
+
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
 the record a page at a time, one kind of row after another (the run hashes 20 rows a
@@ -934,6 +945,9 @@ then and kept whatever `include_naming_decisions` asks, the person removed from 
 confirmation deletes no decision its preview could not list, and removing the person's
 keys and words is what the request asks of every decision in its reach. The receipt
 counts it in `decisions_person_removed`, or on the mirror's line.
+A record whose text is not valid JSON is found by a key in its text, where its refs hold
+one: ClickHouse's JSON functions read no field of such a text, and the rewrite reads it as
+Python parses it.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,
@@ -1001,18 +1015,23 @@ after the purge:
    the keys and stays. Names, groups, bases, status and said time stay. A record
    rewritten since its read leaves the step to run again. A run rewrites only the
    records that hold one of the person's keys or of which an earlier scrub left a row
-   the census counts, so a rerun leaves a settled record alone.
+   the census counts, so a rerun leaves a settled record alone. A value a record already
+   stores that its field refuses does not stop the rewrite: a field row that holds it is
+   written again as stored, and with no field row the value is written `absent`, null in
+   the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its text,
+   so it stays text the JSON functions read.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,
-   purging only the records that state its text: the records item 1 emptied, and every
-   one kept as written, stay, one stamped in that version's span by an overlapping write
-   included. A replay of that redaction after a restore purges the same way, keyed on the
-   reason the erasure stored, which `memory.redact` refuses from a caller; it keeps no
-   record that states the text. A memory version that a version left as written also
-   holds stays: a scrubbed version that restates the text of the current version, whose
-   memory versions hold the live head, or of another earlier version shares its memory
-   versions. An edge rewritten since the stamp's read leaves the step to run again.
+   purging only the records written with a version it or an earlier redaction scrubbed
+   that state a scrubbed version's text: the records item 1 emptied, and every one kept
+   as written, stay, one stamped in that version's span by an overlapping write
+   included. A replay of that redaction after a restore purges the same way, keyed on
+   the reason the erasure stored, which `memory.redact` refuses from a caller. A memory
+   version that a version left as written also holds stays: a scrubbed version that
+   restates the text of the current version, whose memory versions hold the live head,
+   or of another earlier version shares its memory versions. An edge rewritten since the
+   stamp's read leaves the step to run again.
 3. Its proposals that quote or link the person are deleted, once a read finds one still
    stored, after the quotes of the edges supporting only them are emptied under the
    erasure cause: a mined change stored as a proposal leaves its source's edge naming it.
@@ -2081,6 +2100,9 @@ Under the Postgres authority a release whose removal the privacy removal funnel 
 over a head at a version ClickHouse does not hold fails that call of the runner with
 `SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
 the next pass; the same holds for the release of a row added from the identifier search.
+Under either authority a release whose removal the funnel refuses for a document written
+or deleted after the removal read it fails that call with `SpeakerDocumentsWrittenSince`,
+and its rows stay waiting the same way.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:
