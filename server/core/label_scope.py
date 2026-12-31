@@ -1130,9 +1130,11 @@ SHADOW_IDS_BOUND_MAX: Final = 1_000
 class LabelScope:
     """What one request may read of one set of targets. `targets` are the namespaces the
     gate authorized, sorted, or None for an org-wide read. `unheld` maps a target to the
-    lapsed entries its rows may carry that the request does not hold; `summary_unread` says
-    the removals could not be read, so a row carrying any entry the request does not hold
-    (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the request
+    lapsed entries its rows may carry that the request does not hold, and `lapsed_held` to
+    those it holds, whose rows another reader of the target may not be served, so a write
+    is judged beside none of them (`beside_write`); `summary_unread` says the removals
+    could not be read, so a row carrying any entry the request does not hold (`allowed`)
+    is left out. `shadows` maps a target's shadow to the label sets the request
     may read there, and `capped` names the shadows whose sets the loader could not read
     whole. `per_item` maps a shadow to those of its readable sets that carry items, each
     item's list having admitted the request: a read under another mode (`Rows`) leaves them
@@ -1199,22 +1201,23 @@ class LabelScope:
     audience cut while the scope was built, by the reason each is noted under, which each
     read that takes the scope notes for the request (`reach.note_withheld`) as its build
     did; none for a build inside `reach.noted_apart`, whose cuts stay in that block. The
-    condition reads none of `shadows_unread`, `items_unchecked`, `items_past_bound`,
-    `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`, `left_out`,
-    `clamped`, `platform_access`, `withheld`, `held` and `items_judged`, so `cache_key`
-    leaves them out. `kept` decides one term beside the condition, `unkept_and`, which only
-    the statements of a read of memory or of a document at a past time and of the list of
-    deleted documents (`knowledge.store.documents.list_deleted`, which also binds `kept`
-    itself for a request that reads no set of the shadow) add, and nothing caches what
-    those answer (`memory.app.past_time`, `memory.app.changes`, `knowledge.app.past_time`;
-    a list, a search and an ask at a past time take none of their caches), so no cached
-    answer depends on it. `kept_person_entries` maps a shadow to the kept person entries
-    its readable sets carry, those read on the reader's own rows alone included, which
-    those sets' ids fix: a read takes the caller's own kept rows only from a shadow whose
-    sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
+    condition reads none of `lapsed_held`, `shadows_unread`, `items_unchecked`,
+    `items_past_bound`, `removals_unverified`, `withhold`, `uncounted`, `loaded`, `kept`,
+    `left_out`, `clamped`, `platform_access`, `withheld`, `held` and `items_judged`, so
+    `cache_key` leaves them out. `kept` decides one term beside the condition, `unkept_and`,
+    which only the statements of a read of memory or of a document at a past time and of the
+    list of deleted documents (`knowledge.store.documents.list_deleted`, which also binds
+    `kept` itself for a request that reads no set of the shadow) add, and nothing caches
+    what those answer (`memory.app.past_time`, `memory.app.changes`,
+    `knowledge.app.past_time`; a list, a search and an ask at a past time take none of their
+    caches), so no cached answer depends on it. `kept_person_entries` maps a shadow to the
+    kept person entries its readable sets carry, those read on the reader's own rows alone
+    included, which those sets' ids fix: a read takes the caller's own kept rows only from a
+    shadow whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    lapsed_held: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     summary_unread: bool = False
     shadows: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     allowed: frozenset[str] = frozenset()
@@ -1390,7 +1393,7 @@ def keeps_every_row(scope: LabelScope, target: str) -> bool:
 
 def without_shadows(scope: LabelScope) -> LabelScope:
     """`scope` over its targets' own rows: no shadow row is read."""
-    return beside_write(scope, 0)
+    return _of_set(scope, 0)
 
 
 def shadows_alone(scope: LabelScope) -> LabelScope:
@@ -1453,10 +1456,30 @@ def withheld_scope(scope: LabelScope) -> LabelScope:
 def beside_write(scope: LabelScope, label_set_id: int) -> LabelScope:
     """`scope` over the rows a write of the label set `label_set_id` (0: unlabelled) is
     judged beside: its targets' own rows and, for a labelled write, the shadow rows of its
-    own set where the request reads them. A write is never folded into, marked against or
-    refused by a row whose readers differ from its own: an unlabelled one reads no shadow
-    row, and a labelled one no row of another set, nor a row a publication request lets
-    in."""
+    own set where the request reads them, less every row that carries a lapsed removal
+    entry. A write is never folded into, marked against or refused by a row whose readers
+    differ from its own: an unlabelled one reads no shadow row, and a labelled one no row
+    of another set, nor a row a publication request lets in. Nor does either read a row
+    that carries an entry whose rule lapsed, whether the request holds it
+    (`LabelScope.lapsed_held`) or not (`unheld`): another reader of the target is not
+    served that row, but is served what the write's verdict leaves. While the removals are
+    unread, which entries lapsed is unknown, so it reads no row that carries one."""
+    own = _of_set(scope, label_set_id)
+    if own.summary_unread:
+        return replace(own, allowed=frozenset()) if own.allowed else own
+    if not own.lapsed_held:
+        return own
+    unheld = {
+        target: tuple(sorted({*own.unheld.get(target, ()), *own.lapsed_held.get(target, ())}))
+        for target in {*own.unheld, *own.lapsed_held}
+    }
+    return replace(own, unheld=unheld, lapsed_held={})
+
+
+def _of_set(scope: LabelScope, label_set_id: int) -> LabelScope:
+    """`scope` over its targets' own rows and the shadow rows of the label set
+    `label_set_id` (0: none) where the request reads them, under the removals `scope`
+    applies, and no row a publication request lets in."""
     shadows = {
         shadow: (label_set_id,)
         for shadow, ids in scope.shadows.items()
