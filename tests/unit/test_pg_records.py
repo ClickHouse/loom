@@ -1555,6 +1555,13 @@ async def _no_hidden_heads(org: str, namespace: str, ids: Any) -> set[str]:
     return set()
 
 
+async def _history(record_ids: list[str]) -> list[Any]:
+    """The versions memory.record.history reads of `record_ids` in namespace `team`, as
+    it serves them, before its erasure fence (`records._record_rows`)."""
+    rows, states = await records._record_rows("acme", "team", record_ids, history=True)
+    return [records._record_out(row, states) for row in rows]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[Any]
@@ -1627,14 +1634,14 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
     monkeypatch.setattr(h, "get_client", lambda: kept)
     # The client the check of the writers' rows takes by default.
     monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
-    (version,) = await h._records_by_ids("acme", "team", [PRIOR], history=True)
+    (version,) = await _history([PRIOR])
     assert (version.record_id, version.version, version.field_states) == (
         PRIOR,
         "2",
         {"rating": "value"},
     )
     reader[0] = LabelScope(targets=("team",), unheld={"team": (_REMOVAL,)})
-    assert await h._records_by_ids("acme", "team", [PRIOR], history=True) == []
+    assert await _history([PRIOR]) == []
 
 
 async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_hides(
@@ -1657,7 +1664,7 @@ async def test_a_history_under_postgres_serves_no_version_of_a_record_its_head_h
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     monkeypatch.setattr(h, "get_client", no_client)
-    assert await h._records_by_ids("acme", "team", [PRIOR], history=True) == []
+    assert await _history([PRIOR]) == []
     assert asked == [("acme", "team", [PRIOR])]
 
 
@@ -1684,7 +1691,7 @@ async def test_a_history_under_postgres_drops_only_the_records_whose_heads_hide_
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_records, "hidden_heads", hidden_heads)
     monkeypatch.setattr(h, "get_client", _CH)
-    rows = await h._records_by_ids("acme", "team", [PRIOR, NEW], history=True)
+    rows = await _history([PRIOR, NEW])
     assert [(r.record_id, r.version) for r in rows] == [(NEW, "5")]
     assert asked == [[NEW], [NEW]]  # the versions, then their field rows
 
@@ -1714,7 +1721,7 @@ async def test_a_history_under_postgres_hides_a_record_whatever_its_ids_spelling
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(h, "get_client", no_client)
     assert await pg_records.hidden_heads("acme", "team", [spelled, NEW]) == {spelled}
-    assert await h._records_by_ids("acme", "team", [spelled], history=True) == []
+    assert await _history([spelled]) == []
 
 
 @pytest.mark.parametrize("read", ["heads_by_ids", "hidden_heads"])
@@ -1932,13 +1939,13 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
     ids = [first.record_id, second.record_id]
 
-    holder = await h._records_by_ids("acme", "team", ids, history=True)
+    holder = await _history(ids)
     assert sorted((r.record_id, r.status) for r in holder) == sorted(
         [(first.record_id, "active"), (first.record_id, "superseded")]
         + [(second.record_id, "active")]
     )
     reader[0] = LabelScope(targets=("team",), unheld={"team": (_REMOVAL,)})
-    assert await h._records_by_ids("acme", "team", ids, history=True) == []
+    assert await _history(ids) == []
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1991,13 +1998,13 @@ async def test_a_record_written_over_after_its_writers_row_lost_a_removal_keeps_
     monkeypatch.setattr(pg_records, "hidden_heads", _no_hidden_heads)
     ids = [first.record_id, second.record_id]
 
-    holder = await h._records_by_ids("acme", "team", ids, history=True)
+    holder = await _history(ids)
     assert sorted((r.record_id, r.status) for r in holder) == sorted(
         [(first.record_id, "active"), (first.record_id, "superseded")]
         + [(second.record_id, "active")]
     )
     reader[0] = LabelScope(targets=("team",), unheld={"team": (_REMOVAL,)})
-    left_out = await h._records_by_ids("acme", "team", ids, history=True)
+    left_out = await _history(ids)
     assert [(r.record_id, r.status) for r in left_out] == [(second.record_id, "active")]
 
 

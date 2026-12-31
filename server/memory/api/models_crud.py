@@ -926,7 +926,8 @@ class MemorySetInput(
     _renamed_label: RowLabel = PrivateAttr(default=UNLABELLED)
     # Not on the wire: the row a rename writes again (memory.move's source's) is stored
     # apart, so its label alone, which the new row keeps whatever the call reads, stores the
-    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so).
+    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so,
+    # and `write._refuse_kind_row_apart` that of a move over a kind's row).
     _renamed_apart: bool = PrivateAttr(default=False)
     # Not on the wire: for memory.move with a `value`, the user of the row it renames, which
     # the move retires for this one: the row is stored only under that user, with the kept
@@ -1574,7 +1575,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # the same time fields and filters as the first request: every page then reads the
     # first page's record time. `limit` may change. None = the first page.
     cursor: str | None = Field(default=None, max_length=4096, json_schema_extra=MCP_HIDDEN)
-    # Only rows carrying any one of these tags, in any case; empty = no tag filter.
+    # Only rows carrying any one of these tags, in any case, and no `high` row when one
+    # of them is a `decision:owner:` or `decision:maker:` tag; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=64)
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
@@ -1769,6 +1771,8 @@ class _MemoryListEntry(
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
+    # The row's tags; a `high` row's without its `decision:owner:` and `decision:maker:`
+    # tags, which memory.get serves with the value.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Writer's identity tuple, so cross-agent list views (agent="*") can re-issue

@@ -89,6 +89,13 @@ class DraftRow:
     # class is as its write sent it (`drafted_evidence`).
     author_kind: str = ""
     evidence_class: str = ""
+    # What the author's write decided about the address, which the publish decides over in
+    # its place (`writes._publish_under_claim`): the version of the deleted row the write
+    # left under the draft's name when the row there was one the author is not served, and
+    # the version of the live document under the other name, one the author is not served,
+    # that the write would have removed with its row (0 for none in both).
+    unserved_version: int = 0
+    beside_version: int = 0
 
 
 # A draft's `evidence_class` when its write sent `""`, which its publish sends again to

@@ -198,13 +198,15 @@ def _waits(row: Mapping[str, Any]) -> str | None:
     if not waiting:
         done = waiting is not None and row.get("status") == "completed"
         return f"Left behind: {nothing}{readable}" if done else None
+    # A receipt whose counts are withheld names the hold alone, unless it tells the held
+    # documents (`held_skipped` set), as it does to an org admin told its scope counts.
+    uncounted = bool(row.get("counts_withheld")) and row.get("held_skipped") is None
     parts = []
     for w in waiting:
         hold = _line(w.get("hold_id")) if w.get("hold_id") else "a released hold"
-        # A receipt whose counts are withheld names the hold alone.
         what = (
             "documents wait"
-            if row.get("counts_withheld")
+            if uncounted
             else _plural(int(w.get("documents") or 0), "document waits", "documents wait")
         )
         turns = int(w.get("turns") or 0)

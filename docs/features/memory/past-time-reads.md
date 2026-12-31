@@ -225,7 +225,9 @@ A read of the past serves nothing its writer removed since.
   versions are not served. The key answers as one that never existed.
 - **A key an erasure may reach.** While an erasure of the namespace, of a namespace list
   that names it or of the key's user is unfinished, the key answers as one that never
-  existed. So does a key an erasure stamped deleted in place.
+  existed. So does a key the decision extractor wrote while an erasure of a person's
+  words whose decisions reach the namespace is unfinished, and a key an erasure stamped
+  deleted in place.
 - **A key past the retention window.** It answers `not_retained` until a merge removes
   its row, after which it answers as a key with no row today. Under a window a key
   leaves at its own expiry or one window after its first write, whichever is earlier.
@@ -960,12 +962,14 @@ record that applied at that world time: among the records that had started by th
 written last decides the key. It is served while it holds: its status is `active` or
 `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A requirement, hypothesis or
-experiment record is its writer's own, and the query with no time field returns each
-writer's record of a key, so with `as_of` the record that applied is chosen in each
-writer's records of the key, one for each writer: a record the caller may not read, or
-one that serves nothing, leaves out that writer's record alone. A record written with no
-key is its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. So does a record an unfinished
+erasure leaves out (below) that decides a key: the key serves nothing while the erasure
+runs. A requirement, hypothesis or experiment record is its writer's own, and the query
+with no time field returns each writer's record of a key, so with `as_of` the record that
+applied is chosen in each writer's records of the key, one for each writer: a record the
+caller may not read, or one that serves nothing, leaves out that writer's record alone. A
+record written with no key is its own logical key. Filters and predicates select as they
+do with no time field.
 For a caller whose label condition leaves out a removal or reads some of the label sets
 of the namespace's derived rows, a record the caller may not read now, by the label of its
 current row or, while it is its key's active record, of its writer's memory row at the
@@ -985,9 +989,18 @@ record is never before the retained history, so by default the read asks where t
 history starts only for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every
 read asks and reports it as `retained_from` ([coverage](#coverage)). A record an erasure
 removed is not returned at any time: the erasure deletes its version history, a read that
-runs during the erasure drops the records it may reach, and a record whose current row is
-gone or was tombstoned in place is dropped. A redaction of a decision deletes its record,
-and no other record stands in for it.
+runs during the erasure leaves out the records it may reach (a user erasure's user's, and
+under an erasure of a person's words whose decisions reach the namespace the decision
+extractor's), and a record whose current row is gone or was tombstoned in place is
+dropped. The read leaves the erasure's records out before it takes `limit` rows, so they
+take no place in the answer and `truncated` counts none of them: while such an erasure
+runs, a decision query with `known_as_of` still returns the decisions other writers
+recorded, and one with `as_of` those that decide a key no left-out record decides. The
+ledger is read after the records; when it names an erasure the read did not leave out, the
+read runs again without that erasure's records, and a ledger that changes at each of three
+readings answers 503 `BACKEND_UNAVAILABLE`. `memory.record.history` drops the versions of
+those records too. A redaction of a decision deletes its record, and no other record
+stands in for it.
 
 `memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
 shared at that record time, from the history of shared copies, and grades each against

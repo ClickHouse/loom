@@ -34,9 +34,11 @@ async def admit_conflicts_read(org: str, namespace: str, label: label_scope.Labe
     rows of the namespace (`LabelScope.narrows`) has the statement judge the conflict rows'
     records, reading records and writers' rows the request is not served, so it holds the
     request's store figures back. Any other read takes the namespace's conflict rows alone,
-    and keeps them: a conflict row carries no label and none is stored in a derived shadow,
-    since a record write that carries a label, or folds over a record that does, records
-    none. Then the writers' rows are waited for (`_writers_published`)."""
+    unless the erasure ledger names a user or holds the decision extractor's records, when
+    it judges the records too, and keeps them: a conflict row carries no label and none is
+    stored in a derived shadow, since a record write that carries a label, or folds over a
+    record that does, records none, and the records it judges then are records its scope
+    admits. Then the writers' rows are waited for (`_writers_published`)."""
     if label.narrows:
         request_work.withhold_store_parts()
     await _writers_published(org, namespace, label)

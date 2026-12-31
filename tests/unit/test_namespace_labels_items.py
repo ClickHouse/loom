@@ -1440,6 +1440,36 @@ async def test_a_read_inside_a_citation_takes_its_scope_with_no_statement(
     assert world.loads == [[101]] and world.check.asked == [[A, B]]
 
 
+@pytest.mark.parametrize("targets", [["c"], ["c", "d"]], ids=["scope", "check"])
+async def test_a_read_inside_a_citation_notes_no_cut_its_build_made_on_the_request(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, targets: list[str]
+) -> None:
+    """Set 23 of the loaded copy names `r2`, which the request's group audience cuts: the
+    gate check of `r2` in the citation's build notes `r2` as cut, as the gate's audience
+    step does, inside the block the build runs apart in. Fails when a read inside the
+    citation notes the cut on the request, whether it takes the build's scope
+    (`LabelScope.withheld`) or builds one of its own from the build's gate checks
+    (`_Verdict.withheld`): a citation notes no audience cut (`citing`), and the write's
+    answer would name a namespace only a row it never served names."""
+    checked: list[str] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        checked.append(name)
+        if name == "r2":
+            reach.note_withheld(name)
+            return False
+        return name == "r1"
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    audience = reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))
+    with reach.bound(audience, metered=False):
+        async with namespace_labels.citing(ORG, "c", [_head(21)]) as cited:
+            taken = await label_scope.scope(ORG, targets)
+        # The gate checked `r2` once, in the citation's build.
+        assert (taken == cited) is (targets == ["c"]) and checked.count("r2") == 1
+        assert reach.withheld_namespaces() == frozenset() and not reach.audience_cut()
+
+
 async def test_a_memo_changed_in_place_inside_memos_apart_stays_in_the_block() -> None:
     """A memo whose values a read changes in place, as the audit filter adds the grants
     that admitted a decision's check to a set (`audit_label._ADMITTED_BY`). Fails when a

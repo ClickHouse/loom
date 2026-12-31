@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth.context import org_quota_key
+from server.auth.context import set_org_keys
 from server.code.api.models_status import (
     CodeCommitCoverage,
     CodeCompilerTier,
@@ -59,7 +59,7 @@ from server.code.domain.index.state import (
 )
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
-from server.core.ch import sequential_reads, set_quota_key, shared_context, uncounted_in_request
+from server.core.ch import sequential_reads, shared_context, uncounted_in_request
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError
 from server.core.single_flight import SingleFlight
@@ -339,9 +339,10 @@ async def _compute_repo_status(cfg: Any, began: float, *, state: IndexState | No
     """One status dated `began`, computed in its key's turn and a status slot
     (`_status_slot`) and kept with the notes of its reads. It runs as the task its callers
     share (`_status_computing`), in a context of its own: its notes are each caller's to
-    list, and its reads are charged to the org's quota bucket rather than to the caller
-    that happened to start it."""
-    set_quota_key(org_quota_key(cfg.org))
+    list, and its reads are the org's work (`set_org_keys`), charged to the org's quota
+    bucket and counted under its key in the pools' tenant reserve, whichever caller, of any
+    org, started it."""
+    set_org_keys(cfg.org)
     async with _status_slot((cfg.org, cfg.namespace), began):
         # its own notes: a listing computes the other repositories' statuses alongside
         with degradations.scoped():

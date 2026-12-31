@@ -34,6 +34,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import past_time, past_time_records
 from server.memory.app import records as h
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import record_query, records
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, RecordedCH, ddl, view
@@ -104,9 +105,9 @@ def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[KeptCH, list[
     return store, reader
 
 
-async def _write(agent: str, text: str, **valid: datetime) -> str:
-    """memory.record.write of the requirement key by `agent`, with any `valid_at` or
-    `valid_to` in `valid`: its record id."""
+async def _write(agent: str, text: str, **asked: Any) -> str:
+    """memory.record.write of the requirement key by `agent`, with any `valid_at`,
+    `valid_to`, `user_id` or `session_id` in `asked`: its record id."""
     fields = {"name": RecordFieldInput(value="x"), "text": RecordFieldInput(value=text)}
     out = await h.handle_memory_record_write(
         MemoryRecordWriteInput(
@@ -116,7 +117,7 @@ async def _write(agent: str, text: str, **valid: datetime) -> str:
             memory_key=KEY,
             agent=agent,
             fields=fields,
-            **valid,
+            **asked,
         )
     )
     return str(out.record_id)
@@ -215,6 +216,44 @@ async def test_another_writers_deleted_record_never_hides_the_key_at_a_world_tim
     await store.insert("loom.memory", [deleted])
     await records.tombstone_kind_records(ORG, NS, [KEY], schema=SCHEMA, version=0, ch=store)
     assert await _served() == await _served(as_of=None) == [first]
+
+
+async def test_a_person_erasure_leaves_out_the_extractors_records_at_a_past_time(
+    kept: tuple[KeptCH, list[LabelScope]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision extractor writes the key's requirement for no user, then agent-a, and
+    the extractor's agent writes one for a user and one in a session, which are not the
+    extractor's. While an erasure of a person's words whose decisions reach the namespace
+    is unfinished, memory.record.query about a world time and at a record time serves
+    every record but the extractor's, as a read of memory at a past time leaves out the
+    keys the extractor wrote (`past_time.Fence.drops_writer`): the erasure purges the
+    extractor's decisions that quote the person, with their records. With no erasure all
+    are served. Fails when the read leaves out the records of the fence's users alone and
+    serves the extractor's record, or leaves out every record of the extractor's
+    agent."""
+    store, _ = kept
+    await store.insert("loom.memory", [_writer_row(EXTRACTOR_AGENT, 1), _writer_row("agent-a", 1)])
+    extracted = await _write(EXTRACTOR_AGENT, "one")
+    own = await _write("agent-a", "two")
+    others = [
+        await _write(EXTRACTOR_AGENT, "three", user_id="u1"),
+        await _write(EXTRACTOR_AGENT, "four", session_id="s1"),
+    ]
+    known = datetime.now(UTC)
+
+    async def served_at_record_time() -> list[str]:
+        query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=SCHEMA, known_as_of=known)
+        return sorted(r.record_id for r in (await h.handle_memory_record_query(query)).rows)
+
+    every = sorted([extracted, own, *others])
+    assert await _served() == await served_at_record_time() == every
+
+    async def speaker_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence(extractor=True)
+
+    monkeypatch.setattr(past_time, "_fence", speaker_erasure)
+    kept_ids = sorted([own, *others])
+    assert await _served() == await served_at_record_time() == kept_ids
 
 
 # The rows a record write stores for a requirement: agent-a's, written first, and agent-b's,
