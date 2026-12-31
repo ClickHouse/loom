@@ -81,9 +81,9 @@ Remove a person from the org: their org admin row, tokens, sign-in sessions, the
 | `tokens` | `int` | The tokens the person made, directly or through their tokens, that the revocation ends, each now listed revoked. |
 | `grants_revoked` | `int` | The grants the person held that this call revoked. |
 | `released` | `list[str]` | The person's own namespaces released: owner, contact email and password cleared and the row deactivated, so the name stays taken. |
-| `erased_namespaces` | `list[str]` | The person's own namespaces the first erasure covers: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`) and the one single sign-on gave them (`u-…`). |
+| `erased_namespaces` | `list[str]` | The person's own namespaces erased: the account namespace named after them, the namespace Loom provisioned for them (`personal-…`), the one single sign-on gave them (`u-…`) and any made for them while the call ran. |
 | `shared_owned` | `list[str]` | The shared namespaces the person owns, which stay the org's under their name as owner until an org admin gives each another (namespace.register owner_email). |
-| `erasure_ids` | `list[str]` | One erasure per saga, each completed, with its own receipt (erasure.status): the person's own namespaces when they held any, then, with erase_rows, the rows filed under their user id. |
+| `erasure_ids` | `list[str]` | One erasure per saga, each completed, with its own receipt (erasure.status): the person's own namespaces when they held any, then, with erase_rows, the rows filed under their user id, then any own namespaces made while the call ran. |
 | `memories_written_left` | `list[MemoriesWrittenLeft] \| None` | The namespaces, outside the erased ones and those the caller may not read, that hold memories the person wrote under their own account and filed under another user id, deleted ones included: the org's content, which memory.delete or a… |
 | `memories_written_left_truncated` | `bool` | True when more namespaces hold such memories than are listed. |
 

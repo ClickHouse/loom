@@ -23,7 +23,7 @@ from typing import Any, Final, Literal
 
 from server.auth import authz, namespace_labels
 from server.auth.fail_closed import note_answered_unverified
-from server.core import cursor_envelope, label_scope, naming
+from server.core import cursor_envelope, label_scope, naming, request_work
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError
@@ -176,8 +176,15 @@ async def handle_governance_labelled_list(
     input: GovernanceLabelledListInput,
 ) -> GovernanceLabelledListOutput:
     """One view of the labelled outputs (module docstring). The transport checked viewer
-    on `namespace`."""
+    on `namespace`. The views read label sets and labelled rows of the org's shadows
+    whatever the caller reads and list or count only part of them: the label sets that
+    name the namespace are read across every shadow before those of targets the caller
+    does not read are dropped, and a page or a count of waiting runs reads every row of
+    each shadow it names, since its condition on the label columns prunes nothing by the
+    tables' sort keys. So the request holds its store figures back first, where the org
+    may hold a labelled row (`request_work.withhold_store_parts_in`)."""
     refuse_bots()
+    await request_work.withhold_store_parts_in(input.org)
     view = input.view
     reader = Reader(input.org)
     out = GovernanceLabelledListOutput(audience=input.audience, view=view)
@@ -411,11 +418,11 @@ async def _derived(
         wanted = {w for w in wanted if w[0] != "knowledge" or (w[1], w[2]) in served}
     heads: dict[tuple[str, str, str], store.Head] = {}
     if wanted:
-        params: dict[str, Any] = {}
-        condition = await label_scope.where(
-            params, org=org, targets=sorted({n for _, n, _ in wanted})
-        )
-        heads = await store.heads(org, sorted(wanted), condition, params)
+        targets = sorted({n for _, n, _ in wanted})
+        if memory_refs := sorted(w for w in wanted if w[0] == "memory"):
+            heads |= await _memory_heads(org, memory_refs, targets)
+        if document_refs := sorted(w for w in wanted if w[0] != "memory"):
+            heads |= await _document_heads(org, document_refs, targets)
     # Each head under where its item is stored, a shadow included, not its reference's target.
     titles = dict(zip(heads, await reader.titles(list(heads.values())), strict=True))
     out: dict[tuple[str, str, str], tuple[list[DerivedItem], int]] = {}
@@ -435,6 +442,32 @@ async def _derived(
             )
         out[(r.table, r.namespace, r.id)] = (items, unread)
     return out
+
+
+async def _memory_heads(
+    org: str, refs: Sequence[tuple[str, str, str]], targets: Sequence[str]
+) -> dict[tuple[str, str, str], store.Head]:
+    """The live head of each cited memory of `refs` (`store.heads`), under the request's
+    label scope of `targets` rendered for the memory rows: a memory the caller wrote under a
+    set it reads on its own rows alone (`LabelScope.own_only`) is read, and another writer's
+    of that set is not. No version an open publication request lets in is read: the list
+    reports on a namespace's labelled outputs."""
+    params: dict[str, Any] = {}
+    condition = await label_scope.where(
+        params, org=org, targets=targets, table="loom.memory", requested=False
+    )
+    return await store.heads(org, refs, condition, params)
+
+
+async def _document_heads(
+    org: str, refs: Sequence[tuple[str, str, str]], targets: Sequence[str]
+) -> dict[tuple[str, str, str], store.Head]:
+    """The live head of each cited document of `refs` (`store.heads`), under the request's
+    label scope of `targets`, the scope `_memory_heads` reads, which the request loads once.
+    A document names no writer, so no row is read on the caller's own rows alone."""
+    params: dict[str, Any] = {}
+    condition = await label_scope.where(params, org=org, targets=targets)
+    return await store.heads(org, refs, condition, params)
 
 
 async def _target_counts(input: GovernanceLabelledListInput, reader: Reader) -> LabelledCount:
@@ -614,10 +647,14 @@ async def labelled_outputs_waiting(
     whose admin or declassify-role holder the caller is, one per run with a Declared
     complete write since the run's last review. None for a caller under the bot rules,
     which reviews nothing. An entry holds no count and no title. The count is a floor when
-    a read reached its bound (`capped`), the read of the org's review names included."""
+    a read reached its bound (`capped`), the read of the org's review names included. Its
+    reads of the label sets and of the waiting runs read as the `namespaces` view's do, so
+    the request holds its store figures back first, where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     del caller  # the role checks read the request's caller
     if is_bot():
         return 0, False, []
+    await request_work.withhold_store_parts_in(org)
     names = await namespace_labels.review_names(org)
     if not names.review:
         return 0, False, []

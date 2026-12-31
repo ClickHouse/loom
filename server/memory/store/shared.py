@@ -131,6 +131,7 @@ async def shared_embedding_source(
     if keys is None:
         return None
     if pg.enabled():
+        await request_work.withhold_store_parts_in(row["org"])
         raw_heads = await pg_memory.heads_by_keys(keys, include_tombstoned=True, durable=True)
         heads = {key: _hydrate(head) for key, head in raw_heads.items()}
     else:

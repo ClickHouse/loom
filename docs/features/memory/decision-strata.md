@@ -52,7 +52,8 @@ list leaves out under its label
 withhold while its [assigned source](../knowledge.md#a-source-assigned-to-a-worker-subject)
 goes unverified, is not drawn, and neither is a mined decision first said in such a
 document; each origin's share is taken from the rest. A mined decision whose record the
-caller cannot read is left out after its share is taken, and its origin reads short. The
+caller cannot read is left out after its share is taken, and its origin reads short. So
+is one whose mined row the caller cannot read, whoever's record now holds its key. The
 precision sample also draws the decisions mined from the namespace's per-item documents,
 which its one live mirror holds
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
@@ -362,7 +363,8 @@ row is stored with a label set or in the namespace's shadow, or carries a remova
 by its document's head at the head's revision, and one whose label columns that read did
 not return counts as carrying a label. A precision item is judged by the head of the
 decision it sampled. A mined decision is judged by one record of its key, read whatever
-the reporting admin reads: the extractor's, else the first by writer; under the Postgres
+the reporting admin reads: the extractor's, else the first by writer, judged by its own
+label and by its writer's memory row at the key, as the reads judge it; under the Postgres
 memory authority the key's one head, judged by its writer's memory row. A report counts a
 mined decision for its caller only while the caller reads that record: an admin who reads
 only another writer's record at the key, the extractor's carrying a removal they do not

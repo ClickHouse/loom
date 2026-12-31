@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Final
 
 from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
 from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
+from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
+from server.knowledge.domain.legal_holds import NO_COUNTS, AuditCounts, audit_subject
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -86,9 +88,41 @@ def shown_reason(reason: str) -> str:
     return caller_reason(reason) or (UNSHOWN_REASON if reason else "")
 
 
+def uncounted_reason(reason: str) -> str:
+    """`reason` without the counts a residue failure writes after its kind, alone or as an
+    abandoned saga's last reason: `<step>: ErasureResidueError`. Any other reason is
+    returned as it is."""
+    if reason.startswith(ABANDONED_REASON_PREFIX):
+        head, sep, last = reason.partition(LAST_REASON_SEP)
+        return f"{head}{sep}{_uncounted_one(last)}"
+    return _uncounted_one(reason)
+
+
+def _uncounted_one(reason: str) -> str:
+    step, _, rest = reason.partition(": ")
+    return f"{step}: {_RESIDUE_KIND}" if rest.startswith(f"{_RESIDUE_KIND}: ") else reason
+
+
 # The subject field of each audit event that carries an erasure's failure reason. A
 # build before the error-kind rule wrote the driver's text there.
 _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
+# The audit events whose subject carries a saga's counts: a completed one's steps' rows,
+# census and stores reached, a failed or abandoned one's residue.
+_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS})
+# The audit events whose subject `caller_audit_subject` may answer otherwise than as
+# stored, beside the labels and cited documents it takes off any subject: every other
+# event's subject is served byte for byte, so its stored length is what a reader is served
+# (`compliance.audit_estimate`).
+CUT_EVENTS: Final = frozenset(
+    {
+        *NAMING_OPS,
+        *SOURCE_NAMING_EVENTS,
+        LABEL_SETTINGS_EVENT,
+        *NAMING_EVENTS,
+        *HOLD_EVENTS,
+        *_COUNTED_EVENTS,
+    }
+)
 
 
 def caller_audit_subject(
@@ -99,7 +133,10 @@ def caller_audit_subject(
     readable_names: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
     names_admins: bool = False,
+    counted_sources: frozenset[str] = frozenset(),
     withhold_items: bool = False,
+    reads_counts: bool = False,
+    hold_counts: AuditCounts = NO_COUNTS,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
@@ -120,53 +157,100 @@ def caller_audit_subject(
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
-    namespace in `from_namespace` (`SOURCE_NAMING_EVENTS`). Each is answered as stored,
-    byte for byte, when its source is in `readable_names`, the namespaces the caller
-    reads among those the answer's rows name, and a save's or a copy's also when it
-    names none. Otherwise the fields that name the source are blank (`unnamed_source`)
-    and a run's counts are withheld (`scoped_run_subject`); a run subject that is not a
-    JSON object is withheld whole, since its source cannot be read from it. A label
-    settings change's subject names in its default label, before and after, only the
-    namespaces in `readable_names` and counts the others beside each list, and with a
-    name left out carries the hash that confirmed the change as its length alone
-    (`scoped_label_subject`). A document move's subject names the namespace at the move's
-    other end, and a declassification's the label namespaces it dropped, only when they
-    are in `readable_names`: the one name is blank otherwise, and the list keeps the
-    names the caller reads and counts the others, as a label settings change's does
-    (`scoped_naming_subject`). A restore's subject names the namespace its snapshot was
-    taken from, and a procedure fork's the namespace of the original, by the same rule
-    when that namespace is of `org`; one of another org is blank, with the org, for every
-    caller. The subject of a sign-in, an account link, a password link or a token mint
-    lists the namespaces the account or the token holds, and a bot's consent's the
-    namespaces it covers: it keeps those in `readable_names`, which for these rows are
-    the ones the caller's read of the whole org shows, and counts the others
-    (`audit_naming.Naming.org_read`). A group edit's subject, and a trunk access
-    change's, names only the namespaces in `listed_namespaces` and counts the others
-    (`scoped_audit_subject`). Each default withholds."""
+    namespace in `from_namespace` (`SOURCE_NAMING_EVENTS`). A save's or a copy's is
+    answered as stored, byte for byte, when its source is in `readable_names`, the
+    namespaces the caller reads among those the answer's rows name, or when it names
+    none; a run's when its source is in `counted_sources` too, the sources whose counts
+    the caller is served (`copy_rule_audit.counted_sources`). Otherwise the fields that
+    name the source are blank (`unnamed_source`) and a run's counts are withheld
+    (`scoped_run_subject`); a run subject that is not a JSON object is withheld whole,
+    since its source cannot be read from it. A label settings change's subject names in
+    its default label, before and after, only the namespaces in `readable_names` and
+    counts the others beside each list, and with a name left out carries the hash that
+    confirmed the change as its length alone (`scoped_label_subject`). A document move's
+    subject names the namespace at the move's other end, and a declassification's the
+    label namespaces it dropped, only when they are in `readable_names`: the one name is
+    blank otherwise, and the list keeps the names the caller reads and counts the
+    others, as a label settings change's does (`scoped_naming_subject`). A restore's
+    subject names the namespace its snapshot was taken from, and a procedure fork's the
+    namespace of the original, by the same rule when that namespace is of `org`; one of
+    another org is blank, with the org, for every caller. The subject of a sign-in, an
+    account link, a password link or a token mint lists the namespaces the account or
+    the token holds, and a bot's consent's the namespaces it covers: it keeps those in
+    `readable_names`, which for these rows are the ones the caller's read of the whole
+    org shows, and counts the others (`audit_naming.Naming.org_read`). A group edit's
+    subject, and a trunk access change's, names only the namespaces in
+    `listed_namespaces` and counts the others (`scoped_audit_subject`).
+
+    An erasure's `erasure.completed`, `erasure.failed` and `erasure.abandoned` subjects
+    keep its counts only for a caller who `reads_counts`, one with no principal (auth off,
+    a host command), from whom no row is hidden, and a completed saga's also for a caller
+    with one where its scope keeps them (`receipts.counts_withheld`). For any other the
+    subject is cut as its receipt is (`receipts.uncounted`): no step's rows, census, rows
+    or residue of a store reached, residue count or residue failure counts. A failed or an
+    abandoned saga's subject names no scope, so a caller with a principal reads it without
+    them whatever the scope.
+
+    A hold op's `knowledge.legal_hold.place`, `update` and `release` subjects record their
+    counts whole, over every document they cover, whoever sent the op. They keep the
+    counts `hold_counts` serves the caller, judged for the namespace the row is filed under
+    (`legal_holds.audit_counts_shown`), and say `counts_withheld` beside the others, which
+    read null (`legal_holds.audit_subject`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
+    if event_type not in CUT_EVENTS:
+        return subject
     if event_type in NAMING_OPS:
         return scoped_audit_subject(event_type, subject, listed_namespaces)
     if event_type in SOURCE_NAMING_EVENTS:
-        return _copy_subject(event_type, subject, readable_names)
+        return _copy_subject(event_type, subject, readable_names, counted_sources)
     if event_type == LABEL_SETTINGS_EVENT:
         return scoped_label_subject(subject, readable_names, admins=names_admins)
     if event_type in NAMING_EVENTS:
         return scoped_naming_subject(event_type, subject, readable_names, org)
-    field = _REASON_FIELDS.get(event_type)
-    if field is None:
-        return subject
+    if event_type in HOLD_EVENTS:
+        return _hold_subject(event_type, subject, hold_counts)
     try:
         parsed = json.loads(subject)
     except ValueError:
         return subject
-    if not isinstance(parsed, dict) or not isinstance(parsed.get(field), str):
+    if not isinstance(parsed, dict):
         return subject
-    cut = shown_reason(parsed[field])
-    if cut == parsed[field]:
-        return subject
-    return json.dumps({**parsed, field: cut}, sort_keys=True)
+    cut = _counted_subject(event_type, parsed, reads_counts=reads_counts)
+    field = _REASON_FIELDS.get(event_type)
+    if field is not None and isinstance(cut.get(field), str):
+        cut = {**cut, field: shown_reason(cut[field])}
+    return subject if cut == parsed else json.dumps(cut, sort_keys=True)
+
+
+def _counted_subject(
+    event_type: str, parsed: dict[str, Any], *, reads_counts: bool
+) -> dict[str, Any]:
+    """An erasure audit row's subject with its counts for a caller who `reads_counts`, or
+    where a completed saga's scope keeps them for a caller with a principal; without them
+    otherwise (`caller_audit_subject`)."""
+    from server.erasure.domain import receipts  # it imports this module
+
+    if event_type == "erasure.completed":
+        scope_type = str(parsed.get("scope_type") or "")
+        withheld = receipts.counts_withheld(scope_type, caller=not reads_counts)
+    else:
+        withheld = not reads_counts
+    return receipts.uncounted(parsed) if withheld else parsed
+
+
+def _hold_subject(event_type: str, subject: str, shown: AuditCounts) -> str:
+    """`caller_audit_subject` of a hold op's row. One that is no JSON object, which no
+    builder writes, is withheld whole: its counts cannot be told from the rest."""
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return json.dumps({"counts_withheld": True})
+    cut = audit_subject(event_type, parsed, shown)
+    return subject if cut == parsed else json.dumps(cut, sort_keys=True)
 
 
 def kept_as_stored(stored: str, answered: str) -> str:
@@ -204,7 +288,9 @@ def _kept(was: Any, now: Any) -> Iterator[str]:
         yield json.dumps(now, sort_keys=True)
 
 
-def _copy_subject(event_type: str, subject: str, readable_names: frozenset[str]) -> str:
+def _copy_subject(
+    event_type: str, subject: str, readable_names: frozenset[str], counted: frozenset[str]
+) -> str:
     """`caller_audit_subject` of a row of `SOURCE_NAMING_EVENTS`."""
     try:
         parsed = json.loads(subject)
@@ -219,7 +305,8 @@ def _copy_subject(event_type: str, subject: str, readable_names: frozenset[str])
     source = parsed.get("from_namespace")
     if source in ("", None) and event_type != RUN_EVENT:
         return subject
-    if isinstance(source, str) and source in readable_names:
+    shown = readable_names & counted if event_type == RUN_EVENT else readable_names
+    if isinstance(source, str) and source in shown:
         return subject
     if event_type == RUN_EVENT:
         parsed = scoped_run_subject(parsed)
@@ -240,6 +327,7 @@ def _one_reason(reason: str) -> str:
 
 __all__ = [
     "ABANDONED_REASON_PREFIX",
+    "CUT_EVENTS",
     "LAST_REASON_SEP",
     "NONCURRENT_UNEXPIRED_REASON",
     "REPLAY_PENDING_REASON",
@@ -249,4 +337,5 @@ __all__ = [
     "caller_reason",
     "kept_as_stored",
     "shown_reason",
+    "uncounted_reason",
 ]

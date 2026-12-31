@@ -28,9 +28,11 @@ from server.memory.domain.decision_people import (
     to_record,
 )
 from server.memory.domain.decision_removal import VersionPlan, VersionStep
+from server.memory.domain.decision_schema import SCHEMA_FIELDS
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import WriterRecord, records
 from server.memory.store.records import KindRecord, RecordHistory
+from tests.unit.ch_fake import RecordingCH
 
 T0 = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
 KEY = "decision:design_joins_hash_join_memory"
@@ -38,6 +40,8 @@ ME = (EXTRACTOR_AGENT, "-", "-")
 MID = "00000000-0000-0000-0000-0000000000a1"
 # The row move itself, which `_Reads` stands in for.
 _MOVE_ROW = decision_current._move_row
+# The closed record write itself, which `_Reads` stands in for.
+_WRITE_CLOSED = records_app.write_closed_record
 
 
 def _at(hours: float) -> datetime:
@@ -85,13 +89,16 @@ class _Reads:
 
         async def ordinal_of(org: str, ns: str, keys: list[str], **kw: Any) -> Any:
             self.ordinal_scopes.append(sequential_reads_active())
-            return {KEY: RecordHistory(ordinal, "{}", T0, "-", "-", 1)}
+            return {KEY: RecordHistory(ordinal, "{}", T0, "-", "-", 1, False)}
 
         async def restamp(org: str, ns: str, schema: str, key: str, changes: Any, **kw: Any) -> int:
             self.restamps.append(dict(changes))
             return 0 if self.moved else len(changes)
 
-        async def closed(inp: Any, removals: Any = ()) -> str:
+        async def closed(inp: Any, removals: Any = (), *, before: Any = None) -> str:
+            # As the write: its caller's write runs before the version is stored.
+            if before is not None:
+                await before()
             self.closed.append(inp)
             self.closed_removals.append(tuple(removals))
             return "rid-closed"
@@ -256,6 +263,69 @@ async def test_a_history_version_over_a_moved_version_before_it_writes_nothing(
     assert len(reads.restamps) == 1 and reads.closed == []
 
 
+def _closed_writes(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
+    """The closed record write itself, in place of the stand-in of `_Reads`, over the
+    decision schema's fields: the client its inserts reach."""
+    declared = [
+        {
+            "field_name": f["name"],
+            "field_type": f["type"],
+            "required": bool(f.get("required")),
+            "enum_values": list(f.get("enum_values") or []),
+        }
+        for f in SCHEMA_FIELDS
+    ]
+
+    async def active_schema(org: str, namespace: str, name: str) -> tuple[Any, ...]:
+        return "s1", declared, {str(f["field_name"]): f for f in declared}, ""
+
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(records_app, "write_closed_record", _WRITE_CLOSED)
+    monkeypatch.setattr(records_app, "_active_schema", active_schema)
+    monkeypatch.setattr(records_app, "get_client", lambda: ch)
+    return ch
+
+
+async def test_a_history_version_a_field_refuses_closes_no_version_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a history version whose record a field refuses is refused after the
+    version said before it is closed at its said time: that version would end there with
+    no version after it. The record's fields are checked first, and nothing is written."""
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
+    ch = _closed_writes(monkeypatch)
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived", "rec-3", 3)
+    target = json.loads(writer.record_json)
+    payload = decision.version_payload(_inp(), _people(), target, said_at=_at(2))
+    with pytest.raises(HTTPException) as refused:
+        await decision._write_history(
+            _decision_row(), writer, payload | {"success": "maybe"}, _at(2), "derived", target
+        )
+    assert refused.value.detail["code"] == "BAD_FIELD_VALUE"
+    assert reads.restamps == [] and ch.inserted("loom.memory_records") == []
+
+
+async def test_a_history_version_leaves_out_a_stored_value_its_field_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a history version is refused for a value it keeps from the decision's
+    current record that its field refuses, which its source did not state: the version
+    said before it is closed, and the version is stored with that field `absent`."""
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
+    ch = _closed_writes(monkeypatch)
+    stored = json.loads(reads_record("v3")) | {"scope": "drive/a\ud800b"}
+    writer = WriterRecord(*ME, json.dumps(stored), _at(3), "derived", "rec-3", 3)
+    row = _decision_row()
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
+    (changes,) = reads.restamps
+    assert changes["v1"].valid_to == _at(2).replace(tzinfo=None)
+    (record,) = ch.inserted("loom.memory_records")
+    held = json.loads(record["record_json"])
+    assert held["scope"] is None and held["outcome"] == "Spill at half the limit"
+    states = {f["field_name"]: f["value_state"] for f in ch.inserted("loom.memory_record_fields")}
+    assert (states["scope"], states["outcome"]) == ("absent", "value")
+
+
 def _decision_row(
     reach_removed: tuple[str, ...] = (), source_class: str = "derived"
 ) -> SimpleNamespace:
@@ -385,6 +455,80 @@ async def test_a_current_version_supersedes_at_its_said_time_with_its_people(
     people = read_people(kw["payload"], writer_agent=EXTRACTOR_AGENT)
     assert people == _people()
     assert people_tags(people) == ["decision:owner:pk-ben", "decision:maker:pk-ana"]
+
+
+async def test_a_current_version_over_a_stored_category_its_field_refuses_tags_no_category(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a current version builds its row's tags from a value it keeps from the
+    decision's current record that its field refuses: the row is then tagged with a
+    category the record stores `absent`. The record is restated before the tags are
+    built, so the write gets that field left out and no category tag, and the fields its
+    source states as stated."""
+    from server.memory.app import write as write_mod
+
+    seen: list[dict[str, Any]] = []
+
+    async def write_decision(**kw: Any) -> Any:
+        seen.append(kw)
+        return decision.WrittenDecision("rid-v2", {}, kw["payload"])
+
+    monkeypatch.setattr(decision, "_write_decision", write_decision)
+    monkeypatch.setattr(write_mod, "served_sha256", lambda row: "sha-read")
+    row = SimpleNamespace(
+        org="o",
+        namespace="ns",
+        memory_key=KEY,
+        memory_id=MID,
+        tags=[],
+        entities=[],
+        source_class="derived",
+    )
+    stored = json.loads(reads_record("v1")) | {"category": "design\ud800", "scope": "a\ud800b"}
+    writer = WriterRecord(*ME, json.dumps(stored), _at(1), "derived", "rec-1", 1)
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=False)
+    (kw,) = seen
+    assert (kw["payload"]["category"], kw["payload"]["scope"]) == (None, None)
+    assert kw["payload"]["outcome"] == "Spill at half the limit"
+    assert [t for t in kw["tags"] if t.startswith("decision:category")] == []
+    assert kw["tags"][0] == "decision"
+
+
+async def test_a_current_version_leaves_out_a_refused_category_it_keeps_stripped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a current version takes the category it keeps from the decision's
+    current record for one its source stated because it strips it: a stored category its
+    field refuses with a blank either side is then judged as sent, and the write refuses
+    for a field its source did not state. The value is the record's, left out, and every
+    value the version writes is one its field takes."""
+    from server.memory.app import write as write_mod
+
+    seen: list[dict[str, Any]] = []
+
+    async def write_decision(**kw: Any) -> Any:
+        seen.append(kw)
+        return decision.WrittenDecision("rid-v2", {}, kw["payload"])
+
+    monkeypatch.setattr(decision, "_write_decision", write_decision)
+    monkeypatch.setattr(write_mod, "served_sha256", lambda row: "sha-read")
+    row = SimpleNamespace(
+        org="o",
+        namespace="ns",
+        memory_key=KEY,
+        memory_id=MID,
+        tags=[],
+        entities=[],
+        source_class="derived",
+    )
+    stored = json.loads(reads_record("v1")) | {"category": " design\ud800 "}
+    writer = WriterRecord(*ME, json.dumps(stored), _at(1), "derived", "rec-1", 1)
+    await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=False)
+    (kw,) = seen
+    assert kw["payload"]["category"] is None
+    assert kw["payload"]["outcome"] == "Spill at half the limit"
+    assert [t for t in kw["tags"] if t.startswith("decision:category")] == []
+    decision.svc.check_values(kw["payload"])
 
 
 async def _version_class(

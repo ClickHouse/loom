@@ -15,7 +15,7 @@ from datetime import datetime
 from itertools import batched
 from typing import Any, Final
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -123,12 +123,15 @@ async def scoped_lines(
     org: str, ns: str, scope: ReadFilters, *, ch: _CHClient | None = None
 ) -> list[ScopedLine]:
     """The lineages and branches of the namespace's live session and branch rows inside
-    `scope`, those of its newest rows first, at most `SCOPED_LINES_LIMIT`."""
+    `scope`, those of its newest rows first, at most `SCOPED_LINES_LIMIT`. The scan reads
+    every row at the names and applies the label condition after the merge, so a label
+    scope that can leave a row out holds the request's store figures back
+    (`request_work.withhold_store_parts_under`)."""
     params: dict[str, Any] = {"org": org}
     sql = _SCOPED_LINES_SQL.replace("{scope}", scope_and(scope, params))
-    sql = await label_scope.filled(
-        sql, params, org=org, targets=[ns], table="loom.memory", requested=False
-    )
+    label = label_scope.without_requested(await label_scope.scope(org, [ns]))
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(sql, label, params, table="loom.memory")
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         ScopedLine(

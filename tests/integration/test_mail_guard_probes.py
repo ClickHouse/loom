@@ -41,6 +41,7 @@ from server.knowledge.app import mail_access, mail_guard
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
+from tests.integration._eventually import wait_until
 from tests.integration._resources import (
     register_rows,
     require_mirrored_sources,
@@ -879,6 +880,7 @@ def test_an_own_mail_upload_is_read_back_by_its_uploader_alone_and_again_is_unch
 
     kim, lee = signed_in(address), signed_in(other)
     data = _eml(address, other)
+    first: list[str] = []
     for run in range(2):
         asked = _post(
             base,
@@ -895,5 +897,14 @@ def test_an_own_mail_upload_is_read_back_by_its_uploader_alone_and_again_is_unch
         status = _ended(base, kim, org, asked)
         assert status["state"] == "ready", (run, status)
         assert status["coverage"]["threads"] == 1, (run, status)
-        assert len(_documents_under(base, kim, org, "mail/")) == 1, run
+        # The worker wrote the label and copy outside the serving process.
+        seen = wait_until(
+            lambda: _documents_under(base, kim, org, "mail/"),
+            description="the uploader sees their own thread",
+        )
+        assert len(seen) == 1, run
+        if run == 0:
+            first = seen
+        else:
+            assert seen == first
     assert _documents_under(base, lee, org, "mail/") == []

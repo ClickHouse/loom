@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.core import audit_label, label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -370,8 +370,14 @@ async def _bulk_identity_dupes(
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
             # A row the caller's label scope leaves out is no keeper, as it is no peer of
-            # memory.set's conflict check: the entry lands and names no hidden key.
-            label = await label_scope.scope(input.org, [input.namespace])
+            # memory.set's conflict check: the entry lands and names no hidden key. Nor is
+            # a version a publication request lets in, which no write is judged beside.
+            label = label_scope.without_requested(
+                await label_scope.scope(input.org, [input.namespace])
+            )
+            # The reads below judge rows after reading them, the authority's check of the
+            # keepers found too (`_keepers_on_the_authority`): the scope decides first.
+            await request_work.withhold_store_parts_under(input.org, label)
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
@@ -399,7 +405,7 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags/*newest_label*/
+                       argMax(tags, version) AS head_tags/*newest_label*//*newest_writer*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -419,7 +425,9 @@ async def _bulk_identity_dupes(
             # there, and a readable shadow's row carries labels the entry would not.
             _rows = [
                 r
-                for r in await ch.query_all(label_scope.fill(sql, label, params), params=params)
+                for r in await ch.query_all(
+                    label_scope.fill(sql, label, params, table="loom.memory"), params=params
+                )
                 if r["namespace"] == input.namespace
             ]
             if pg.enabled():
@@ -2599,10 +2607,12 @@ async def _audit_bulk_write(
     operation: str = "memory.bulk_set",
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
-    a `high` row; never text — set_from_messages carries raw conversation), the writer,
-    the verdict counts, the label fields of the stored entries a labelled write computed a
-    label for (`_entry_labels`) and the label of each stored row it names that is labelled
-    (`audit_label.subject_field`). Best-effort; never fails the write."""
+    a `high` row; never text — set_from_messages carries raw conversation) of the first
+    `labels.AUDITED_ENTRIES` stored rows, the writer, the verdict counts, the label fields
+    of those rows' entries a labelled write computed a label for (`_entry_labels`) and the
+    label of each stored row it counts that is labelled (`audit_label.subject_field`), so
+    the row is served only to a reader of every row its `count` counts. Best-effort; never
+    fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2629,8 +2639,8 @@ async def _audit_bulk_write(
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
-                # The stored rows' labels, of the rows the subject names.
-                **audit_label.subject_field(*named),
+                # The labels of every stored row `count` counts, named or not.
+                **audit_label.subject_field(*memory_rows),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged

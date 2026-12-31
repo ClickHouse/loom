@@ -1,6 +1,6 @@
 """cost.summary's measures. Storage apportions each part's bytes on disk to the
 namespaces by their share of its rows, so a part's namespaces sum to its bytes; compute
-sums the query-log CPU of the statements tagged with the operation and request id of a
+sums the query-log CPU of the statements tagged with the operation and call tag of a
 summary's row, a call once in each row it falls in and once in the total; index memory
 is the ready graphs' bytes. Storage and index memory go on rows grouped by namespace or
 on the ungrouped row; compute goes on every row. A price turns what a row holds into an
@@ -10,8 +10,9 @@ definitions."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,19 +21,34 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import pg, pg_groups, replicas
+from server.auth import context as auth_context
+from server.core import ch as ch_module
+from server.core import pg, pg_groups, replicas, request_work
 from server.core.ch_params import FIELD_BYTES
-from server.core.vectors.index import budget
+from server.core.event_source import STORE_PARTS_WITHHELD
+from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as cost_app
-from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, merge_measures
+from server.insights.domain.usage_measures import (
+    GIB,
+    Prices,
+    estimated_cost,
+    merge_measures,
+)
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
+from server.knowledge.app.vector_index_build import DOCUMENTS
+from server.knowledge.domain import mining
+from server.knowledge.store import decision_mining as mining_store
+from server.knowledge.store import sources as sources_store
+from server.memory.app.vector_index_build import MEMORY
 from server.observability.cost_accumulator import _Accumulator
 from server.settings import settings
+from server.transport.http import server_timing_header
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -202,7 +218,7 @@ def test_index_memory_is_the_ready_graphs_bytes_of_the_namespaces_asked(
         assert org == "acme"
         return states
 
-    monkeypatch.setattr(index_build.index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     plane = SimpleNamespace(spec=SimpleNamespace(index_table="memory_vector_index"))
     every = asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", None))  # type: ignore[arg-type]
@@ -233,7 +249,7 @@ def test_index_memory_counts_no_figure_the_release_before_recorded(
     async def org_build_states(spec: Any, org: str) -> list[IndexState]:
         return states
 
-    monkeypatch.setattr(index_build.index_state, "org_build_states", org_build_states)
+    monkeypatch.setattr(index_state, "org_build_states", org_build_states)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     plane = SimpleNamespace(spec=SimpleNamespace(index_table="chunk_vector_index"))
     every = asyncio.run(index_build.graph_bytes_by_namespace(plane, "acme", None))  # type: ignore[arg-type]
@@ -314,24 +330,36 @@ def test_storage_apportions_each_parts_bytes_by_row_share(tmp_path: Path) -> Non
     assert scoped == {"team-b": acme["team-b"]}
 
 
+# Each call's tag, as the server mints one (`request_ids.new_call_tag`).
+TAG_A, TAG_B, TAG_C, TAG_TURN, TAG_X = ("a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
+# A call sent under req-a's id, whose row is outside the summary's scope.
+TAG_OTHER = "f" * 32
+
 # The statements the query log holds: (type, quota key, tag, user CPU microseconds).
 _LOG = [
-    ("QueryStart", "acme:" + ALICE, "memory.ask req-a", 9_000_000),
-    ("QueryFinish", "acme:" + ALICE, "memory.ask req-a", 1_500_000),
+    ("QueryStart", "acme:" + ALICE, f"memory.ask req-a {TAG_A}", 9_000_000),
+    ("QueryFinish", "acme:" + ALICE, f"memory.ask req-a {TAG_A}", 1_500_000),
     # Unkeyed (auth off, or a worker statement): joined by its tag alone.
-    ("QueryFinish", "", "memory.ask req-a", 500_000),
-    ("QueryFinish", "acme:" + BOB, "memory.ask req-b", 250_000),
-    ("ExceptionWhileProcessing", "acme:" + BOB, "memory.ask req-b", 250_000),
-    # Another org's statement under the same id counts nothing here.
-    ("QueryFinish", "globex:eve@example.com", "memory.ask req-b", 7_000_000),
-    # Another operation's statement under the same id counts nothing for this call.
-    ("QueryFinish", "acme:" + BOB, "memory.search req-b", 6_000_000),
-    ("QueryFinish", "", f"worker.knowledge_source_sync.turn {TURN_ID}", 4_000_000),
-    # A caller's own id, sent by two agents' calls: its CPU is theirs together.
-    ("QueryFinish", "acme:" + CAROL, "memory.ask req-c", 1_000_000),
-    # A statement tagged with no request id joins nothing.
+    ("QueryFinish", "", f"memory.ask req-a {TAG_A} memory.facts_closure", 500_000),
+    # Another call under req-a's id carries its own tag, and joins no row of the summary.
+    ("QueryFinish", "acme:" + ALICE, f"memory.ask req-a {TAG_OTHER}", 8_000_000),
+    # A statement of a build that mints no call tag joins no row.
+    ("QueryFinish", "acme:" + ALICE, "memory.ask req-a", 6_500_000),
+    # A third word of 32 zeros parses to the zero UUID, which a row of no call stores: it
+    # joins none.
+    ("QueryFinish", "acme:" + ALICE, f"memory.ask req-a {'0' * 32}", 5_500_000),
+    ("QueryFinish", "acme:" + BOB, f"memory.ask req-b {TAG_B}", 250_000),
+    ("ExceptionWhileProcessing", "acme:" + BOB, f"memory.ask req-b {TAG_B}", 250_000),
+    # Another org's statement under the same tag counts nothing here.
+    ("QueryFinish", "globex:eve@example.com", f"memory.ask req-b {TAG_B}", 7_000_000),
+    # Another operation's statement under the same tag counts nothing for this call.
+    ("QueryFinish", "acme:" + BOB, f"memory.search req-b {TAG_B}", 6_000_000),
+    ("QueryFinish", "", f"worker.knowledge_source_sync.turn {TURN_ID} {TAG_TURN}", 4_000_000),
+    # One call of two rows, which name two agents: its CPU is in both.
+    ("QueryFinish", "acme:" + CAROL, f"memory.ask req-c {TAG_C}", 1_000_000),
+    # A statement tagged with no call joins nothing.
     ("QueryFinish", "", "worker.code_ingest", 3_000_000),
-    ("QueryFinish", "globex:eve@example.com", "memory.ask req-x", 5_000_000),
+    ("QueryFinish", "globex:eve@example.com", f"memory.ask req-x {TAG_X}", 5_000_000),
 ]
 
 
@@ -361,24 +389,34 @@ def _compute_client(path: Path | None = None) -> LocalCH | KeptCH:
     rows = _events(
         {
             "request_id": "req-a",
+            "call_tag": TAG_A,
             "subject": ALICE,
             "bot": "triage-bot",
             "upstream_cost_usd": acc.cost_usd,
             "cost_by_model": acc.breakdown(),
         },
-        {"request_id": "req-b", "subject": BOB},
-        # A row of another operation under the same id joins its own statements, of which
+        {"request_id": "req-b", "call_tag": TAG_B, "subject": BOB},
+        # A row of another operation under the same tag joins its own statements, of which
         # there are none.
-        {"request_id": "req-b", "subject": BOB, "kind": "worker", "operation": "worker.mine"},
+        {
+            "request_id": "req-b",
+            "call_tag": TAG_B,
+            "subject": BOB,
+            "kind": "worker",
+            "operation": "worker.mine",
+        },
         {
             "request_id": TURN_ID,
+            "call_tag": TAG_TURN,
             "kind": "worker",
             "operation": "worker.knowledge_source_sync.turn",
             "args": {"source_id": SOURCE_ID},
         },
-        {"request_id": "req-c", "subject": CAROL, "agent": "agent-a"},
-        {"request_id": "req-c", "subject": CAROL, "agent": "agent-b"},
-        {"request_id": "req-x", "org": "globex"},
+        {"request_id": "req-c", "call_tag": TAG_C, "subject": CAROL, "agent": "agent-a"},
+        {"request_id": "req-c", "call_tag": TAG_C, "subject": CAROL, "agent": "agent-b"},
+        {"request_id": "req-x", "call_tag": TAG_X, "org": "globex"},
+        # A row of a build that mints no call tag joins no statement.
+        {"request_id": "req-a"},
         {"request_id": ""},
     )
     groups = [
@@ -434,7 +472,7 @@ def _compute(
                 params,
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
-                include_marked=False,
+                org_admin=False,
                 groups=groups,
                 ch=client,  # type: ignore[arg-type]
             )
@@ -444,6 +482,333 @@ def _compute(
 
 # req-a, req-b, the turn and req-c, each once.
 ONCE = 2.0 + 0.5 + 4.0 + 1.0
+
+
+def _wrapped_date(value: Any) -> Any:
+    """`value`, or the day a `Date` (a count of days since 1970-01-01 in 16 bits) wraps
+    it to when it lies outside 1970-01-01 to 2149-06-06."""
+    epoch = date(1970, 1, 1)
+    if type(value) is not date or epoch <= value <= date(2149, 6, 6):
+        return value
+    return epoch + timedelta(days=(value - epoch).days % 65536)
+
+
+def _withheld_compute(
+    hidden_us: int,
+    *,
+    org_admin: bool,
+    dims: list[str],
+    window: tuple[date, date] = (TODAY, TODAY),
+) -> tuple[dict[tuple[Any, ...], float], float]:
+    """CPU seconds per `dims` row of team-a and the total, of an ordinary call (req-a, 2 s),
+    a marked one (req-m, 0.5 s) and three calls that held their store parts back, whose
+    statements took `hidden_us` microseconds each: what they read depends on rows their
+    caller may not be admitted to. req-g is team-a's; req-h and req-t are team-b's, and
+    req-t's row is dated a day after the window while its statements fall inside it. A
+    call of team-a sent under req-h's id (0.25 s, one call whose two rows name two agents)
+    or under req-t's (0.125 s) carries its own call tag. A statement under req-a's id that
+    carries no call tag, as a build that mints none sends it, joins no row. The summary's
+    window is `window`, today unless given. A date parameter outside `Date`'s range is
+    bound as a server that wraps it, instead of reading it as the nearer end as ClickHouse
+    does, would read it (`_wrapped_date`), so no answer rests on the server's reading."""
+    flag = {STORE_PARTS_WITHHELD: "true"}
+    ordinary = [
+        *_events(
+            {"request_id": "req-a", "call_tag": "a" * 32, "subject": ALICE, "agent": "agent-a"},
+            {
+                "request_id": "req-h",
+                "call_tag": "b" * 32,
+                "subject": BOB,
+                "namespace": "team-b",
+                "args": flag,
+            },
+            # The caller's own call under req-h's id: a tag of its own.
+            {"request_id": "req-h", "call_tag": "c" * 32, "subject": ALICE, "agent": "agent-a"},
+            {"request_id": "req-h", "call_tag": "c" * 32, "subject": ALICE, "agent": "agent-b"},
+            {
+                "request_id": "req-g",
+                "call_tag": "d" * 32,
+                "subject": ALICE,
+                "agent": "agent-a",
+                "args": flag,
+            },
+            {"request_id": "req-t", "call_tag": "e" * 32, "subject": ALICE, "agent": "agent-a"},
+        ),
+        # Filed once the call answered, after midnight: a day after the window.
+        event_row(
+            ts=NOW + timedelta(days=1),
+            request_id="req-t",
+            call_tag="f" * 32,
+            subject=BOB,
+            namespace="team-b",
+            args=flag,
+        ),
+    ]
+    marked = _events(
+        {
+            "request_id": "req-m",
+            "call_tag": "9" * 32,
+            "subject": CAROL,
+            "agent": "agent-b",
+            "mirror_marked": True,
+        },
+    )
+    log = [
+        ("acme:" + ALICE, f"memory.ask req-a {'a' * 32}", 2_000_000),
+        ("acme:" + ALICE, "memory.ask req-a", 4_000_000),
+        ("acme:" + BOB, f"memory.ask req-h {'b' * 32}", hidden_us),
+        ("acme:" + ALICE, f"memory.ask req-h {'c' * 32}", 250_000),
+        ("acme:" + ALICE, f"memory.ask req-g {'d' * 32}", hidden_us),
+        ("acme:" + CAROL, f"memory.ask req-m {'9' * 32}", 500_000),
+        ("acme:" + BOB, f"memory.ask req-t {'f' * 32}", hidden_us),
+        ("acme:" + ALICE, f"memory.ask req-t {'e' * 32}", 125_000),
+    ]
+    values = ", ".join(
+        f"(today(), 'QueryFinish', '{q}', '{c}', "
+        f"map('UserTimeMicroseconds', {us}, 'SystemTimeMicroseconds', 0))"
+        for q, c, us in log
+    )
+    client = LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        insert_sql("loom.agent_events", ordinary),
+        insert_sql("loom.agent_events_private", marked),
+        "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
+        "log_comment String, ProfileEvents Map(String, UInt64)) "
+        "ENGINE = MergeTree ORDER BY event_date",
+        f"INSERT INTO loom.query_log_copy VALUES {values}",
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", *window, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        wrapped = {k: _wrapped_date(v) for k, v in bound.items()}
+        return await client.query_all(sql.replace("{source}", "loom.query_log_copy"), wrapped)
+
+    keys = [("agent-a",), ("agent-b",)] if dims else [()]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(usage_measures, "on_every_replica", on_every_replica)
+        rows, total = asyncio.run(
+            usage_measures.compute_rows(
+                where,
+                params,
+                dims=dims,
+                of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
+                org_admin=org_admin,
+                groups=None,
+                ch=client,  # type: ignore[arg-type]
+            )
+        )
+    return {tuple(r[d] for d in dims): round(float(r["compute_cpu_s"]), 6) for r in rows}, total
+
+
+# What a viewer of team-a counts: req-a, the call under req-h's id and the one under req-t's.
+_VIEWER = 2.0 + 0.25 + 0.125
+
+
+@sql_test
+@pytest.mark.parametrize("dims", [[], ["agent"]], ids=["ungrouped", "by-agent"])
+def test_compute_leaves_out_a_call_that_held_its_store_parts_back_except_for_an_org_admin(
+    dims: list[str],
+) -> None:
+    """Unless the read is an org admin's, a call that held its store parts back counts no
+    compute, so the answer is the same however much its hidden work cost, and a marked
+    call counts none either. A call sent under a held call's request id carries its own
+    call tag, so it counts its own compute and none of the held call's, also when the held
+    call's row is dated a day after the window. An org admin counts every call of the
+    scope, the one under req-h's id in both of its agents' rows and once in the total, and
+    no call of team-b's. A read that joins by the operation and the request id fails both
+    cases."""
+    for hidden_us in (1_000_000, 9_000_000):
+        plain = _withheld_compute(hidden_us, org_admin=False, dims=dims)
+        assert plain == (
+            {("agent-a",): _VIEWER, ("agent-b",): 0.25} if dims else {(): _VIEWER},
+            _VIEWER,
+        )
+    hidden = 9.0
+    admin = _withheld_compute(9_000_000, org_admin=True, dims=dims)
+    whole = _VIEWER + hidden + 0.5
+    assert admin == (
+        {("agent-a",): _VIEWER + hidden, ("agent-b",): 0.25 + 0.5} if dims else {(): whole},
+        whole,
+    )
+
+
+@sql_test
+@pytest.mark.parametrize(
+    "window",
+    [
+        pytest.param((TODAY, date(2149, 6, 6)), id="to-the-last-date"),
+        pytest.param((TODAY, date(9999, 12, 31)), id="to-past-the-last-date"),
+        pytest.param((date(1970, 1, 1), date(2149, 6, 6)), id="first-to-last-date"),
+        pytest.param((date(1970, 1, 1), date(9999, 12, 31)), id="first-to-past-the-last"),
+        pytest.param((date(1960, 1, 1), TODAY), id="from-before-the-first-date"),
+        pytest.param((date(1800, 1, 1), date(1969, 12, 31)), id="before-the-first-date"),
+    ],
+)
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_a_window_at_the_ends_of_the_date_range_leaves_out_what_a_days_window_does(
+    window: tuple[date, date], org_admin: bool
+) -> None:
+    """ClickHouse's `Date` runs from 1970-01-01 to 2149-06-06, and a server reads a
+    parameter outside it as the nearer end or wraps it. A window that reaches past either
+    end answers what the part of it within the range does: today's answer, or nothing for
+    a window that ends before 1970-01-01. A viewer still leaves out the held and marked
+    calls, and an org admin still counts every call of the scope. A read that binds a date
+    outside the range as given rests on the server reading it as the nearer end, which
+    the fixture's wrapping binding does not."""
+    got = _withheld_compute(9_000_000, org_admin=org_admin, dims=[], window=window)
+    whole = _VIEWER + 9.0 + 0.5
+    if window[1] < date(1970, 1, 1):
+        assert got == ({(): 0.0}, 0.0)
+    else:
+        assert got == (({(): whole}, whole) if org_admin else ({(): _VIEWER}, _VIEWER))
+
+
+@sql_test
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_a_held_call_whose_row_retention_dropped_counts_for_no_call_sent_under_its_id(
+    org_admin: bool,
+) -> None:
+    """Five days ago team-b held a call's store parts back, and retention has dropped its
+    row, while the query log still holds the call's statements and those of team-a's call
+    sent under the same request id. The held call's statements carry its own call tag, which
+    no row holds any more, so they count for nobody; team-a's call counts its own. Every
+    day the query log holds counts, for a viewer as for an org admin. A read that joins by
+    the request id counts the held call's work in team-a's row."""
+    client = LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        insert_sql(
+            "loom.agent_events",
+            [
+                event_row(request_id="req-a", call_tag="a" * 32, subject=ALICE),
+                event_row(
+                    ts=NOW - timedelta(days=5), request_id="req-h", call_tag="c" * 32, subject=ALICE
+                ),
+            ],
+        ),
+        "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
+        "log_comment String, ProfileEvents Map(String, UInt64)) "
+        "ENGINE = MergeTree ORDER BY event_date",
+        "INSERT INTO loom.query_log_copy VALUES "
+        f"(today(), 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-a {'a' * 32}', "
+        "map('UserTimeMicroseconds', 2000000)), "
+        f"(today() - 5, 'QueryFinish', 'acme:{BOB}', 'memory.ask req-h {'b' * 32}', "
+        "map('UserTimeMicroseconds', 9000000)), "
+        f"(today() - 5, 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-h {'c' * 32}', "
+        "map('UserTimeMicroseconds', 250000))",
+    )
+    first = TODAY - timedelta(days=6)
+    inp = CostSummaryInput(
+        org="acme", namespace="team-a", from_date=first, to_date=TODAY, measures=["compute"]
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        rows = await client.query_all(sql.replace("{source}", "loom.query_log_copy"), bound)
+        # clickhouse-local answers a day as its text; the driver reads it as a date.
+        return [
+            {**r, "first": date.fromisoformat(r["first"])} if r.get("first") else r for r in rows
+        ]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(usage_measures, "on_every_replica", on_every_replica)
+        mp.setattr(cost_app, "_org_admin", lambda org: org_admin)
+        (_, total), compute_from = asyncio.run(
+            cost_app._compute(
+                inp,
+                [{}],
+                dims=[],
+                where=where,
+                params=params,
+                groups=None,
+                ch=client,  # type: ignore[arg-type]
+            )
+        )
+    assert (total, compute_from) == (2.0 + 0.25, TODAY - timedelta(days=5))
+
+
+@sql_test
+@pytest.mark.parametrize("org_admin", [False, True], ids=["viewer", "org-admin"])
+def test_compute_from_is_the_query_logs_first_day_whatever_a_namespaces_retention(
+    org_admin: bool,
+) -> None:
+    """team-b, which the caller does not read, keeps its ledger rows 3 days, and its
+    administrator lengthened its retention yesterday. A caller's compute and its
+    `compute_from` depend on neither: `compute_from` is the first day the query log holds,
+    for a viewer as for an org admin. A read that bounds a viewer's days by the org's
+    retention tells the viewer the shortest retention and the day of the latest
+    lengthening of a namespace it cannot read."""
+    client = LocalCH(
+        ddl("agent_events"),
+        ddl("agent_events_private"),
+        ddl("namespaces"),
+        ddl("org_retention"),
+        ddl("retention_tables"),
+        insert_sql(
+            "loom.namespaces",
+            [
+                {"org": "acme", "namespace": "team-a", "retention_days": 0},
+                {
+                    "org": "acme",
+                    "namespace": "team-b",
+                    "retention_days": 3,
+                    "retention_lengthened_at": NOW - timedelta(days=1),
+                },
+            ],
+        ),
+        "CREATE TABLE loom.query_log_copy (event_date Date, type String, quota_key String, "
+        "log_comment String, ProfileEvents Map(String, UInt64)) "
+        "ENGINE = MergeTree ORDER BY event_date",
+        "INSERT INTO loom.query_log_copy VALUES "
+        f"(today() - 5, 'QueryFinish', 'acme:{ALICE}', 'memory.ask req-a', "
+        "map('UserTimeMicroseconds', 2000000))",
+    )
+    first = TODAY - timedelta(days=6)
+    inp = CostSummaryInput(
+        org="acme", namespace="team-a", from_date=first, to_date=TODAY, measures=["compute"]
+    )
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", first, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        rows = await client.query_all(sql.replace("{source}", "loom.query_log_copy"), bound)
+        # clickhouse-local answers a day as its text; the driver reads it as a date.
+        return [
+            {**r, "first": date.fromisoformat(r["first"])} if r.get("first") else r for r in rows
+        ]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(usage_measures, "on_every_replica", on_every_replica)
+        mp.setattr(cost_app, "_org_admin", lambda org: org_admin)
+        mp.setattr(settings, "retention_agent_events_days", 0)
+        mp.setattr(pg, "enabled", lambda: False)
+        (_, total), compute_from = asyncio.run(
+            cost_app._compute(
+                inp,
+                [{}],
+                dims=[],
+                where=where,
+                params=params,
+                groups=None,
+                ch=client,  # type: ignore[arg-type]
+            )
+        )
+    assert (total, compute_from) == (0.0, TODAY - timedelta(days=5))
 
 
 @sql_test
@@ -527,7 +892,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             {"org": "acme", "from_d": TODAY, "to_d": TODAY},
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
-            include_marked=False,
+            org_admin=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
@@ -607,7 +972,8 @@ def test_a_summary_by_group_with_compute_reads_the_heads_memberships_once(
     assert {r.idp_group: (r.ops, r.compute_cpu_s) for r in out.rows} == {
         "group:eng": (1, 2.0),
         "group:sre": (2, 1.0),
-        "": (4, 4.5),
+        # The row of a build that mints no call tag counts as an op, and no compute.
+        "": (5, 4.5),
     }
     assert out.total_compute_cpu_s == ONCE
 
@@ -662,7 +1028,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             {"org": "acme", "from_d": TODAY, "to_d": TODAY},
             dims=[],
             of_rows=[],
-            include_marked=False,
+            org_admin=False,
             groups=None,
             ch=None,  # type: ignore[arg-type]
         )
@@ -671,3 +1037,277 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
     ((table, params),) = seen
     assert (table, params["org_key"]) == ("system.query_log", "acme:")
     assert "keys" not in params
+
+
+# The request's own work in the cases below: the ledger's read of the viewer's namespace.
+LEDGER_ROWS = 30
+# The rows each build unit holds in a state table: method, build, reset, graph and more.
+UNIT_ROWS = 6
+# The source team-a's calls book to, and the sources team-b registers beside it.
+SOURCE_A = "5f0c1d2e-0000-4000-8000-00000000000a"
+SOURCES_B = [f"5f0c1d2e-0000-4000-8000-00000000000{i}" for i in range(3)]
+# The id team-a's uploads are mined and booked under, which no registration names.
+UPLOADS_A = mining.uploads_source_id("acme", "team-a")
+# The planes whose build states index memory reads: documents, then memories.
+PLANES = (DOCUMENTS, MEMORY)
+# What a statement sent: its `log_comment`, and the request id its `query_id` carries.
+Sent = tuple[str, str | None]
+
+
+def _noted(rows: int, sent: list[Sent]) -> None:
+    """One ClickHouse statement that read `rows` rows (100 bytes a row), noted on the bound
+    work as the client notes a statement's summary, with the `log_comment` and the request
+    id of the `query_id` the client would send (`ch.statement_settings`)."""
+    request_work.note_ch_summary(
+        {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+    )
+    settings_sent = ch_module.statement_settings("SELECT 1")
+    query_id = settings_sent.get("query_id")
+    sent.append((settings_sent.get("log_comment", ""), query_id and query_id.split(":")[0]))
+
+
+def _ledger_row(**dims: Any) -> dict[str, Any]:
+    """A summary row of the viewer's namespace, as the ledger read returns it."""
+    return _row(**dims) | {"unpriced_ops": 0}
+
+
+async def _viewer_summary(
+    monkeypatch: pytest.MonkeyPatch, case: str, *, others: bool, postgres: bool = False
+) -> tuple[dict[str, Any], tuple[float, ...], str, list[Sent]]:
+    """The answer, the counted work (ClickHouse statements, rows and bytes, then Postgres
+    statements and their time), the `Server-Timing` and what each statement sent, of an
+    org-wide `cost.summary` in its own HTTP request by a member of team-a alone: of the
+    measure `case` by namespace, by source for `source`, or by group for `idp_group`. Each
+    read past the ledger reads what it reads in production past that scope: every build
+    unit of the org in each state table (`index_state.org_build_states`, under `postgres`
+    the documents' from Postgres) and the names that hold a graph
+    (`auth.context.admitted`), every registration of the org (`sources.names_by_id`),
+    each table's parts on the replica, every statement of the window in the query log,
+    every membership of the org's groups (under `postgres` read from Postgres first and
+    sent with the grouped read). With `others` team-b holds a graph of each plane,
+    sources, rows, statements and group members as well."""
+    graphs = {"team-a": 4096, **({"team-b": 8192} if others else {})}
+    members = [("alice@example.com", "eng")]
+    if others:
+        members += [("bob@example.com", "eng"), ("bob@example.com", "ops")]
+    registered = {SOURCE_A: ("team-a", "docs-a")}
+    if others:
+        registered |= {s: ("team-b", f"docs-b{i}") for i, s in enumerate(SOURCES_B)}
+    sent: list[Sent] = []
+
+    class StateCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            assert sum(sql == index_state.sql(p.spec).org_build_states for p in PLANES) == 1
+            _noted(UNIT_ROWS * len(graphs), sent)
+            return [
+                {
+                    "org": params["org"],
+                    "namespace": ns,
+                    "method": vi.HNSW,
+                    "build": vi.READY,
+                    "build_detail": json.dumps(_counted(n)),
+                }
+                for ns, n in graphs.items()
+            ]
+
+    async def pg_fetch(sql: str, *args: Any) -> list[Any]:
+        """The documents' build states under the Postgres authority: one statement over
+        every build unit of the org, which takes longer the more rows it reads."""
+        assert sql == pg_state.ORG_BUILD_STATES
+        request_work.note_pg_statement(float(UNIT_ROWS * len(graphs)))
+        return [
+            {
+                "org": args[0],
+                "namespace": ns,
+                "slot": slot,
+                "value": value,
+                "detail": detail,
+                "written_ms": 1_000,
+                "now_ms": 2_000,
+            }
+            for ns, n in graphs.items()
+            for slot, value, detail in ((vi.METHOD, vi.HNSW, {}), (vi.BUILD, vi.READY, _counted(n)))
+        ]
+
+    class SourcesCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            assert "FROM loom.knowledge_sources FINAL" in sql, sql
+            _noted(len(registered), sent)
+            ids: set[str] = set()
+            for key, value in params.items():
+                if key.startswith("ids"):
+                    ids |= set(value) if isinstance(value, list) else {value}
+            return [
+                {"source_id": s, "namespace": ns, "name": name}
+                for s, (ns, name) in registered.items()
+                if s in ids
+            ]
+
+    class NamesCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            assert "arrayJoin({admit_names:Array(String)})" in sql, sql
+            _noted(len(params["admit_names"]), sent)
+            return [{"namespace": n} for n in params["admit_names"] if n in params["ns_list"]]
+
+    async def scope(org: str) -> Any:
+        return auth_context.OrgScopeFilter(
+            accessible=True,
+            where=" AND namespace IN {ns_list:Array(String)}",
+            params={"ns_list": ["team-a"]},
+            names=("team-a",),
+        )
+
+    async def memberships(org: str, *, at_most: int | None) -> str:
+        """The org's memberships under the Postgres authority: one statement over every
+        member row of the org, which takes longer the more rows it reads."""
+        request_work.note_pg_statement(float(len(members)))
+        return "\n".join(json.dumps({"member": m, "group_id": g}) for m, g in members)
+
+    async def summary_rows(
+        where: str, params: Any, *, dims: Any, groups: Any, **_: Any
+    ) -> list[dict[str, Any]]:
+        """By group, the read of the totals reads the viewer's ledger rows alone, and the
+        grouped read those rows and every membership of the org: ClickHouse's own, or
+        under `postgres` the table the request sends."""
+        if "idp_group" not in dims:
+            _noted(LEDGER_ROWS, sent)
+            return [_ledger_row()]
+        assert (groups is not None) == postgres
+        _noted(LEDGER_ROWS + len(members), sent)
+        return [_ledger_row(idp_group="group:eng")]
+
+    async def mining_homes(org: str, ids: list[str]) -> dict[str, str]:
+        """The namespace of each uploads id's mining rows: one statement over those ids'
+        ranges of the sort key, whose edges hold other sources' rows, team-b's among them."""
+        _noted(len(ids) + (5 if others else 0), sent)
+        return {s: "team-a" for s in ids if s == UPLOADS_A}
+
+    async def summary_reads(*_: Any, **__: Any) -> Any:
+        _noted(LEDGER_ROWS, sent)
+        if case != "source":
+            return [], None, 0, 0.0
+        return [_ledger_row(source=SOURCE_A), _ledger_row(source=UPLOADS_A)], None, 0, 0.0
+
+    async def storage(org: str, scope_where: str, scope_params: Any, *, ch: Any) -> Any:
+        _noted(100 + (50 if others else 0), sent)
+        return {"team-a": 1000}
+
+    async def compute_rows(*_: Any, **__: Any) -> Any:
+        _noted(400 + (70 if others else 0), sent)
+        return [], 0.5
+
+    async def compute_from(*_: Any, **__: Any) -> Any:
+        _noted(20 + (5 if others else 0), sent)
+        return TODAY
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "fetch", pg_fetch)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "_default_client", lambda: StateCH())
+    monkeypatch.setattr(sources_store, "_default_client", lambda: SourcesCH())
+    monkeypatch.setattr(ch_module, "get_client", lambda: NamesCH())
+    monkeypatch.setattr(auth_context, "resolve_org_scope", scope)
+    monkeypatch.setattr(cost_app, "get_client", lambda: object())
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    monkeypatch.setattr(mining_store, "namespaces_of", mining_homes)
+    monkeypatch.setattr(cost_store, "summary_rows", summary_rows)
+    if case != "idp_group":
+        monkeypatch.setattr(cost_app, "_summary_reads", summary_reads)
+    monkeypatch.setattr(usage_measures, "storage_by_namespace", storage)
+    monkeypatch.setattr(usage_measures, "compute_rows", compute_rows)
+    monkeypatch.setattr(usage_measures, "compute_from", compute_from)
+    grouped = case in ("source", "idp_group")
+    inp = CostSummaryInput(
+        org="acme",
+        from_date=TODAY,
+        to_date=TODAY,
+        group_by=[case if grouped else "namespace"],  # type: ignore[list-item]
+        measures=[] if grouped else [case],  # type: ignore[list-item]
+    )
+    bag = request_work.RequestWork()
+    with (
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch_module.query_tag("cost.summary req-1"),
+    ):
+        out = await cost_app.handle_cost_summary(inp)
+        timing = server_timing_header(5, narrowed=False)
+    work: tuple[float, ...] = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+    work += (bag.pg_statements, bag.pg_elapsed_ms)
+    return out.model_dump(), work, timing, sent
+
+
+def _same_whatever_team_b_holds(
+    monkeypatch: pytest.MonkeyPatch, case: str, *, postgres: bool = False
+) -> tuple[dict[str, Any], str, list[Sent]]:
+    """The answer, `Server-Timing` and what each statement sent, after checking that they
+    and the counted work are the same with and without team-b's data, and that the work
+    is the ledger's read alone; the private statements name the op alone in
+    `log_comment` and send no request id in a `query_id`, the ledger's both. A summary
+    that reads compute holds its store parts back as well, so its `Server-Timing` has no
+    `ch` part."""
+    quiet = asyncio.run(_viewer_summary(monkeypatch, case, others=False, postgres=postgres))
+    busy = asyncio.run(_viewer_summary(monkeypatch, case, others=True, postgres=postgres))
+    assert busy == quiet
+    answer, work, timing, sent = busy
+    assert work == (1, LEDGER_ROWS, 100 * LEDGER_ROWS, 0, 0.0)
+    if case == "compute":
+        assert "ch;" not in timing, timing
+    else:
+        assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
+    assert set(sent) == {("cost.summary req-1", "req-1"), ("cost.summary", None)}
+    assert sent.count(("cost.summary req-1", "req-1")) == 1
+    return answer, timing, sent
+
+
+@pytest.mark.parametrize("case", ["storage", "index_memory", "compute", "source"])
+def test_a_measure_or_a_source_name_counts_no_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A measure and the source names read past the viewer's scope (other namespaces'
+    build units and registrations, the uploads' mining rows, each table's parts, every
+    org's statements in the query log), so they are the request's private work: the
+    request's counted work, the viewer's `ch` part of `Server-Timing` (none for compute,
+    whose summary holds its store parts back) and the ledger figures count the ledger's
+    read alone, which its `(org, namespace, ...)` key bounds, the same whether team-b
+    holds anything or not. A private statement carries the op alone in `log_comment`, with
+    no call tag, and no request id in a `query_id`, so no later summary's compute counts
+    it. The answer holds team-a's figures alone."""
+    answer, _timing, _sent = _same_whatever_team_b_holds(monkeypatch, case)
+    sizes = {"storage": ("storage_bytes", 1000), "index_memory": ("index_memory_bytes", 8192)}
+    if case in sizes:
+        # Each plane holds a graph of team-a's: the documents' and the memories'.
+        field, size = sizes[case]
+        assert [(r["namespace"], r[field]) for r in answer["rows"]] == [("team-a", size)]
+    elif case == "source":
+        assert sorted((r["source"], r["source_name"]) for r in answer["rows"]) == sorted(
+            [(SOURCE_A, "docs-a"), (UPLOADS_A, "Uploaded files in team-a")]
+        )
+    else:
+        assert (answer["rows"], answer["total_compute_cpu_s"]) == ([], 0.5)
+
+
+def test_index_memory_under_postgres_counts_no_postgres_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the documents' build states are one Postgres
+    statement over every build unit of the org, whose time grows with them: it counts in
+    no `pg` part of the viewer's `Server-Timing`, with or without team-b's graphs."""
+    answer, timing, _sent = _same_whatever_team_b_holds(monkeypatch, "index_memory", postgres=True)
+    assert "pg;" not in timing
+    assert [(r["namespace"], r["index_memory_bytes"]) for r in answer["rows"]] == [("team-a", 8192)]
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+def test_a_summary_by_idp_group_counts_no_read_of_the_memberships_on_the_request(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """The grouped read joins every membership of the org's groups, ClickHouse's own or,
+    under the Postgres authority, the table the request reads from Postgres first and
+    sends with it: the memberships' read and the grouped read are private work. The read
+    of the totals reads the same ledger rows without the memberships, and it is the
+    counted work, the same whatever groups team-b's people are in."""
+    answer, timing, _sent = _same_whatever_team_b_holds(monkeypatch, "idp_group", postgres=postgres)
+    assert "pg;" not in timing
+    assert [(r["idp_group"], r["ops"]) for r in answer["rows"]] == [("group:eng", 1)]
+    assert answer["total_ops"] == 1

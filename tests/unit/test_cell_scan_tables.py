@@ -24,6 +24,7 @@ _DATA_TABLES = frozenset(
         "loom.answer_feedback",
         "loom.audit_log",
         "loom.blacklist",
+        "loom.content_batch_logs",
         "loom.content_org_lists",
         "loom.content_screen_terms",
         "loom.content_term_stats",
@@ -284,6 +285,7 @@ _DATA_TABLES = frozenset(
         "loom.org_identity_groups",
         "loom.org_identity_people",
         "loom.org_model_calls",
+        "loom.org_embedding_endpoints",
         "loom.org_public_grants",
         "loom.org_retention",
         # An org's rows come from a provisioning write its own token made, or from its user

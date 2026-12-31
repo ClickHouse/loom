@@ -42,6 +42,7 @@ from server.settings import settings
 from server.settings.catalog import KnowledgeSettings
 from tests.unit import clickhouse_local
 from tests.unit.test_content_search import (
+    LEXICAL,
     NS,
     ORG,
     SearchShard,
@@ -331,7 +332,9 @@ def glossary(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Glossary]:
 
 async def _search(g: _Glossary, query: str = "erasure ledger", **kw: Any) -> app.ContentAnswer:
     g.fakes.sent.clear()
-    return await app.search("acme", ["docs"], query, frozenset({ANA}), limit=20, **kw)
+    return await app.search(
+        "acme", ["docs"], query, frozenset({ANA}), limit=20, lexical_weight=LEXICAL, **kw
+    )
 
 
 @pytest.mark.parametrize(
@@ -533,7 +536,8 @@ async def test_one_candidate_statement_a_shard_with_or_without_the_leg(
     for asked in (False, True):
         fakes.sent.clear()
         await app.search("acme", [e.namespace for e in entries], "erasure ledger",
-                         frozenset({ANA}), limit=20, glossary=asked)  # fmt: skip
+                         frozenset({ANA}), limit=20, lexical_weight=LEXICAL,
+                         glossary=asked)  # fmt: skip
         assert sorted(s for s, _ in fakes.sent) == [1, 2, 3]
         assert all(("x_names" in p) == asked for _, p in fakes.sent)
 

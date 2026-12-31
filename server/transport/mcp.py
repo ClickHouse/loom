@@ -50,7 +50,14 @@ from fastapi import APIRouter, FastAPI, Request, Response
 from server.auth import bot_flags
 from server.auth.context import caller_org, set_current_auth
 from server.code.domain.units import reply_chars
-from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
+from server.core import (
+    admission,
+    per_item_scope,
+    ratelimit,
+    request_tail,
+    request_work,
+    tenant_pool,
+)
 from server.core.admission import ServerBusyError
 from server.core.errors import (
     BackendUnavailableError,
@@ -1391,6 +1398,10 @@ async def _session_end(request: Request, response: Response) -> Any:
 
     set_current_auth(auth)  # the run's close counts against the caller's quota
     org = caller_org(auth) or ""
+    if org:
+        # The route holds no tenant slot: its close counts against its token's org in the
+        # pools' tenant reserve, as a tool call's statements do.
+        tenant_pool.set_key(org)
     try:
         rl = gates.session_end_rate_limit(auth, org)
     except BackendUnavailableError as e:  # the limiter failed and its setting refuses

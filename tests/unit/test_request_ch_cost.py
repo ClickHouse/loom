@@ -19,7 +19,13 @@ import pytest
 import server.core.ch as ch_mod
 from server.core import ch_request_cost
 from server.core import request_work as rw
-from server.observability.event_args import request_work_columns, request_work_stage_columns
+from server.core.event_source import STORE_PARTS_WITHHELD
+from server.observability.event_args import (
+    marked_request_args,
+    private_work_columns,
+    request_work_columns,
+    request_work_stage_columns,
+)
 
 
 class _Result:
@@ -262,7 +268,7 @@ def test_a_bag_that_holds_its_store_parts_back_keeps_only_the_share() -> None:
     row, as its `Server-Timing` does: their bytes count rows its caller may not be
     admitted to. Its refusals and its Postgres wait go too, since each refused statement
     and each checkout adds to them, so they grow with the statements. The share's longest
-    wait and peak stay."""
+    wait and peak stay, and the row says it held its store parts back."""
     bag = rw.begin()
     rw.note_ch_summary(_CLOUD_SUMMARY)
     rw.note_ch_refused()
@@ -275,7 +281,47 @@ def test_a_bag_that_holds_its_store_parts_back_keeps_only_the_share() -> None:
     assert request_work_columns(bag) == {
         "out_ch_share_wait_ms": "4.0",
         "out_ch_share_peak": "1",
+        STORE_PARTS_WITHHELD: "true",
     }
+
+
+def _held_bag(statements: int) -> rw.RequestWork:
+    """A bag that holds its store parts back after `statements` ClickHouse statements,
+    as many refused ones, Postgres statements and waits, and the same stage timings."""
+    bag = rw.begin()
+    rw.withhold_store_parts()
+    for _ in range(statements):
+        rw.note_ch_summary(_CLOUD_SUMMARY)
+        rw.note_ch_refused()
+        rw.note_pg_wait(0.3)
+        rw.note_pg_statement(2.0)
+    bag.stage_ms = {"retrieval": 12.0, "synthesis": 40.0}
+    return bag
+
+
+def test_a_held_bags_row_is_the_same_whatever_its_statements_read() -> None:
+    """The row of a request that holds its store parts back is the same whether its
+    statements read nothing or a great deal, on the ordinary row, the payload-free one
+    (`private_work_columns`) and the marked one (`marked_request_args`), and each says it
+    held them back, so `cost.summary` leaves its compute out for a caller who is no org
+    admin. A held row that drops the flag, or any figure that grows with the statements,
+    fails this."""
+    rows = []
+    for statements in (0, 1, 40):
+        cols = request_work_columns(_held_bag(statements))
+        staged = cols | request_work_stage_columns(_held_bag(statements))
+        rows.append((cols, private_work_columns(staged), marked_request_args(cols)))
+    assert rows[0] == rows[1] == rows[2]
+    for kept in rows[0]:
+        assert kept[STORE_PARTS_WITHHELD] == "true"
+    assert rows[0][0] == {STORE_PARTS_WITHHELD: "true"}
+
+
+def test_a_bag_that_holds_nothing_back_carries_no_held_flag() -> None:
+    bag = rw.begin()
+    rw.note_ch_summary(_CLOUD_SUMMARY)
+    assert STORE_PARTS_WITHHELD not in request_work_columns(bag)
+    assert STORE_PARTS_WITHHELD not in request_work_columns(rw.begin())
 
 
 @pytest.mark.parametrize(
@@ -304,12 +350,10 @@ def test_a_held_bag_whose_only_figure_grows_with_its_statements_yields_nothing(
     note()
     assert request_work_columns(bag) == unheld
     rw.withhold_store_parts()
-    assert request_work_columns(bag) == {}
+    assert request_work_columns(bag) == {STORE_PARTS_WITHHELD: "true"}
 
 
 def test_refusals_and_the_pool_share_reach_the_row_and_a_marked_row_keeps_counts() -> None:
-    from server.observability.event_args import marked_request_args
-
     bag = rw.begin()
     rw.note_ch_refused()
     rw.note_ch_refused()

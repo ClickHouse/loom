@@ -31,14 +31,13 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Callable, Collection
 from datetime import datetime
 from typing import Any, Final, Literal
 
 import server.memory.store as memory_repo
 from server.auth import machines
 from server.core import audit_label, instances, label_scope, per_item_scope, request_work
-from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
@@ -47,6 +46,7 @@ from server.core.naming import is_shadow, named, shadow_name_sql
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.llm.embedding_route import Stored
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -59,6 +59,7 @@ from server.memory.api.models_evidence_transfer import (
 from server.memory.app import labels
 from server.memory.app.chunk_links import ChunkAddress, LinkAddress
 from server.memory.app.filled_pages import filled
+from server.memory.app.key_holders import chunk_parents
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import note_served_rows
@@ -72,7 +73,7 @@ from server.memory.domain.okf_evidence import (
     imported_trace,
 )
 from server.memory.domain.sensitivity import joined_overlaps_high
-from server.memory.store.reads import HiddenKeys, WriterKey
+from server.memory.store.reads import WriterKey
 from server.observability import audit as _audit
 from server.observability import degradations
 
@@ -126,9 +127,9 @@ def _text(v: Any) -> str:
     return str(v)
 
 
-async def _embed_all(embedder: Any, texts: list[str]) -> list[list[float]]:
-    """One validated document vector for each imported text."""
-    return await document_vectors(embedder, texts, path="memory")
+async def _embed_all(embedder: Any, texts: list[str], stored: Stored) -> list[list[float]]:
+    """One validated document vector for each imported text, stored where `stored` names."""
+    return await document_vectors(embedder, texts, path="memory", stored=stored)
 
 
 def _iso(v: Any) -> str:
@@ -409,23 +410,11 @@ async def _export_chunks(
         found = await chunk_memory_keys(ch, org=input.org, chunks=at)
         links.update(found)
         parents = [_parent(r) for r in rows]
-        named_keys = {p.memory_key for p in parents} | {k for v in found.values() for k in v}
-        # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
-        reads: tuple[Awaitable[Any], ...] = (
-            memory_repo.hidden_keys(input.org, input.namespace, named_keys - {""}),
-            memory_repo.withheld_writer_keys(
-                input.org, input.namespace, {p for p in parents if p.memory_key}
-            ),
+        judged = await chunk_parents(
+            input.org, input.namespace, parents, {k for v in found.values() for k in v}
         )
-        keys: HiddenKeys
-        withheld: set[WriterKey]
-        keys, withheld = await gather_or_cancel(*reads)
-        hidden.update(keys.hidden)
-        return [
-            r
-            for r, parent in zip(rows, parents, strict=True)
-            if parent.memory_key not in keys.hidden and parent not in withheld
-        ]
+        hidden.update(judged.keys.hidden)
+        return [r for r, parent in zip(rows, parents, strict=True) if judged.follows(parent)]
 
     shown, last = await filled(
         read_chunks,
@@ -796,9 +785,11 @@ async def _write_chunks(
     holds = [(c, held) for c, _, held in kept]
     if len(kept) < len(chunks):
         holds = await _held_by_either(holds)
+    # The chunks are stored where `label` puts them, under its removals.
+    stored = Stored(input.org, labels.store_namespace(input.namespace, label), label.reach_removed)
     embedded = await embed_plain(
         [c.content for c, _ in holds],
-        lambda texts: _embed_all(embedder, texts),
+        lambda texts: _embed_all(embedder, texts, stored),
         held=[held for _, held in holds],
     )
     without_vector = sum(1 for e in embedded if e.held)
@@ -907,7 +898,8 @@ async def handle_memory_import_evidence(
             out,
         )
         embedded = await embed_plain(
-            [row["summary_text"] for row in drows], lambda texts: _embed_all(embedder, texts)
+            [row["summary_text"] for row in drows],
+            lambda texts: _embed_all(embedder, texts, Stored(input.org, input.namespace)),
         )
         embedded_rows: list[dict[str, Any]] = []
         for row, e in zip(drows, embedded, strict=True):

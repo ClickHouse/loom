@@ -303,8 +303,8 @@ export function useAudience({
   // The collection's own read was refused (403), not failed: said as "isn't shown to you".
   const refusedOwn = !!answer && "error" in answer && answer.error instanceof ApiError && answer.error.status === 403;
   const hiddenWords = above ? hiddenWhat(truncated) : null;
-  // Read only by an org or platform admin, the role the read takes, and only for a
-  // collection granted to the public, never for a child's preview, which inherits no such grant.
+  // Read only by an org admin, the role the read takes, and only for a collection granted
+  // to the public, never for a child's preview, which inherits no such grant.
   const holdsPublic =
     !inheritedOnly && !!read?.[0]?.rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active");
   const publicSwitch = usePublicGrantsSwitch(org, holdsPublic && hasOrgAdminClaim(whoami));
