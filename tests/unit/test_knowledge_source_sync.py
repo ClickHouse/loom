@@ -28,7 +28,7 @@ from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
 from server.core.ch import current_query_tag, sequential_reads_active
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import ErasureUnfinished, OverloadedError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
@@ -871,6 +871,30 @@ def test_a_failed_reconverting_write_is_tried_again(
     monkeypatch.setattr(writes, "handle_knowledge_upsert", real)
     asyncio.run(source_sync.run_sync(full=True))
     assert "data:" not in world.docs[uri]["content"]
+
+
+# Fails when a sync item an unfinished erasure held back is recorded as the item's own
+# failure: a held ingest job is of class `dependency`, and a retry of dependency failures
+# would miss the item.
+def test_a_write_an_unfinished_erasure_holds_back_waits_as_a_dependency_s_failure(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.files = [_file("doc1", DOCS, REV1)]
+    uri = _stored(world, "doc1", DOCS, OLD_EXPORT)
+
+    async def held(inp: Any, **_: Any) -> Any:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", held)
+    asyncio.run(source_sync.run_sync())
+    [revision, passes, reason] = _detail(world)["file_waits"]["doc1"]
+    assert (revision, passes, reason) == (REV1, 1, failures.ERASURE_WAIT)
+    assert failures.reason_class(reason) == "dependency"
+    assert failures.dependency_of_reason(reason) is None  # no dependency is down
+    assert "data:" in world.docs[uri]["content"]
 
 
 def test_a_document_given_up_on_is_not_fetched_again_for_its_pictures(world: _World) -> None:

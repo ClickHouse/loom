@@ -58,6 +58,8 @@ it("records a request that waits, so the next visit says how it was decided", as
     joined_at: "",
   });
   await joinTarget(target, "admin");
-  expect(JSON.parse(localStorage.getItem(pendingKey("alice", "dev")) || "null")).toEqual(["code-app::admin"]);
+  expect(JSON.parse(localStorage.getItem(pendingKey("alice", "dev")) || "null")).toEqual([
+    expect.stringMatching(/^code-app::admin::request::.+/),
+  ]);
   useStore.setState({ whoami: null });
 });

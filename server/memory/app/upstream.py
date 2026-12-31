@@ -72,10 +72,13 @@ from server.memory.domain.upstream import (
     reference_time,
     reinstated_changes,
     rows_at,
+    standing_lines,
     state_changes,
     state_reference,
     state_run_start,
     stood_since,
+    text_source,
+    version_ref,
 )
 from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.past_time import KeyId, version_rows
@@ -117,9 +120,10 @@ class RowRef(NamedTuple):
     def under_target(self) -> RowRef:
         """The row under its namespace's target, as the upstream rule and the marks of a
         replaced decision read it. A labelled row is stored in its target's derived shadow:
-        a read of the target reads a key under both names and judges each version by the
-        request's label scope, while a scope whose target is the shadow holds none of its
-        label sets and reads every row of it. The row's edges are stored under the target."""
+        a read of the target reads a key under both names, judges each version by the
+        request's label scope and each name's list of an identity apart, while a scope whose
+        target is the shadow holds none of its label sets and reads every row of it. The
+        row's edges are stored under the target."""
         return self._replace(namespace=naming.target_of(self.namespace))
 
 
@@ -246,13 +250,14 @@ def _note_unknown(op: str, progress: Iterable[Progress], failure: str = "") -> N
 
 @dataclass(frozen=True, slots=True)
 class KeysRead:
-    """The versions of some keys of one namespace inside a read scope, the keys moved rows
-    came from and went to included; the identities whose list of a key was cut; and, under
-    the Postgres authority, the heads the history must hold to be caught up."""
+    """The versions of some keys of one namespace inside a read scope, under the target and
+    its derived shadow, the keys moved rows came from and went to included; the identities
+    whose list of a key was cut; and, under the Postgres authority, the heads the history
+    must hold to be caught up, by the name each is under and its identity."""
 
     versions: dict[str, list[Version]]
     cut: set[KeyId]
-    heads: dict[KeyId, tuple[str, int]]
+    heads: dict[tuple[str, KeyId], tuple[str, int]]
 
 
 async def read_keys(
@@ -278,18 +283,24 @@ async def read_ladder(
 ) -> KeysRead:
     """The ladder of `keys` and the Postgres heads of `head_keys`, under `label` (the
     request's label scope of the namespace when None) and, with `states`, the versions'
-    kind states. An identity whose head the label scope hides reads as cut with no
-    version, as the ladder reads one whose hidden head the history holds: a version the
-    history holds below it would otherwise stand for the key."""
+    kind states. An identity whose head under one name the label scope hides, on label
+    state read whole or short, keeps no version under that name, as the ladder reads a
+    list whose hidden head the history holds: a version the history holds below it would
+    otherwise stand for the key. Its versions under the other name stand as the ladder
+    left them: as they read alone once the history holds that head, while before it a cut
+    the ladder made under the head's name (a hidden version with a readable one below it,
+    or the end of the list) still holds under both names, so the key may read unknown
+    until the history catches up. A hidden version with nothing readable below it under
+    its name cuts no list (`upstream_reads.ladder_versions`)."""
     (versions, cut), (heads, hidden) = await asyncio.gather(
         upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
         ),
         upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label),
     )
-    for key in {key_id[3] for key_id in hidden} & versions.keys():
-        versions[key] = [v for v in versions[key] if v.identity not in hidden]
-    return KeysRead(versions, cut | hidden, heads)
+    for key in {key_id[3] for _, key_id in hidden} & versions.keys():
+        versions[key] = [v for v in versions[key] if (v.namespace, v.identity) not in hidden]
+    return KeysRead(versions, cut, heads)
 
 
 async def _namespace_notes(
@@ -311,7 +322,8 @@ async def _namespace_notes(
     read = await read_keys(
         org, namespace, [*progress.edge_keys, *(e.to_key for e in edges)], scope=scope
     )
-    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
+    now = datetime.now(UTC)
+    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress, now)
     return await _fill_successors(org, namespace, found, scope)
 
 
@@ -324,19 +336,19 @@ async def _judge(
     scope: ReadFilters,
     with_others: bool,
     progress: Progress,
+    now: datetime,
 ) -> dict[RowRef, RowNotes]:
-    """The notes of each of `refs` that rests on one of `edges`, judged on `read`, without
-    the successors of departed rows (`_fill_successors`); a row whose history or an
-    upstream's cannot be read whole answers unknown, and `progress` says why."""
+    """The notes of each of `refs` that rests on one of `edges`, judged on `read` at `now`,
+    without the successors of departed rows (`_fill_successors`); a row whose history or
+    an upstream's cannot be read whole answers unknown, and `progress` says why."""
     lagging = lagging_ids(read.versions, read.heads)
-    states, corrections = _states(read.versions)
+    states, corrections = _states(read.versions, now)
     edges_of: dict[str, list[Edge]] = {}
     for e in edges:
         edges_of.setdefault(e.from_key, []).append(e)
     asked = [r for r in refs if r.memory_key in edges_of]
     cut = read.cut
     dependents = list(dict.fromkeys(asked + (_other_rows(asked, states) if with_others else [])))
-    now = datetime.now(UTC)
     same = SameClaims()
     found: dict[RowRef, RowNotes] = {}
     for attempt in range(_TEXT_ROUNDS + 1):
@@ -362,8 +374,9 @@ async def _judge(
     at_key: dict[str, list[RowRef]] = {}
     for r in dependents:
         at_key.setdefault(r.memory_key, []).append(r)
+    live = {r[1:] for r in _live_rows(namespace, at_key, states, now)}
     return {
-        ref: replace(found[ref], others=_others(ref, at_key[ref.memory_key], found, now))
+        ref: replace(found[ref], others=_others(ref, at_key[ref.memory_key], found, live))
         for ref in asked
     }
 
@@ -390,9 +403,10 @@ async def edge_notes(
     read = await read_keys(
         org, namespace, [*(e.from_key for e in edges), *(e.to_key for e in edges)], scope=scope
     )
-    states, _ = _states(read.versions)
-    refs = _live_rows(namespace, {e.from_key for e in edges}, states, datetime.now(UTC))
-    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
+    now = datetime.now(UTC)
+    states, _ = _states(read.versions, now)
+    refs = _live_rows(namespace, {e.from_key for e in edges}, states, now)
+    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress, now)
     return await _fill_successors(org, namespace, found, scope)
 
 
@@ -410,12 +424,13 @@ async def rows_notes(
     `key`), judged on `read`, which holds `key` and the edges' upstream keys. The changes
     name no successor: what a write settles lists only their kinds and times. A row whose
     notes cannot be judged answers unknown, and `op`'s answer says its notes are partial."""
-    states, _ = _states({key: read.versions.get(key, [])})
-    refs = _live_rows(namespace, [key], states, datetime.now(UTC))
+    now = datetime.now(UTC)
+    states, _ = _states({key: read.versions.get(key, [])}, now)
+    refs = _live_rows(namespace, [key], states, now)
     if not refs or not edges:
         return {}
     progress = Progress()
-    found = await _judge(org, namespace, refs, edges, read, scope, False, progress)
+    found = await _judge(org, namespace, refs, edges, read, scope, False, progress, now)
     if progress.unknown_reason:
         degradations.partial(op, "upstream_unavailable", progress.unknown_reason)
     return found
@@ -467,27 +482,28 @@ def _rows(versions: Mapping[str, list[Version]]) -> list[list[Version]]:
 
 
 def lagging_ids(
-    versions: Mapping[str, list[Version]], heads: Mapping[KeyId, tuple[str, int]]
+    versions: Mapping[str, list[Version]], heads: Mapping[tuple[str, KeyId], tuple[str, int]]
 ) -> set[KeyId]:
-    """The identities and keys whose Postgres head the ClickHouse history does not hold
-    yet, as the same row and version."""
+    """The identities and keys whose Postgres head under either name the ClickHouse
+    history does not hold yet, as the same row and version."""
     held: dict[KeyId, set[tuple[str, int]]] = {}
     for vs in versions.values():
         for v in vs:
             held.setdefault(v.identity, set()).add((v.memory_id, v.version))
-    return {key_id for key_id, head in heads.items() if head not in held.get(key_id, set())}
+    return {key_id for (_, key_id), head in heads.items() if head not in held.get(key_id, set())}
 
 
 def _states(
-    versions: Mapping[str, list[Version]], *, redactions: bool = True
+    versions: Mapping[str, list[Version]], now: datetime, *, redactions: bool = True
 ) -> tuple[_States, dict[str, list[Version]]]:
-    """Each key's rows as their states, their times as `event_times` gives them, and every
+    """Each key's rows as their states at `now`, their times as `event_times` gives them,
+    each name's line of a row ended under its own name alone (`standing_lines`), and every
     row's `memory.amend` corrections."""
     states: _States = {}
     corrections: dict[str, list[Version]] = {}
     for key, vs in versions.items():
         rows = states.setdefault(key, {})
-        held, fixes = event_times(vs, redactions=redactions)
+        held, fixes = event_times(standing_lines(vs, now), redactions=redactions)
         for v in held:
             rows.setdefault(v.memory_id, []).append(v)
         for c in fixes:
@@ -510,24 +526,28 @@ def _live_rows(
 
 
 def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
-    """The identities holding a live row at `key` in `read`. Under the Postgres authority
-    one whose head the history does not hold yet counts as live: a write answers at its
-    commit, before its publication."""
-    live = {vs[-1].identity for vs in key_rows(read, key).values() if alive(vs[-1], now)}
+    """The identities holding a live row at `key` in `read`, a row live under either name
+    whose other name's line a delete, a supersession or a stated end or expiry ended
+    (`standing_lines`). Under the Postgres authority one whose head the history does not
+    hold yet counts as live: a write answers at its commit, before its publication."""
+    live = {vs[-1].identity for vs in key_rows(read, key, now=now).values() if alive(vs[-1], now)}
     return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
 
 
-def key_rows(read: KeysRead, key: str, *, redactions: bool = True) -> dict[str, list[Version]]:
-    """The rows of `key` in `read` as their states (memory id -> versions in version
-    order, their times as `event_times` gives them), `memory.amend` corrections left out."""
-    states, _ = _states({key: read.versions.get(key, [])}, redactions=redactions)
+def key_rows(
+    read: KeysRead, key: str, *, now: datetime, redactions: bool = True
+) -> dict[str, list[Version]]:
+    """The rows of `key` in `read` as their states at `now` (memory id -> versions in
+    version order, their times as `event_times` gives them), `memory.amend` corrections
+    left out."""
+    states, _ = _states({key: read.versions.get(key, [])}, now, redactions=redactions)
     return states.get(key, {})
 
 
 def held_keys(versions: Mapping[str, list[Version]], now: datetime) -> set[str]:
     """The keys of `versions` (as `upstream_reads.ladder_versions` reads them) that hold a
     row live at `now`."""
-    states, _ = _states(versions)
+    states, _ = _states(versions, now)
     return {r.memory_key for r in _live_rows("", versions, states, now)}
 
 
@@ -543,29 +563,35 @@ def _other_rows(refs: Sequence[RowRef], states: _States) -> list[RowRef]:
 
 class _OwnClaim(NamedTuple):
     """A row's states across moves, the run of them that holds its current claim, newest
-    first, and when its own state run began: setting the row aside, or its refutation,
-    starts one, which settles its notes (EPOCH with none)."""
+    first, when its own state run began: setting the row aside, or its refutation,
+    starts one, which settles its notes (EPOCH with none), and the version its line
+    serves, a lapse copy included, which says whether the row is live."""
 
     states: list[Version]
     run: list[Version]
     own_start: datetime
+    served: Version
 
 
 def _own_claim(
     ref: RowRef, states: _States, same: SameClaims, cut: set[KeyId], lagging: set[KeyId]
 ) -> _OwnClaim | None:
     """What the row `ref` says now and since when, or None when its history cannot be read
-    whole."""
+    whole. The row's versions are read without a lapse copy (`Version.lapse`): a stated
+    end or expiry that passed on one name's line, and the expiry sweep's tombstone after
+    an expiry, are no one's act, so the claim and its state run are dated by the versions
+    its writers stored, and the passing of time settles no note."""
     identity = ref[1:]
     mine = [vs for vs in states.get(ref.memory_key, {}).values() if vs[-1].identity == identity]
     if not mine or identity in lagging:
         return None
-    own = lineage(max(mine, key=lambda vs: vs[-1].version), states)
+    newest = max(mine, key=lambda vs: max(v.version for v in vs if not v.lapse))
+    own = [v for v in lineage(newest, states) if not v.lapse]
     run = content_run(own, same, dependent=True, cut=identity in cut)
     if run is None:
         return None
     started = state_run_start(own)
-    return _OwnClaim(own, run, started.stamped_at if started else EPOCH)
+    return _OwnClaim(own, run, started.stamped_at if started else EPOCH, newest[-1])
 
 
 def _row_notes(
@@ -583,7 +609,7 @@ def _row_notes(
     claim = _own_claim(ref, states, same, cut, lagging)
     if claim is None:
         return _UNKNOWN
-    own, run, own_start = claim
+    own, run, own_start, _ = claim
     lagging_keys = {key_id[3] for key_id in lagging}
     notes = []
     for edge in edges:
@@ -650,15 +676,15 @@ async def still_changed(
     reads = await asyncio.gather(
         *(read_keys(org, ns, sorted(asked), scope=scope) for ns, asked in keys.items())
     )
+    now = datetime.now(UTC)
     held = {
         ns: _History(
-            _states(read.versions, redactions=False)[0],
+            _states(read.versions, now, redactions=False)[0],
             read.cut,
             lagging_ids(read.versions, read.heads),
         )
         for ns, read in zip(keys, reads, strict=True)
     }
-    now = datetime.now(UTC)
     found, unread = _answers(asks, held, now)
     for _ in range(_TEXT_ROUNDS):
         if not unread:
@@ -699,7 +725,10 @@ def _answer(ask: Ask, own: _History, theirs: _History, now: datetime) -> Answer 
     """One ask on the histories of its row's and its upstream's namespaces, without the
     successor of a superseded upstream."""
     claim = _own_claim(ask.row, own.states, own.same, own.cut, own.lagging)
-    if claim is None or not alive(head := claim.states[-1], now) or head.state or head.event:
+    if claim is None or not alive(claim.served, now):
+        return None
+    head = claim.states[-1]
+    if head.state or head.event:
         return None
     states = rows_at(ask.upstream.memory_key, theirs.states).get(ask.upstream_id)
     if not states or theirs.lagging & {ask.upstream[1:], states[-1].identity}:
@@ -752,17 +781,19 @@ async def _with_live_successors(
 
 
 def _others(
-    ref: RowRef, at_key: Sequence[RowRef], found: Mapping[RowRef, RowNotes], now: datetime
+    ref: RowRef, at_key: Sequence[RowRef], found: Mapping[RowRef, RowNotes], live: set[KeyId]
 ) -> dict[tuple[str, str], int]:
-    """Per edge, the live rows of `at_key`, the rows at `ref`'s key, that someone other
-    than the caller wrote and whose note on that edge is open."""
+    """Per edge, the rows of `at_key`, the rows at `ref`'s key, whose identity and key are
+    `live` (the version their line serves is alive, `_live_rows`), that someone other than
+    the caller wrote (the writer of their claim's text) and whose note on that edge is
+    open."""
     counts: Counter[tuple[str, str]] = Counter()
     for other in at_key:
         notes = found[other].notes
-        if other == ref or not notes:
+        if other == ref or not notes or other[1:] not in live:
             continue
         head = notes[0].dependent
-        if alive(head, now) and others_writer(head.actor):
+        if others_writer(text_source(head).actor):
             counts.update({(n.edge.to_key, n.edge.relation) for n in notes})
     return dict(counts)
 
@@ -882,8 +913,11 @@ def change_entry(
     note: Note, c: Change, others: Mapping[tuple[str, str], int], call: KeepCall | None
 ) -> UpstreamChange:
     """One change of `note` as the wire lists it: `others` is the row's `RowNotes.others`,
-    and `call` the keep call it carries."""
+    and `call` the keep call it carries. The versions then and now are the stored ones
+    whose text they serve (`text_source`), with that version's stamp and writer; the
+    change's own time and writer are the version that made it."""
     successor = c.successor
+    then = text_source(c.then) if c.then else None
     return UpstreamChange(
         key=c.row.memory_key,
         memory_id=c.row.memory_id,
@@ -905,10 +939,10 @@ def change_entry(
         if successor
         else None,
         since=note.since if c.since is None else c.since,
-        version_then=str(c.then.version) if c.then else None,
-        version_then_at=c.then.stamped_at if c.then else None,
-        version_then_by=(c.then.actor or None) if c.then else None,
-        version_now=str(c.row.version),
+        version_then=str(version_ref(then)[1]) if then else None,
+        version_then_at=then.stamped_at if then else None,
+        version_then_by=(then.actor or None) if then else None,
+        version_now=str(version_ref(c.row)[1]),
         also_settles_other_writers=others.get((c.edge.to_key, c.edge.relation), 0),
         keep_call=call,
     )

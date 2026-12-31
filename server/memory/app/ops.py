@@ -72,6 +72,31 @@ from server.observability.run_context import current_ledger_run, ledger_run_for
 log = logging.getLogger(__name__)
 
 
+async def _outcome_row(input: MemoryOutcomeInput) -> Any:
+    """The row `memory.outcome` names, by id or by key, read fresh in the request's
+    namespace and scope; None when it names none or the caller is not served it."""
+    import server.memory.store as memory_repo
+
+    if input.memory_id:
+        return await memory_repo.get_by_id(
+            input.memory_id,
+            org=input.org,
+            namespace=input.namespace,
+            fresh=True,
+            scope=request_scope(),
+        )
+    if not input.memory_key:
+        return None
+    ident = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent or "*",
+        user_id=input.user_id,
+        session_id="-",
+    )
+    return await memory_repo.get_by_key(ident, input.memory_key, fresh=True, scope=request_scope())
+
+
 async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutput:
     """Record an outcome callback against a memory row.
 
@@ -89,27 +114,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     ch = get_client()
     # Resolve the row first, by key or by id, in the request's namespace and scope: a
     # row outside them answers like a missing one, before any counter is read or written.
-    if input.memory_id:
-        row = await memory_repo.get_by_id(
-            input.memory_id,
-            org=input.org,
-            namespace=input.namespace,
-            fresh=True,
-            scope=request_scope(),
-        )
-    elif input.memory_key:
-        ident = memory_repo.Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent or "*",
-            user_id=input.user_id,
-            session_id="-",
-        )
-        row = await memory_repo.get_by_key(
-            ident, input.memory_key, fresh=True, scope=request_scope()
-        )
-    else:
-        row = None
+    row = await _outcome_row(input)
     if row is None:
         return MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
     memory_id = str(row.memory_id)
@@ -183,10 +188,13 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
             # reject skips every copy that is either, and every one only a person may reject.
             if rejections >= threshold and not refuses_retirement(row):
                 leaves = await protection_gate.skipper(input.org, input.namespace, "reject", ch=ch)
-                # In a shadow only the served row is rejected, by its id and label set: the shadow's
-                # other copies of the key can carry labels the reporter does not read, and a relabel
-                # since the read moves the row to a set the reporter was not served. The reject then
-                # leaves it, and the answer says nothing was quarantined.
+                # The row resolved above, as the authority holds it, under the name it is
+                # stored in. In a shadow only that row is rejected: the shadow's other
+                # copies of the identity's key can carry labels the reporter does not read.
+                # Its label set must match too. A relabel between the read and the reject
+                # moves the row to a set the reporter was not served, and a head of the id
+                # held under another key is another row; the reject leaves either and the
+                # answer says nothing was quarantined.
                 served = (memory_id, int(row.label_set_id or 0)) if is_shadow(stored) else None
 
                 def skips(copy: Any) -> bool:
@@ -658,7 +666,7 @@ async def handle_memory_agents_list(
         SELECT DISTINCT agent
         FROM loom.memory_embeddings{final}
         WHERE org = {{org:String}}
-          AND {label_scope.namespaces_sql(label, params)}
+          AND {label_scope.namespaces_sql(label, params, table="loom.memory_embeddings")}
           AND tombstoned_at IS NULL
         ORDER BY agent
         """,
@@ -727,7 +735,8 @@ def edge_row(
     """The `loom.operator_edges` row a call's own fields make, declared now. A write of a
     live `depends_on`, `derived_from` or evidence edge keeps the stored `declared_at`
     instead (`upstream_settle.plan_link`, `kind_edges.link_structural`,
-    `handle_memory_link`), except a rerun's restated outcome (`experiment.record`)."""
+    `handle_memory_link`, and `experiment.record` for an assessment that stands on other
+    authors' rows), except a rerun's restated outcome (`experiment.record`)."""
     now = naive_utc_now()
     return {
         "org": input.org,

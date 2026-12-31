@@ -362,6 +362,7 @@ async def test_the_readers_own_row_is_a_pin_and_a_candidate(own_rows: None, pinn
         unpinned,
     )
     if pinned:
-        assert read == ([(MINE, SHADOW)], {(SHADOW, MINE, 1): 1}, [MINE], set())
+        mine = (MINE, 1, SHADOW, "bot", "-", "-", "k5")
+        assert read == ([(MINE, SHADOW)], {mine: 1}, [MINE], set())
     else:
         assert read == ([], {}, [MINE], {(SHADOW, MINE)})

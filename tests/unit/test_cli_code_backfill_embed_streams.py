@@ -1,6 +1,7 @@
-"""`loom code backfill --embed` gives a local model each process's share of the CPUs to
-embed on (`LocalEmbedder.share_cpus`); a hosted model's calls are left as they are. A
-run without `--embed` builds no embedder at all."""
+"""A full `loom code backfill --embed` indexes without an embedder, then the command's
+own process fills the stubs on every CPU (`LocalEmbedder.share_cpus`). A repair still
+embeds inline, and each of its workers takes a share. A hosted model's calls are left
+as they are. A run without `--embed` builds no embedder at all."""
 
 from __future__ import annotations
 
@@ -33,6 +34,40 @@ class _Local(_Hosted):
         self.shares.append(processes)
 
 
+@pytest.mark.parametrize("stage", ["error", "indexing"])
+def test_a_fill_leaves_another_writers_stage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object, stage: str
+) -> None:
+    from server.code.domain.index.state import STAGE_KEY
+
+    store, _ = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = stage
+    monkeypatch.setattr(embedder, "get_embedder", _Local)
+    assert _backfill(embed=True) == 0
+    assert store.state[STAGE_KEY] == stage
+
+
+def test_only_a_full_index_defers_its_embeddings() -> None:
+    assert code_backfill._defer_embeddings(argparse.Namespace(embed=True, phase="index"))
+    assert not code_backfill._defer_embeddings(argparse.Namespace(embed=True, phase="embed"))
+    assert not code_backfill._defer_embeddings(argparse.Namespace(embed=False, phase="index"))
+    assert not code_backfill._defer_embeddings(
+        argparse.Namespace(embed=True, phase="index", paths_file="paths.txt")
+    )
+    assert not code_backfill._defer_embeddings(
+        argparse.Namespace(embed=True, phase="index", languages=("ts",))
+    )
+    assert not code_backfill._defer_embeddings(
+        argparse.Namespace(embed=True, phase="index", contract_facets=True)
+    )
+    assert not code_backfill._defer_embeddings(
+        argparse.Namespace(embed=True, phase="index", embedding_model_suffix="-twin")
+    )
+    assert not code_backfill._defer_embeddings(
+        argparse.Namespace(embed=True, phase="index", limit=20)
+    )
+
+
 def test_the_command_s_own_process_embeds_on_every_cpu(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
@@ -40,13 +75,13 @@ def test_the_command_s_own_process_embeds_on_every_cpu(
     local = _Local()
     monkeypatch.setattr(embedder, "get_embedder", lambda: local)
     assert _backfill(embed=True, workers=4) == 0  # one batch: no worker starts
-    assert local.shares == [1]
+    assert local.shares == [1]  # the fill after the index, in this process
 
 
-def test_a_process_that_starts_workers_sets_no_streams_of_its_own(
+def test_a_process_that_starts_workers_fills_embeddings_after_they_finish(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
-    """The workers embed, so the command's own process logs no stream count."""
+    """The workers parse only. This process fills the stubs once they have finished."""
 
     class _Workers:
         async def index_batches(self, batches: list[tuple[int, list[str]]]) -> Any:
@@ -60,17 +95,37 @@ def test_a_process_that_starts_workers_sets_no_streams_of_its_own(
         code_backfill, "_workers_for", lambda *_a: contextlib.nullcontext(_Workers())
     )
     assert _backfill(embed=True, workers=4) == 0
-    assert local.shares == []
+    assert local.shares == [1]
 
 
-def test_a_worker_embeds_on_its_share_among_the_workers_started(
+def test_a_full_index_worker_parses_only(monkeypatch: pytest.MonkeyPatch, tmp_path: object) -> None:
+    _harness(monkeypatch, tmp_path, ["a.py"])
+    monkeypatch.setattr(ch, "get_client", lambda: None)
+    local = _Local()
+    monkeypatch.setattr(embedder, "get_embedder", lambda: local)
+    args = argparse.Namespace(
+        org="acme", namespace="code-x", embed=True, phase="index", workers=4, concurrency=2
+    )
+    run = asyncio.run(code_backfill.worker_run(args, "f" * 40, 2))
+    assert run.embedder is None and local.shares == []
+
+
+def test_a_repair_worker_embeds_on_its_share_among_the_workers_started(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
     _harness(monkeypatch, tmp_path, ["a.py"])
     monkeypatch.setattr(ch, "get_client", lambda: None)
     local = _Local()
     monkeypatch.setattr(embedder, "get_embedder", lambda: local)
-    args = argparse.Namespace(org="acme", namespace="code-x", embed=True, workers=4, concurrency=2)
+    args = argparse.Namespace(
+        org="acme",
+        namespace="code-x",
+        embed=True,
+        phase="index",
+        paths_file="paths.txt",
+        workers=4,
+        concurrency=2,
+    )
     # four asked for, two started: the run had two batches to hand out
     run = asyncio.run(code_backfill.worker_run(args, "f" * 40, 2))
     assert run.embedder is local and local.shares == [2]
@@ -118,10 +173,10 @@ def test_a_run_that_only_indexes_labels_its_rows_without_the_embedder_s_key(
 @pytest.mark.parametrize(
     ("cpus", "reuse_from", "indexed", "suffix", "workers"),
     [
-        (8, "", False, "", 1),
-        (16, "", False, "", 2),
+        (8, "", False, "", 4),
+        (16, "", False, "", 8),
         (8, "code-main", False, "", 4),
-        (8, "code-x", False, "", 1),
+        (8, "code-x", False, "", 4),
         (8, "", True, "", 4),
         (8, "", True, "-twin", 1),
     ],
@@ -134,7 +189,7 @@ def test_a_run_that_only_indexes_labels_its_rows_without_the_embedder_s_key(
         "twin-label",
     ],
 )
-def test_a_sized_run_starts_a_worker_only_for_eight_cpus_a_local_model_embeds_on(
+def test_a_full_embed_sizes_workers_for_parsing_and_a_twin_for_inline_embedding(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: object,
     cpus: int,
@@ -143,11 +198,11 @@ def test_a_sized_run_starts_a_worker_only_for_eight_cpus_a_local_model_embeds_on
     suffix: str,
     workers: int,
 ) -> None:
-    """One process's model already embeds on every CPU, so a first backfill that names
-    no count stays in it on eight CPUs, where a run that embeds nothing starts four
-    workers. A run that embeds few of its chunks is sized as a run that embeds nothing:
-    an entry that copies its vectors from another namespace, and a later backfill of
-    an indexed namespace under its live label."""
+    """A full `--embed` indexes before it embeds, so it is sized as a run that embeds
+    nothing: four workers on eight CPUs, eight on sixteen. A twin label still embeds
+    inline, so on eight CPUs it stays in this process. A run that copies its vectors
+    from another namespace, and a later backfill of an indexed namespace, are sized
+    the same way."""
     store, _ = _harness(monkeypatch, tmp_path, _PATHS)
     if indexed:
         store.state["git_head"] = "e" * 40

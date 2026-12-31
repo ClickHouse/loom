@@ -28,9 +28,9 @@ is counted in `sets`),
 `findings[]` (`code`, `severity`, `count`, `share`, `bytes`, `samples[]`, `detail`,
 `remedy`), `skipped` (rules that could not run: checks, summary reads, the evidence
 read and, under the Postgres authority, the judgement of the samples; the rest still
-return), `coverage`, `healthy` ("no critical finding"), and the
-`criticals` / `warnings` / `infos` counts. Samples carry keys, row ids, identity columns
-and counts, never a value. Each finding also carries the [evidence
+return), `coverage`, `healthy` (no critical finding, and every rule that could find one
+ran), and the `criticals` / `warnings` / `infos` counts. Samples carry keys, row ids,
+identity columns and counts, never a value. Each finding also carries the [evidence
 fields](../features/namespaces-and-sharing.md#reading-a-namespaces-health); a plan reads
 `kind` (a usage heuristic is not proof of misuse), `samples_complete` and `evidence[]`,
 the live `version` and `content_sha256` of each sampled row.
@@ -60,7 +60,9 @@ loom audit-namespace --org <org> --namespace <ns> --window-days 7 --samples 5
 
 The CLI runs on the server (it reads ClickHouse directly). It prints a table (code, severity,
 kind, count, share, first sample), or the output model with `--json`, and exits 1 when the
-namespace is not healthy. From anywhere else, call `namespace.audit` over HTTP or MCP.
+namespace is not healthy; the table then reads `UNHEALTHY` (a critical finding) or
+`NOT JUDGED` (a rule that could find one did not run). From anywhere else, call
+`namespace.audit` over HTTP or MCP.
 
 Read `summary` first:
 
@@ -78,8 +80,11 @@ Then read the findings. Stop when `healthy` is true and nothing is `warning` or
 `critical`: an `info` finding is a note for the writer, not a rework. A
 `system_state` finding (an indexing backlog, missing telemetry) is about the
 deployment, never the writer; while `telemetry_unavailable` is a warning,
-`exact_key_store` and `intentional_exact_key_reads` are in `skipped`, not clean, and
-`coordination_as_memory` runs its key-segment arm only (`samples_complete: false`).
+`exact_key_store` and `intentional_exact_key_reads` are in `skipped`, not clean,
+`coordination_as_memory` runs its key-segment arm only (`samples_complete: false`)
+and the report is not healthy. `healthy` false with no `critical` finding means a
+rule the verdict rests on is in `skipped`, which names the reason: that is about the
+deployment's read, not a rework, so run the audit again once the read answers.
 
 The dashboard's namespace audit panel shows the same audit. `context.pack` carries a
 `namespace_health` block when the namespace is unhealthy (one critical finding, or two

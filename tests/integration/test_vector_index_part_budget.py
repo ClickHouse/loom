@@ -41,7 +41,7 @@ from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.settings import VECTOR_PART_BUDGET_SETTING, settings
-from tests.integration import _in_process, _vector_index
+from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.slow
@@ -172,9 +172,11 @@ async def _rows_in(table: str, org: str) -> int:
 
 
 async def _indexed_namespace(org: str, docs: int) -> None:
-    """`docs` documents in the org's namespace, its method `hnsw`."""
+    """`docs` documents in the org's namespace, with the copy rows a build's fill reads, its
+    method `hnsw`."""
     params = {"org": org, "ns": NS, "model": MODEL, "dim": await _width(), "docs": docs}
     await get_client().execute(_CHUNKS, params)
+    await _copy_vectors.copy_written(org, NS)
     await _vector_index.set_method(org, NS, vi.HNSW)
 
 

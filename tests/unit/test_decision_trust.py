@@ -1,7 +1,8 @@
 """The fields every decision row carries on every read (`server.memory.app.decision_trust`):
 its origin, its outcome quote with the turn it was said in, and whether its source is gone.
 One read round per page; a document in a namespace the caller may not read serves the
-decision's own copy of the words and no link."""
+decision's own copy of the words and no link. A page that serves a `high` row without its
+value serves none of the decision's people or check flags."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import asyncio
 import json
 import re
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -17,12 +18,16 @@ from typing import Any, get_args
 import pytest
 
 from server.core.ifc import copied_class
+from server.core.naming import shadow_of
+from server.identity.api.models_worklist import WorklistItem
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.app.document_state import HeadFacts
 from server.memory.api import models_trust
+from server.memory.api.models_conflicts import _ConflictRow
 from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
 from server.memory.api.models_graph import _MemoryRelatedHit
+from server.memory.api.models_inspect import InspectRow
 from server.memory.api.models_temporal import _MemoryTimelineEntry
 from server.memory.app import decision_trust
 from server.memory.app.decision_trust import (
@@ -37,6 +42,7 @@ from server.memory.domain import lineage
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.store import decision_reviews
+from server.memory.store.decision_proposals import Proposal
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -91,11 +97,14 @@ def _row(
         "memory_key": key,
         "memory_type": memory_type,
         "source_resource_id": cite,
+        "sensitivity": "",
     }
 
 
-# The head columns a decision's confirmation is folded from, as a head read answers them.
+# The head columns a decision's confirmation is folded from and its sensitivity, as a head
+# read answers them.
 _HEAD_COLUMNS: dict[str, Any] = {
+    "sensitivity": "",
     "content_sha256": "c" * 64,
     "actor": "agent:writer",
     "status": "active",
@@ -234,7 +243,9 @@ def reads(monkeypatch):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
     async def active_decision_records(org, ns, keys):
-        return [r for r in state.active if r.memory_key in keys]
+        # Kept under NS alone, as a decision's records are kept under its namespace
+        # whichever name holds its row: a read under another name finds none.
+        return [r for r in state.active if ns == NS and r.memory_key in keys]
 
     async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
@@ -247,7 +258,9 @@ def reads(monkeypatch):
         }
 
     async def pending_of(org, ns, keys):
-        return {k: list(v) for k, v in state.pending.items() if k in keys}
+        # Each proposal under the namespace its key names: a read under another finds none.
+        found = {k: [p for p in v if p.key[0] == ns] for k, v in state.pending.items() if k in keys}
+        return {k: held for k, held in found.items() if held}
 
     async def pending_rederivations(org, keys, **kw):
         state.rederiving_calls += 1
@@ -256,7 +269,7 @@ def reads(monkeypatch):
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
-    # The active decision records, which `active` scripts: by default none is found.
+    # The active decision records, which `active` scripts under NS: by default none.
     monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
     monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
@@ -869,6 +882,24 @@ async def test_a_chat_edge_serves_no_flags(reads):
 
 
 @pytest.mark.asyncio
+async def test_a_mined_decision_stored_in_the_shadow_speaks_by_its_namespace_s_edges(reads):
+    """A labelled mined decision with no shared row at its key is stored in the derived
+    shadow, while the extractor writes its edges and re-derivations under the namespace's
+    key (`upstream.RowRef.under_target`). Fails when they are read under the shadow's key,
+    which finds none: the row then serves no origin of its own, quote or check flags."""
+    row = _row(ns=f"{NS}~derived")
+    at_target = {**row, "namespace": NS}
+    _with_edge(reads, at_target, _edge(at_target, check_flags=(_flag(),)))
+    reads.rederiving[_key(at_target)] = {"v2"}
+    reads.facts[(NS, "zoom://m")] = _facts()
+    t = await _one(row, with_links=True)
+    assert t.origin == "meeting"
+    assert t.quote is not None and t.quote.text == QUOTE.text
+    assert [(f.text, f.recording_file) for f in t.check_flags] == [("18", 1)]
+    assert t.rederiving
+
+
+@pytest.mark.asyncio
 async def test_a_confirm_at_the_current_content_reviews_every_flag(reads):
     from server.memory.domain.review_state import ReviewRecord
 
@@ -1008,6 +1039,24 @@ async def test_a_read_of_every_trust_field_reads_the_people_but_no_address(
 
 
 @pytest.mark.asyncio
+async def test_a_shadow_row_s_records_are_read_under_its_target_s_label_scope(reads, records):
+    """A decision stored in the derived shadow is matched to the records read under its
+    target's name, whose label scope admits the shadow rows the request may read, as a
+    read at stored names is scoped (`label_scope.where_stored`). Fails when the records
+    are read under the shadow's own name, whose scope holds none of its label sets and
+    admits every record stored there, another person's kept one among them."""
+    shadow = f"{NS}~derived"
+    row = _row("beta-date", agent="claude", ns=shadow)
+    records.by_ns = {
+        NS: [_people_record(row, owner="Ana Ruiz")],
+        shadow: [_people_record(row, owner="Mal Hidden")],
+    }
+    people = (await _one(row, want=frozenset({"owner"}))).people
+    assert people is not None and people.owner is not None and people.owner.name == "Ana Ruiz"
+    assert records.calls == [(NS, ["beta-date"])]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_people_read_leaves_them_unset_and_says_so(reads, records):
     row = _row("beta-date", agent="claude")
     records.error = ConnectionError("records")
@@ -1130,8 +1179,6 @@ async def test_a_row_that_carries_a_records_people_names_the_class_a_decision_re
     served under the class of a row written in Loom, a decision written in Loom is named
     copied, or a row that stores no class is named `external` under a record that
     stores it."""
-    from server.identity.api.models_worklist import WorklistItem
-    from server.memory.api.models_inspect import InspectRow
     from server.memory.app.decision import read_class
 
     row = _row("beta-date", agent="claude")
@@ -1505,6 +1552,25 @@ def _versioned(
 
 
 @pytest.mark.asyncio
+async def test_each_live_row_of_an_identity_is_given_its_pending_revision(reads):
+    """Fails when the proposal round keeps one memory id per stored key: a labelled write
+    whose retirement of the other version failed leaves a live row of one identity under
+    the namespace and one under its derived shadow, each with its own id, and both rest
+    on the proposal stored under the namespace's key, so each is offered it."""
+    own = _row()
+    moved = {**_row(ns=shadow_of(NS)), "memory_id": "id-moved"}
+    proposal = Proposal(
+        key=_key(own), proposal_id="p-1", base_record_id="r-beta-date", record_json="{}",
+        source_class="", said_at=SAID, doc_namespace=NS, source_uri="slack://c",
+        doc_user_id="-", quotes=(LATER,), state="pending", decided_by="", decided_at=None,
+        created_at=SAID, version=1,
+    )  # fmt: skip
+    reads.pending["beta-date"] = [proposal]
+    found = await decision_trust._proposal_round(ORG, [own, moved], timeout_s=None)
+    assert found == {"id-beta-date": proposal, "id-moved": proposal}
+
+
+@pytest.mark.asyncio
 async def test_an_edge_that_names_a_proposal_never_speaks(reads, records):
     """Fails when a pending change a later chat proposed speaks for the decision: its
     quote, origin and flags would describe text the decision does not serve."""
@@ -1726,3 +1792,277 @@ def test_a_question_precedent_takes_the_people_of_its_decision_row():
     assert "decision_maker" not in dumped, "a decision with no maker named leaves it out"
     poll = QuestionPrecedent(memory_key="k", namespace=NS).model_dump(mode="json")
     assert not set(models_trust.PEOPLE_SERVED) & set(poll)
+
+
+# --------------------------------------------- a high decision served without its value
+
+_MINUTED_ID = "0b9c6f3e-5d0a-4c1e-9a43-1f6f2c7d8e90"
+_PEOPLE = {
+    "decision_maker": "Ana Ruiz",
+    "decision_maker_basis": "stated",
+    "owner": "Ben Lee",
+    "owner_basis": "stated",
+    "due": "2026-12-01",
+    "due_basis": "stated",
+}
+# What a read that carries the decision's words serves of `_minuted`: who decided, who
+# owns it, when it is due, and the flagged word.
+_WORDS = ("Ana Ruiz", "Ben Lee", date(2026, 12, 1), ["18"])
+_NO_WORDS: tuple[Any, ...] = (None, None, None, [])
+
+
+def _minute(reads: Any, records: Any, stored: dict[str, Any]) -> None:
+    """Makes `stored`, a decision's stored row, a mined meeting decision: its edge flags a
+    word of its outcome, and its active record, which a copy wrote, names who decided, who
+    owns it and when it is due."""
+    flagged = _edge(stored, check_flags=(_flag(field="outcome", quote_index=None),))
+    _with_edge(reads, stored, flagged)
+    recorded = _people_record(stored, **_PEOPLE)._replace(source_class="external")
+    records.by_ns = {stored["namespace"]: [recorded]}
+
+
+def _minuted(reads: Any, records: Any, sensitivity: str) -> dict[str, Any]:
+    """A mined meeting decision (`_minute`) stored with `sensitivity`, as a listing's
+    statement reads its row."""
+    row = {**_row(), **_HEAD_COLUMNS, "memory_id": _MINUTED_ID, "sensitivity": sensitivity}
+    _minute(reads, records, row)
+    return row
+
+
+def test_the_head_read_of_a_located_decision_selects_its_sensitivity() -> None:
+    """`apply_head_trust` reads a decision's sensitivity from its head (`guidance_heads`),
+    and a head handed over without the column reads as `high`. Fails when the head read
+    stops selecting `sensitivity`, or when a row Postgres stores without the field is
+    decoded without it: every related or timeline decision would lose its people and
+    check flags."""
+    from server.memory.store import pg_memory
+    from server.memory.store import reads as store_reads
+
+    assert "sensitivity" in store_reads._GUIDANCE_COLUMNS
+    assert pg_memory.decode_row({})["sensitivity"] == ""
+
+
+def test_a_decision_served_without_its_words_is_no_people_lead() -> None:
+    """A read that serves none of a `high` decision's people decides its guidance with
+    none, and still lists the reviews the decision waits for, as its review queue row
+    does. Fails when the trust fields such a read serves still say that no person
+    confirmed its owner or decision maker (`lead`), so its `use_guidance` names
+    `people_unconfirmed` of people the answer does not carry, or when they lose a review
+    kind."""
+    t = TrustFields(origin="meeting", lead=True, review_kinds=["people_lead"])
+    told = decision_trust.facts_of(t)
+    masked = decision_trust.without_words(t)
+    served = decision_trust.facts_of(masked)
+    assert told is not None and told.people_unconfirmed
+    assert served is not None and not served.people_unconfirmed
+    assert masked.review_kinds == ["people_lead"]
+
+
+def _words(model: Any) -> tuple[Any, ...]:
+    """The words of its decision `model` carries, in the order of `_WORDS`."""
+    return (model.decision_maker, model.owner, model.due, [f.text for f in model.check_flags])
+
+
+# The row model of each read that lists a `high` row without its value and writes no audit
+# row, by its op.
+_LISTINGS: dict[str, Any] = {
+    "memory.list": _MemoryListEntry,
+    "conflicts.list": _ConflictRow,
+    "memory.inspect": InspectRow,
+    "namespace.worklist": WorklistItem,
+}
+
+
+def _listed(op: str, sensitivity: str) -> Any:
+    """A row of the listing `op` that names the class `derived` and holds no value."""
+    model = _LISTINGS[op]
+    blank = {"value": None} if "value" in model.model_fields else {}
+    return model.model_construct(source_class="derived", sensitivity=sensitivity, **blank)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", _LISTINGS)
+async def test_a_listing_serves_no_people_and_no_check_flag_of_a_high_decision(reads, records, op):
+    """A listing serves a `high` row without its value and writes no audit row. Fails
+    when such a row carries its record's decision maker, owner or due date, or a check
+    flag, whose `text` is a word of the decision; when it names the class of a record
+    whose people it does not carry; or when it loses its origin or its confirmation,
+    which hold no word of the decision."""
+    row = _minuted(reads, records, "high")
+    listed = _listed(op, "high")
+    await apply_page_trust(ORG, [(listed, row)])
+    assert _words(listed) == _NO_WORDS
+    assert listed.source_class == "derived"
+    assert (listed.origin, listed.confirmation.state) == ("meeting", "unconfirmed")
+    dumped = listed.model_dump(mode="json", warnings=False)
+    assert not decision_trust.PEOPLE_WIRE & dumped.keys()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", _LISTINGS)
+@pytest.mark.parametrize("sensitivity", ["", "low", "medium"])
+async def test_a_listing_serves_the_people_and_check_flags_of_a_decision_that_is_not_high(
+    reads, records, op, sensitivity
+):
+    """Fails when a decision that is not `high` loses its people, its check flags or its
+    record's class on a listing, one whose row holds no value included: a `fields`
+    whitelist leaves the value out, and a worklist item holds none."""
+    row = _minuted(reads, records, sensitivity)
+    listed = _listed(op, sensitivity)
+    await apply_page_trust(ORG, [(listed, row)])
+    assert _words(listed) == _WORDS
+    assert listed.source_class == "external"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", _LISTINGS)
+async def test_a_row_handed_over_without_its_sensitivity_is_served_as_a_high_one(
+    reads, records, op
+):
+    """Fails when a listing that hands the trust read a row without its `sensitivity`
+    serves the decision's people, a check flag or its record's class on a row that holds
+    no value: the read cannot tell that decision from a `high` one."""
+    row = _minuted(reads, records, "")
+    del row["sensitivity"]
+    listed = _listed(op, "")
+    await apply_page_trust(ORG, [(listed, row)])
+    assert _words(listed) == _NO_WORDS
+    assert (listed.source_class, listed.origin) == ("derived", "meeting")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("want", [frozenset({"owner", "due"}), frozenset({"owner", "origin"})])
+async def test_a_listing_that_asks_for_a_high_decisions_people_is_served_none(reads, records, want):
+    """A `fields` whitelist that names the people fields, alone or beside another trust
+    field. Fails when naming a people field serves it on a `high` row listed without its
+    value, or names the record's class there."""
+    row = _minuted(reads, records, "high")
+    listed = _listed("memory.list", "high")
+    await apply_page_trust(ORG, [(listed, row)], want=want)
+    assert (listed.decision_maker, listed.owner, listed.due) == (None, None, None)
+    assert listed.source_class == "derived"
+    assert listed.origin == ("meeting" if "origin" in want else None)
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_serves_a_high_decisions_value_serves_its_people_and_check_flags(
+    reads, records
+):
+    """`memory.evidence` serves a `high` row's value and writes an audit row for the read.
+    Fails when a read that serves the value the people and the flagged words belong to
+    is served without them, as a listing is."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceOutput
+
+    row = _minuted(reads, records, "high")
+    out = MemoryEvidenceOutput(found=True, value="Ship the beta on the 18th")
+    await apply_page_trust(ORG, [(out, row)], serves_high_value=True)
+    assert _words(out) == _WORDS
+    assert out.source_class == "external"
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_holds_a_text_takes_no_people_of_a_high_decision_from_a_page(
+    reads, records
+):
+    """The read says whether it serves the value and audits a `high` row
+    (`serves_high_value`); the served model's fields do not. Fails when a model that holds
+    a text in `value` for a `high` row takes the decision's people or a check flag from a
+    page's trust read."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceOutput
+
+    row = _minuted(reads, records, "high")
+    out = MemoryEvidenceOutput(found=True, value="Ship the beta on the 18th")
+    await apply_page_trust(ORG, [(out, row)])
+    assert _words(out) == _NO_WORDS
+
+
+@pytest.mark.asyncio
+async def test_a_related_or_timeline_decision_whose_head_reads_high_serves_no_people(
+    reads, records
+):
+    """`memory.related` and `memory.timeline` list no `high` row, and read a decision's
+    head before its trust fields (`apply_head_trust`). A row labelled `high` after their
+    statement located it reads `high` at that head read. Fails when such a hit or entry
+    carries its record's people, a check flag or the record's class."""
+    row = _minuted(reads, records, "")
+    head = {k: row[k] for k in ("memory_id", "source_resource_id", *_HEAD_COLUMNS)}
+    reads.head_rows = {(ORG, *_key(row)): {**head, "sensitivity": "high"}}
+    located = {k: row[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key")}
+    related = _MemoryRelatedHit(
+        memory_key=row["memory_key"],
+        memory_type="decision",
+        content_excerpt="x",
+        overlap_count=1,
+        shared_entities=["beta"],
+    )
+    timeline = _MemoryTimelineEntry(
+        memory_key=row["memory_key"],
+        memory_type="decision",
+        content_excerpt="x",
+        created_at=SAID,
+        namespace=NS,
+    )
+    for served in (related, timeline):
+        await apply_head_trust(ORG, [(served, {**located, "memory_type": "decision"})])
+        assert _words(served) == _NO_WORDS
+        assert (served.source_class, served.origin) == ("", "meeting")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["score", "recency"])
+@pytest.mark.parametrize("fields", [[], ["owner", "decision_maker", "due", "check_flags"]])
+async def test_memory_list_serves_no_people_of_a_high_decision_in_either_order(
+    reads, records, monkeypatch, fields, order
+):
+    """`memory.list` over a store that lists one `high` decision: by recency its handler
+    builds the entry of the `MemoryRow` listed (`query._handle_memory_list`), by score of
+    its statement's row (`query._score_entries`), and each hands both to the page's trust
+    read. Fails when either order serves the decision with its people or a check flag,
+    whole or under `fields` that name them, or lists it without its key, id, type or
+    sensitivity."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query
+    from server.memory.store import MemoryRow
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(query.labels, "view_of", nothing)
+    monkeypatch.setattr(query, "mark_protected", nothing)
+    stored = {**_minuted(reads, records, "high"), "org": ORG, "source_class": "derived"}
+    stored |= {"value": json.dumps("Ship the beta on the 18th"), "created_at": SAID}
+    # Selected by the score statement; the entry reads them for `expired`.
+    stored |= {"expires_at": None, "on_expire": "", "tombstoned_at": None}
+    asked = MemoryListInput(org=ORG, namespace=NS, agent="*", fields=fields)
+    head = MemoryRow(
+        **{k: v for k, v in stored.items() if k in MemoryRow.model_fields},
+        confidence=1,
+        version=1,
+    )
+
+    async def listed(*_: Any, **__: Any) -> list[MemoryRow]:
+        return [head]
+
+    async def one(*_: Any, **__: Any) -> int:
+        return 1
+
+    async def no_refs(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    # The namespace as the recency list reads it: the one row, at a version that stays.
+    monkeypatch.setattr(memory_repo, "list_by_namespace", listed)
+    monkeypatch.setattr(memory_repo, "count_by_namespace", one)
+    monkeypatch.setattr(memory_repo, "namespace_version", one)
+    monkeypatch.setattr(query, "_instruction_refs", no_refs)
+    query.reset_list_counts_cache()
+    if order == "score":
+        (entry,) = await query._score_entries(asked, [stored], {}, code_states=False)
+    else:
+        (entry,) = (await query._handle_memory_list(asked, None)).entries
+    assert _words(entry) == _NO_WORDS
+    assert (entry.origin, entry.source_class) == ("meeting", "derived")
+    assert not decision_trust.PEOPLE_WIRE & entry.model_dump(mode="json").keys()
+    assert (entry.memory_key, entry.memory_id) == ("beta-date", _MINUTED_ID)
+    assert (entry.memory_type, entry.sensitivity) == ("decision", "high")
+    assert (entry.value, entry.value_truncated) == (None, True)

@@ -903,6 +903,8 @@ async def test_digest_leg_statement_passes_the_analyzer_without_limit_by(ch_clie
             user_id="u",
             query_vec=[0.1] * 3072,
             embedding_model="text-embedding-3-large",
+            session_id=None,
+            session_ids=[],
         )
         assert len(ch.query_all_calls) == 1
         sql, params = ch.query_all_calls[0]
@@ -1343,6 +1345,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
             query_embedding=[0.1] * 3072,
             scope="private",
             agent="*",
+            session_id=None,
+            session_ids=[],
             ch=ch,
         )
         kw.update(v)
@@ -1368,6 +1372,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         agent="bot",
         ch=ch,
         markers=["root cause"],
+        session_id=None,
+        session_ids=[],
     )
     calls += ch.query_all_calls
     assert len(calls) == 6 + 1
@@ -1659,8 +1665,8 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
     await graph_steps.delete_llm_response_cache_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_ask_precedents_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
     await graph_steps.delete_entity_communities_by_user("o", "alice", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_llm_response_cache_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
-    await memory_repo.delete_ask_precedents_by_key("o", "k1", ch=ch)  # type: ignore[arg-type]
+    await memory_repo.delete_llm_response_cache_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await memory_repo.delete_ask_precedents_by_key("o", "k1", namespace="n", ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census(
         "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
     )  # type: ignore[arg-type]

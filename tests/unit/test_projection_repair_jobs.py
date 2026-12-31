@@ -515,6 +515,40 @@ async def test_a_run_whose_payload_save_finds_its_job_taken_reports_pending(
     assert not sent
 
 
+@pytest.mark.parametrize(
+    ("age_s", "replayed"), [(pf.OWED_GRACE_S - 1, False), (pf.OWED_GRACE_S + 1, True)]
+)
+async def test_a_claimed_intent_is_replayed_only_once_its_job_is_past_the_grace(
+    postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch, age_s: int, replayed: bool
+) -> None:
+    """Fails when a run replays an intent claimed before `OWED_GRACE_S` passed since its
+    job was enqueued, by this process's clock: its writer may still settle it. A claimed
+    failure is as old as its job (`_claimed`), and one left is due again a pass later."""
+    from server.memory.store import conflict_resolver
+
+    sent = _calls(monkeypatch, jobs, "complete", "fail")
+    ran: list[str] = []
+
+    async def follow(failure: pf.ProjectionFailureRow, *, ch: Any) -> str:
+        ran.append(failure.failure_id)
+        return ""
+
+    async def not_erasing(org: str, *, ch: Any = None) -> bool:
+        return False
+
+    monkeypatch.setattr(pf, "naive_utc_now", lambda: NOW.replace(tzinfo=None))
+    monkeypatch.setattr(pf, "_retry_follow_rows", follow)
+    monkeypatch.setattr(conflict_resolver, "under_erasure", not_erasing)
+    enqueued = NOW - timedelta(seconds=age_s)
+    job = _job(created_at=enqueued, summary={**_job().summary, "projection": pf.FOLLOW_OWED})
+
+    result = await pf._run_job(job, ch=None)
+
+    assert pf._claimed(job).created_at == enqueued.replace(tzinfo=None)
+    assert (ran, result.reason) == (([FAILURE], "") if replayed else ([], "pending"))
+    assert [name for name, *_ in sent] == (["complete"] if replayed else ["fail"])
+
+
 async def test_a_payload_change_is_saved_under_the_run_s_token(
     postgres: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

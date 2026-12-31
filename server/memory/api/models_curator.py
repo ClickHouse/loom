@@ -157,6 +157,12 @@ class CuratorFinding(BaseModel):
     memory_id: str
     # The fact's key.
     memory_key: str
+    # The agent that holds the fact. An empty name is a distinct agent.
+    agent: str | None = None
+    # The user that holds the fact, or "-" for a shared fact.
+    user_id: str | None = None
+    # The session that holds the fact, or "-" when it belongs to no session.
+    session_id: str | None = None
     # Why the fact is listed: `problem_reported`, `harm_reported`, `graded_fails`,
     # `stale_link`, `source_changed`, `source_gone`, `served_often`, `unused_pin` or
     # `over_budget_pin`.

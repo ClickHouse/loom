@@ -11,6 +11,7 @@ import { RANK, allows } from "./canCall";
 import {
   adminEverywhere,
   adminOn,
+  checkingRoles,
   claimIn,
   hasAdminClaim,
   hasOrgAdminClaim,
@@ -66,6 +67,7 @@ export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; 
  *  or the token's roles are unread (`mine` null, `tokenRolesUnread`), shown, and the server
  *  decides. */
 export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): boolean {
+  if (whoami?.ns_roles === checkingRoles) return false;
   if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
   if (!whoami) return false;
   if (mine === null || tokenRolesUnread(whoami, mine)) return true;

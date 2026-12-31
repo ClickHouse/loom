@@ -2627,7 +2627,7 @@ answers the warning with no source named and all of them counted in `more`.
 Lowering the copy age bound expires, on the next sweep, every source not verified within
 the new value.
 
-Each pass counts five things, which name no org, namespace or source. Three count
+Each pass counts six things, which name no org, namespace or source. Three count
 sources:
 
 | Count             | Sources                                                                                                               |
@@ -2642,18 +2642,24 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
-The other two count what the pass's runs of a narrowed source's split left, or what the
+The other three count what the pass's runs of a narrowed source's split left, or what the
 note of a run that left only decisions held for a person says it left
 ([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
-kept decisions left for a person, which stay readable to the whole collection, and
-`narrowed_unasked`, other sources' documents left unasked to be mined again.
+kept decisions left for a person, which stay readable to the whole collection;
+`narrowed_unasked`, other sources' documents left unasked to be mined again; and
+`narrowed_unrecorded`, kept decisions left waiting on a row of the mirror no record
+states, which also stay readable to the whole collection until a run splits them, and
+which no answer names, since which decisions wait turns on the mirror's rows.
 
 The worker's pass is private, so its `loom.worker_status` row holds a code and no
 duration, outcome or error text. The counts are the exception: the pass declares
 them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass
-ran. The pass also writes them to one log line when any is above zero.
+ran. Once it leaves its private scope, the pass also writes them to one log line, all
+but `narrowed_for_a_person` and `narrowed_unrecorded`: rows of the mirror decide those
+two (a decision left `refused` is counted for a person), and a log carries codes only of
+what a mirror holds. The line is written when any count it carries is above zero.
 
 The scan also counts the mirrored sources of its page, not paused, that hold a copy whose
 access list is past the source's bound (one read of the namespace's mirror and one count,
@@ -2672,9 +2678,10 @@ loses nothing:
   them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
   and `passes` say how much of the window the reading covers. Either key is absent
   while no stored pass carries a count.
-- `loom workers status --worker knowledge_source_retire` prints both, and the two
-  narrowing counts of `counts` when either is above zero: most deployments never narrow
-  a source.
+- `loom workers status --worker knowledge_source_retire` prints both, the narrowing
+  counts of `counts` when they are above zero (`narrowed_for_a_person` and
+  `narrowed_unasked` on one line, `narrowed_unrecorded` on a line of its own): most
+  deployments never narrow a source.
 - The dashboard's Health page shows the same on the worker's row.
 
 The counts span every org, so no operation, health answer or in-process status a tenant
@@ -3861,7 +3868,9 @@ added to a channel's entry later reaches that administrator only once the list n
 so the read of the channel's members (`acl_state`: `ok`, `unread` or
 `members_over_limit`) reaches only a caller shown the channel in full. The follow item,
 and the follow block's patterns and channel names, of a source of private channels go to
-a namespace admin alone; a member of one of its channels gets the counts.
+a namespace admin alone; a member of one of its channels gets the counts. The audit row
+of an add or an update, which every viewer of the namespace reads, names that follow item
+only by its type (`source_items_view.audit_items`).
 
 A tracker source's team is a container too, judged by the same rule, its fields'
 allow-list `listing_visibility.TEAM_NAME_ONLY_FIELDS` (id, key, name, status, whether it
@@ -3890,9 +3899,13 @@ followed channel (`container_state_unread`). With sign-in off no list admits any
 the grant check passes any role: every caller reads a namespace-read source of private
 channels as its administrator, as the update that confirms a waiting channel and the work
 list that names it do, and no caller is an administrator of a mirrored source (exception
-3), whose private channels are hidden. An agent that calls these ops through `loom_op`
-gets the answer the same caller gets over HTTP: the handlers apply the view, and the
-transport adds and removes nothing.
+3), whose private channels are hidden. A request narrowed to an audience has no
+administrator: an update answers a chat source's channels and items as a list does, as to
+a reader who is no administrator, a confirmation names in `confirmed` and
+`proposed_channels` the channels that view shows, and its audit row names no other channel
+([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
+ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
+the view, and the transport adds and removes nothing.
 
 ### The mirror
 
@@ -3908,19 +3921,25 @@ reads, exports or erases a mirror by name, and the threat model's rows hold for 
 A platform admin's `audit.mirror_purges` that names a namespace reaches the
 `knowledge.document.purged` rows of every mirror the namespace has had, a forgotten one
 included, each answered under the namespace with `mirror: true`, never under the mirror's
-name. A row names its document by the sha256 of its address, its cause and the pass that
-purged it (an erasure's id), so an operator can take the documents an erasure purged in a
-mirror out of backups and snapshots kept outside Loom. Every other caller, and every caller
-with auth off, is refused the op with the same 403 whatever the namespace. A mirror has no
-directory row and appears in no namespace listing or usage view; a deleted name keeps its
-mirror and counts as in use (`namespace_census.in_use`, with the same code as any other
-reason, whatever the mirror holds) until a namespace erasure, or the mirror-erase command,
-writes its `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after
-the mirror's rows (the row holds names only), so an erased name can be registered again and
-gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror it
-had, a new owner's erasure included, since the registry keeps them. The migration that
-enables the refusal first looks for namespaces of the reserved form, registered or holding
-rows, and refuses to run, naming them, if it finds any.
+name. A row names its document by a keyed hash of its address bound to the mirror
+(`address_hmac`), its cause and the pass that purged it (an erasure's id), and the op's
+`document` takes each address a stored address (it ends in `#<source id>`) may name with
+that id, and each address any other value may name with the id of every source of the
+namespace of the link's kind (of every source for a value of no source kind's link form),
+active or removed, hashing each form in each of those mirrors (no link finds a worker
+source's copy, stored at an address the server builds), so an operator can take the
+documents an erasure purged in a mirror out of backups and snapshots kept outside Loom.
+Every other caller, and every caller with auth off, is refused the op with the same 403
+whatever the namespace. A mirror has no directory row and appears in no namespace listing or
+usage view; a deleted name keeps its mirror and counts as in use (`namespace_census.in_use`,
+with the same code as any other reason, whatever the mirror holds) until a namespace
+erasure, or the mirror-erase command, writes its `loom.knowledge_mirrors` row `deleted`. A
+namespace erasure does that last, after the mirror's rows (the row holds names only), so an
+erased name can be registered again and gets a new mirror. An erasure of a name that has
+ever had a mirror covers every mirror it had, a new owner's erasure included, since the
+registry keeps them. The migration that enables the refusal first looks for namespaces of
+the reserved form, registered or holding rows, and refuses to run, naming them, if it finds
+any.
 
 A `recording` source whose audience is each meeting's attendees writes into the mirror
 too. Its turn runs there under the mirror's worker identity, its own state is kept under
@@ -6308,10 +6327,13 @@ rules or the namespace's speaker suppression cannot be read, nothing is listed o
 and the source reads `blocked`. The turn takes the bound gate (`source_gate.current()`),
 its held set and its cut-off, and fails `gate_missing` before any request when none is
 bound. Of the four it reads only the legal holds again, by address: before each of its
-purge calls and before it writes a thread without its messages past retention
-([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
-that lost `reactions:read` while an opt-out reaction is set ends the turn
-`credential_invalid` before any read, since every listing would then answer no reaction.
+purge calls and before it writes a thread without its messages past retention, and an
+archive import's judgement of such a thread reads them too, its preview's included
+([older versions and originals](legal-holds.md#older-versions-and-originals)). A write a
+[keep-out entry](speaker-erasure.md#legal-holds-and-release) hits also reads the legal
+holds, at that write. A token that lost `reactions:read` while an opt-out reaction is set
+ends the turn `credential_invalid` before any read, since every listing would then answer
+no reaction.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 
@@ -6558,7 +6580,14 @@ A reply whose root the export lacks is `root_not_in_archive`, and so is a reply 
 day than a root in a day file past the reader's bounds. A name a rule compares that cannot
 be looked up pauses the job (`participants_unreadable`). Messages count as live sync
 writes them, so the figures add up: `messages` is the messages skipped plus those planned,
-and `not_read` the day files never read.
+and `not_read` the day files never read. A thread's `retention` count and its write take
+one cut-off: where the retention cut-off would leave a part of a thread that started
+before it and that the turn's held set does not cover, the leg reads the legal holds by
+address once as it judges the thread
+([older versions and originals](legal-holds.md#older-versions-and-originals)), a thread a
+hold covers there is planned whole with none of its messages counted `retention`, and the
+import's write renders from that answer. Holds that cannot be read there fail the job's
+turn.
 
 The leg saves its counts and position on the job row at most every 10 seconds and at each
 stop. A channel's index goes on the job's `index` row, so a later turn resumes without

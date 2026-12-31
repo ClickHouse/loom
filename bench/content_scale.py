@@ -42,7 +42,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
     judge  --rung R --results F... --model M [--section NAME=F...]
                                   every gate of R on the recorded sections (merged from
                                   each file, and each NAME read whole from its F), exit 1 on
-                                  a fail
+                                  a fail; rung L's answers section is
+                                  `content_scale_answers`'s results
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing. This harness runs
@@ -468,9 +469,10 @@ def _refused(args: argparse.Namespace) -> str | None:
     return why or gates.refusal(rung)
 
 
-def _saver(path: Path) -> Callable[[dict[str, Any]], None]:
+def saver(path: Path) -> Callable[[dict[str, Any]], None]:
     """Results written to `path` whole each time, through a file beside it, so a run that
-    stops leaves the last rows it saved."""
+    stops leaves the last rows it saved. `path`'s directory is made when the saver is."""
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     def save(results: dict[str, Any]) -> None:
         part = path.with_name(path.name + ".part")
@@ -491,7 +493,7 @@ def run(args: argparse.Namespace) -> int:
 
     out, points = Path(args.out), points_path(args.out)
     asyncio.run(
-        content_scale_hosted.rung(args, _saver(out), lambda found: save_points(points, found))
+        content_scale_hosted.rung(args, saver(out), lambda found: save_points(points, found))
     )
     print(f"wrote {args.out} and {points}")
     return 0
@@ -524,8 +526,8 @@ def _rung_l(args: argparse.Namespace) -> int:
             )
             return 2
         kept = earlier.get("searches") or []
-    results = asyncio.run(content_scale_run.rung_l(args, spec, _saver(out), kept))
-    _saver(out)(results)
+    results = asyncio.run(content_scale_run.rung_l(args, spec, saver(out), kept))
+    saver(out)(results)
     print(f"wrote {args.out}")
     return 0
 
@@ -542,7 +544,7 @@ def drop(args: argparse.Namespace) -> int:
         print(f"refused: {why}", file=sys.stderr)
         return 2
     left = asyncio.run(content_scale_hosted.drop_kept(results))
-    _saver(out)(results)
+    saver(out)(results)
     if left:
         print(f"services NOT dropped, drop them by hand: {', '.join(left)}", file=sys.stderr)
         return 1

@@ -66,6 +66,7 @@ import {
   registerNamespace,
   storedToken,
 } from "../api";
+import { heldRole } from "../lib/role";
 import { toast, toastError } from "../components/Toast";
 
 const ORG = "dev";
@@ -443,6 +444,25 @@ describe("the token form", () => {
     expect(await screen.findByTestId("minted-token-scope", undefined, WAIT)).toHaveTextContent(
       "Reads only these, searched in this order: 1. ns-c, 2. ns-a. Saves to ns-a.",
     );
+  });
+
+  it("keeps an earlier denial when a namespace creation refresh has no token roles", async () => {
+    const jwt = row("sealed", { role: "jwt" });
+    useStore.setState({
+      whoami: { ...admin, roles: ["ORG_ADMIN"], namespaces: ["sealed"], reads_org: true },
+      myNamespaces: Object.assign([...ROWS, jwt], { token_roles_read: true }),
+    });
+    vi.mocked(listMine).mockResolvedValue(
+      Object.assign([...ROWS, jwt, row("nightly-bot")], { token_roles_read: false }),
+    );
+    render(<Setup />);
+    await createNamespaceNamed("nightly-bot");
+    await waitFor(
+      () => expect(useStore.getState().myNamespaces?.some((m) => m.namespace === "nightly-bot")).toBe(true),
+      WAIT,
+    );
+    const s = useStore.getState();
+    expect(heldRole(s.whoami!, s.myNamespaces, "sealed")).toBe("none");
   });
 
   it("only what you choose: a namespace created here joins the order last and clears the status", async () => {

@@ -4038,6 +4038,17 @@ class KnowledgeSettings(BaseModel):
     knowledge_secret_policy_default: Annotated[Literal["redact", "hold", "refuse"], LIVE] = "redact"
 
     # ---- content shards (Postgres authority) ----
+    # Bytes a content shard is registered to hold when `loom content shard add` names no
+    # `--target-bytes`: placement weighs the bytes it stores against them
+    # (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9
+    # chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard.
+    content_shard_target_bytes: Annotated[int, LIVE] = Field(default=3_675_000_000_000, ge=1)
+    # Chunks a content shard holds: an org whose chunks pass a tenth of them while it has
+    # chunks on pooled shards is reported for dedicated shards by `loom content status`,
+    # and by `loom doctor` while it has none
+    # (docs/architecture/content-directory.md#dedicated-shards). The default is an
+    # estimate, not yet measured on a shard.
+    content_shard_chunks: Annotated[int, LIVE] = Field(default=1_000_000_000, ge=10)
     # Content namespaces of the cell that change embedding model at once
     # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
     # vectors and codes on its shards until its switch ends.
@@ -4524,8 +4535,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_content_lexical_completion_more_namespaces: Annotated[int, LIVE] = Field(
         default=1600, ge=1, le=10_000
     )
-    # How many of each leg's best a content search fuses by reciprocal rank, whatever the
-    # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
+    # The least of each leg's best a content search fuses by reciprocal rank, whatever the
+    # number of rescoring rounds: it fuses three times the page, at least 20, when that is
+    # more, as knowledge.search does. The vector leg sends at least as many to rescoring, up
+    # to `content_rescore_limit`, and the lexical leg fuses at most the C candidates it
+    # completes (docs/architecture/content-shards.md#a-content-search).
     knowledge_content_fusion_depth: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Share of an org's code rows the caller's readable namespaces must hold for a whole-org
     # content search to scan the org's lists, not each namespace's: below it the org's lists
@@ -4859,8 +4873,9 @@ class KnowledgeSettings(BaseModel):
         default=604_800, ge=3600
     )
     # A page of a mirrored Drive source's permission feed in a content namespace gives each
-    # corpus the source reads an even share of this many changes, at least 1, and reads it
-    # up to the request that passes the share: at most the share and one request's 1,000.
+    # corpus the source reads (each shared drive item's, and the account's own for its other
+    # items) an even share of this many changes, at least 1, and reads it up to the request
+    # that passes the share: at most the share and one request's 1,000 from each corpus.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
@@ -7882,7 +7897,9 @@ class ObservabilitySettings(BaseModel):
     # confirms names_replaced (100 ms times this; past it a read leaves the field out and
     # names names_replaced_unread). Set e.g. 20.0 on Cloud so SLO alerts don't fire on
     # baseline RTT, name-matching reads keep their clusters and reads name changed
-    # upstreams.
+    # upstreams. Values above one also scale the limits for file links (100 ms per
+    # query, 200 ms total) and search preview verification (500 ms) up to twice
+    # those limits. A caller's search deadline still applies.
     latency_budget_multiplier: float = 1.0
     # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
     # server/settings/catalog.py): an integer replaces that op's budget, "3x"
@@ -12138,6 +12155,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "person.alias_add": 1000,
     "person.alias_confirm": 300,
     "person.alias_remove": 1000,
+    # A revocation under each spelling, the grant revokes, and up to two purging erasures
+    # inline, as `erasure.request` runs one.
+    "person.remove": 5000,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

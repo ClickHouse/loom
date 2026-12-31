@@ -16,8 +16,10 @@ other scopes a decision restates or revises, its current version and the version
 version replaces; on the impact side the decisions that restate or revise it, each
 decision followed on the side of the seed it was reached on alone. Each is kept only as a
 links read keeps a link, so an end the caller cannot read is left out and counted
-nowhere, and a version serves its outcome only where `memory.history` would serve its
-statement without an audit. `current_across` names the version said latest among them.
+nowhere, a link kept notes the row of each item asserting it that is no decision on the
+run's record of the caller's reads, and a version serves its outcome only where
+`memory.history` would serve its statement without an audit. `current_across` names the
+version said latest among them.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import asyncio
 import time
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple
 
@@ -35,7 +37,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.instances import fleet_at_cached
 from server.core.past_time import bound_time
 from server.knowledge.app import item_links_read
-from server.knowledge.app.item_links_read import EndRef, LinkScope, Resolved, SeedRef
+from server.knowledge.app.item_links_read import EndRef, LinkScope, NodeLinks, Resolved, SeedRef
 from server.knowledge.domain import addresses
 from server.knowledge.domain.addresses import (
     DecisionRef,
@@ -43,7 +45,7 @@ from server.knowledge.domain.addresses import (
     decision_address,
     parse_decision_address,
 )
-from server.knowledge.domain.item_links import LINK_STORE_MIGRATION
+from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, LogicalLink
 from server.memory.api.models_temporal import DecisionVersionOut, LineageOut
 from server.memory.app import decision_mirror, decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs, cited_documents
@@ -115,7 +117,10 @@ async def versions(
         return NO_HISTORY
     agent, user_id, session_id = writer
     read = found[(namespace, agent, user_id, session_id, key)]
-    began = guard.life_began.get((agent, user_id, session_id, key))
+    # The row's life under the name it is stored under, which `memory.history` judges
+    # apart from a row of the writer's under the other name.
+    row_key = (newest[writer].namespace, (agent, user_id, session_id, key))
+    began = guard.life_began.get(row_key)
     if began is None:
         return NO_HISTORY
     read = [v for v in read if as_aware_utc(v.ingested_at) >= began]
@@ -128,7 +133,7 @@ async def versions(
         _cited(org, namespace, read, named),
         _rederiving(org, (namespace, *writer, key)),
     )
-    mark = guard.anonymized.get((agent, user_id, session_id, key))
+    mark = guard.anonymized.get(row_key)
     through = mark[0] if mark is not None else None
     served = [
         (v, "" if at in refused or _anonymized(v, through) else v.statement)
@@ -557,7 +562,16 @@ async def _walk(
     `limit`. On the why side a start's current version (`current`) joins the hop past its
     start unplaced, so its links are read there, and is placed, taking its room, with the
     first end it reaches; with none it is left out. A version is reached only from the one
-    that replaces it, so that end is one no other node reached first."""
+    that replaces it, so that end is one no other node reached first. The side is cut
+    where an end finds no room or a node holds a decision link past those its read kept
+    (`item_links_read.holds_more`, one read for every such node), never for a read that
+    held every one. Each link kept notes the row of each item asserting it that is no
+    decision, or a per-item one (`_asserting_items`), and of its end when that is a
+    per-item one (`_item_rows`), on the run's record of the reader's reads, so a write
+    drawn from the chain carries a labelled row's label set. A cut side tells that links
+    exist past those it serves: it notes those rows of every link it read and of each
+    link found past a node's read, and the row of each such link's end that is no
+    decision, or a per-item one (`_counted_rows`, `_item_rows`)."""
     direction = _LINK_DIRECTION[side]
     pairs = [(relation, direction) for relation in CHAIN_RELATIONS]
     terms = item_links_read.authority_terms(scope, "strong")
@@ -568,7 +582,7 @@ async def _walk(
     seen: set[NodeId] = set(starts)
     placed: dict[NodeId, ChainEnd] = {}
     waiting: dict[NodeId, ChainEnd] = {}  # current versions read and not yet placed
-    found: dict[tuple[NodeId, NodeId, str], ChainLink] = {}
+    taken = _SideLinks()
     cut = False
     # Hop by hop up to `depth`, while a node is left to read: a hop with none reads nothing.
     while frontiers and (hop := min(frontiers)) < depth:
@@ -596,23 +610,7 @@ async def _walk(
             if refs
             else {}
         )
-        reached: dict[NodeId, ChainEnd] = {}
-        reached_from: dict[NodeId, set[NodeId]] = defaultdict(set)
-        for ref, links in read.items():
-            node = refs[ref]
-            # A read that stopped before its rows ended may hold more ends than it served.
-            cut = cut or links.degree_bounded
-            for link in links.links:
-                end = links.resolved.get(link.link)
-                other = None if end is None else _node_of(end)
-                if end is None or other is None:
-                    continue
-                pair = (node, other) if link.direction == "out" else (other, node)
-                at = as_aware_utc(link.asserted_at)
-                found.setdefault((*pair, link.relation), ChainLink(*pair, link.relation, at))
-                reached_from[other].add(node)
-                if other not in reached:
-                    reached[other] = ChainEnd(*other, hop + 1, side, end.title, end.source_class)
+        reached, reached_from = taken.take(read, refs, hop + 1, side)
         for node in sorted(reached):
             if node in seen:
                 continue
@@ -625,9 +623,103 @@ async def _walk(
             placed |= {version: waiting.pop(version) for version in joined}
             placed[node] = reached[node]
             frontiers[hop + 1].append(node)
+    # A bounded read keeps one link more than it wants, which may be every one its node
+    # holds: the chain is cut where one more lies past them.
+    if not cut and taken.bounded:
+        more = await item_links_read.holds_more(
+            scope, taken.bounded, pairs, terms, hub_degree=hub_degree, skip=(), direction=direction
+        )
+        cut = bool(more)
+        taken.counted += (r for nl in more.values() for x in nl.links for r in _counted_rows(nl, x))
     shown = {*starts, *placed}
-    kept = [x for x in found.values() if x.from_node in shown and x.to_node in shown]
-    return DecisionChain(sorted(placed.values(), key=_placed_order), kept, cut)
+    kept = {k: x for k, x in taken.found.items() if x.from_node in shown and x.to_node in shown}
+    item_links_read.note_served(taken.counted if cut else (r for k in kept for r in taken.drawn[k]))
+    return DecisionChain(sorted(placed.values(), key=_placed_order), list(kept.values()), cut)
+
+
+@dataclass(slots=True)
+class _SideLinks:
+    """The decision links one side of a chain reads: each by its pair and relation as first
+    found (`found`), with the rows a kept link notes (`drawn`, `_asserting_items`); the
+    rows a cut side notes for every link read (`counted`, `_counted_rows`); and each read
+    that kept fewer links than its node may hold (`bounded`)."""
+
+    found: dict[tuple[NodeId, NodeId, str], ChainLink] = field(default_factory=dict)
+    drawn: dict[tuple[NodeId, NodeId, str], tuple[item_links_read.ServedRow, ...]] = field(
+        default_factory=dict
+    )
+    counted: list[item_links_read.ServedRow] = field(default_factory=list)
+    bounded: list[tuple[SeedRef, NodeLinks]] = field(default_factory=list)
+
+    def take(
+        self,
+        read: Mapping[SeedRef, NodeLinks],
+        refs: Mapping[SeedRef, NodeId],
+        hop: int,
+        side: Side,
+    ) -> tuple[dict[NodeId, ChainEnd], dict[NodeId, set[NodeId]]]:
+        """Record the links of one hop's reads (`read`, each of the node `refs` names) and
+        answer each end they reach, at `hop` and as the first link to it names it, with
+        the nodes it is reached from. An end that is no decision is no end."""
+        reached: dict[NodeId, ChainEnd] = {}
+        reached_from: dict[NodeId, set[NodeId]] = defaultdict(set)
+        for ref, links in read.items():
+            node = refs[ref]
+            if links.degree_bounded:  # its node may hold links past the ones it kept
+                self.bounded.append((ref, links))
+            for link in links.links:
+                self.counted += _counted_rows(links, link)
+                end = links.resolved.get(link.link)
+                other = None if end is None else _node_of(end)
+                if end is None or other is None:
+                    continue
+                pair = (node, other) if link.direction == "out" else (other, node)
+                key = (*pair, link.relation)
+                if key not in self.found:
+                    self.found[key] = ChainLink(*key, as_aware_utc(link.asserted_at))
+                    self.drawn[key] = (*_asserting_items(links, link), *_item_rows(end))
+                reached_from[other].add(node)
+                if other not in reached:
+                    reached[other] = ChainEnd(*other, hop, side, end.title, end.source_class)
+        return reached, reached_from
+
+
+def _counted_rows(nl: NodeLinks, link: LogicalLink) -> tuple[item_links_read.ServedRow, ...]:
+    """The rows a cut side notes for `link`, read from a node that `nl` read: those of the
+    items asserting it that are no decision or a per-item one (`_asserting_items`), and
+    its other end's where that end is no decision, such as a document a link toward it
+    names, or a per-item one (`_item_rows`), as a links answer notes what its counts draw
+    on (`item_links_read.counted_rows`)."""
+    end = nl.resolved.get(link.link)
+    row = None if end is None or _node_of(end) is not None else end.row
+    return (*_asserting_items(nl, link), *((row,) if row is not None else ()), *_item_rows(end))
+
+
+def _asserting_items(nl: NodeLinks, link: LogicalLink) -> tuple[item_links_read.ServedRow, ...]:
+    """The row of each item asserting `link` that its read checked and that is no decision
+    or a per-item one (`item_links_read.asserting_rows`), as the run's record of the
+    reader's reads takes it. A decision, as an end or as the owner of its lineage, is a
+    node of the chain, read only in a namespace the reader's label scope leaves nothing
+    out of (`decision_ends`): the leg that serves it notes it (`chain._decision_leg`). A
+    per-item one is stored in its collection's mirror, where no leg reads it, so the chain
+    notes its row, which carries the item it governs from, wherever it takes a place
+    (`_item_rows`)."""
+    return tuple(
+        row
+        for owner in link.owners
+        if (row := nl.owner_rows.get(owner)) is not None
+        and (parse_decision_address(owner[1]) is None or row.copy is not None)
+    )
+
+
+def _item_rows(end: Resolved | None) -> tuple[item_links_read.ServedRow, ...]:
+    """The row of `end` when it is a per-item decision, whose row carries the item of its
+    mirror it governs from (`item_links_read.ServedRow.copy`): a node of the chain that
+    takes its room, or its count when the side is cut, as a read of that item; none for any
+    other end."""
+    if end is None or _node_of(end) is None or end.row is None or end.row.copy is None:
+        return ()
+    return (end.row,)
 
 
 async def _served_versions(org: str, ends: Sequence[ChainEnd], started_s: int) -> list[ChainEnd]:

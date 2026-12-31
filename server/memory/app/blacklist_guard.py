@@ -97,6 +97,13 @@ def begin_request_budget() -> None:
     _request_work.set([0])
 
 
+def per_value_budget() -> None:
+    """Check each value from here on in this context against the work budget alone, as a
+    worker does: for a task a request started that runs after the request answered, which
+    keeps the request's context and would otherwise spend its budget."""
+    _request_work.set(None)
+
+
 def regex_work_spent() -> int:
     """This request's regex work so far (0 outside a request)."""
     box = _request_work.get()
@@ -797,14 +804,11 @@ async def enforce_rows(
         if pg.enabled() and policy is None and org not in captured:
             generations.update(await capture_policy(org))
             captured.add(org)
-        value = row["value"]
         try:
             await enforce_on_insert(
                 org=org,
                 namespace=namespace,
-                value=value
-                if isinstance(value, str)
-                else json.dumps(value, ensure_ascii=False, default=str),
+                value=_checked_text(row["value"]),
                 policy=generations if pg.enabled() else None,
             )
         except HTTPException as refusal:
@@ -815,6 +819,35 @@ async def enforce_rows(
                 raise
             refused.add(row, detail)
     return generations
+
+
+def _checked_text(value: Any) -> str:
+    """A row's value as a pattern is matched against it."""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+
+
+async def matched_rows(
+    rows: Iterable[Mapping[str, Any]], *, policy: Mapping[tuple[str, str], int] | None = None
+) -> list[Mapping[str, Any]]:
+    """The live rows of `rows` whose value a pattern matches, or that is too long to check,
+    as `enforce_rows` finds them, counting no hit (`note_hit`): for rows a copy leaves out
+    without telling its caller of them, whose hits would tell whoever reads a pattern's
+    count that they exist."""
+    from server.core import pg
+
+    found = []
+    for row in rows:
+        if row.get("tombstoned_at") is not None:
+            continue
+        hit = await find_match(
+            org=str(row["org"]),
+            namespace=naming.target_of(str(row["namespace"])),
+            value=_checked_text(row["value"]),
+            policy=dict(policy or {}) if pg.enabled() else None,
+        )
+        if hit is not None:
+            found.append(row)
+    return found
 
 
 async def enforce_named(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], int]:

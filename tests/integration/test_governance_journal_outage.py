@@ -185,7 +185,7 @@ async def _remove_a_memory(key: str) -> str:
             agent="a",
             user_id="u1",
             session_id="s1",
-            in_pg_commit=True,
+            at_store_write=True,
         ) as (record_id,):
             await pg_memory.commit_versions(
                 [tombstone],

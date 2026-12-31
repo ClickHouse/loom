@@ -792,13 +792,29 @@ async def test_the_literal_completion_reads_only_the_scopes_turns() -> None:
     _bind(PINNED, U1)
     ch = _CH()
     await fetch_turns_with_literal(
-        org="o", namespace="n", literal="Alice", limit=5, held_out=True, reach=everyone("n"), ch=ch
+        org="o",
+        namespace="n",
+        literal="Alice",
+        limit=5,
+        held_out=True,
+        reach=everyone("n"),
+        ch=ch,
+        session_id=None,
+        session_ids=[],
     )
     _bound_to_u1(ch)
     _bind(None, WHOLE_NAMESPACE)
     ch = _CH()
     await fetch_turns_with_literal(
-        org="o", namespace="n", literal="Alice", limit=5, held_out=True, reach=everyone("n"), ch=ch
+        org="o",
+        namespace="n",
+        literal="Alice",
+        limit=5,
+        held_out=True,
+        reach=everyone("n"),
+        ch=ch,
+        session_id=None,
+        session_ids=[],
     )
     assert "scope_uid" not in ch.calls[0][0]
 
@@ -966,6 +982,7 @@ async def test_conflicts_list_drops_peers_outside_the_scope() -> None:
 
     located = [
         {
+            "namespace": "n",
             "memory_id": "m1",
             "memory_key": "k",
             "memory_type": "semantic",

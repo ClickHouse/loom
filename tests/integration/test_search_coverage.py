@@ -194,7 +194,11 @@ def test_a_source_in_a_namespace_the_caller_cannot_read_is_named_nowhere(
         answer = _post(control_plane_url, token, op, {**at, **body})
         assert answer.status_code == 200, f"{op}: {answer.text[:300]}"
         assert hidden not in answer.text, (op, body)
-        assert _states(answer.json()["coverage"]) == [("wiki", "unknown")], (op, body)
+        coverage = answer.json()["coverage"]
+        # A pack's summary view may count a source it has no room to name.
+        shown, more = _states(coverage), coverage.get("sources_more") or 0
+        assert shown == [("wiki", "unknown")][: len(shown)], (op, body)
+        assert len(shown) + more == 1 and (shown or op == "context.pack"), (op, body, coverage)
 
 
 @pytest.mark.asyncio

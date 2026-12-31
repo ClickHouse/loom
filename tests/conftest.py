@@ -1,12 +1,12 @@
 """Fixtures shared by every suite, and the LOOM_TEST_SHARD split a run can
 ask for (`_shards`).
 
-The integration and analyzer suites need a migrated ClickHouse (`make migrate`)
-at an explicit $LOOM_CH_HOST (LOOM_CH_PORT/USER/PASSWORD have local defaults);
-the fixtures that need a control plane at $LOOM_BASE_URL live in
-tests/integration/conftest.py. The unit suite shadows the `.env` loader and
-the token seeding here (tests/unit/conftest.py) and needs no ClickHouse or
-server.
+The integration and analyzer suites need a migrated ClickHouse
+(`make migrate`) at an explicit $LOOM_CH_HOST (LOOM_CH_PORT/USER/PASSWORD
+have local defaults); the fixtures that need a control plane at
+$LOOM_BASE_URL live in tests/integration/conftest.py. The unit suite shadows
+the `.env` loader and the token seeding here (tests/unit/conftest.py) and
+needs no ClickHouse or server.
 """
 
 from __future__ import annotations
@@ -157,12 +157,13 @@ def _load_repo_dotenv():
 
 
 @pytest.fixture(autouse=True)
-def _seed_test_api_key(_load_repo_dotenv):
+def _seed_test_api_key(_load_repo_dotenv, request):
     """Own the test client's offline signer and remint fallback credentials.
 
     In-process handlers may load a serving keyring snapshot without owning its
     refresh worker. That snapshot must not leak into another test's issuer.
-    A caller-supplied LOOM_API_KEY remains in place.
+    A caller-supplied LOOM_API_KEY remains in place. The seeded token is of the org the
+    test's module names in `ORG`, else `test-org`: a token reaches its own org alone.
     """
     from server.auth import keyring
     from server.auth.jwt import mint_token
@@ -174,7 +175,7 @@ def _seed_test_api_key(_load_repo_dotenv):
             return
         tok = mint_token(
             subject="test-suite",
-            org="*",
+            org=getattr(request.module, "ORG", "test-org"),
             namespaces=["*"],
             roles=["writer"],
             ttl_seconds=3600,

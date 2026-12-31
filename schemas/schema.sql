@@ -22,7 +22,7 @@ CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (373)
+-- Tables (374)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2840,6 +2840,7 @@ CREATE TABLE IF NOT EXISTS loom.decision_reviews
     `reason` String DEFAULT '',
     `note` String DEFAULT '',
     `withdraws` String DEFAULT '',
+    `reviewed_version` UInt64 DEFAULT 0,
     INDEX idx_at_minmax at TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree

@@ -508,5 +508,12 @@ async def test_such_an_object_replaces_the_search_row_of_the_value_before_it(
     before = {"topic": "harbour pilots"}
     await _ok(client, me, "memory.set", memory_key="shape", value=before, wait_for_verdict=True)
     await _found_by_its_text(client, me, ch_client, "shape", before)
-    await _ok(client, me, "memory.set", memory_key="shape", value=NOT_AS_WRITTEN[shape])
+    await _ok(
+        client,
+        me,
+        "memory.set",
+        memory_key="shape",
+        value=NOT_AS_WRITTEN[shape],
+        wait_for_verdict=True,
+    )
     await _found_by_its_text(client, me, ch_client, "shape", NOT_AS_WRITTEN[shape])

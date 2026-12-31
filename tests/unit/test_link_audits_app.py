@@ -50,7 +50,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.field_classes import MASKED, Declaration
-from server.core.label_scope import LabelScope
+from server.core.label_scope import ItemRef, LabelScope
 from server.core.naming import is_reserved_name
 from server.core.principals import process_caller
 from server.identity.domain import relations
@@ -68,10 +68,16 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app import worklist as knowledge_worklist
-from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, Resolved, StrongOnly
+from server.knowledge.app.item_links_read import (
+    EVERY_EXTRACTOR,
+    LinkScope,
+    Resolved,
+    ServedRow,
+    StrongOnly,
+)
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import hidden_text, reference_rules
-from server.knowledge.domain.addresses import key
+from server.knowledge.domain.addresses import decision_address, key
 from server.knowledge.domain.link_audits import Verdict
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile, extractor_specs
 from server.knowledge.domain.sources import (
@@ -87,6 +93,7 @@ from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.link_audits import Position
+from server.memory.app.decision_ends import DecisionEnd
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -354,6 +361,7 @@ class World:
                     "revision": doc.revision,
                     "source_class": "",
                     "actor": "",
+                    "input_namespaces": [],
                     "label_set_id": 0,
                     "reach_removed": list(w.removed.get(u, ())),
                 }
@@ -1271,6 +1279,86 @@ async def test_a_sample_is_refused_where_a_field_class_is_hidden_from_the_reques
         await link_audits.handle_knowledge_links_audit(sample)
     assert _reads(world) == before
     assert (await link_audits.handle_knowledge_links_audit(_input())).correct == 1
+
+
+async def test_a_sample_notes_its_ends_rows_on_the_run_s_record(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an answered sample's ends go unnoted: an end found in the namespace's
+    derived shadow, a labelled document whose title the sample serves, leaves its label
+    set off the run's record, and a write drawn from the answer carries no label."""
+    shadow = f"{NS}~derived"
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.starts = [A]
+    world.candidates = [_link(A, sample_id="00000000000000a1")]
+
+    async def resolve(
+        scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
+    ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
+        """The link's `to` end labelled in the shadow, every other end in the namespace."""
+        found = {
+            k: Resolved(
+                e.address, shadow, NS, e.address, "live", "Labelled", row=ServedRow(shadow, 7, ())
+            )
+            if e.address == TARGET
+            else Resolved(e.address, NS, NS, e.address, "live", e.address, row=ServedRow(NS, 0, ()))
+            for k, e in ends.items()
+        }
+        return found, {}
+
+    monkeypatch.setattr(item_links_read, "resolve", resolve)
+
+    with request_work.collect_served() as served:
+        [sample] = (await link_audits.handle_knowledge_links_audit(_input(action="sample"))).samples
+
+    assert sample.to.title == "Labelled"
+    assert (shadow, 7) in served.label_sets
+    assert NS in served.namespaces
+
+
+async def test_a_sample_notes_the_item_a_per_item_decision_at_its_end_governs_from(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the end a links read builds for a per-item decision (`_decision_end`), the
+    resolver stood in: fails when an answered sample whose end resolves to a per-item
+    decision does not note the item the decision governs from as an item read. The check
+    that admitted the decision notes nothing, so the answer's own note is the only one,
+    and without it a write drawn from the answer reaches people the item's list does not
+    admit."""
+    governing = "chat://acme/general/1700000000.000100#source-1"
+    decision = DecisionEnd(
+        MIRROR,
+        "Use the column store",
+        "derived",
+        shown=NS,
+        shown_address=decision_address(NS, "db-choice"),
+        access="per_item",
+        item=governing,
+    )
+    world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
+    world.starts = [A]
+    world.candidates = [_link(A, sample_id="00000000000000a2")]
+
+    async def resolve(
+        scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
+    ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
+        """The link's `to` end a per-item decision, its owner a document of the namespace."""
+        found = {
+            k: item_links_read._decision_end(e.address, decision)
+            if e.address == TARGET
+            else Resolved(e.address, NS, NS, e.address, "live", e.address, row=ServedRow(NS, 0, ()))
+            for k, e in ends.items()
+        }
+        return found, {}
+
+    monkeypatch.setattr(item_links_read, "resolve", resolve)
+
+    with request_work.collect_served() as served:
+        [sample] = (await link_audits.handle_knowledge_links_audit(_input(action="sample"))).samples
+
+    assert sample.to.title == "Use the column store"
+    assert served.items == {ItemRef(MIRROR, governing)}
+    assert NS in served.namespaces
 
 
 async def test_an_end_stored_where_a_field_class_is_hidden_reads_its_title_masked(
