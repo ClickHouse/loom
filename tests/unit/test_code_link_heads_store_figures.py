@@ -312,6 +312,8 @@ CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any]] = {
     "memory.for_file links": (_for_file_links, {}),
     "out-of-date marks": (_marked, ([], False)),
 }
+# The callers whose links read counts in no figure of the request.
+UNCOUNTED_LINKS = frozenset({"symbol lessons", "path hints"})
 
 
 @pytest.mark.parametrize("name", sorted(CALLERS))
@@ -350,15 +352,19 @@ async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """No row there is hidden from any reader, so a link or ref read that finds a row and
-    the heads read after it, which finds none, both count."""
+    """No row there is hidden from any reader, so the heads read after a link or ref read
+    that finds a row counts, though it finds none. The ref read and `memory.for_file`'s
+    links read count too; the links read of a symbol's lessons and of a path hint takes the
+    links of every namespace linked to the file and counts in no figure, in any org
+    (`ch.uncounted_in_request`)."""
     scope_of(PLAIN)
     asked = org_labels(False)
     make, answer = CALLERS[name]
     _world(monkeypatch, False)
     found, timing, ledger = await _figures(make(monkeypatch, True))
     assert found == answer
-    assert "ch;" in timing and ledger["out_ch_statements"] == "2"
+    counted = "1" if name in UNCOUNTED_LINKS else "2"
+    assert "ch;" in timing and ledger["out_ch_statements"] == counted
     assert set(asked) == {ORG}
 
 

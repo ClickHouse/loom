@@ -6,14 +6,18 @@ statements reads the links of every memory namespace linked to the file, those o
 namespaces the caller cannot read among them, and filters by namespace after. So they count
 in none of the request's figures (`ch.uncounted_in_request`), in any org. The links they
 answer are those of the names the lesson read may serve a row under, and the reads of those
-links' memories after them stay counted.
+links' memories after them stay counted. The names are found before the links read, outside
+the private work, so the request decides there whether it holds its store figures back
+(`code_plane_reads.lesson_names`), whatever the links read finds.
 
 A defect these fail on: a links read counted in the request's work, so that two requests
 that differ only in another namespace's links to the file report different `Server-Timing`
 or ledger columns, for a symbol's lessons, and for a code answer's path hints both where the
-file's rows are read after them and where the read's bound runs out before that; and a
-links read that names a namespace the lesson read may not serve. A code.search passes no
-source spans, so its lessons read no path hint."""
+file's rows are read after them and where the read's bound runs out before that; a links
+read that names a namespace the lesson read may not serve; the names found inside the
+private work, where the hold they decide is lost, so that in an org that may hold a labelled
+row a links read that finds one of the caller's links and one that finds none report
+different figures; and a code.search whose lessons read a path hint."""
 
 from __future__ import annotations
 
@@ -31,8 +35,9 @@ import pytest
 
 from server.code.api.models_grep import CodeGrepInput
 from server.code.api.models_read import CodeReadInput
-from server.code.api.models_search import CodeSearchInput
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import result_lessons
+from server.code.domain.units import CodeUnit
 from server.core import label_scope, request_work
 from server.core.label_scope import LabelScope
 from server.memory.app import code_plane_reads, path_lessons
@@ -149,24 +154,24 @@ def _elsewhere(n: int) -> list[dict[str, Any]]:
 
 
 async def _symbol_lessons(
-    others: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    others: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, *, mine: bool = True
 ) -> tuple[Figures, _SymbolLinks]:
-    """A symbol's lessons, read in a request over a repository whose file holds the link of
-    one of the caller's memories and `others`. The heads read of the links found and the
-    read of their rows each note a row a memory, and the event refs read of the rows served
-    a row, counted."""
+    """A symbol's lessons, read in a request over a repository whose file holds `others` and,
+    with `mine`, the link of one of the caller's memories. The heads read of the links found
+    and the read of their rows each note a row a memory, and the event refs read of the rows
+    served a row, counted."""
     from server.code.app import memory_links
     from server.code.domain.anchor import Definition
     from server.memory.store import code_plane_reads as store
 
-    mine = _link("m1") | {"anchored_path": PATH}
-    table = _SymbolLinks([mine, *others])
+    link = _link("m1") | {"anchored_path": PATH}
+    table = _SymbolLinks([link, *others] if mine else others)
 
     async def head(org: str, cns: str) -> str:
         return "head"
 
     async def parsed(org: str, cns: str, commit: str, p: str, *, named: str = "") -> Any:
-        here = Definition(PATH, mine["qualified_name"], "read", body_hash="h1")
+        here = Definition(PATH, link["qualified_name"], "read", body_hash="h1")
         return memory_links.FileAt([], [here])
 
     async def mirror_here(org: str, cns: str, commit: str) -> bool:
@@ -183,7 +188,7 @@ async def _symbol_lessons(
         return [e for e in [_excerpt("m1", "notes/reader")] if e["mid"] in ids]
 
     async def for_memories(org: str, ids: Any) -> list[dict[str, Any]]:
-        return [mine] if "m1" in ids else []
+        return [link] if "m1" in ids else []
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Counted())
     monkeypatch.setattr(code_links, "_default_client", lambda: table)
@@ -196,7 +201,7 @@ async def _symbol_lessons(
     monkeypatch.setattr("server.memory.app.code_link_reads.current_links", current)
     with _request() as work:
         answer = await code_plane_reads.lessons_for_symbol(
-            ORG, TRUNK, qualified_name=mine["qualified_name"], paths=[PATH], namespaces=list(MINE)
+            ORG, TRUNK, qualified_name=link["qualified_name"], paths=[PATH], namespaces=list(MINE)
         )
         return _figures(answer, work), table
 
@@ -208,7 +213,9 @@ async def test_another_namespaces_links_leave_a_symbols_lesson_figures_as_they_a
     """Two worlds that differ only in another namespace's links to the symbol's file: the
     lessons, `Server-Timing` and the ledger row's columns are the same. The three link
     statements name the caller's namespaces alone and count in no figure; the heads read
-    and the rows read after them are counted, in any org."""
+    and the rows read after them are counted. Where the org may hold a labelled row, the
+    request holds its store figures back; in an org that holds none it keeps the figures of
+    those reads alone."""
     org_labels(possible)
     alone, read_alone = await _symbol_lessons([], monkeypatch)
     beside, read_beside = await _symbol_lessons(_elsewhere(3), monkeypatch)
@@ -218,8 +225,19 @@ async def test_another_namespaces_links_leave_a_symbols_lesson_figures_as_they_a
     assert alone == beside
     _, _, columns, counted = alone
     assert counted == (3, 3, 3072)
-    if not possible:
-        assert columns["out_ch_statements"] == "3" and columns["out_ch_read_rows"] == "3"
+    _held_or_kept(possible, alone, "3")
+
+
+def _held_or_kept(possible: bool, figures: Figures, statements: str) -> None:
+    """Where the org may hold a labelled row, the request held its store figures back
+    (`code_plane_reads.lesson_names`); in one that holds none it kept `statements`."""
+    _, timing, columns, _ = figures
+    if possible:
+        assert timing == "app;dur=1" and columns.get("store_parts_withheld") == "true"
+        assert not any(k.startswith("out_ch_") for k in columns), columns
+    else:
+        assert "ch;" in timing and columns["out_ch_statements"] == statements
+        assert "store_parts_withheld" not in columns
 
 
 def _hint_link(namespace: str, mid: str, name: str) -> dict[str, Any]:
@@ -280,32 +298,28 @@ class _HintStore:
         return [_head() | {"namespace": ns, "mid": mid} for ns, mid in params["candidates"]]
 
 
-# Each code answer whose lessons read hints, with the matched symbols and the source spans
-# its handler hands the read (`result_lessons.WithLessons`); code.search hands no spans.
-OPS: dict[str, tuple[Any, Any]] = {
-    "code.read": (
-        CodeReadInput(org=ORG, namespace=TRUNK, path=PATH),
-        path_lessons.SourceSpans({}, {PATH: {REV}}),
-    ),
-    "code.grep": (
-        CodeGrepInput(org=ORG, namespace=TRUNK, pattern="load_rows"),
-        path_lessons.SourceSpans({}, {PATH: {REV}}),
-    ),
-    "code.search": (CodeSearchInput(org=ORG, namespace=TRUNK, query="load_rows"), None),
+# Each code answer whose lessons read a hint, with the source spans its handler hands the
+# read (`result_lessons.WithLessons`).
+OPS: dict[str, Any] = {
+    "code.read": CodeReadInput(org=ORG, namespace=TRUNK, path=PATH),
+    "code.grep": CodeGrepInput(org=ORG, namespace=TRUNK, pattern="load_rows"),
 }
 
 
-async def _path_lessons(
-    op: str, others: list[dict[str, Any]], runs_out: bool, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Figures, _HintStore, list[str]]:
-    """A code answer's lessons for two files, `PATH` second and the only one with a matched
-    symbol, read in a request over a repository where one of the caller's memories links to
-    that symbol beside `others`. Each file's rows read notes one statement, counted. With
-    `runs_out` the heads read takes the rest of the read's bound."""
-    inp, source = OPS[op]
+def _hint_world(
+    others: list[dict[str, Any]],
+    runs_out: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    mine: bool = True,
+) -> tuple[_HintStore, list[str], ManualClock]:
+    """A repository whose file `PATH` holds `others` and, with `mine`, the link of one of
+    the caller's memories to `src.a::load_rows`; the files whose rows the lessons read reads,
+    each read noting one statement, counted; and the clock the lessons read's bound runs on.
+    With `runs_out` the heads read takes the rest of that bound."""
     clock = ManualClock()
     store = _HintStore(
-        [_hint_link(HOME, "m1", "src.a::load_rows"), *others],
+        [*([_hint_link(HOME, "m1", "src.a::load_rows")] if mine else []), *others],
         clock,
         settings.code_enrich_timeout_s if runs_out else 0.0,
     )
@@ -338,13 +352,27 @@ async def _path_lessons(
     monkeypatch.setattr(path_lessons, "listing_rows", listing)
     monkeypatch.setattr(result_lessons, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(settings, "code_result_lessons_paths", 1)
+    return store, listed, clock
+
+
+async def _path_lessons(
+    op: str,
+    others: list[dict[str, Any]],
+    runs_out: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    mine: bool = True,
+) -> tuple[Figures, _HintStore, list[str]]:
+    """`op`'s lessons for two files, `PATH` second and the only one with a matched symbol,
+    as its handler asks for them, read in a request over `_hint_world`."""
+    store, listed, clock = _hint_world(others, runs_out, monkeypatch, mine=mine)
     with _request() as work:
         found = await result_lessons.lessons_for(
-            inp,
+            OPS[op],
             ["b.py", PATH],
             clock.monotonic(),
             matched_symbols={PATH: {"load_rows"}},
-            source=source,
+            source=path_lessons.SourceSpans({}, {PATH: {REV}}),
         )
         return _figures(found, work), store, listed
 
@@ -368,7 +396,8 @@ async def test_another_namespaces_links_leave_a_code_answers_hint_figures_as_the
     the lessons, `Server-Timing` and the ledger row's columns are the same, whether the
     file's rows are read after the hint or the bound runs out first. The links statement
     names the caller's namespaces alone and counts in no figure; the heads read of the
-    links it found, and each file's rows read, are counted, in any org."""
+    links it found, and each file's rows read, are counted. Where the org may hold a
+    labelled row, the request holds its store figures back."""
     org_labels(possible)
     alone, hints_alone, listed = await _path_lessons(op, [], runs_out, monkeypatch)
     beside, hints_beside, _ = await _path_lessons(op, _elsewhere_hints(3), runs_out, monkeypatch)
@@ -384,21 +413,68 @@ async def test_another_namespaces_links_leave_a_code_answers_hint_figures_as_the
         assert [row["memory_key"] for row in found.rows] == [f"notes/{PATH}"]
         assert listed == [PATH]
         assert counted == (2, 2, 2048)
-    if not possible:
-        assert columns["out_ch_statements"] == str(counted[0])
+    _held_or_kept(possible, alone, str(counted[0]))
 
 
 async def test_a_code_search_reads_no_path_hint(
     org_labels: Callable[[bool], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A code.search hands its lessons read no source spans, so it orders its files by no
-    hint and sends no links statement, whatever links the file holds."""
+    """A code.search, through the handler that attaches its lessons, matches a definition in
+    its second file, past the files whose lessons it reads, but hands the read no source
+    spans: it orders its files by no hint and sends no links statement, whatever links the
+    file holds. Handed spans, it would read the hint and put that file first."""
     org_labels(False)
-    (found, _, _, counted), hints, listed = await _path_lessons(
-        "code.search", _elsewhere_hints(3), False, monkeypatch
-    )
-    assert hints.asked == [] and listed == ["b.py"]
+    store, listed, _ = _hint_world(_elsewhere_hints(3), False, monkeypatch)
+    monkeypatch.setattr(settings, "code_search_token_budget", 0)
+
+    async def search(inp: CodeSearchInput) -> CodeSearchOutput:
+        units = [
+            CodeUnit(path="b.py"),
+            CodeUnit(path=PATH, symbol="src.a::load_rows", kind="function", start_line=3),
+        ]
+        return CodeSearchOutput(results=units, route="hybrid", tokens_returned=100)
+
+    wrapped = result_lessons.WithLessons(search, result_lessons.search_paths)
+    with _request() as work:
+        out = await wrapped(
+            CodeSearchInput(org=ORG, namespace=TRUNK, query="load_rows", include_lessons=True)
+        )
+        counted = (work.ch_statements, work.ch_read_rows, work.ch_read_bytes)
+    assert [lesson["path"] for lesson in out.lessons] == ["b.py"]
+    assert store.asked == [] and listed == ["b.py"]
     assert counted == (1, 1, 1024)
+
+
+# Each read whose hold the names decide, over a repository whose file holds one of the
+# caller's links or none.
+HELD: dict[str, Callable[[bool, pytest.MonkeyPatch], Any]] = {
+    "symbol lessons": lambda mine, mp: _symbol_lessons(_elsewhere(3), mp, mine=mine),
+    "code.read hint": lambda mine, mp: _path_lessons(
+        "code.read", _elsewhere_hints(3), False, mp, mine=mine
+    ),
+    "code.grep hint": lambda mine, mp: _path_lessons(
+        "code.grep", _elsewhere_hints(3), True, mp, mine=mine
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(HELD))
+async def test_the_hold_is_decided_before_the_links_read_whatever_it_finds(
+    name: str, org_labels: Callable[[bool], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In an org that may hold a labelled row, a links read that finds one of the caller's
+    links, after which its memory's reads run, and one that finds none, after which nothing
+    reads, report the same `Server-Timing` and ledger columns, with the store figures held
+    back: the names, which decide the hold, are found before the links read and outside its
+    private work, where a hold would be lost."""
+    org_labels(True)
+    figures = {}
+    for mine in (True, False):
+        (_, timing, columns, _), *_ = await HELD[name](mine, monkeypatch)
+        figures[mine] = (timing, columns)
+    assert figures[True] == figures[False]
+    timing, columns = figures[True]
+    assert timing == "app;dur=1" and columns.get("store_parts_withheld") == "true"
 
 
 class _Recording:
@@ -412,15 +488,18 @@ class _Recording:
         return []
 
 
-def _links_of(namespace: str, n: int, prefix: str) -> str:
+def _links_of(namespace: str, n: int, prefix: str, *, moved: bool = False) -> str:
     """`n` located links of `namespace`'s memories to code in the file at `REV`, each its own
-    symbol, made there."""
+    symbol, made there and written together; with `moved`, the first of them since moved to
+    another file, which a read by the file's earlier paths finds by its own index."""
+    path = f"if(number = 0, 'src/b.py', '{PATH}')" if moved else f"'{PATH}'"
+    former = f"if(number = 0, [('{PATH}', 'src.a::moved', '', '', '', '')], [])" if moved else "[]"
     return (
         "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
-        "namespace, memory_id, memory_key, state, complete, checked_commit, anchored_path) "
-        f"SELECT '{ORG}', '{TRUNK}', '{PATH}', concat('{prefix}', toString(number)), "
+        "namespace, memory_id, memory_key, state, complete, checked_commit, anchored_path, "
+        f"former) SELECT '{ORG}', '{TRUNK}', {path}, concat('{prefix}', toString(number)), "
         f"'{namespace}', generateUUIDv4(), concat('k', toString(number)), 'fresh', 1, "
-        f"'{REV}', '{PATH}' FROM numbers({n})"
+        f"'{REV}', '{PATH}', {former} FROM numbers({n})"
     )
 
 
@@ -442,16 +521,18 @@ async def test_another_namespaces_links_grow_the_rows_the_links_reads_read(
 ) -> None:
     """Why the links reads count in no figure: their statements, run on clickhouse-local
     over the production table, answer the same links and read more rows beside another
-    namespace's links to the file. The table sorts by code path, then by symbol, before
-    memory namespace, so the namespace term prunes no granule of the file's: the read by
-    path, the read by the path a link was made at and the hint's read each read every one
-    of the other namespace's links. The read by earlier paths reads none here: no link was
-    moved."""
+    namespace's links to the file, one of them moved to another file. The table sorts by
+    code path, then by symbol, before memory namespace, so the namespace term prunes no
+    granule of the file's: the read by path, the read by the path a link was made at and the
+    hint's read each read every one of the other namespace's links. The read by earlier
+    paths reads nothing without the moved link, and with it the granule that holds it, the
+    other namespace's links beside it included."""
     others = 3000
-    grew = []
+    beside = [_links_of(ELSEWHERE, others, "h", moved=True)]
+    grew: list[int] = []
     for sql, params in await _statements(monkeypatch):
         answers, read = {}, {}
-        for case, rows in {"alone": [], "beside": [_links_of(ELSEWHERE, others, "h")]}.items():
+        for case, rows in {"alone": [], "beside": beside}.items():
             with tempfile.TemporaryDirectory() as path:
                 answer, read[case] = rows_read(
                     sql,
@@ -461,6 +542,9 @@ async def test_another_namespaces_links_grow_the_rows_the_links_reads_read(
                 )
             answers[case] = sorted((r["namespace"], r["qualified_name"]) for r in answer)
         assert answers["alone"] == answers["beside"], sql
-        grew.append(read["beside"] >= read["alone"] + others)
-    # by path, by earlier path, by the path a link was made at; the hint's read
-    assert grew == [True, False, True, True]
+        grew.append(read["beside"] - read["alone"])
+    by_path, earlier, made_at, hint = grew
+    # each of the other namespace's links, read by the file's path
+    assert min(by_path, made_at, hint) >= others, grew
+    # the moved link, and the other namespace's links its granule holds beside it
+    assert earlier > 1, grew
