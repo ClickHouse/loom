@@ -1255,6 +1255,42 @@ that stored it (`grant_cache.org_value`); until then that replica's answers keep
 figures, as for an org with no labelled row. Private work counts no statement and holds
 nothing back.
 
+The generic reads at exact identity keys take every row there whatever any scope admits,
+and their callers decide what they serve: `reads.memory_rows_by_identity_keys`, which
+writes, refusals, repairs and sweeps read heads through, `live_ids_by_identity_keys`,
+`clickhouse_head_versions`, and `session_writers`, which reads every row of a session. A
+key names its own namespace, a derived shadow's too, and a granule at the edge of a
+target's rows can hold rows of a derived shadow sorted beside it, its own or another
+namespace's, so in an org that may hold a labelled row each of them holds the figures back
+whoever calls (`request_work.withhold_store_parts_in`), and so do the Postgres reads of
+heads that go to the authority directly and judge after
+(`bulk_set._keepers_on_the_authority`, `conflicts._peer_heads`,
+`retrieval.pool._row_values` and the source checks of a promotion, a shared copy and an
+embedding). Inside a request, that holds the figures back for a write's own read of the
+heads it decides on (the admission and fence of `memory.set` and `memory.bulk_set`,
+`memory.delete`, `memory.clear`, `memory.touch`, `memory.reindex`, `memory.promote`,
+`namespace.restore`), for a read whose answer takes a row's class or a count from heads it
+does not judge (`question.ask`, `decision.precedents`, `memory.clean_up`,
+`knowledge.inspect`, an erasure preview), and for a repair that
+`ops.projection_failures.retry` runs. A worker's pass binds a work bag of its own, which
+the check marks too; the pass's status row records its statements whatever the mark, and
+no caller is served from it. A caller that judges the rows by the request's scope passes
+that scope (`judged_under`), which decides as a read under it does
+(`request_work.withhold_store_parts_under`), so a scope whose condition reads a label
+column holds the figures back whatever this replica knows yet of the org's labels: the
+earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
+versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), a
+read's check of a session digest's sources (`summary_sources.current_summary_sources`),
+under either authority, and the Postgres reads of `memory.bulk_set`'s keepers, a conflict
+check's peers and a search's values (`bulk_set._keepers_on_the_authority`,
+`conflicts._peer_heads`, `retrieval.pool._row_values`). A scope only adds a hold: under
+the plain filter these callers take the org check as the others do. `namespace.rollback`
+reads and judges the shadow's rows in private work (`namespace_rollback._unseen`), which
+counts nothing. `heads_by_ids`, `own_heads_by_ids` and `served_heads_by_ids` decide by
+their own scope, as above, and `heads_by_ids_for_write` and `settling_heads_by_ids` by the
+org check, before the key read on ClickHouse (`reads._clickhouse_rows_by_ids`), whose own
+org check repeats theirs.
+
 A read of a document by address that serves the caller reads the target's head at each
 address whatever label columns it carries, counted in the request, and judges it by the
 request's scope of the target after the read: `source_claims.served_document`
