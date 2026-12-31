@@ -286,3 +286,28 @@ async def test_retained_setup_cfg_preserves_indented_package_and_command() -> No
         "[options.entry_points]\nconsole_scripts =\n    parcel = parcel.cli:send"
     )
     assert "command declared at `setup.cfg:6`" in await repo.render()
+
+
+def test_disabled_commands_are_not_declarations() -> None:
+    commands = package.python_scripts(
+        {
+            "setup.py": 'setup(entry_points={"console_scripts": [\n'
+            '  # "old = parcel.cli:send",\n'
+            '  "active = parcel.cli:run", # "other = parcel.cli:skip"\n]})'
+        }
+    )
+    assert package.resolved_scripts(commands, {"parcel/cli.py"}) == {
+        "parcel/cli.py": {"parcel.cli::run": "setup.py:3"}
+    }
+
+
+def test_nested_manifest_can_declare_a_sibling_root() -> None:
+    commands = package.python_scripts(
+        {
+            "packaging/pyproject.toml": '[project.scripts]\nparcel = "parcel.cli:send"\n'
+            '[tool.setuptools]\npackage-dir = {"" = "../lib"}'
+        }
+    )
+    assert package.resolved_scripts(commands, {"parcel/cli.py", "lib/parcel/cli.py"}) == {
+        "lib/parcel/cli.py": {"lib.parcel.cli::send": "packaging/pyproject.toml:2"}
+    }

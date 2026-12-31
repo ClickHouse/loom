@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import re
+import tokenize
 from collections import Counter
 from typing import NamedTuple
 
@@ -42,22 +44,42 @@ class Command(NamedTuple):
     paths: list[str]
 
 
+def _setup_text(text: str) -> str:
+    """Keep the citation lines while hiding disabled scripts from the manifest parser."""
+    lines = text.split("\n")
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT:
+                line, column = token.start
+                lines[line - 1] = lines[line - 1][:column]
+    except (SyntaxError, tokenize.TokenError):
+        return ""
+    return "\n".join(lines)
+
+
 def python_scripts(manifests: dict[str, str]) -> list[Command]:
     """Keep import order per command. One line may declare several commands."""
     projects: dict[str, dict[str, str]] = {}
     for path, text in manifests.items():
-        projects.setdefault(path.rpartition("/")[0], {})[path] = text
+        base, _, name = path.rpartition("/")
+        projects.setdefault(base, {})[path] = _setup_text(text) if name == "setup.py" else text
     commands = []
     for base, files in sorted(projects.items(), key=lambda item: (item[0].count("/"), item[0])):
         layout = py_layouts.layout_from_texts(files, ())
         for ep in layout.entry_points[:24]:
             if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):
                 continue
-            roots = layout.roots_for(ep.manifest)
+            # Only the package itself, its src layout and its explicit roots
+            # can supply the entry. A sibling root may be outside this directory.
+            roots = dict.fromkeys(
+                (base, f"{base}/src" if base else "src", *layout.roots_for(ep.manifest))
+            )
+            stem = ep.module.replace(".", "/")
             paths = [
                 path
-                for path in lang_python.import_candidates(ep.manifest, ep.module, roots)
-                if production(path) and (not base or path.startswith(base + "/"))
+                for root in roots
+                for path in lang_python.module_files(f"{root}/{stem}" if root else stem)
+                if production(path)
             ]
             commands.append(Command(f"{ep.manifest}:{ep.line}", ep.attr.replace(".", "::"), paths))
             if len(commands) == 24:
