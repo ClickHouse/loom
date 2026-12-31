@@ -909,8 +909,10 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
     `max_documents` and none started past START_CUTOFF_S but the call's first, so each
     resume moves the cursor on; then the index page once every module was considered. A
     drafts cap stops it after the last completed module. A document a person protected
-    against agents' writes is passed over: every rerun would be refused the same way, and
-    a 423 would lose the rows and the cursor of the call."""
+    against agents' writes is passed over, and so is one stored where a version the
+    caller does not read is held (422 `row_key_held`, `_held_address`): every rerun would
+    be refused the same way, and the refusal would lose the rows and the cursor of the
+    call."""
     scope_key = sf.scope.key
     cursor_scope = ("code.draft_doc", call.org, call.rr.repository.repo_id, call.target, scope_key)
     after = cursors.decode_bound_key(call.input.cursor, cursor_scope) if call.input.cursor else ""
@@ -944,6 +946,10 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
                 break
             except DocumentLockedError:
                 call.degrade("protected_skipped")
+            except ValidationError as e:
+                if not _held_address(e):
+                    raise
+                call.degrade("row_key_held_skipped")
             except _ScopeGone as gone:
                 if gone.fault:
                     call.degrade("paths_refused_skipped")
@@ -964,6 +970,11 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         except DocumentLockedError:
             call.degrade("protected_skipped")
             index_done = True
+        except ValidationError as e:
+            if not _held_address(e):
+                raise
+            call.degrade("row_key_held_skipped")
+            index_done = True
     next_cursor = None if index_done else cursors.encode_bound_key(cursor_scope, last)
     return _answer(
         call,
@@ -974,6 +985,13 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         remaining_lower_bound=len(groups) >= TREE_GROUPS_READ,
         stopped=stopped,
     )
+
+
+def _held_address(e: ValidationError) -> bool:
+    """Whether the write refused a document stored where a version the caller does not
+    read is held (`writes._row_key_held`), as every rerun's write is: at an address whose
+    newest row the caller is not served, its draft would remove that row."""
+    return e.extra.get("reason") == "row_key_held"
 
 
 def _stopped(e: DraftLimitError) -> Stopped:

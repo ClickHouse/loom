@@ -1745,12 +1745,12 @@ no drafts either: `knowledge.list`, the worklist, the weekly reminder and
 write holds carries the label of what its author read, and a reader that label leaves out
 is served none of it: `knowledge.get`, `knowledge.list`, the worklist and the review counts
 serve, list and count it as one that does not exist, `knowledge.draft_decide` answers 404
-for it, and `code.draft_targets` and `code.draft_doc` name no such code draft, nor let it
-decide what a call drafts. A draft that
-carries no label of its own, one written before drafts recorded labels or one whose
-publish keeps the document's label (`knowledge.add`, Loom's own writers), is judged by the
-document while it is still on the revision it was written over, and once outdated is
-served only to a reader whose labels hide no document of the namespace
+for it, and `code.draft_targets` and `code.draft_doc` name no such code draft, nor let
+another author's decide what a call drafts. A draft that carries no label of its own, one
+written before drafts recorded labels or one whose publish keeps the document's label
+(`knowledge.add`, Loom's own writers), is judged by the document while it is still on the
+revision it was written over, and once outdated is served only to a reader whose labels
+hide no document of the namespace
 ([a draft's own label](../architecture/labels.md#a-drafts-own-label)).
 `knowledge.list` `has_open_draft: true` keeps the documents with an open draft in the
 namespaces you write, and `my_drafts: true` those you hold a draft of; either answers

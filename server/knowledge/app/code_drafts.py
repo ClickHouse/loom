@@ -46,19 +46,19 @@ class Rejection:
 
 
 # An address as the requester is served it (`_state`): its drafts and live document as
-# `knowledge.get` serves them, but for `own_open`, which the write builds on.
+# `knowledge.get` serves them, and the requester's own drafts, which its write judges
+# whether or not it is served them, as it answers its own last decision
+# (`drafts.DraftBatch.store`).
 @dataclass(frozen=True, slots=True)
 class CodeDraftState:
     source_uri: str
-    open_digests: frozenset[str]  # digests of the effective-open code drafts served
-    # The requester's newest effective-open code draft, whether or not it is served: the
-    # write judges every one of the author's own (`drafts.DraftBatch.store`).
-    own_open: DraftRow | None
+    open_digests: frozenset[str]  # digests of the effective-open code drafts served or own
+    own_open: DraftRow | None  # the requester's newest effective-open code draft
     waiting: DraftRow | None  # the newest effective-open code draft served
     live_revision: int  # 0 when nothing is live
     live_meta: CodeDocMeta | None  # the live document's `loom_code_doc`
     live_is_drafted: bool  # the live text is the text last drafted (its hash is the meta's)
-    rejected: Rejection | None  # the newest decided code draft served, if rejected
+    rejected: Rejection | None  # the newest decided code draft served or own, if rejected
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,21 +269,26 @@ def _state(
     under the requester's label `scope`, None at an address whose newest row it leaves
     out: that address answers as one that holds nothing, its drafts and live document
     served to no one, as `knowledge.get` answers it, and as the write judges it. What is
-    drafted, waiting and rejected comes from the drafts the requester is served
+    drafted and rejected comes from the drafts the requester is served
     (`drafts.label_served`), so a draft hidden from it neither answers the call
-    `unchanged` nor skips it. Its own open draft comes from every draft of its own."""
+    `unchanged` nor skips it, and from its own, served or not: its write builds on its
+    own open draft and answers its own last decision, so a rerun at the inputs of either
+    writes nothing. The waiting draft, which the answer names, is one it is served."""
     live = head.live if head is not None else Live(False, 0)
-    open_ = [r for r in rows if drafts.effective_state(r, live) == "open"]
-    served = [r for r in rows if scope is not None and drafts.label_served(r, live, scope)]
-    served_open = [r for r in served if drafts.effective_state(r, live) == "open"]
-    decided = [r for r in served if r.state in ("published", "rejected")]
+
+    def served(r: DraftRow) -> bool:
+        return scope is not None and drafts.label_served(r, live, scope)
+
+    judged = [r for r in rows if r.actor == requester or served(r)]
+    open_ = [r for r in judged if drafts.effective_state(r, live) == "open"]
+    decided = [r for r in judged if r.state in ("published", "rejected")]
     last = max(decided, key=lambda r: r.decided_at or r.updated_at, default=None)
     meta = code_doc_meta.meta_of(head.metadata) if head is not None else None
     return CodeDraftState(
         source_uri=uri,
-        open_digests=frozenset(m.digest for r in served_open if (m := _draft_meta(r)) is not None),
+        open_digests=frozenset(m.digest for r in open_ if (m := _draft_meta(r)) is not None),
         own_open=next((r for r in open_ if r.actor == requester), None),
-        waiting=served_open[0] if served_open else None,
+        waiting=next((r for r in open_ if served(r)), None),
         live_revision=live.revision,
         live_meta=meta,
         live_is_drafted=(

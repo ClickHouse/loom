@@ -3621,15 +3621,17 @@ badges) and their listing (`open_rows`) leave it out, and `knowledge.draft_decid
 it as a missing draft, before it decides anything and again under the claim
 (`drafts._hidden_from`), as it answers a draft at an address whose live row the reader is
 not served; a publish's `outdated_drafts` names none of it. `code.draft_targets` and
-`code.draft_doc` answer and decide by the code drafts the reader is served alone
-(`code_drafts.code_draft_states`): a call at the inputs of a draft it is not served, open
-or rejected, writes as at an address without that draft, and an address whose newest row,
-a deleted one included, the reader is not served answers as one that holds nothing, its
-live document too, as `knowledge.get` answers it and as the write judges it. The
-requester's own open draft, which its write builds on, comes from every draft of its own.
-An index page states no purpose from a draft the reader is not served (`purpose_lines`).
-Each statement that lists or counts drafts leaves such a draft out itself
-(`document_drafts._served`, `_RECORDED`), so it takes no place under a limit.
+`code.draft_doc` answer and decide by the code drafts the reader is served
+(`code_drafts.code_draft_states`): a call at the inputs of another author's draft it is not
+served, open or rejected, writes as at an address without that draft, and an address whose
+newest row, a deleted one included, the reader is not served answers as one that holds
+nothing, its live document too, as `knowledge.get` answers it and as the write judges it.
+The requester's own drafts decide too, served or not, as its write builds on its own open
+draft and answers its own last decision: a rerun at their inputs answers `unchanged` or
+`skipped` and writes nothing, and an `unchanged` row names no draft the requester is not
+served. An index page states no purpose from a draft the reader is not served
+(`purpose_lines`). Each statement that lists or counts drafts leaves such a draft out
+itself (`document_drafts._served`, `_RECORDED`), so it takes no place under a limit.
 `knowledge.get`'s read of one address's drafts (`document_drafts.of_document`, at most
 1,000) leaves out a draft that records its label the same way; one that records none is
 judged against the address's row after the read (`GetReads.served_rows`), so an outdated
@@ -7293,17 +7295,17 @@ and an erasure of the label a row carries takes it too. A document a hold covers
 with a `label_reached` wait row of the erasure that carries the erasure's reference and
 whose `decision_keys` name the versions the step would take (`version:<n>`; such a row
 names no decision), a `label_reached_drafts` row when the step holds drafts at the address
-too, which it names (`draft:<id>`). A derived shadow
-holds no hold of its own: every target of its target's holds keeps its documents, here as
-in the target's own erasure ([legal holds](legal-holds.md)). Once no hold keeps the
-document, the release leg takes each draft its row names, by its id, then reads the stored
-versions and takes the named ones (`label_reach.release_reached`): the whole
-document when no other version is stored, and the named versions alone when it was written
-again during the hold, since the release cannot judge a version the step never read; a
-version written after the release's read goes with a whole document. A document it takes
-whole takes every episode at its address. In a derived shadow, before the versions it
-takes alone go, go the open rows and every version of the episodes of their labels that no
-other version carries: the labels are read from the versions' rows of `loom.documents`,
+too, which it names (`draft:<id>`). A derived shadow holds no hold of its own: every
+target of its target's holds keeps its documents, here as in the target's own erasure
+([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg
+takes each draft its row names, by its id, then reads the stored versions and takes
+the named ones (`label_reach.release_reached`): the whole document when no other
+version is stored, and the named versions alone when it was written again during the
+hold, since the release cannot judge a version the step never read; a version written
+after the release's read goes with a whole document. A document it takes whole takes
+every episode at its address. In a derived shadow, before the versions it takes alone
+go, go the open rows and every version of the episodes of their labels that no other
+version carries: the labels are read from the versions' rows of `loom.documents`,
 which go last, so a release stopped part way reads them again while one is left. The same
 sweep runs again once the versions went, with the labels read, for an episode a wave wrote
 of one of them meanwhile: a pass raises an episode from a taken version's parse while it
@@ -7311,13 +7313,13 @@ is still in force, and reads that version's label from its row. An episode there
 label neither a stored version nor a taken one carries stays. Their vector copies go at
 the leg's index rebuild, which keeps the row waiting until they are gone, as for every
 other runner. Meanwhile the receipt counts the document in `held_skipped` and
-`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target, and an address whose wait row names drafts alone as one document. The
-memory index of each namespace that lost a row, and the document index of each that lost
-a document or version with vector copies, are built again at their next audit; the
-document index's rebuild is asked for once the documents are gone, also when the step
-stopped part way, since a rerun no longer finds them. A page of whole documents, in the
-step or at the release, reads the document index's two tables,
+`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's
+document under its target, and an address whose wait row names drafts alone as one
+document. The memory index of each namespace that lost a row, and the document index of
+each that lost a document or version with vector copies, are built again at their next
+audit; the document index's rebuild is asked for once the documents are gone, also when
+the step stopped part way, since a rerun no longer finds them. A page of whole
+documents, in the step or at the release, reads the document index's two tables,
 `loom.chunk_vectors_staging` and `loom.chunk_vectors`, before its steps; a page whose
 documents had no vector copy in either reads both again after them, once
 `chunk_ivf.recentre` waited out the index build's fill statements that may have read their

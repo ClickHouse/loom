@@ -336,18 +336,31 @@ def _step(state: code_drafts.CodeDraftState, digest: str) -> dd.Step:
 
 
 @pytest.mark.parametrize("left_out", [True, False], ids=["left-out", "holds"])
-async def test_states_answer_and_decide_over_the_drafts_the_requester_is_served(
+async def test_states_answer_and_decide_over_the_drafts_the_requester_is_served_or_wrote(
     monkeypatch: pytest.MonkeyPatch, left_out: bool
 ) -> None:
-    """Bob's newest open code draft, the requester's own and the newest rejected one
-    record a label that carries ENTRY; Carol's records none. Fails when a requester that
-    label leaves out is answered Bob's draft or the rejection (`code.draft_targets` and
-    `code.draft_doc` serve its id, review link, and the reject's person, date and note),
-    or when either decides what `code.draft_doc` does: its inputs read drafted or
-    rejected, and the call answers `unchanged` or `skipped` by a draft it is not served.
-    The requester's own draft is the one its write builds on, whether or not served."""
+    """Bob's newest open code draft, the newest rejected one, and the requester's own open
+    draft and own rejected one record a label that carries ENTRY; Carol's records none.
+    Fails when a requester that label leaves out is answered Bob's draft or Dave's
+    rejection (`code.draft_targets` and `code.draft_doc` serve its id, review link, and
+    the reject's person, date and note), or when either decides what `code.draft_doc`
+    does: its inputs read drafted or rejected, and the call answers `unchanged` or
+    `skipped` by a draft it is not served. Fails too when its own drafts do not decide a
+    rerun, served or not: its write builds on its own open draft and answers its own last
+    decision, so a rerun at their inputs answers `unchanged` or `skipped` and writes
+    nothing, the `unchanged` row naming no draft it is not served."""
     _leaving_out(left_out)
     labelled = {"reach_removed": (ENTRY,), "label_recorded": "computed"}
+    own_rejected = _draft(
+        5,
+        "human:alice",
+        state="rejected",
+        digest="f" * 64,
+        decided_by="human:carol",
+        decided_at=AT + timedelta(minutes=30),
+        state_note="not now",
+        **labelled,
+    )
     rejected = _draft(
         4,
         "human:dave",
@@ -361,15 +374,18 @@ async def test_states_answer_and_decide_over_the_drafts_the_requester_is_served(
     bob = _draft(3, "human:bob", digest="b" * 64, **labelled)
     carol = _draft(2, "human:carol", digest="c" * 64)
     alice = _draft(1, "human:alice", digest="a" * 64, **labelled)
-    _states(monkeypatch, [rejected, bob, carol, alice], {})
+    _states(monkeypatch, [own_rejected, rejected, bob, carol, alice], {})
     state = (await code_drafts.code_draft_states("o", "ns", [URI], requester="human:alice"))[URI]
+    steps = tuple(_step(state, d * 64) for d in "abdf")
     if left_out:
-        assert (state.waiting, state.rejected) == (carol, None)
-        assert (_step(state, "b" * 64), _step(state, "d" * 64)) == ("write", "write")
-        assert state.open_digests == {"c" * 64}
+        assert state.waiting == carol
+        assert state.rejected is not None and state.rejected.note == "not now"
+        assert steps == ("unchanged", "write", "write", "skipped")
+        assert state.open_digests == {"a" * 64, "c" * 64}
     else:
-        assert state.waiting == bob and state.rejected is not None
-        assert (_step(state, "b" * 64), _step(state, "d" * 64)) == ("unchanged", "skipped")
+        assert state.waiting == bob
+        assert state.rejected is not None and state.rejected.note == "covered elsewhere"
+        assert steps == ("unchanged", "unchanged", "skipped", "write")
         assert state.open_digests == {"a" * 64, "b" * 64, "c" * 64}
     assert state.own_open == alice
 
@@ -380,24 +396,41 @@ async def test_states_answer_an_address_whose_newest_row_is_hidden_as_one_holdin
 ) -> None:
     """The address's newest row, live or deleted, carries ENTRY, so `knowledge.get`
     answers it as missing to a requester left out of it (`documents.label_hidden`). Fails
-    when an open code draft or a rejection there is answered to that requester, or when
-    one, or the live document, decides what `code.draft_doc` does: its inputs read
-    drafted, rejected or edited. Its own draft over nothing, which its write builds on
-    there, stays its own."""
+    when another author's open code draft or rejection there is answered to that
+    requester, or when one, or the live document, decides what `code.draft_doc` does: its
+    inputs read drafted, rejected or edited. Fails too when the requester's own drafts
+    there do not decide a rerun: its open draft over nothing, which its write builds on,
+    answers `unchanged` and names no draft, and its own rejected one `skipped`, as its
+    write answers its own last decision."""
     _leaving_out(True)
-    waiting = _draft(4, "human:bob", digest="b" * 64, base_revision=1)
+    waiting = _draft(5, "human:bob", digest="b" * 64, base_revision=1)
     rejected = _draft(
-        3, "human:dave", state="rejected", digest="d" * 64, decided_at=AT, base_revision=1
+        4,
+        "human:dave",
+        state="rejected",
+        digest="d" * 64,
+        decided_at=AT + timedelta(hours=2),
+        base_revision=1,
     )
-    own = _draft(2, "human:alice", digest="a" * 64)
+    own = _draft(3, "human:alice", digest="a" * 64)
+    own_rejected = _draft(
+        2,
+        "human:alice",
+        state="rejected",
+        digest="f" * 64,
+        decided_by="human:carol",
+        decided_at=AT + timedelta(hours=1),
+        state_note="not now",
+    )
     heads: dict[str, drafts_app.LiveHead] = {}
     if newest == "live":
         heads[URI] = drafts_app.LiveHead(Live(True, 1), meta_json(_meta("e" * 64)), "f" * 64)
-    _states(monkeypatch, [waiting, rejected, own], heads, hidden={URI})
+    _states(monkeypatch, [waiting, rejected, own, own_rejected], heads, hidden={URI})
     state = (await code_drafts.code_draft_states("o", "ns", [URI], requester="human:alice"))[URI]
-    assert (state.waiting, state.rejected) == (None, None)
-    assert [_step(state, d * 64) for d in "bde"] == ["write"] * 3
-    assert (state.open_digests, state.live_revision, state.live_meta) == (frozenset(), 0, None)
+    assert state.waiting is None
+    assert [_step(state, d * 64) for d in "bdeaf"] == ["write"] * 3 + ["unchanged", "skipped"]
+    assert state.rejected is not None and state.rejected.note == "not now"
+    assert (state.open_digests, state.live_revision, state.live_meta) == ({"a" * 64}, 0, None)
     assert state.own_open == own
 
 

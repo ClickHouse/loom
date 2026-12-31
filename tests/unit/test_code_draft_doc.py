@@ -154,6 +154,8 @@ class Drafts:
     writes: list[dict[str, Any]] = field(default_factory=list)
     cap_after: int | None = None
     protected: set[str] = field(default_factory=set)  # addresses refused to the caller
+    # addresses where a version the caller does not read is held: the write refuses 422
+    held: set[str] = field(default_factory=set)
 
     async def refuse_protected(self, _org: str, _ns: str, uri: str) -> None:
         if uri in self.protected:
@@ -184,6 +186,8 @@ class Drafts:
 
     async def write(self, _org: str, namespace: str, uri: str, **kw: Any) -> CodeDraftResult:
         await self.refuse_protected(_org, namespace, uri)
+        if uri in self.held:
+            raise ValidationError("held", reason="row_key_held")
         if self.cap_after is not None and len(self.writes) >= self.cap_after:
             raise DraftLimitError("too many", reason="author_drafts_max")
         self.writes.append({"namespace": namespace, "uri": uri, **kw})
@@ -1244,6 +1248,47 @@ async def test_a_tree_passes_over_a_protected_module(
     assert answer.degraded == ["protected_skipped"]
     assert answer.next_cursor is None and answer.remaining == 0
     assert len(model.prompts) == 2  # m0 and m2
+
+
+@pytest.mark.parametrize("held", ["code-doc:svc/m1", "code-doc-index:svc"])
+async def test_a_tree_passes_over_a_document_stored_where_a_hidden_version_is_held(
+    world: World, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """The write of a document stored where a version the caller does not read is held is
+    refused 422 `row_key_held` (its draft would remove that version) for one path, and so
+    at every rerun. Fails when a tree stops there: it passes the module or the index page
+    over, says so in `degraded`, and keeps its rows, and the tree reaches its index page
+    and ends. A 422 of another reason still refuses the call."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(3)}}
+    world.index.groups = [f"svc/m{i}" for i in range(3)]
+    world.drafts.held = {held}
+    _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+    answer = await _call(path="svc", tree=True)
+    written = ["code-doc:svc/m0", "code-doc:svc/m1", "code-doc:svc/m2", "code-doc-index:svc"]
+    assert [r.source_uri for r in answer.documents] == [u for u in written if u != held]
+    assert answer.degraded == ["row_key_held_skipped"]
+    assert answer.next_cursor is None and answer.remaining == 0
+    if held == "code-doc:svc/m1":
+        with pytest.raises(ValidationError) as refused:
+            await _call(path="svc/m1")
+        assert refused.value.extra["reason"] == "row_key_held"
+
+
+async def test_a_tree_stops_at_a_refusal_it_does_not_pass_over(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a tree passes over a 422 other than `row_key_held`: the refusal is the
+    call's."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(2)}}
+    world.index.groups = [f"svc/m{i}" for i in range(2)]
+    _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+
+    async def refused(*_a: Any, **_k: Any) -> CodeDraftResult:
+        raise ValidationError("too wide", reason="label_too_wide")
+
+    monkeypatch.setattr(code_drafts, "write_code_draft", refused)
+    with pytest.raises(ValidationError, match="too wide"):
+        await _call(path="svc", tree=True)
 
 
 async def test_a_tree_passes_over_a_module_its_paths_entry_refuses(world: World) -> None:

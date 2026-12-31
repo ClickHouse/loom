@@ -1351,9 +1351,11 @@ one of another caller's draft or of a live document, since the row that states i
 show that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts
 cap stops a tree with `stopped` and the rows written so far. A document a person protected
 against agents' writes refuses an agent's call before any model is asked: a tree passes it
-over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
-module whose path a document's `paths` entry cannot hold is passed over with
-`paths_refused_skipped`, and a one-path call on it answers 422.
+over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. The
+write of a document stored where a version you do not read is held is refused: a tree
+passes it over with `row_key_held_skipped`, and a one-path call answers 422
+`row_key_held`. A module whose path a document's `paths` entry cannot hold is passed over
+with `paths_refused_skipped`, and a one-path call on it answers 422.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is not
 indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;
