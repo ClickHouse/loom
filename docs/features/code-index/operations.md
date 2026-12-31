@@ -1124,11 +1124,14 @@ two matching `lines` of at most 120 characters:
 - `reason` is the unit's rank in the lexical leg's pool (`words`) and the vector
   leg's (`meaning`), or the leg that proposed it: `exact name` for a symbol-table
   match, `named in the query` for a definition the query names.
-- `lines` are the lines that hold most of the query's words. Each has its line number
-  when the indexed body covers the span line for line; a class skeleton's lines have none.
+- `lines` are the lines that hold most of the query's words. A line has its file
+  number when the index can map it to source. A comment prepended to a function
+  has no number. The source after it keeps its file numbers. Class skeletons and
+  chunks with a split line have no line numbers.
 - The first place has `body` in place of `lines` when the source is at most 30 lines
   and it is the only result or its score is at least twice the second's. The body
-  must fit alongside every place before MCP adds matching lines.
+  must cover the source span line for line and fit alongside every place before
+  MCP adds matching lines.
 - A place also has `description` on the first three results when the index holds one,
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
