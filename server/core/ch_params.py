@@ -166,10 +166,10 @@ def folded_names(param: str) -> str:
 def spelled(value: str, param: str = "spellings") -> str:
     """A condition that `value` (SQL text) is one of the names bound as `param`, both
     folded with `lowerUTF8` (`folded_names`). `has` with the folded list on the left, which
-    a bloom index on `lowerUTF8(value)` serves. Measured, `has` of the list folded in the
+    a bloom index on `lowerUTF8(value)` serves. As measured, `has` of the list folded in the
     statement checks each name for each row it reads, where `has` of a bound list runs as a
-    set lookup: for a few names, such as a user's or a person's spellings; a longer list
-    takes `spelled_in`."""
+    set lookup. It suits a few names, such as a user's or a person's spellings; a longer
+    list takes `spelled_in`."""
     return f"has({folded_names(param)}, lowerUTF8({value}))"
 
 
