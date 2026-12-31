@@ -99,6 +99,35 @@ async def test_a_slow_group_is_read_once_and_holds_back_no_other(store: _Store) 
 
 
 @pytest.mark.asyncio
+async def test_a_group_is_read_as_the_org_s_own_and_not_the_caller_s(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every reader of the namespace shares a group's read, so its statements carry their
+    own tag, the org's quota key and the org's tenant key, and the caller keeps its own.
+    Fails when the read counts under the `-` tenant key: the reads of every org's groups
+    would then share the slots the tenant reserve leaves one key."""
+    from server.core import ch, tenant_pool
+
+    seen: list[tuple[str, str, str]] = []
+    group_rows = store.group_rows
+
+    async def noted(org: str, namespace: str, group: Group, **kw: Any) -> Any:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
+        return await group_rows(org, namespace, group, **kw)
+
+    monkeypatch.setattr(clean_up.store, "group_rows", noted)
+
+    async def call() -> tuple[str, str, str]:
+        ch.set_query_tag("memory.clean_up req-1")
+        ch.set_quota_key("o:alice")
+        await clean_up.report("o", "n", ("misleading",))
+        return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
+
+    assert await asyncio.create_task(call()) == ("memory.clean_up req-1", "o:alice", "-")
+    assert seen == [("memory.clean_up", "o:", "o")]
+
+
+@pytest.mark.asyncio
 async def test_no_receipts_judge_no_read(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     found = await clean_up.report("o", "n", GROUPS)
