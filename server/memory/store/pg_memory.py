@@ -4801,15 +4801,21 @@ async def status_before(
 async def status_at_version(key: IdentityKey, memory_id: str, version: int) -> str | None:
     """The status of the journal's revision of `key` holding `memory_id` at `version`, as
     the request's label scope reads it (that of the name's target, over the payload's row,
-    `label_scope.where_pg`); None where the journal holds no such revision the scope admits,
-    as for one below its namespace's floor, which ClickHouse's history holds."""
+    `label_scope.where_pg`, rendered for the history as ClickHouse's read of it is, so the
+    reader's own rows of a set read on those rows alone are let in); None where the journal
+    holds no such revision the scope admits, as for one below its namespace's floor, which
+    ClickHouse's history holds."""
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.unstorable([org, namespace]):
         return None
     args: list[Any] = [org, namespace, agent, user_id, session_id, memory_key]
     args += [UUID(memory_id), version]
     admitted = await label_scope.where_pg(
-        args, org=org, targets=[target_of(namespace)], row=_PAYLOAD_ROW
+        args,
+        org=org,
+        targets=[target_of(namespace)],
+        row=_PAYLOAD_ROW,
+        table="loom.memory_versions",
     )
     r = await pg.fetchrow(
         f"SELECT coalesce({_PAYLOAD_ROW}->>'status', 'active') AS status "

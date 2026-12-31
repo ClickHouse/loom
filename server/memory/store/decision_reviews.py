@@ -15,8 +15,9 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.ch_writes import encodable_row
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain import trust
@@ -201,12 +202,14 @@ LIMIT {{read_plus_one:UInt32}}
 """
 # At `/*readable*/`, with decisions stored in a derived shadow (`records_of`'s `apart`):
 # a record of one of them only when made on the version of its row the request was served
-# or on one the request's label scope admits (`{in_label}`, `label_scope.where_stored`),
-# each matched on the record's own row key too, so a record of another row key of the id
-# (a person's kept version) folds for no other row holding the same version number.
-# That term names no table, so it lets in no version an open publication request names,
-# which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no history
-# read admits one. Version 0, which a build before migration 535 stores, names neither.
+# or on one the request's label scope admits (`{in_label}`, the scope of the stored names'
+# targets, rendered for the history, so the reader's own rows of a set read on those rows
+# alone are let in), each matched on the record's own row key too, so a record of another
+# row key of the id (a person's kept version) folds for no other row holding the same
+# version number. The history is no table of the live heads, so the term lets in no
+# version an open publication request names, which only a read of those heads does
+# (`label_scope.REQUESTED_TABLES`), as no history read admits one. Version 0, which a
+# build before migration 535 stores, names neither.
 _READABLE_SQL: Final = """
   AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
        OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version)
@@ -248,13 +251,24 @@ async def records_of(
     request was served or one of that row the request's label scope admits
     (`_READABLE_SQL`). The test runs in the statement, so the cap and the bound count no
     other record. A decision whose id is no UUID has no records and is left out of that
-    test too."""
+    test too.
+
+    The table holds no label, so a pair's records are read whatever its caller reads: in a
+    shadow, those made on a version of a label set the request does not read, which the
+    test drops after reading them, and under a namespace's own name, those of a shadow
+    sorted beside it in a merged granule. So a read with `apart` holds the request's store
+    figures back by the scope its test renders, and one without by the org
+    (`request_work.withhold_store_parts_under`, `withhold_store_parts_in`), before its
+    first statement, whatever it finds."""
     client = ch or _default_client()
     apart = [
         a._replace(memory_id=mid, served=int(a.served or 0))
         for a in apart
         if (mid := _uuid_text(a.memory_id))
     ]
+    wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
+    if not wanted:
+        return RecordsRead({}, frozenset())
     readable, extra = "", dict[str, Any]()
     if apart:
         extra = {
@@ -263,12 +277,13 @@ async def records_of(
             "keys": sorted({a[:5] for a in apart}),
             "ids": sorted({a.memory_id for a in apart}),
         }
-        in_label = await label_scope.where_stored(
-            extra, org=org, stored={a.namespace for a in apart}
-        )
+        label = await label_scope.scope(org, {target_of(a.namespace) for a in apart})
+        await request_work.withhold_store_parts_under(org, label)
+        in_label = label_scope.namespaces_sql(label, extra, table="loom.memory_versions")
         readable = _READABLE_SQL.replace("{in_label}", in_label)
+    else:
+        await request_work.withhold_store_parts_in(org)
     statement = _RECORDS_SQL.replace("/*readable*/", readable)
-    wanted = sorted({(ns, mid) for ns, mid in ((ns, _uuid_text(m)) for ns, m in pairs) if mid})
     rows_by: dict[Pair, list[dict[str, Any]]] = {}
     for todo in ch_params.chunks(wanted):
         while todo:

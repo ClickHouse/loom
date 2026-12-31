@@ -750,7 +750,12 @@ async def scoped_record_rows(
     them: a record write links the record it stored, and the decision extractor reads the
     key a decision of its scope stands at. Under Postgres the namespaces' heads, judged as
     the record write judges the head it folds onto (`pg_records.scoped_heads`). The keys
-    go in parts of `ch_params.chunks`, each one keyed read."""
+    go in parts of `ch_params.chunks`, each one keyed read. A key's records are read by
+    the names and judged after the merge, so the read holds the request's store figures
+    back by the scope it renders before its first statement, whatever it finds
+    (`request_work.withhold_store_parts_under`): one that leaves the namespace's removed
+    records out always, and the plain filter, `for_write`'s among them, where the org may
+    hold a labelled row. No key, no statement and no hold."""
     wanted = sorted(set(refs))
     if not wanted:
         return []
@@ -759,6 +764,7 @@ async def scoped_record_rows(
         label = label_scope.every_row(*targets)
     else:
         label = label_scope.without_shadows(await label_scope.scope(org, targets))
+    await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
         return await pg_records.scoped_heads(org, wanted, label, include_ended=for_write)
     ch = ch or _default_client()
@@ -914,11 +920,18 @@ async def kind_record_history(
     agent, user_id, session_id), oldest first, the newest
     `KIND_RECORD_HISTORY_PER_WRITER` of each, with its label columns, which a read that
     serves what a record states notes; the writers bound a slice at a time. Read from
-    ClickHouse under either authority, as every record is."""
+    ClickHouse under either authority, as every record is. The writers' records are read
+    by the names and judged after the merge, so the read holds the request's store
+    figures back by its scope before its first statement, whatever it finds
+    (`request_work.withhold_store_parts_under`). No writer, no statement and no hold."""
+    if not writers:
+        return []
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     ch = ch or _default_client()
     per = KIND_RECORD_HISTORY_PER_WRITER
     params: dict[str, Any] = {"org": org, "schema": schema, "per": per}
-    sql = await label_scope.filled(_KIND_RECORD_HISTORY, params, org=org, targets=[namespace])
+    sql = label_scope.fill(_KIND_RECORD_HISTORY, label, params)
     rows: list[dict[str, Any]] = []
     for part in chunks(list(writers)):
         keys = sorted({key for key, *_ in part})
@@ -1159,11 +1172,16 @@ async def decision_record_versions(
 
     Under Postgres an active version is its key's head, and the rest are read from the
     record history; `heads` False (a retry) reads the history alone, since a head has no
-    replica lag."""
+    replica lag. Either read takes the pairs by the names and judges what it reads after,
+    so it holds the request's store figures back by its scope before its first statement,
+    whatever it finds (`request_work.withhold_store_parts_under`). No pair, no statement
+    and no hold."""
     # (key, the id as ClickHouse spells it) -> the id as given.
     pairs = {(k, rid): r for k, r in refs if k and (rid := _canonical_uuid(r))}
     if not pairs:
         return []
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
     ch = ch or _default_client()
     if pg.enabled():
         rows = await pg_records.heads_of_pairs(org, namespace, SCHEMA_NAME, pairs) if heads else []
@@ -1171,15 +1189,11 @@ async def decision_record_versions(
         rest = [p for p in pairs if p not in held]
         if rest:
             params = _pairs_params(org, rest)
-            sql = await label_scope.filled(
-                _DECISION_HISTORY_VERSIONS, params, org=org, targets=[namespace]
-            )
+            sql = label_scope.fill(_DECISION_HISTORY_VERSIONS, label, params)
             rows += await ch.query_all(sql, params=params)
     else:
         params = _pairs_params(org, list(pairs))
-        sql = await label_scope.filled(
-            _DECISION_RECORD_VERSIONS, params, org=org, targets=[namespace]
-        )
+        sql = label_scope.fill(_DECISION_RECORD_VERSIONS, label, params)
         rows = await ch.query_all(sql, params=params)
     return [
         DecisionRecord(
@@ -1393,6 +1407,15 @@ async def held_decision_record_history(
 async def _record_history(
     org: str, label: label_scope.LabelScope, keys: list[str], ch: _CHClient | None
 ) -> dict[str, RecordHistory]:
+    """The record history of `keys` under `label`. The keys' record versions are read by
+    the names alone and the newest record is judged after, so the read holds the request's
+    store figures back by `label` before its first statement
+    (`request_work.withhold_store_parts_under`), in an org that may hold a labelled row
+    for the plain filter `held_decision_record_history` reads under. No key, no statement
+    and no hold."""
+    if not keys:
+        return {}
+    await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "keys": keys}
     sql = label_scope.fill(_DECISION_RECORD_HISTORY, label, params)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")

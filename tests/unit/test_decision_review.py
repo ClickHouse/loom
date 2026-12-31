@@ -7,6 +7,7 @@ projection that moved is read again, and one still behind is left to the review 
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,7 @@ from server.memory.store.pg_memory import HeadMoved
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.memory_rows import projection_row, sealed
 from tests.unit.test_memory_verify import _sha, _token, _wire
 
 MID = "22222222-2222-4222-8222-222222222222"
@@ -1289,6 +1291,107 @@ async def test_under_postgres_a_version_s_status_is_read_from_the_journal_under_
     assert args[:8] == ("o", shadow, "a", "-", "-", "k", UUID(MID), 200)
     # The shadow's rows only under the set the caller reads, from the payload's row.
     assert "(payload->'row')->>'label_set_id'" in sql and [7] in args[8:]
+
+
+# The reader, who reads set 9 of the shadow on their own rows alone, and another writer.
+OWN_READER, OTHER_WRITER = "human:ana@x", "human:mal@x"
+
+
+def _reads_own_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller reads set 7 of the shadow and set 9 on the rows `OWN_READER` wrote."""
+    shadow = shadow_of("ns")
+    scope = LabelScope(
+        targets=("ns",),
+        shadows={shadow: (7,)},
+        own_only={shadow: frozenset({9})},
+        own_actor=OWN_READER,
+        loaded={shadow: frozenset({7, 8, 9})},
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_readers_own_version_answers_its_status_and_folds_its_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A shadow-stored decision (`shadow_decision`) whose history holds version 150, which
+    the caller wrote, and version 160, which another writer wrote, both rejected under set
+    9, which the caller reads on their own rows alone, with the caller's confirm on each, on
+    clickhouse-local. The history read answers the status of version 150, and the records
+    read folds the confirm made on it, as the head read admits that version; version 160
+    answers neither. Fails when either read renders its condition with no table, which has
+    no own-row term and leaves version 150 out too."""
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (150, OWN_READER, "confirm", T0),
+        (160, OWN_READER, "confirm", T0 + timedelta(minutes=1)),
+    )
+    ident = {"org": "o", "namespace": head.namespace, "agent": head.agent, "user_id": "-"}
+    ident |= {"session_id": "-", "memory_key": head.memory_key, "memory_id": MID}
+    content = {"memory_type": "decision", "value": VALUE, "content_sha256": SHA}
+    content |= {"label_set_id": 9, "input_namespaces": ["r1#0"], "status": "rejected"}
+    await kept.insert(
+        "loom.memory_versions",
+        [
+            {**ident, **content, "version": 150, "actor": OWN_READER},
+            {**ident, **content, "version": 160, "actor": OTHER_WRITER},
+        ],
+    )
+    _reads_own_rows(monkeypatch)
+    assert [await history.status_at_version(head, v, ch=kept) for v in (150, 160)] == [
+        "rejected",
+        "",
+    ]
+    served = store.Apart(head.namespace, head.agent, "-", "-", head.memory_key, MID, 200)
+    read = await _RECORDS_OF("o", [(head.namespace, MID)], apart=[served], ch=kept)
+    assert [r.review_id for r in read.by_id.get(MID, [])] == ["confirm-150"]
+
+
+async def test_under_postgres_the_journal_finds_the_readers_own_version_by_its_stored_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The journal's read of the status of a version the caller wrote under a set they read
+    on their own rows alone tests, on the payload's row, the field a journal row stores its
+    writer in, as the commit stores the row (`encode_row`, `slim_row`, sealed under its
+    memory's key), bound to the caller. Fails when no term binds the caller, or when the
+    term names a field the payload does not hold, or holds sealed, which matches no
+    revision: either answers the status of no version the caller wrote."""
+    _reads_own_rows(monkeypatch)
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any] | None:
+        sent.append((sql, args))
+        return None
+
+    monkeypatch.setattr(pg_memory.pg, "fetchrow", fetchrow)
+    shadow = shadow_of("ns")
+    key = ("o", shadow, "a", "-", "-", "k")
+    assert await pg_memory.status_at_version(key, MID, 150) is None
+    ((sql, args),) = sent
+    tested = {
+        field: args[int(n) - 1]
+        for field, n in re.findall(r"\(payload->'row'\)->>'(\w+)' = \$(\d+)::text", sql)
+    }
+    writers = [f for f, v in tested.items() if v == OWN_READER]
+    assert len(writers) == 1, f"no one field of the journal's row is bound to the caller: {tested}"
+    (writer,) = writers
+    row = projection_row(
+        org="o",
+        namespace=shadow,
+        agent="a",
+        memory_key="k",
+        memory_id=MID,
+        version=150,
+        label_set_id=9,
+        actor=OWN_READER,
+    )
+    stored = sealed(pg_memory.slim_row(pg_memory.encode_row(row)))
+    assert stored[writer] == OWN_READER
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
