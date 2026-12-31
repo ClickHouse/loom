@@ -32701,7 +32701,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1141. **On ClickHouse a copy written only over the heads it read refuses a row deleted
+1244. **On ClickHouse a copy written only over the heads it read refuses a row deleted
       since as a deletion** (no migration, no setting, no wire field; no stored row
       changes shape; `lifecycle.insert_versions_over_heads`). Under the ClickHouse
       authority N checks every live copy, also one written with exact-head admission or
