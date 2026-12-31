@@ -12948,15 +12948,34 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
-purges a deleted transcript that held the person, `credential_revoked`, as a Slack
-source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote, or one no person wrote in under
-its bot thread rule), `purged_at` when it
-was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet, and before
-`not_found` when no row is left, or none the caller may read. A removal a legal hold
-deferred answers nothing: the document restores as any deleted one
+purges a deleted transcript that held the person, `credential_revoked`, as a Slack source
+whose token stayed revoked purges its copies, or `excluded_author`, as a chat source
+removes a thread only authors it leaves out wrote, or one no person wrote in under its
+bot thread rule), `purged_at` when it was purged (when it was removed, while the purge is
+still to run), and `doc_id` the removed document. Restore answers it whether or not the
+purge has run yet (a document stored in the derived shadow, only until its purge runs,
+below), and before `not_found` when no row is left, or none the caller may read. A
+removal a legal hold deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
+
+A document a labelled write stored is restored with its label, for a caller the label
+admits, and its audit row carries the label, so only the label's readers list it. One
+stored in the namespace's derived shadow and removed for privacy answers `purged` until
+its purge runs: its privacy record is filed with it there, where restore reads only
+beside a row the caller may read, so once the purge has run the address answers
+`not_found`, or as the tombstone a labelled write left under the namespace answers. A
+document whose label leaves the caller out answers as an empty address and takes nothing
+from its row: `not_found`, or `purged` with the cause, time and `doc_id` of the address's
+newest privacy record filed under the namespace; the records filed under the derived
+shadow are not read for it. The address holds one document whatever its label: a deleted
+version is not restored while another version is live there, which answers `live`, or as
+an empty address when its label leaves the caller out, and a version deleted after it,
+whose label leaves the caller out, keeps an earlier deleted one from coming back
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). Another
+person's kept version of the document is no such version: the shared document is restored
+beside it and answered as at an address with no kept version, and the person who keeps it
+is answered `live` with it ([kept
+versions](../architecture/labels.md#kept-versions-and-sharing)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
 horizon brought back has no text left in either store, so it answers `not_restorable`
