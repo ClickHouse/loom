@@ -257,7 +257,6 @@ def store(monkeypatch: pytest.MonkeyPatch, recorded: Recorded) -> MemoryStore:
 
     monkeypatch.setattr(labels, "items_of_set", items_of_set)
     monkeypatch.setattr(label_scope, "_loader", loader)
-    # The key read over the target and the shadow rows the request may read.
     read_both_names(monkeypatch, store)
     monkeypatch.setattr(labels, "per_item_ready", ready)
     monkeypatch.setattr(labels, "item_set_for", item_set)
