@@ -1145,16 +1145,18 @@ namespace, in groups of at most 500 keys:
    not joined. A decision whose label loosened after a call recorded it (a removal entry
    dropped, a move back into the namespace) keeps the label that admits fewer readers. The
    cascade's purge and a rederive's take no per-key lock, but their fences over one key
-   exclude each other, and the record's writes are marked uncertain like the deletes: a
-   write cut on the client, which the server may still commit, leaves the fence held to
-   its time to live, as a cut delete does, so two calls' records never overlap. An edge is
-   written at its version read plus one, so a later call over the same heads writes
-   nothing. The edges are read back, and one a rewrite took between the read and the write
-   is written again at its new version, in at most three writes in all; an edge still to
-   write after them stops the group before any delete, for its caller's next call. An
-   erasure's purge records none, since its confirm deletes every edge of its keys, nor
-   does a decision move's, whose `deleted` edges no count takes. The fence holds every
-   write of the namespace back until the deletes; then the
+   exclude each other, and each of the record's writes is marked uncertain while it runs,
+   like the deletes: a write cut on the client, which the server may still commit, leaves
+   the fence held to its time to live, as a cut delete does, so two calls' records never
+   overlap. A failed read of the record (of the heads, the labels or the read back) leaves
+   no write in flight, and the fence is released. An edge is written at its version read
+   plus one, so a later call over the same heads writes nothing. The edges are read back,
+   and one a rewrite took between the read and the write is written again at its new
+   version, in at most three writes in all; an edge still to write after them stops the
+   group before any delete, for its caller's next call. An erasure's purge records none,
+   since its confirm deletes every edge of its keys, nor does a decision move's, whose
+   `deleted` edges no count takes. The fence holds every write of the namespace back until
+   the deletes; then the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers, usage
    counters and content keys of every id, in one transaction with the commit's lock order
    (heads, generations, deliveries) that marks the org owed a content key retirement last

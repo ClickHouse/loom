@@ -22,7 +22,7 @@ from server.core.naming import is_shadow, shadow_of
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.labels import SUPERSEDED_TRACE
-from server.memory.domain.lineage import EXTRACTOR_AGENT, MOVED_CAUSE
+from server.memory.domain.lineage import ERASURE_CAUSE, EXTRACTOR_AGENT, MOVED_CAUSE
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
@@ -53,8 +53,10 @@ class _World:
         self.edge_writes: list[tuple[list[Any], dict[str, Any]]] = []
         # Each call's labels recorded on the edges: key -> (head's memory id, label).
         self.labels: list[dict[tuple, tuple[str, Any]]] = []
-        # What the record raises once its write was sent, if anything.
-        self.record_raises: BaseException | None = None
+        # What the record raises, if anything, and whether a write of it was in flight,
+        # which the store marks uncertain; and what the head read inside the fence raises.
+        self.record_raises: tuple[BaseException, bool] | None = None
+        self.fence_heads_raise: BaseException | None = None
         # Each fence block's end: released (True), or left to expire, marked uncertain.
         self.released: list[bool] = []
         self.fences: list[dict[str, Any]] = []
@@ -124,6 +126,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         # The read under the keys' other name, for the keys the namespace holds no head of.
         note("heads:other" if any(is_shadow(k[1]) for k in keys) else "heads")
         assert kw == {"sequential": True, "include_tombstoned": True}
+        if w.inside and w.fence_heads_raise is not None:
+            raise w.fence_heads_raise
         found = w.heads if not w.inside or w.heads_in_fence is None else w.heads_in_fence
         return {k: found[k] for k in keys if k in found}
 
@@ -270,11 +274,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.edge_writes.append((list(edges), kw))
         return len(edges)
 
-    async def record_purged_labels(org: str, heads: dict) -> None:
+    async def record_purged_labels(
+        org: str, heads: dict, *, uncertain: Callable[[bool], None]
+    ) -> None:
         note("labels")
         w.labels.append(dict(heads))
         if w.record_raises is not None:
-            raise w.record_raises
+            raised, in_write = w.record_raises
+            if in_write:
+                uncertain(True)
+            raise raised
 
     async def downgrade(org: str, ns: str, key: str) -> tuple[int, int]:
         note("downgrade")
@@ -831,7 +840,7 @@ async def test_the_labels_recorded_are_those_of_the_heads_read_inside_the_fence(
     assert log.index("labels@fence") < log.index("rows@fence")
 
 
-@pytest.mark.parametrize("cause", ["erasure", MOVED_CAUSE])
+@pytest.mark.parametrize("cause", [ERASURE_CAUSE, MOVED_CAUSE])
 async def test_an_erasure_or_a_move_records_no_label(world: _World, cause: str) -> None:
     """Fails when an erasure's purge or a decision move's records labels: an erasure's
     confirm deletes every edge of its keys, and no count takes the `deleted` edges a move
@@ -844,27 +853,39 @@ async def test_an_erasure_or_a_move_records_no_label(world: _World, cause: str) 
     assert "heads:other" not in world.log
 
 
+_CUT = BackendUnavailableError("the write was cut", operation="insert")
+_FAILED = BackendUnavailableError("the read failed", operation="select")
+
+
 @pytest.mark.parametrize(
-    ("raised", "released"),
+    ("step", "raised", "released"),
     [
-        (BackendUnavailableError("the write was cut", operation="insert"), False),
-        (PreconditionFailedError("the edges kept changing"), True),
+        ("write", _CUT, False),
+        ("heads", _FAILED, True),
+        ("read", _FAILED, True),
+        ("rounds", PreconditionFailedError("the edges kept changing"), True),
     ],
-    ids=["cut after it was sent", "edges kept changing"],
+    ids=["a write cut after it was sent", "the head read", "a label read", "edges kept changing"],
 )
-async def test_a_record_write_cut_on_the_client_keeps_the_fence_held(
-    world: _World, raised: BaseException, released: bool
+async def test_a_record_keeps_the_fence_held_only_while_a_cut_write_may_land(
+    world: _World, step: str, raised: BaseException, released: bool
 ) -> None:
     """The record's `INSERT ... SELECT` was sent and the client lost it (the fence's
     deadline, a timeout, a closed connection); the server may still commit it. Fails when
     the block releases its stripes: another purge call of the key could enter, record a
     tighter label and read it back, and the cut write, landing later at the same version,
-    would replace it. The block is left marked uncertain, so its leases expire. A record
-    that stops because rewrites kept taking its edges raises after a read, once every
-    write it sent returned, and releases the fence."""
+    would replace it. The store marks the write uncertain on the block's mark, and the
+    block leaves it so. Fails too when a read of the record that raises (the heads inside
+    the fence, a label read, or the one after the last write, which raises
+    PreconditionFailedError once every write it sent returned) leaves the fence held: no
+    write is in flight, and every write of the namespace would be refused busy until the
+    leases' time to live ran out."""
     world.heads = {(ORG, *_key("team", "decision:a")): _head("m-a")}
     world.versions_left = {"decision:a"}
-    world.record_raises = raised
+    if step == "heads":
+        world.fence_heads_raise = raised
+    else:
+        world.record_raises = (raised, step == "write")
     keys = [_key("team", "decision:a")]
     with pytest.raises(type(raised)):
         await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now")

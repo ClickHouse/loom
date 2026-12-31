@@ -664,7 +664,11 @@ def _label_widths(item: tuple[EdgeKey, int, PurgedLabel]) -> tuple[int, int, int
 
 
 async def record_purged_labels(
-    org: str, heads: Mapping[MemoryKey, tuple[str, PurgedLabel]], *, ch: _CHClient | None = None
+    org: str,
+    heads: Mapping[MemoryKey, tuple[str, PurgedLabel]],
+    *,
+    uncertain: Callable[[bool], None],
+    ch: _CHClient | None = None,
 ) -> None:
     """Record on each edge of these decisions but a deleted one the label its purge's
     deleted edge keeps (`set_edge_state`'s `recorded_label`): `heads` maps a key to its
@@ -679,7 +683,12 @@ async def record_purged_labels(
     edges are read back: a rewrite between the read and the write keeps the label the edge
     recorded, so such an edge is written again from its new head. After `_RECORD_ROUNDS`
     writes in all, the first included, an edge still to write raises
-    PreconditionFailedError, which stops the purge before its deletes."""
+    PreconditionFailedError, which stops the purge before its deletes.
+
+    `uncertain` is the caller's fence mark, set while each write runs and cleared once it
+    returns: an `INSERT ... SELECT` cut on the client may still commit, so a write that
+    raises leaves the fence held to its TTL, while a read that raises, or the
+    PreconditionFailedError after the last read, leaves nothing in flight."""
     if not heads:
         return
     client = ch or _default_client()
@@ -707,7 +716,9 @@ async def record_purged_labels(
                     "vers": [version for _, version, _ in part],
                     "labels": [_bound(label) for _, _, label in part],
                 }
+                uncertain(True)
                 await client.execute(_RECORD_LABELS, bound)
+                uncertain(False)
     raise PreconditionFailedError("a purged decision's edges kept changing while recorded")
 
 

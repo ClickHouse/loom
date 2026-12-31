@@ -692,16 +692,7 @@ async def _purge_group(
         if held_at is not None:
             await _unmoved(identities, held_at)
         if labels:
-            # An `INSERT ... SELECT` cut on the client can still commit, so a raise keeps
-            # the stripes held to their TTL, as for the deletes; PreconditionFailedError
-            # follows a read, once every write it sent returned.
-            uncertain(True)
-            try:
-                await _record_labels(org, identities)
-            except PreconditionFailedError:
-                uncertain(False)
-                raise
-            uncertain(False)
+            await _record_labels(org, identities, uncertain)
         # A write since the prune, which the fence now holds back, may add a name.
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
@@ -773,7 +764,7 @@ async def _purge_group(
     )
 
 
-async def _record_labels(org: str, identities: Sequence[IdentityKey]) -> None:
+async def _record_labels(org: str, identities: Sequence[IdentityKey], uncertain: Uncertain) -> None:
     """Inside the fence, which holds the keys' writes back until the deletes, and which
     two purge calls of one key take one at a time (the cascade's and a rederive's take no
     per-key lock): the heads read, under both names (`_label_heads`), and each one's label
@@ -782,10 +773,11 @@ async def _record_labels(org: str, identities: Sequence[IdentityKey]) -> None:
     the head's, so no record loosens a known label: a later call's fence finds the rows an
     earlier call's deletes took gone, and may read a later incarnation, whose id takes no
     label on the earlier one's edges. A key with no head under either name keeps what was
-    recorded. Its writes are marked uncertain (`deletes`), so a write cut on the client
-    leaves the fence held to its TTL, and no later call's record runs while it may still
-    commit. Edges that rewrites keep taking from the record raise
-    PreconditionFailedError, and the group deletes nothing."""
+    recorded. Its writes are marked uncertain on the fence block's mark while each runs
+    (`uncertain`), so a write cut on the client leaves the fence held to its TTL, and no
+    later call's record runs while it may still commit; a read that fails leaves nothing
+    marked, and the fence is released. Edges that rewrites keep taking from the record
+    raise PreconditionFailedError, and the group deletes nothing."""
     with decision_reads():
         heads = await memory_rows_by_identity_keys(
             identities, sequential=True, include_tombstoned=True
@@ -795,6 +787,7 @@ async def _record_labels(org: str, identities: Sequence[IdentityKey]) -> None:
         await decision_sources.record_purged_labels(
             org,
             {ident[1:]: (str(row.memory_id), purged_label(row)) for ident, row in found.items()},
+            uncertain=uncertain,
         )
 
 

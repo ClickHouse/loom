@@ -3861,7 +3861,9 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     # its rounds and then stops the purge.
     with contextlib.suppress(PreconditionFailedError):
         label = (NS, ("r#0:default_label",))
-        await store.record_purged_labels(ORG, {key: (_UUID, label)}, ch=ch)
+        await store.record_purged_labels(
+            ORG, {key: (_UUID, label)}, uncertain=lambda _: None, ch=ch
+        )
     await store.set_edge_state(
         [edge], state="deleted", cause="retention", recorded_label=True, ch=ch
     )
