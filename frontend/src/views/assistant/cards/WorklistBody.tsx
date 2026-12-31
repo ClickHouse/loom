@@ -1061,9 +1061,23 @@ export function KindSection({
   const scannedWhole = k.total <= SUGGESTIONS_SCAN;
   const shortWithinScan = listedAll && rows.length < WORKLIST_MAX_LIMIT && scannedWhole;
   const noRowAboveScan = listedAll && rows.length === 0 && !scannedWhole;
+  // Every row a read shows the caller is listed: what else the count holds.
+  const countLine =
+    spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length ? countIncludes(spec.unlisted) : null;
+  // The one line a kind draws on what its count holds that no list shows. The heading is
+  // read with it: a List all answer of no row takes the region that said how many rows show
+  // and hands the focus to the heading.
+  const unlistedId = `${id}-unlisted`;
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>
-      <SectionHeading id={id} level={level} label={label} {...countOf(k)} focusable />
+      <SectionHeading
+        id={id}
+        level={level}
+        label={label}
+        {...countOf(k)}
+        focusable
+        describedBy={countLine || noRowAboveScan ? unlistedId : undefined}
+      />
       <p className="text-xs text-text-muted">{k.reason}</p>
       {/* What the List all answer left out, where the card does not already say it. */}
       {all !== null && <DegradedNotes notes={listOf(all.degraded).filter((note) => !shownNotes.includes(note))} />}
@@ -1095,17 +1109,18 @@ export function KindSection({
           Show the other {rows.length - shown.length} listed
         </Link>
       )}
-      {/* Every row a read shows the caller is listed: what else the count holds. */}
-      {spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length && (
-        <p className="text-xs text-text-muted" data-unlisted>
-          {countIncludes(spec.unlisted)}
+      {countLine && (
+        <p id={unlistedId} className="text-xs text-text-muted" data-unlisted>
+          {countLine}
         </p>
       )}
       {/* Where the suggestions past the scan are read. The sentence names the tab, for a card
           whose links are off. */}
       {noRowAboveScan && (
         <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-past-scan>
-          <p data-unlisted>{newestNotShown(SUGGESTIONS_SCAN)}</p>
+          <p id={unlistedId} data-unlisted>
+            {newestNotShown(SUGGESTIONS_SCAN)}
+          </p>
           {linked && (
             <Link
               component="button"

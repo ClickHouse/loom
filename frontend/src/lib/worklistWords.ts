@@ -67,9 +67,10 @@ export const countIncludes = (unlisted: string) => `The count includes ${unliste
 
 /** The line under the suggestions where List all lists none of a count above the `scan`
  *  newest its read examines: what those are, and that the tab, which reads on from where a
- *  page stops, reaches the older ones. The link under it opens that tab. */
+ *  page stops, reaches the older ones. The link under it opens that tab. The scan prints
+ *  ungrouped, as the tab's own line prints its count. */
 export const newestNotShown = (scan: number) =>
-  `The newest ${fmtInt(scan)} suggestions name memories ${NOT_SHOWN}. ` +
+  `The newest ${scan} suggestions name memories ${NOT_SHOWN}. ` +
   "The Review queue's Suggestions tab reads the older ones.";
 export const OPEN_SUGGESTIONS = "Open the suggestions in the Review queue";
 

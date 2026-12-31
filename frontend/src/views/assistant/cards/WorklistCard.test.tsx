@@ -2008,6 +2008,8 @@ describe("Assistant: the worklist card", () => {
       expect(cutLine(card, SUGGESTED)?.textContent ?? null).toBe(cutAt);
       expect(readButton(card, SUGGESTED)).toBeNull();
       expect(tabLink(card)?.textContent ?? null).toBe(unlisted === NEWEST_NOT_SHOWN ? OPEN_SUGGESTIONS : null);
+      // The heading, which takes the focus where the answer lists no row, is read with the line.
+      expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveAccessibleDescription(unlisted ?? "");
       // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
     },
     20_000,
@@ -2028,7 +2030,8 @@ describe("Assistant: the worklist card", () => {
   // Fails when the link under the newest suggestions opens another tab or page, when it
   // stays a link while the card's links are off, or when the line leaves with it: the
   // sentence names the tab for a reader who has no link. Fails too when the focus the List
-  // all button held is dropped: no row takes it there.
+  // all button held is dropped, when the heading that takes it, no row being there, is read
+  // without the line, or when another stop stands between the heading and the link.
   it("opens the Suggestions tab where List all lists none of the newest suggestions", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -2047,9 +2050,15 @@ describe("Assistant: the worklist card", () => {
     await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: `List all: ${SUGGESTED}` }));
     await waitFor(() => expect(drawn(card)).toHaveLength(0));
     expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
-    // The link is the next stop after the heading.
-    expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveFocus();
+    // The region that said how many rows show left with the button: the heading is read
+    // with the line.
+    const heading = within(card).getByRole("heading", { name: SUGGESTED });
+    expect(heading).toHaveFocus();
+    expect(heading).toHaveAccessibleDescription(NEWEST_NOT_SHOWN);
     expect(await axeViolations(card)).toEqual([]);
+    // The link is the next stop after the heading.
+    await userEvent.tab();
+    expect(tabLink(card)).toHaveFocus();
     await userEvent.click(within(section(card, SUGGESTED)).getByRole("button", { name: OPEN_SUGGESTIONS }));
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "suggestions" } });
 
@@ -2057,6 +2066,12 @@ describe("Assistant: the worklist card", () => {
     act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
     expect(tabLink(card)).toBeNull();
     expect(unlistedLine(card)?.textContent).toBe(NEWEST_NOT_SHOWN);
+  });
+
+  // Fails when the line groups the digits of the scan ("1,500"): the tab's line prints its
+  // count ungrouped, and the pages are held to the ungrouped number.
+  it("prints the scan of the newest suggestions ungrouped, as the tab prints its count", () => {
+    expect(newestNotShown(1500)).toBe(NEWEST_NOT_SHOWN.replace("500", "1500"));
   });
 
   // Fails when the dashboard page quotes the line on what the suggestions' count includes,
