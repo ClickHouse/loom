@@ -470,9 +470,8 @@ async def restore_plan(
     alone; nor one matched to a stored version the caller is not served, wherever that
     version lies (`_unserved_kind_rows`). The counts it answers hold those alone: the
     caller counts each row once it is written (`RestoreCounts.count`). Raises 503 when a
-    grant, a seal, the caller's reads or the label state (the label and item sets of the
-    stored versions it matches) cannot be read, and refuses as a write's label does (422
-    `label_too_wide` or `per_item_label_over_limit`)."""
+    grant, the sealing root, the caller's reads or the label state cannot be read, and
+    refuses as a write's label does (422 `label_too_wide` or `per_item_label_over_limit`)."""
     by_version = await _by_version(org, memories, ch=ch)
     unserved = await _unserved_kind_rows(org, memories, by_version)
     out: list[RestoredRow | None] = []
