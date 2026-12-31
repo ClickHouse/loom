@@ -275,7 +275,8 @@ async def _named(org: str, targets: set[Address]) -> tuple[set[Address], dict[Ad
     target."""
     if not targets:
         return set(), {}
-    readable = await link_targets.readable(org, targets)
+    with fail_closed.keeping_unverified():
+        readable = await link_targets.readable(org, targets)
     return readable, await titles(org, sorted(readable))
 
 

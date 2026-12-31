@@ -2272,6 +2272,26 @@ async def test_a_bucket_of_an_org_a_move_fences_is_released_once_its_queue_is_em
     assert released == ([] if keeps == "queue" else [b.name])
 
 
+async def test_a_shut_gate_alone_lets_no_bucket_go(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The content passes take nothing while the cell gate is shut, but a writer keeps its
+    buckets: a gate that shuts for every org must not release every lease of the process."""
+    released: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
+
+    async def release(b: cw.Bucket, **_k: Any) -> None:
+        released.append(b.name)
+
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(cw, "release", release)
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: True)
+    _bucket()
+    await cw.renew_once()
+    await cw.asyncio.gather(*cw._writers.releasing)
+    assert released == []
+
+
 async def test_shutdown_releases_every_lease_at_once_within_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

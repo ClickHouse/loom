@@ -614,8 +614,18 @@ def test_the_authoritys_scrub_clears_the_columns_clickhouse_clears() -> None:
     # The tags keep all but the set-aside note, in both stores.
     assert "'tags', coalesce(" in pg_memory._SCRUBBED
     assert "WHERE NOT starts_with(t.tag, 'set-aside-note:')" in pg_memory._SCRUBBED
-    # Last, so no cleared value overwrites them.
-    assert pg_memory._SCRUBBED.endswith("'redacted_at', $10::text, 'redaction_reason', $11::text)")
+    # Last, so no cleared value overwrites them. The reason is the call's, or the stored
+    # one on a row whose stored reason starts with an expiry's marker, each rewrite judging
+    # the row it rewrites.
+    assert pg_memory._SCRUBBED.endswith(
+        "'redacted_at', $10::text, 'redaction_reason', CASE WHEN starts_with("
+        "row->>'redaction_reason', 'expired:anonymize') THEN row->>'redaction_reason' "
+        "ELSE $11::text END)"
+    )
+    assert (
+        "CASE WHEN starts_with((payload->'row')->>'redaction_reason', 'expired:anonymize') "
+        "THEN (payload->'row')->>'redaction_reason' ELSE $11::text END)"
+    ) in pg_memory._SCRUBBED_PAYLOAD
 
 
 _TAGS = ["perf", "set-aside:other", "set-aside-on:2026-12-15", "set-aside-note:ssn 078-05-1120"]
@@ -649,22 +659,58 @@ def test_a_version_served_from_clickhouse_drops_the_set_aside_note() -> None:
     assert out.tags == _KEPT
 
 
+@pytest.mark.parametrize(
+    ("stored", "left"),
+    [
+        ("expired:anonymize", "expired:anonymize"),
+        ("expired:anonymize|retention", "expired:anonymize|retention"),
+        ("", "leak|admin"),
+        ("first|admin", "leak|admin"),
+    ],
+    ids=["marker", "marker-with-reason", "unredacted", "redacted-before"],
+)
+def test_a_version_served_from_clickhouse_keeps_an_expirys_reason(stored: str, left: str) -> None:
+    """A copy whose own reason starts with the expiry's marker keeps that reason whole, as
+    the authority's rows of such a version do; any other copy takes the reason of its
+    `memory_redactions` row."""
+    from server.memory.store import pg_memory
+    from tests.unit.memory_rows import memory_head
+
+    out = pg_memory._scrubbed(
+        memory_head(org="o", namespace="n", redaction_reason=stored),
+        {"redacted_at": datetime(2026, 2, 1, tzinfo=UTC), "redaction_reason": "leak|admin"},
+    )
+    assert out.redaction_reason == left
+
+
 def test_both_stores_stamp_the_same_versions_under_the_authority() -> None:
     """A copy or a profile version redacted with its rejection reason left is scrubbed
     again in ClickHouse. No row of the authority holds such a reason, as the boot cleared
     it when it sealed them (`sealed_memory.seal_stored`): its heads and journal rewrite the
-    copies and profile versions not redacted yet, and under the authority ClickHouse stamps
-    only those and the named version, so both keep a redacted copy's first time and reason.
+    copies and profile versions not redacted yet and those whose stored reason starts with
+    an expiry's marker, and under the authority ClickHouse stamps only those and the named
+    version, so both keep the first time and reason of a redacted copy without the marker.
     The lease lookup of a retry reads every redacted row."""
     from server.memory.store import pg_memory
 
     assert redaction._REDACTED_ROWS.count(redaction._UNSCRUBBED) == 2
-    for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED_PAYLOADS):
-        assert where.count(" IS NULL") == 2, where
+    for where, row in (
+        (pg_memory._REDACTED_HEADS, "row"),
+        (pg_memory._REDACTED_PAYLOADS, "(payload->'row')"),
+    ):
+        chosen = (
+            f"({row}->>'redacted_at' IS NULL "
+            f"OR starts_with({row}->>'redaction_reason', 'expired:anonymize'))"
+        )
+        # The later copies on the key, then the profile versions built from the memory.
+        assert f"(version = ANY($9::bigint[]) AND {chosen})" in where, where
+        assert where.endswith(f" AND {chosen}))"), where
+        assert where.count(" IS NULL") == where.count(chosen) == 2, where
     every = (pg_memory._REDACTED_HEADS, pg_memory._REDACTED_PAYLOADS, pg_memory._REDACTED_EVER)
     for where in every:
         assert "rejection_reason" not in where
-    assert "redacted_at" not in pg_memory._REDACTED_EVER
+    for stamp in ("redacted_at", "redaction_reason"):
+        assert stamp not in pg_memory._REDACTED_EVER
     stamped = f"if({redaction._STAMPS_ANEW}, "
     assert redaction._MARK_FIRST_REDACTED.count(stamped) == 2
 

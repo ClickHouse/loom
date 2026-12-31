@@ -1,18 +1,19 @@
 """The folded reinforcement signal lives beside the vector table, not on it.
 
-`loom.memory_reinforcement` holds the usage fold's absolute targets per (org, namespace,
-agent, user_id, memory_key), the namespace the memory is stored in (a labelled memory's
-derived shadow), and every read keys a row by the namespace it is stored in. The fold
-inserts a versioned row (ReplacingMergeTree) instead of lightweight-UPDATEing
-`loom.memory_embeddings`, so the vector table carries no patch parts and its codes-first
-read keeps its lazy step. The fact leg reads this table after its fetch for the candidates
-it returned and recomputes the decayed boost here, in Python, with the same formula the SQL
-rank expression uses for the write-time base. A pinned row takes no boost and a locked or
-verified one does not decay (`reads.Hold`). The table holds one row per identity with no
-session and no label column, so two memories of one identity, in two sessions or under two
-label sets, share a row: a row of the namespace takes it only when it was folded for the
-memory the row holds, which the hold read names, and a row of the derived shadow takes none
-(`_own_fold`).
+`loom.memory_folds` holds the usage fold's absolute targets, one row per memory: (org,
+namespace, agent, user_id, memory_key, memory_id). The fold inserts a versioned row
+(ReplacingMergeTree) instead of lightweight-UPDATEing `loom.memory_embeddings`, so the
+vector table carries no patch parts and its codes-first read keeps its lazy step. The fact
+leg reads this table after its fetch for the candidates it returned and recomputes the
+decayed boost here, in Python, with the same formula the SQL rank expression uses for the
+write-time base. A pinned row takes no boost and a locked or verified one does not decay
+(`reads.Hold`).
+
+A row takes the folded row of the memory it holds, which the hold read names, under the
+name the row is stored in: a labelled row's in the derived shadow, apart from the row of
+the namespace that holds the same id (a person's kept version keeps the shared row's id),
+and apart from every other copy of its key, in another session or under another label set.
+So a row's rank never moves with a copy its reader is not served.
 
 Everything that touches the table is in this module: the column set (the
 RMT rule — every column on every row), the insert funnel, the keyed lookup
@@ -23,20 +24,19 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core.datetimes import naive_utc_now
 from server.core.datetimes import to_naive_utc as _naive
-from server.core.naming import is_shadow
 from server.core.repo_base import query_all_sliced
 from server.memory.store.reads import Hold, HoldKey, hold_key
-from server.memory.store.rows import next_version, uuid_or_none
+from server.memory.store.rows import next_version
 
 log = logging.getLogger(__name__)
 
-TABLE = "loom.memory_reinforcement"
+TABLE = "loom.memory_folds"
 
 # Canonical column list — mirrors the table's DDL. A row inserted
 # without one of these lands the schema DEFAULT, which FINAL then surfaces
@@ -47,20 +47,15 @@ REINFORCEMENT_PERSISTED_COLS: dict[str, Any] = {
     "agent": "-",
     "user_id": "-",
     "memory_key": "",
+    "memory_id": "00000000-0000-0000-0000-000000000000",
     "reinforcement_count": 1,
     "last_reinforced_at": None,
-    # The memory the row was folded for (`usage_counters.folded_join`) and its usage totals,
-    # which the build before this one orders the stack and the score list by.
-    "memory_id": "00000000-0000-0000-0000-000000000000",
-    "evidence_total": 0,
-    "recall_total": 0,
-    "last_recalled_at": datetime(1970, 1, 1),  # never recalled
     "version": 0,
 }
 
 
 def build_reinforcement_row(**overrides: Any) -> dict[str, Any]:
-    """A complete `loom.memory_reinforcement` row. Unknown column names raise:
+    """A complete `loom.memory_folds` row. Unknown column names raise:
     a typo'd override is a bug, not a silently dropped value."""
     unknown = [k for k in overrides if k not in REINFORCEMENT_PERSISTED_COLS]
     if unknown:
@@ -82,9 +77,10 @@ async def insert_reinforcement_rows(rows: list[dict[str, Any]], *, ch: Any) -> N
     await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
 
 
-# (namespace, agent, user_id, memory_key): what the fold writes one row per, by the
-# namespace the memory is stored in.
-FoldKey = tuple[str, str, str, str]
+# (namespace, agent, user_id, memory_key): the identity of a stored row, less its session.
+FoldIdentity = tuple[str, str, str, str]
+# A `FoldIdentity` and its memory_id: what the fold writes one row per.
+FoldKey = tuple[str, str, str, str, str]
 
 
 class Folded(NamedTuple):
@@ -92,55 +88,84 @@ class Folded(NamedTuple):
 
     score: int  # `usage_score.helped`
     last: datetime  # when its newest credit was recorded
-    memory_id: str  # the memory it was folded for: a key held in two sessions is two
+
+
+_FOLD_COLUMNS = """
+        SELECT namespace, agent, user_id, memory_key, toString(memory_id) AS mid,
+               argMax(reinforcement_count, version) AS reinforcement_count,
+               argMax(last_reinforced_at, version) AS last_reinforced_at"""
+_BY_MEMORY = "GROUP BY namespace, agent, user_id, memory_key, memory_id"
 
 
 def reinforcement_lookup_sql() -> str:
-    """The keyed post-fetch read: the newest folded values for the candidates'
-    keys in the namespaces their rows are stored in, of one org. A primary-key read (org,
-    namespace lead the sorting key, memory_key is in it); argMax by version is the RMT
-    collapse without FINAL, so the statement is one GROUP BY over a few dozen rows."""
-    return f"""
-        SELECT namespace, agent, user_id, memory_key,
-               argMax(reinforcement_count, version) AS reinforcement_count,
-               argMax(last_reinforced_at, version) AS last_reinforced_at,
-               toString(argMax(memory_id, version)) AS mid
+    """The keyed post-fetch read: the newest folded values of every memory held under
+    the candidates' identities, each under the name it is stored in. A primary-key read
+    (the identity is a prefix of the sorting key); argMax by version is the RMT collapse
+    without FINAL, so the statement is one GROUP BY over a few dozen rows."""
+    return f"""{_FOLD_COLUMNS}
         FROM {TABLE}
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-          AND memory_key IN {{keys:Array(String)}}
-        GROUP BY namespace, agent, user_id, memory_key
+        WHERE org = {{org:String}}
+          AND (namespace, agent, user_id, memory_key)
+              IN {{idents:Array(Tuple(String, String, String, String))}}
+        {_BY_MEMORY}
     """
 
 
-async def fetch_reinforcement(
-    ch: Any, *, org: str, namespaces: Collection[str], memory_keys: Collection[str]
-) -> dict[FoldKey, Folded]:
-    """The newest folded row of each identity that holds one of `memory_keys` in one of
-    `namespaces`, the names the rows asked about are stored in, keyed by the namespace too.
-    No caller asks under a derived shadow's name: a row there takes no folded row
-    (`takes_fold`). `ch` is any client with `query_all(sql, params)` (the repo protocols
-    differ only in parameter spelling, so this is structural by hand). No name or no key
-    reads nothing."""
-    keys = sorted({str(k) for k in memory_keys if k})
-    nss = sorted({str(n) for n in namespaces if n})
-    if not keys or not nss:
-        return {}
-    rows = await query_all_sliced(
-        ch, reinforcement_lookup_sql(), {"org": org, "nss": nss, "keys": keys}, "keys"
-    )
+def folds_by_memory_sql() -> str:
+    """The read of a caller that knows each memory it serves: the newest folded values of
+    those memories alone, by their whole key, so no row of another copy of the key is read."""
+    return f"""{_FOLD_COLUMNS}
+        FROM {TABLE}
+        WHERE org = {{org:String}}
+          AND (namespace, agent, user_id, memory_key, memory_id)
+              IN {{keys:Array(Tuple(String, String, String, String, UUID))}}
+        {_BY_MEMORY}
+    """
+
+
+def _folded_rows(rows: Iterable[Mapping[str, Any]]) -> dict[FoldKey, Folded]:
     out: dict[FoldKey, Folded] = {}
     for r in rows:
         last = r.get("last_reinforced_at")
         if not isinstance(last, datetime):
             continue
-        ident = (
+        key = (
             str(r.get("namespace") or ""),
             str(r.get("agent") or ""),
             str(r.get("user_id") or ""),
             str(r.get("memory_key") or ""),
+            str(r.get("mid") or ""),
         )
-        out[ident] = Folded(int(r.get("reinforcement_count") or 1), last, str(r.get("mid") or ""))
+        out[key] = Folded(int(r.get("reinforcement_count") or 1), last)
     return out
+
+
+async def fetch_reinforcement(
+    ch: Any, *, org: str, idents: Iterable[FoldIdentity]
+) -> dict[FoldKey, Folded]:
+    """The newest folded row of each memory held under one of `idents`, for a caller that
+    learns which memory each row holds only beside this read (the fact leg's holds). It
+    takes the row of the memory a row it reads holds, never another of its identity. `ch`
+    is any client with `query_all(sql, params)` (the repo protocols differ only in
+    parameter spelling, so this is structural by hand)."""
+    wanted = sorted({(str(ns), str(a), str(u), str(k)) for ns, a, u, k in idents if ns and k})
+    if not wanted:
+        return {}
+    rows = await query_all_sliced(
+        ch, reinforcement_lookup_sql(), {"org": org, "idents": wanted}, "idents"
+    )
+    return _folded_rows(rows)
+
+
+async def fetch_folds(ch: Any, *, org: str, keys: Iterable[FoldKey]) -> dict[FoldKey, Folded]:
+    """The newest folded row of each memory of `keys`, and of no other memory: the read of
+    `include_usage` and the instructions plan, which know the memory of every row they
+    serve. Sends no statement when nothing is asked."""
+    wanted = sorted({tuple(map(str, key)) for key in keys if key[3] and key[4]})
+    if not wanted:
+        return {}
+    rows = await query_all_sliced(ch, folds_by_memory_sql(), {"org": org, "keys": wanted}, "keys")
+    return _folded_rows(rows)
 
 
 def _raw_reinforcement(
@@ -178,38 +203,12 @@ class _Plan(NamedTuple):
     hold: Hold
 
 
-def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> bool:
-    """Whether a row stored in `namespace` that holds one of `memory_ids` takes `fold`, the
-    folded row of its identity.
-
-    The fold writes one row per identity with no session and no label column, the values
-    of the memory it folded last, so a row of the derived shadow takes none: whether a copy
-    the reader is not served was folded since would move it, and it ranks by its write-time
-    base. The fold's rows are read by the name each row is stored in, so a kept version in
-    the shadow, which keeps the shared row's id, never takes the shared row's either.
-
-    A row of the namespace itself takes the folded row written for a memory it holds, so a
-    copy in another session never lends it its count, and a row with no hold takes none.
-    A folded row that names no memory, as a build before the fold stamped the id wrote it,
-    is taken by no row: it may be any copy's, a hidden one's too. `usage_counters.folded_join`
-    joins it to none either."""
-    if is_shadow(namespace) or not uuid_or_none(fold.memory_id):
-        return False
-    return fold.memory_id in memory_ids
-
-
-def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, hold: Hold) -> Folded | None:
-    """The folded row of `ident`'s fold identity, in the namespace the row is stored in,
-    that the row takes (`takes_fold`), by the memory its hold names, else None."""
+def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, memory_id: str) -> Folded | None:
+    """The folded row of the memory `memory_id` that the row of `ident` holds, under the
+    name the row is stored in; None when the fold wrote it none, or the id is unknown (a
+    row with no hold)."""
     namespace, agent, user, _session, key = ident
-    hit = folded.get((namespace, agent, user, key))
-    return hit if hit is not None and takes_fold(namespace, hit, (hold.memory_id,)) else None
-
-
-def stored_in(row: Mapping[str, Any]) -> str:
-    """The namespace `row` is stored in, which keys its fold: '' for a row that names none,
-    which takes no fold and is read under no name (`fetch_reinforcement`)."""
-    return str(row.get("namespace") or "")
+    return folded.get((namespace, agent, user, key, memory_id)) if memory_id else None
 
 
 def _plan_rows(
@@ -224,7 +223,7 @@ def _plan_rows(
     for r in rows:
         ident = hold_key(r)
         hold = holds.get(ident, _NO_HOLD)
-        hit = _own_fold(folded, ident, hold)
+        hit = _own_fold(folded, ident, hold.memory_id)
         base_count = int(r.get("reinforcement_base") or 1)
         base_last = r.get("last_reinforced_base")
         last: datetime | None = base_last if isinstance(base_last, datetime) else None
@@ -269,11 +268,9 @@ def apply_folded_reinforcement(
     past a count of ~29), never exceeds `weight`, and lifts the pool by zero
     net. The SQL's own boost is replaced. `holds` names the pinned rows, which
     get no boost, and the held ones, which do not decay, and the memory each row holds,
-    which decides the folded row it takes (`_own_fold`): a row takes the fold of its
-    identity in the namespace it is stored in when it was written for that memory, and a
-    row of the derived shadow takes none and keeps its write-time base. A row whose
-    `source_class` is not in `eligible` counts as unused (None: every class may earn a
-    boost). Returns the number of rows re-scored."""
+    whose folded row it takes (`_own_fold`). A row whose `source_class` is not in `eligible`
+    counts as unused (None: every class may earn a boost). Returns the number of rows
+    re-scored."""
     if weight <= 0.0:
         return 0
     plan = _plan_rows(rows, folded, holds)
@@ -321,13 +318,14 @@ def _parse_created(v: Any) -> datetime | None:
 __all__ = [
     "REINFORCEMENT_PERSISTED_COLS",
     "TABLE",
+    "FoldIdentity",
     "FoldKey",
     "Folded",
     "apply_folded_reinforcement",
     "build_reinforcement_row",
+    "fetch_folds",
     "fetch_reinforcement",
+    "folds_by_memory_sql",
     "insert_reinforcement_rows",
     "reinforcement_lookup_sql",
-    "stored_in",
-    "takes_fold",
 ]

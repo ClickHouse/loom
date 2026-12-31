@@ -23,6 +23,7 @@ from server.auth.jwt import new_jti
 from server.auth.oauth_store import CodeReplayed, Device, token_id
 from server.auth.org_connections import DEPLOYMENT_IDP, Via
 from server.core import pg
+from server.core.naming import sent_name_refusal
 from server.core.secrets_at_rest import SealingUnavailable
 from server.core.ttl_cache import TtlCache
 from server.observability import audit
@@ -219,7 +220,10 @@ async def device_sign_in(request: Request) -> Response:
             connection=connection,
             user_code=user_code,  # the cookie is sealed whole
         )
-    org = password_org(f.get("org", ""))
+    sent = f.get("org", "")
+    if refusal := sent_name_refusal("org", sent):
+        return await _code_form(typed, refusal, 400)  # before any account is read
+    org = password_org(sent)
     if refusal := await sso_only_refusal(org):
         return await _code_form(typed, refusal, 404)
     try:

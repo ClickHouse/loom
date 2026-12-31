@@ -53,13 +53,14 @@ def acts_in_token_org(path: str) -> bool:
 
 
 # The caller's own routes that serve an org-wide (`*`) or org-less token in the sign-up
-# org (`me_callers.caller_identity`); the others act in the token's org as it is.
+# org (`me_callers._verified_caller`, which `caller_identity` and `whole_namespace_caller`
+# share); the others act in the token's org as it is.
 _SIGN_UP_ORG_ROUTES = frozenset({"/v1/me/set-default-namespace", "/v1/me/sharing-summary"})
 
 
 def acting_org(path: str, info: AuthInfo) -> str:
     """The org a `token` route acts in: the token's, or for an org-wide or org-less token
-    on the routes that resolve one through `caller_identity`, the sign-up org."""
+    on the routes that resolve one through `me_callers._verified_caller`, the sign-up org."""
     if path in _SIGN_UP_ORG_ROUTES and info.org in ("", "*"):
         return settings.self_signup_org
     return info.org

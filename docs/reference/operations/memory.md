@@ -252,7 +252,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `as_of_basis` | `Literal['valid_time', 'knowledge_time']` | `'valid_time'` | "knowledge_time" makes `as_of` the record time, as `known_as_of` is; not with `known_as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
-| `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
+| `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape, with no LLM call, when the synthesis window is byte-identical to the one it was written from (same keys, same content hashes, and for a superseded row the same… |
 | `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache for the synthesis-path calls, except a call whose prompt holds a raw session turn, a source passage (`bodies: "source"`), `recent_messages` or a run's notes, and the consistency judge of an ask that sent one. |
 | `depth` | `Literal['auto', 'excerpt', 'raw']` | `'auto'` | Reading depth. "excerpt" answers from fact excerpts only (the default behaviour). "raw" also opens the source turns behind the most relevant facts (one selection call, a bounded evidence read, one more synthesis) on every call. "auto"… |
 | `deep_select` | `Literal['llm', 'top'] \| None` | `None` | How the raw read chooses what to open: "llm" (one selection call over the pool) or "top" (the top-ranked memories, no LLM — a deterministic descent from the ranked facts to their source turns). |
@@ -2124,7 +2124,7 @@ List memory keys under this identity, optionally filtered.
 | `next_mirror_cursor` | `str \| None` | With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the namespace's per-item decisions in from, beside its `offset`. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
-| `namespace_version` | `str` | The later of the namespace's newest memory version (any agent, any status) and the newest among the rows of its derived shadow the request may read: a write stored in the derived shadow for other readers alone does not move it. |
+| `namespace_version` | `str` | The newest memory version (any agent, any status) among the rows of the namespace and of its derived shadow the request may read: a write to a row hidden from the request does not move it. |
 | `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
@@ -2783,7 +2783,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | required | The id every version of the memory shares; `version` picks the historical row. |
 | `version` | `int \| str` | required | The target row's version, from memory.set or memory.history. |
-| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure" and "source removal" are refused: the scrubs of a person erasure and of a decision source's removal store them. |
+| `reason` | `str` | `''` | Short justification; the audit row keeps its length alone. "person erasure", "source removal" and a reason that starts with "expired:anonymize" are refused: a person erasure's scrub, a decision source's removal and an expiry store them. |
 | `redacted_by` | `str` | `''` | actor for the audit row (caller-supplied) |
 
 | Output field | Type | Meaning |
