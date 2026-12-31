@@ -89,7 +89,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.auth.context import org_quota_key
-from server.core import ch_params, tenant_pool
+from server.core import ch_params, request_work, tenant_pool
 from server.core.background import gather_pair_or_cancel
 from server.core.ch import (
     decision_reads,
@@ -921,18 +921,23 @@ async def kept(
     """`uris` in order, without those `held` leaves out (`Withheld.hides_address`). The
     tags of the addresses that are no copy address are read once for the list
     (`documents.tags_of`, a decision statement), and only while a native withhold applies
-    in the namespace (`Withheld.needs_tags`). A tags read that fails leaves every such
-    address out and notes `source_withhold_unread`. With `strict`, for a caller to whom a
-    missing address means a deleted document, an address left out because something was
-    not read raises `StampsUnread` instead: a copy address where the stamps were not read,
-    any other where the withhold cards, their sources' registrations or clocks rows, or
-    the tags were not."""
+    in the namespace (`Withheld.needs_tags`). That read takes every row at the addresses
+    whatever label columns it carries, and an address it leaves out answers before the
+    reads an address that holds nothing goes on to, so the request holds its store figures
+    back before it where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`), for every caller. A tags read that fails
+    leaves every such address out and notes `source_withhold_unread`. With `strict`, for a
+    caller to whom a missing address means a deleted document, an address left out because
+    something was not read raises `StampsUnread` instead: a copy address where the stamps
+    were not read, any other where the withhold cards, their sources' registrations or
+    clocks rows, or the tags were not."""
     asked = list(uris)
     native = [uri for uri in asked if not is_copy_address(uri)]
     if strict and held.refuses(namespace, asked):
         raise StampsUnread("the namespace's withhold state was not read")
     tags: Mapping[str, Collection[str]] = {}
     if native and held.needs_tags(namespace):
+        await request_work.withhold_store_parts_in(org)
         try:
             with query_tag("copy_withheld_tags"), decision_reads():
                 tags = await documents.tags_of(org, namespace, native, ch=ch)

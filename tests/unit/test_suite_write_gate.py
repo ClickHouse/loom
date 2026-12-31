@@ -936,7 +936,7 @@ async def test_a_move_of_a_high_row_names_no_hash(monkeypatch: pytest.MonkeyPatc
     async def _load(_input: Any) -> MemoryRow:
         return source
 
-    async def _set(_input: Any) -> Any:
+    async def _set(_input: Any, **_: Any) -> Any:
         raise ChecksRequiredError([_held("moved", high=True)]).mark_value_carried()
 
     async def _no_edges(*_: Any) -> Any:

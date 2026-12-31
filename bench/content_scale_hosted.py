@@ -949,7 +949,13 @@ async def search_once(
     started = time.monotonic()
     with ch.query_tag(tag):
         answer = await content_search.search(
-            org, list(namespaces), text, caller, limit=rig.TOP, whole_org=whole_org
+            org,
+            list(namespaces),
+            text,
+            caller,
+            limit=rig.TOP,
+            lexical_weight=rig.LEXICAL_WEIGHT,
+            whole_org=whole_org,
         )
     ms = (time.monotonic() - started) * 1000
     return Answered(ms, partial_of(answer), answer.shards, answer.answered)

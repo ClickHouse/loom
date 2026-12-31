@@ -379,10 +379,9 @@ async def _join(
 
     if gated:
         # Every admin by grant is counted on a restricted namespace too: each decides there on
-        # a token whose own role is admin, an org or platform admin's sign-in or one an
-        # operator mints in their name, and the server does not store every sign-in that
-        # carries org admin (an org sign-in connection's admin group gives it). Their email
-        # says which token.
+        # a token whose own role is admin, an org admin's sign-in or one an operator mints
+        # in their name, and the server does not store every sign-in that carries org admin
+        # (an org sign-in connection's admin group gives it). Their email says which token.
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
@@ -1480,12 +1479,11 @@ async def _grant_state(ch: Any, org: str, subject: str) -> _Grants:
 
 def _taker(org: str) -> str:
     """The subject whose acts take a namespace of `org` up: the token's as it is in `org`
-    (`subject_in`), and with sign-in off the single user."""
-    from server.auth.context import current_auth
+    (`context.caller_in`), and with sign-in off the single user."""
+    from server.auth.context import caller_in
     from server.auth.default_namespace import auth_off_subject
 
-    auth = current_auth()
-    return subject_in(auth, org) if auth is not None else auth_off_subject()
+    return caller_in(org) or auth_off_subject()
 
 
 async def taken_up(

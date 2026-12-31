@@ -58,12 +58,13 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 
 
 async def _versions(writes: Writes) -> list[str]:  # noqa: F811
-    """Bot w's two versions of the decision `OWNER`, each written by a run that read `P`;
-    the version of each, oldest first, as x's `memory.history` lists them."""
+    """Bot w records who owns the list in a note. Each version carries the label
+    of `P`, so the run may write a note but cannot create a typed decision.
+    Return both versions as x's `memory.history` lists them, oldest first."""
     w = writes.w
     for text in VERSIONS:
         run = f"bot-owner-{uuid4().hex[:6]}"
-        await writes.bot_wrote(run, OWNER, text, tags=["decision"], wait_for_verdict=True)
+        await writes.bot_wrote(run, OWNER, text, tags=["ownership"], wait_for_verdict=True)
     body = {"namespace": ENG, "agent": AGENT, "memory_key": OWNER}
     rows = list(reversed((await w.ok("x", "memory.history", body))["rows"]))
     assert [row["value"] for row in rows] == list(VERSIONS), rows

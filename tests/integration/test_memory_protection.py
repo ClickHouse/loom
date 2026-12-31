@@ -805,6 +805,8 @@ async def _clear(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
 
 
 async def _rollback(team: _Team, as_of: datetime, _: NamespaceSnapshotOutput) -> int:
+    from server.memory.app.namespace_rollback import drain_passes
+
     bot = AuthInfo(
         subject="release-bot",
         org=team.org,
@@ -815,6 +817,7 @@ async def _rollback(team: _Team, as_of: datetime, _: NamespaceSnapshotOutput) ->
     set_current_auth(bot)  # the audit row names the caller
     back = NamespaceRollbackInput(org=team.org, namespace=NS, as_of=as_of, dry_run=False)
     out = await handle_namespace_rollback(back)
+    await drain_passes(timeout_s=30)
     assert (out.reinstate, out.skipped_no_head) == (1, 0)
     return out.skipped_protected
 
@@ -888,17 +891,16 @@ async def _batch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
 
 
 @pytest.mark.usefixtures("as_agent")
-@pytest.mark.parametrize(("change", "left"), [(_batch, 1), (_rollback, 2), (_restore, 1)])
+@pytest.mark.parametrize("change", [_batch, _rollback, _restore])
 def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     team: _Team,
     change: Callable[[_Team, datetime, NamespaceSnapshotOutput], Awaitable[int]],
-    left: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ann replaced a memory from what she read elsewhere, and verified it: a row in the
     target would take its place. The rest of the batch is changed, with one round too.
-    A rollback plans the target and its shadow apart, and leaves two moves: the earlier
-    row it would put back in the target, and the shadow's memory it would remove."""
+    The rollback reports the protected target alone. The pass over the shadow must
+    leave Ann's protected row intact without adding it to the bot's count."""
     monkeypatch.setattr(settings, "pg_admission_rounds", 1)
     team.set("bot")
     plain = team.set("bot", memory_key=PLAIN)["memory_id"]
@@ -908,7 +910,7 @@ def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     team.call("ann", "memory.verify", memory_id=mine)
     team.call("bot", "memory.update", memory_key=PLAIN, value=SLOW)
     before = _stored(team, SHADOW), team.head(plain).version
-    assert _in_process.run(lambda: change(team, as_of, taken)) == left
+    assert _in_process.run(lambda: change(team, as_of, taken)) == 1
     assert _stored(team, SHADOW) == before[0]
     assert team.call("ann", "memory.get", agent=AGENT, memory_key=KEY)["value"] == OTHER
     assert team.head(plain).version > before[1]

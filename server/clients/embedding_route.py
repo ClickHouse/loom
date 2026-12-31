@@ -31,6 +31,7 @@ import httpx
 
 from server.core import hosts, webhooks
 from server.core.hosts import Admission
+from server.core.tenant_pool import TenantPool
 from server.settings import settings
 
 # not a setting: how long a vetted address is kept before its host is looked up again
@@ -132,7 +133,7 @@ _clients: OrderedDict[tuple[str, str, str, str], _Held] = OrderedDict()
 # (org, role, loop) -> the calls a process has in flight to the route.
 _gates: dict[tuple[str, str, int], _Gate] = {}
 # (width, loop) -> the route calls a process runs at once, every route's.
-_buffers: dict[tuple[int, int], asyncio.Semaphore] = {}
+_buffers: dict[tuple[int, int], TenantPool] = {}
 
 
 def calls_at_once() -> int:
@@ -192,12 +193,12 @@ def _gate(org: str, role: str) -> _Gate:
     return gate
 
 
-def _buffer() -> asyncio.Semaphore:
+def _buffer() -> TenantPool:
     key = (calls_at_once(), id(asyncio.get_running_loop()))
     found = _buffers.get(key)
     if found is None:
         _buffers.clear()
-        found = _buffers[key] = asyncio.Semaphore(key[0])
+        found = _buffers[key] = TenantPool(lambda: key[0])
     return found
 
 
@@ -362,7 +363,9 @@ async def _started(call: Call, deadline: float) -> AsyncIterator[None]:
                     # times out waiting for one.
                     concurrency = min(call.concurrency, settings.embedding_route_max_concurrency)
                     await held.enter_async_context(_gate(call.org, call.role).slot(concurrency))
-                await held.enter_async_context(_buffer())
+                buffers = _buffer()
+                await buffers.enter(None, call.org)
+                held.callback(buffers.give, call.org)
         except TimeoutError:
             raise RouteFailure(_NO_ROOM, busy=True, retry_after_s=1.0) from None
         yield
