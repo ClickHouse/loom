@@ -1,24 +1,26 @@
 """knowledge.get starts its marks read of the address beside the row's read, before it
 knows that the row there is the one it serves: the marks read takes the parse record and
-open marks at the address whatever label columns the document carries. A check that read
-could not verify, and its `degraded` entries, reach the request only once the row at the
-address is served. So a document there that the caller is not served, whose record names
-a decision in a namespace whose grant cannot be read or whose decision read fails, leaves
-the ledger status and the answer as an address that holds no such document does; the row
-the answer serves is judged by its own marks read, and a check of its decisions that could
-not verify still marks the request."""
+open marks at the address whatever label columns the document carries. What that read
+notes on the request reaches it only once the row at the address is served: a check that
+could not verify, its `degraded` entries, the namespaces a platform grant admitted the
+caller on and the namespaces the request's audience cut. So a document there that the
+caller is not served, whose record names a decision in a namespace whose grant cannot be
+read, a platform grant admits or the audience cuts, or whose decision read fails, leaves
+the ledger status, the audit rows, the audience cuts and the answer as an address that
+holds no such document does. The row the answer serves is judged by its own marks read,
+so a check of its decisions that could not verify still marks the request."""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.core import naming, request_work
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.app import document_reads, drafts, marks_read, source_access
@@ -34,11 +36,27 @@ SHADOW = naming.shadow_of(NS)
 KEY = (NS, URI)
 TEXT = "# Deploy\n"
 SHA = "a" * 64
-# A namespace whose grant rows cannot be read, and a decision there that a record names.
+# The namespace of a decision the record at the address names.
 VAULT = "vault"
 DECISION = f"{VAULT}/decision:{'b' * 16}"
 UNREAD = "knowledge: decisions_unread (ConnectionError)"
-Failing = Literal["grant", "decisions"]
+MARKS_UNREAD = "knowledge.get: marks_unread (ConnectionError)"
+# What goes wrong, or is noted, in the marks read of the address: the vault's grant read
+# fails, a platform grant admits the caller on the vault, the request's audience cuts it,
+# the decision read fails, or the read of the address's open marks fails.
+Failing = Literal["grant", "platform", "audience", "decisions", "marks"]
+
+
+class _Seen(NamedTuple):
+    """What a get left: its answer, whether the request was marked answered unverified,
+    its `degraded` entries, the (org, namespace) pairs a platform grant admitted the caller
+    on and the namespaces the request's audience cut."""
+
+    out: KnowledgeGetOutput
+    unverified: bool
+    notes: list[str]
+    admitted: list[tuple[str, str]]
+    withheld: list[str]
 
 
 def _row(namespace: str) -> documents.DocumentRow:
@@ -70,18 +88,53 @@ def _record() -> dict[str, Any]:
     }
 
 
+def _install(monkeypatch: pytest.MonkeyPatch, failing: Failing) -> None:
+    """The vault's check and the decision and marks reads as `failing` has them."""
+
+    async def grant(_org: str, namespace: str, _role: Role = Role.VIEWER) -> bool | None:
+        if namespace != VAULT:
+            return True
+        if failing == "platform":
+            request_work.note_platform_access(ORG, VAULT)
+            return True
+        if failing == "audience":
+            reach.note_withheld(VAULT, "audience")
+            return False
+        return None  # the grant read failed
+
+    async def open_reads(_org: str, docs: Any) -> dict[Any, Any]:
+        if failing == "marks" and KEY in docs:
+            raise ConnectionError("cut off")
+        return {}
+
+    monkeypatch.setattr(authz, "row_reach", grant)
+    monkeypatch.setattr(marks_read.document_marks, "open_reads", open_reads)
+    monkeypatch.setattr(
+        decision_targets.records, "decision_rows_in_scope", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        decision_targets.records, "active_decision_records", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        decision_targets.records, "decision_record_history", AsyncMock(return_value={})
+    )
+    if failing == "decisions":
+        monkeypatch.setattr(
+            decision_targets, "reader_view", AsyncMock(side_effect=ConnectionError("cut off"))
+        )
+
+
 async def _get(
     monkeypatch: pytest.MonkeyPatch,
     *,
     recorded: bool,
     served: documents.DocumentRow | None,
     failing: Failing = "grant",
-) -> tuple[KnowledgeGetOutput, bool, list[str]]:
-    """The answer, whether the request was marked answered unverified, and its `degraded`
-    entries, of a get of the address: `recorded`, a live parse record is at the address;
-    `served`, the row the read serves; `failing`, the vault's grant read or the decision
-    read. The row's read waits for the marks read of the address to end, so the reads it
-    starts have run whatever the answer serves."""
+) -> _Seen:
+    """What a get of the address left: `recorded`, a live parse record is at the address;
+    `served`, the row the read serves; `failing`, what goes wrong or is noted in the marks
+    read of the address (`_install`). The row's read waits for that marks read to end, so
+    the reads it starts have run whatever the answer serves."""
     ended = asyncio.Event()
     real = marks_read.marks_for
 
@@ -99,73 +152,80 @@ async def _get(
     async def section_index(_org: str, docs: Any, **_k: Any) -> dict[Any, Any]:
         return {KEY: _record()} if recorded and KEY in docs else {}
 
-    async def reach(_org: str, namespace: str, _role: Role = Role.VIEWER) -> bool | None:
-        return None if namespace == VAULT else True
-
+    _install(monkeypatch, failing)
     monkeypatch.setattr(marks_read, "marks_for", marks_for)
     monkeypatch.setattr(document_reads, "_ordinary_get_row", own_row)
     monkeypatch.setattr(marks_read.document_parses, "section_index", section_index)
-    monkeypatch.setattr(marks_read.document_marks, "open_reads", AsyncMock(return_value={}))
     monkeypatch.setattr(marks_read.links_read, "page_links", AsyncMock(return_value=PageLinks({})))
     monkeypatch.setattr(marks_read.links_read, "serve", AsyncMock(return_value=NO_LINKS))
-    if failing == "grant":
-        monkeypatch.setattr(authz, "row_reach", reach)
-    else:
-        monkeypatch.setattr(
-            decision_targets, "reader_view", AsyncMock(side_effect=ConnectionError("cut off"))
-        )
     monkeypatch.setattr(
         source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
     )
     monkeypatch.setattr(drafts, "get_reads", AsyncMock(return_value=None))
     bag = request_work.begin()
     degradations.begin()
-    out = await document_reads.handle_knowledge_get(
-        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI)
+    with reach.bound(reach.Reach(org=ORG), metered=False):
+        out = await document_reads.handle_knowledge_get(
+            KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI)
+        )
+        withheld = sorted(reach.withheld_namespaces())
+    return _Seen(
+        out,
+        bag.answered_unverified,
+        degradations.current(),
+        sorted(bag.platform_access),
+        withheld,
     )
-    return out, bag.answered_unverified, degradations.current()
 
 
-def _seen(out: KnowledgeGetOutput) -> tuple[object, ...]:
+def _answer(out: KnowledgeGetOutput) -> tuple[object, ...]:
     return (out.found, out.namespace, out.content, out.rests_on, out.stale_sections)
 
 
-@pytest.mark.parametrize("failing", ["grant", "decisions"])
+def _left(seen: _Seen) -> tuple[object, ...]:
+    return (seen.unverified, seen.notes, seen.admitted, seen.withheld)
+
+
+@pytest.mark.parametrize("failing", ["grant", "platform", "audience", "decisions", "marks"])
 @pytest.mark.parametrize("served", [_row(SHADOW), None], ids=["shadow_served", "none_served"])
 async def test_a_record_at_an_address_whose_row_is_not_served_marks_nothing(
     monkeypatch: pytest.MonkeyPatch, served: documents.DocumentRow | None, failing: Failing
 ) -> None:
-    """Fails while the marks read started beside the row's read marks the request answered
-    unverified, or notes `decisions_unread`, for the decision a record at the address
-    names, though the answer serves the shadow's document or none: the ledger row's status
-    or the answer's `degraded` would then tell a hidden document at the address from
-    none."""
+    """Fails while the marks read started beside the row's read leaves on the request,
+    for the decision a record at the address names, an unverified mark, a
+    `decisions_unread` entry, a platform grant's admission or an audience cut, though the
+    answer serves the shadow's document or none: the ledger row's status, the answer's
+    `degraded`, a `namespace.platform_access` audit row or the `loom.read.audience` tick
+    would then tell a hidden document at the address from none. A failed read of the
+    address's own marks is noted for neither."""
     hidden = await _get(monkeypatch, recorded=True, served=served, failing=failing)
     empty = await _get(monkeypatch, recorded=False, served=served, failing=failing)
-    assert (hidden[1], hidden[2]) == (empty[1], empty[2]) == (False, [])
-    assert _seen(hidden[0]) == _seen(empty[0])
-    assert hidden[0].found is (served is not None)
+    assert _left(hidden) == _left(empty) == (False, [], [], [])
+    assert _answer(hidden.out) == _answer(empty.out)
+    assert hidden.out.found is (served is not None)
 
 
-async def test_the_served_row_s_unverified_check_still_marks_the_request(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("failing", "left"),
+    [
+        ("grant", (True, [], [], [])),
+        ("platform", (False, [], [(ORG, VAULT)], [])),
+        ("audience", (False, [], [], [VAULT])),
+        ("decisions", (False, [UNREAD], [], [])),
+        ("marks", (False, [MARKS_UNREAD], [], [])),
+    ],
+)
+async def test_the_served_row_s_marks_read_notes_what_it_noted(
+    monkeypatch: pytest.MonkeyPatch, failing: Failing, left: tuple[object, ...]
 ) -> None:
-    """The row at the address is the one served: the check of the decision its record names
-    that could not verify marks the request, as it fails closed, and the entry is served as
-    one the caller does not read."""
-    out, unverified, notes = await _get(monkeypatch, recorded=True, served=_row(NS))
-    assert unverified and notes == []
-    assert [(r.declared, r.state, r.readable) for r in out.rests_on or []] == [
-        (DECISION, "not_linked", False)
-    ]
-
-
-async def test_the_served_row_s_failed_decision_read_is_noted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The row at the address is the one served: a failed read of the decision its record
-    names is noted in `degraded`, and the request is not marked."""
-    _, unverified, notes = await _get(
-        monkeypatch, recorded=True, served=_row(NS), failing="decisions"
-    )
-    assert not unverified and notes == [UNREAD]
+    """The row at the address is the one served: what its marks read noted reaches the
+    request. A check of the decision its record names that could not verify marks the
+    request, as it fails closed; a platform grant's admission is kept for its audit row;
+    an audience cut is kept for the reply's coverage; a failed decision read and a failed
+    read of the marks are noted in `degraded`."""
+    seen = await _get(monkeypatch, recorded=True, served=_row(NS), failing=failing)
+    assert _left(seen) == left
+    if failing == "grant":
+        assert [(r.declared, r.state, r.readable) for r in seen.out.rests_on or []] == [
+            (DECISION, "not_linked", False)
+        ]

@@ -17,9 +17,9 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
-from server.auth import fail_closed
+from server.auth import fail_closed, reach
 from server.code.domain import units
 from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg, request_work
 from server.core.background import gather_pair_or_cancel
@@ -46,6 +46,7 @@ from server.core.read_envelope import (
     NextCall,
     ReplyBudget,
     Units,
+    WithheldReason,
     current_budget,
     reply_digest,
 )
@@ -1333,8 +1334,9 @@ async def _current_answer(
     label condition hides included: the marks read its parse record and open marks, and
     the drafts and own reads the withhold's tags. So the request holds its store figures
     back by the target's scope and the org before any of them starts
-    (`documents.judged_scope`), and the marks read notes nothing on the request until the
-    row at the address is the one served (`_marks_apart`)."""
+    (`documents.judged_scope`). Until the row at the address is the one served, the marks
+    read keeps its unverified checks, its `degraded` entries, its platform grants'
+    admissions and its audience cuts off the request (`_marks_apart`)."""
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
@@ -2020,14 +2022,30 @@ async def _review_rules(
     return (await document_rules.rules_for_reader(org, [namespace], op="knowledge.get"))[namespace]
 
 
-class _MarksApart(NamedTuple):
-    """The page a marks read `_marks_apart` starts read (None: the read failed), and what it
-    kept off the request: whether a check it ran could not verify, and its `degraded`
-    entries."""
+@dataclass(frozen=True, eq=False)
+class _MarksApart:
+    """The page a marks read `_marks_apart` starts read (None: the read failed), and what
+    it kept off the request."""
 
     page: PageMarks | None
-    unverified: bool
-    notes: list[degradations.Entry]
+    unverified: bool  # a check it ran could not verify
+    notes: list[degradations.Entry]  # its `degraded` entries
+    admissions: set[tuple[str, str]]  # the (org, namespace) pairs a platform grant admitted
+    cuts: dict[str, WithheldReason]  # the namespaces the request's audience cut
+
+    def note(self) -> None:
+        """Give the request what the read kept off it: its `degraded` entries, the mark of
+        a check that could not verify (`fail_closed.note_answered_unverified`), the platform
+        grants' admissions for the `namespace.platform_access` audit rows
+        (`request_work.note_platform_access`) and the audience's cuts, which mark the
+        reply's coverage (`reach.note_withheld`)."""
+        degradations.restore(self.notes)
+        if self.unverified:
+            fail_closed.note_answered_unverified()
+        for pair in sorted(self.admissions):
+            request_work.note_platform_access(*pair)
+        for name, reason in sorted(self.cuts.items()):
+            reach.note_withheld(name, reason)
 
 
 async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
@@ -2035,28 +2053,33 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
     known to be served: it reads the parse record and open marks there whatever label
     columns the document carries, so the checks of the decisions they name and the reads
     of those decisions follow a row the caller may not be served. What it would note on
-    the request, a check that could not verify (`fail_closed.noting_unverified` apart) and
-    a `degraded` entry, its failure's included (`degradations.scoped`), is kept for
-    `_page_marks`, which notes it once the answer serves that row; an answer that serves
-    another row, or none, drops it."""
-    with degradations.scoped() as notes:
+    the request is kept for `_page_marks`, which notes it once the answer serves that row,
+    and an answer that serves another row, or none, drops it: a check that could not verify
+    (`fail_closed.noting_unverified` apart), a `degraded` entry, its failure's included
+    (`degradations.scoped`), a platform grant's admission
+    (`request_work.platform_access_held`) and an audience cut (`reach.withheld_held`). Its
+    statements count in the request, as the answer's own reads do."""
+    with (
+        degradations.scoped() as notes,
+        request_work.platform_access_held() as admissions,
+        reach.withheld_held() as cuts,
+    ):
         page, unverified = await fail_closed.noting_unverified(_read_marks(org, stored), apart=True)
-    return _MarksApart(page, unverified, notes)
+    return _MarksApart(page, unverified, notes, admissions, cuts)
 
 
 async def _page_marks(
     org: str, stored: tuple[str, str], started: asyncio.Task[_MarksApart] | None
 ) -> PageMarks | None:
     """The marks of the document stored at `stored`, which the answer serves: from the read
-    `started` beside the row's, noting now what it kept off the request, else read now;
-    None when the read failed, after a degradation note."""
+    `started` beside the row's, noting now what it kept off the request
+    (`_MarksApart.note`), else read now; None when the read failed, after a degradation
+    note."""
     if started is None:
         return await _read_marks(org, stored)
-    page, unverified, notes = await started
-    degradations.restore(notes)
-    if unverified:
-        fail_closed.note_answered_unverified()
-    return page
+    held = await started
+    held.note()
+    return held.page
 
 
 async def _read_marks(org: str, stored: tuple[str, str]) -> PageMarks | None:
