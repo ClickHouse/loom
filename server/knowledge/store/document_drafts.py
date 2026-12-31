@@ -58,6 +58,7 @@ COLUMNS: tuple[str, ...] = (
     "version",
     "unserved_version",
     "beside_version",
+    "label_json",
 )
 # Every column but the text; `bytes` is its size.
 _LIGHT = ", ".join(c for c in COLUMNS if c != "content") + ", content.size AS bytes"
@@ -202,6 +203,7 @@ def decoded(r: Mapping[str, Any]) -> DraftRow:
         bytes=int(r.get("bytes") or 0),
         unserved_version=int(r["unserved_version"]),
         beside_version=int(r["beside_version"]),
+        label_json=str(r["label_json"]),
     )
 
 

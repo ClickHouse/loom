@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -58,6 +59,7 @@ def _row(**over: Any) -> DraftRow:
         "updated_at": AT,
         "version": 1,
         "bytes": 4,
+        "label_json": "{}",  # the write computed no label
     }
     return DraftRow(**(base | over))
 
@@ -159,6 +161,29 @@ def test_a_retry_of_the_same_proposal_is_recognised() -> None:
     assert not drafts.same_proposal(row, **(same | {"content_sha256": "b" * 64}))
     assert not drafts.same_proposal(row, **(same | {"replaces": []}))
     assert not drafts.same_proposal(row, **(same | {"derived_from": ""}))
+    # A draft a build that records no label wrote holds none a write proposes.
+    assert not drafts.same_proposal(dataclasses.replace(row, label_json=""), **same)
+
+
+def test_a_draft_records_its_authors_label_joined_with_the_draft_it_builds_on() -> None:
+    """A draft records the label its write computed, joined with the removals of the
+    author's draft version it builds on; its publish stores that, joined with the
+    removals of the row it builds on, or that row's own label for a write that computed
+    none. A draft that records none has no label to publish."""
+    mine = {"input_namespaces": [], "label_set_id": 0, "reach_removed": ["hr#3:x"]}
+    plain = {"input_namespaces": [], "label_set_id": 0, "reach_removed": []}
+    labelled = _row(label_json=drafts.drafted_label(mine))
+    assert drafts.published_label(labelled) == mine
+    assert drafts.published_label(_row(label_json=drafts.drafted_label({}))) == {}
+    assert drafts.published_label(_row(label_json="")) is None
+    assert json.loads(drafts.drafted_label(plain, labelled)) == mine
+    assert json.loads(drafts.drafted_label({}, labelled)) == mine
+    assert json.loads(drafts.drafted_label(plain, _row(label_json=""))) == plain
+    head = SimpleNamespace(reach_removed=["fin#0:y"], derived_from_run="r")
+    assert drafts.publish_label(mine, head)["reach_removed"] == ["fin#0:y", "hr#3:x"]
+    assert drafts.publish_label({}, head)["reach_removed"] == ["fin#0:y"]
+    assert drafts.publish_label({}, head)["derived_from_run"] == "r"
+    assert drafts.publish_label(mine, None) == mine
 
 
 @pytest.mark.parametrize(

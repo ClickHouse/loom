@@ -1141,7 +1141,16 @@ draft whose author's write met a row its author is not served records it
 `beside_version`, the live document under the other name), and its publish decides over
 the address from that record, as at an address that holds nothing, whoever publishes it
 ([labels](labels.md)). Every publish reads the target's legal holds before its claim and
-again under it, whatever the address holds.
+again under it, whatever the address holds. The draft records the label its author's
+write computed before its claim (`label_json`, `drafts.drafted_label`), and its publish
+stores that label on the row, joined with the removals of the row it builds on as stored,
+in place of the label of the row it lands over: the document reaches no reader the
+author's own write of the text would not reach. The publish stores the label's removal
+entries before the row (`labels.record_write`), and its audit row carries the row's label.
+A write that computes no label (an in-process writer's) records `{}`, and its publish
+keeps the label of the row it builds on, as that writer's own write does. A draft that
+records no label is refused 409 `draft_label_unknown`; a reject still decides it, and its
+author's write of the same text stores a version that records the label.
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse

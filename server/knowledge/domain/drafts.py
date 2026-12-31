@@ -22,12 +22,14 @@ version of every document the code drafter (`CODE_DRAFT_AGENT`) writes, whoever 
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+import json
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 from urllib.parse import urlencode
 
+from server.core import label_scope
 from server.core.ifc import EvidenceClass
 from server.knowledge.domain.marks import Mark, open_parts, section_address
 from server.knowledge.domain.sections import SectionLookup
@@ -96,12 +98,56 @@ class DraftRow:
     # that the write would have removed with its row (0 for none in both).
     unserved_version: int = 0
     beside_version: int = 0
+    # The label its author's write computed, which its publish stores (`drafted_label`,
+    # `published_label`); '' for a version a build that records none wrote.
+    label_json: str = ""
 
 
 # A draft's `evidence_class` when its write sent `""`, which its publish sends again to
 # clear the document's class; '' on a draft is a write that sent none, whose publish keeps
 # the document's class over the same text.
 EVIDENCE_CLEARED = "-"
+
+
+def drafted_label(columns: Mapping[str, Any], own: DraftRow | None = None) -> str:
+    """What a new version of a draft stores of the label columns its author's write
+    computed before its claim (`labels.label_columns`): them as JSON, `{}` for a write
+    that computed none (an in-process writer's), whose publish keeps the label of the row
+    it builds on. Over `own`, the author's draft version it builds on, the removals that
+    version records are joined (`joined_label`), as a revision keeps those of the row it
+    replaces: text drawn from a draft keeps the reach that draft's reads removed. A
+    version that records none (`published_label` None) adds nothing."""
+    built_on = published_label(own) if own is not None else None
+    return json.dumps(joined_label(columns, built_on or {}), sort_keys=True)
+
+
+def published_label(row: DraftRow) -> dict[str, Any] | None:
+    """The label columns the publish of `row` stores, as its author's write computed them
+    (`drafted_label`): empty keeps the label of the row it builds on, as that write does.
+    None for a draft that records no label, whose publish is refused: the label its author
+    held is not known, and the row it lands over may reach readers that label leaves out."""
+    return json.loads(row.label_json) if row.label_json else None
+
+
+def joined_label(new: Mapping[str, Any], old: Mapping[str, Any]) -> dict[str, Any]:
+    """The label columns `new` with the removals of `old` joined, so a row of them reaches
+    no reader either leaves out; `old`'s columns where `new` holds none (`{}`, a write
+    that computed no label). A draft's label names no namespace (a write whose label names
+    one is stored apart, which no draft is), so its removals are all it adds."""
+    if not old:
+        return dict(new)
+    removed = sorted({*new.get("reach_removed", ()), *old.get("reach_removed", ())})
+    return {**old, **new, "reach_removed": removed}
+
+
+def publish_label(columns: Mapping[str, Any], built_on: object) -> dict[str, Any]:
+    """The label columns the publish of a draft stores on its row, from those the draft
+    records (`published_label`) over `built_on`, the row it builds on as stored (None for
+    none), whose removals are joined (`joined_label`): for a write that computed none
+    (`{}`), `built_on`'s own, as that writer's own write keeps them."""
+    if built_on is None:
+        return dict(columns)
+    return joined_label(columns, label_scope.carried(built_on))
 
 
 def drafted_evidence(sent: EvidenceClass | None) -> str:
@@ -246,9 +292,13 @@ def same_proposal(
     replaces: Sequence[str],
     derived_from: str,
 ) -> bool:
-    """Whether a write proposes exactly what the draft holds (a retry stores nothing)."""
+    """Whether a write proposes exactly what the draft holds (a retry stores nothing,
+    keeping the label it records, as a write the live revision holds keeps that
+    revision's). A draft that records no label holds none a write proposes, so its
+    author's write of the same text stores a version that records it."""
     return (
-        row.content_sha256 == content_sha256
+        bool(row.label_json)
+        and row.content_sha256 == content_sha256
         and row.title == title
         and row.description == description
         and list(row.tags) == list(tags)
