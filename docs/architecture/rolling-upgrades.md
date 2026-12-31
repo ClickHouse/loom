@@ -31585,12 +31585,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       checks of `memory.set`, `memory.update_by_id` and `memory.bulk_set` among them. Such a
       request carries no `ch` or `pg` part in `Server-Timing` and no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` in its ledger row, in an
-      org that may hold a labelled row and under a scope whose condition reads a label
-      column. N-1 counts them, so while both builds serve, the figures N-1 reports for such
-      a request still grow with a row the caller is not served, and whether it holds them
-      back can still follow such a row. Both builds answer the same body and write the same
-      rows. A rollback needs no step. `tests/unit/test_judged_after_reads_store_figures.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      org that may hold a labelled row or, for the reads decided by a scope, under a scope
+      whose condition reads a label column. N-1 counts them, so while both builds serve,
+      the figures N-1 reports for such a request still grow with a row the caller is not
+      served, and whether it holds them back can still follow such a row. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_judged_after_reads_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -1447,34 +1447,30 @@ key names its own namespace, a derived shadow's too, and a granule at the edge o
 target's rows can hold rows of a derived shadow sorted beside it, its own or another
 namespace's, so in an org that may hold a labelled row each of them holds the figures back
 whoever calls (`request_work.withhold_store_parts_in`), and so do the Postgres reads of
-heads that go to the authority directly and judge after
-(`bulk_set._keepers_on_the_authority`, `conflicts._peer_heads`,
-`retrieval.pool._row_values` and the source checks of a promotion, a shared copy and an
-embedding). Inside a request, that holds the figures back for a write's own read of the
-heads it decides on (the admission and fence of `memory.set` and `memory.bulk_set`,
-`memory.delete`, `memory.clear`, `memory.touch`, `memory.reindex`, `memory.promote`,
-`namespace.restore`), for a read whose answer takes a row's class or a count from heads it
-does not judge (`question.ask`, `decision.precedents`, `memory.clean_up`,
-`knowledge.inspect`, an erasure preview), and for a repair that
-`ops.projection_failures.retry` runs. A worker's pass binds a work bag of its own, which
-the check marks too; the pass's status row records its statements whatever the mark, and
-no caller is served from it. A caller that judges the rows by the request's scope passes
-that scope (`judged_under`), which decides as a read under it does
+heads that go to the authority directly and judge after (`retrieval.pool._row_values` and
+the source checks of a promotion, a shared copy and an embedding). Inside a request, that
+holds the figures back for a write's own read of the heads it decides on (the admission and
+fence of `memory.set` and `memory.bulk_set`, `memory.delete`, `memory.clear`,
+`memory.touch`, `memory.reindex`, `memory.promote`, `namespace.restore`), for a read whose
+answer takes a row's class or a count from heads it does not judge (`question.ask`,
+`decision.precedents`, `memory.clean_up`, `knowledge.inspect`, an erasure preview), and for
+a repair that `ops.projection_failures.retry` runs. A worker's pass binds a work bag of its
+own, which the check marks too; the pass's status row records its statements whatever the
+mark, and no caller is served from it. A caller that judges the rows by the request's scope
+passes that scope (`judged_under`), which decides as a read under it does
 (`request_work.withhold_store_parts_under`), so a scope whose condition reads a label
 column holds the figures back whatever this replica knows yet of the org's labels: the
 earlier notes `memory.set` lists (`older_notes`), an instructions plan's heads and the
-versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), a
-read's check of a session digest's sources (`summary_sources.current_summary_sources`),
-under either authority, and the Postgres reads of `memory.bulk_set`'s keepers, a conflict
-check's peers and a search's values (`bulk_set._keepers_on_the_authority`,
-`conflicts._peer_heads`, `retrieval.pool._row_values`). A scope only adds a hold: under
-the plain filter these callers take the org check as the others do. `namespace.rollback`
-reads and judges the rows of a name its caller may not read whole, the shadow and a
-namespace a removal hides rows of, in private work (`namespace_rollback._unseen`), which
-counts nothing. `heads_by_ids`, `own_heads_by_ids` and `served_heads_by_ids` decide by
-their own scope, as above, and `heads_by_ids_for_write` and `settling_heads_by_ids` by the
-org check, before the key read on ClickHouse (`reads._clickhouse_rows_by_ids`), whose own
-org check repeats theirs.
+versions a move left in the shadow (`instructions_plan.read_heads`, `read_moved`), a read's
+check of a session digest's sources (`summary_sources.current_summary_sources`), under
+either authority, and the Postgres read of a search's values
+(`retrieval.pool._row_values`). A scope only adds a hold: under the plain filter these
+callers take the org check as the others do. `namespace.rollback` reads and judges the rows
+of a name its caller may not read whole, the shadow and a namespace a removal hides rows
+of, in private work (`namespace_rollback._unseen`), which counts nothing. `heads_by_ids`,
+`own_heads_by_ids` and `served_heads_by_ids` decide by their own scope, as above, and
+`heads_by_ids_for_write` and `settling_heads_by_ids` by the org check, before the key read
+on ClickHouse (`reads._clickhouse_rows_by_ids`), whose own org check repeats theirs.
 
 Those readers decide only when they are asked a key. The reads below decide before they
 read, whatever they find. Each takes rows whatever its caller is served, or takes them under
@@ -1510,12 +1506,14 @@ These decide by the scope the caller judges by (`request_work.withhold_store_par
   `conversation.get` and `conversation.search` read (`session_lexical.session_writers`),
   under every name of the session's namespace, its evidence turns included.
 - A write's conflict check: its first stage (`conflict_candidates.peer_candidates`),
-  whatever keys the scope's index proposed, so the candidates' rows and the pinned rows
-  past them read after it are covered, and its read of the pinned rows outside the writer's
-  scope (`conflicts._foreign_pinned_rows`).
+  whatever keys the scope's index proposed, so the candidates' rows read after it, the
+  Postgres heads among them (`conflicts._peer_heads`), and the pinned rows past them are
+  covered, and its read of the pinned rows outside the writer's scope
+  (`conflicts._foreign_pinned_rows`).
 - `memory.bulk_set`'s read of the keepers an entry folds into
   (`bulk_set._bulk_identity_dupes`), before the authority's undelivered revisions are read
-  under Postgres.
+  under Postgres, so the check of the keepers found against their heads there
+  (`bulk_set._keepers_on_the_authority`) is covered too.
 
 A write's own head read takes the org check before the conflict check and the keeper read,
 so what their scope adds is a hold under a scope that reads a label column where this

@@ -1,6 +1,6 @@
-"""Reads whose own callers took no hold of the request's store figures, though what they read
-grows with a row the caller is not served, so `Server-Timing` and the request's ledger row
-would tell that row from no row. Each now decides before it reads, whatever it finds.
+"""Reads whose rows and bytes grow with a row the caller is not served, so `Server-Timing`
+and the request's ledger row would tell that row from no row if the request kept its store
+figures. Each decides those figures before its first statement, whatever it finds.
 
 By the scope it reads under (`request_work.withhold_store_parts_under`), for a read that
 takes rows under a scope's names, its derived shadow's when the scope reads one, and applies
@@ -35,8 +35,9 @@ A defect these fail on: a read whose `Server-Timing` differs between two worlds 
 by one row the caller is not served; a read under a scope that reads a label set that keeps
 its figures where the org check has seen none; a read under the plain filter that keeps
 them in an org that may hold a labelled row, or holds them back in one that holds none; a
-first stage that decides only when the index proposed keys; and a caller that decides only
-after its first label-blind read.
+first stage that decides only when the index proposed keys; a read that decides only
+after its first statement; and a caller that decides only after its first label-blind
+read.
 """
 
 from __future__ import annotations
@@ -235,14 +236,15 @@ def _request() -> Iterator[request_work.RequestWork]:
         yield request_work.begin()
 
 
-async def _timing(read: Read, *, hidden: bool) -> tuple[str, bool]:
+async def _timing(read: Read, *, hidden: bool) -> tuple[str, list[bool]]:
     """`Server-Timing` of a request that ran `read` in the world with or without the row
-    the caller is not served, and whether a statement ran."""
+    the caller is not served, and whether the request held its figures back when each
+    statement was sent."""
     ch = _FiguresCH(hidden)
     with _request():
         await read(ch)
         timing = server_timing_header(1, narrowed=False)
-    return timing, ch.statements > 0
+    return timing, ch.held
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -252,14 +254,17 @@ async def test_a_row_the_scope_leaves_out_leaves_the_figures_as_no_row(
     org_labels: Callable[[bool], list[str]],
     scope_of: Callable[[LabelScope], None],
 ) -> None:
-    """Under a scope that reads a label set, the request's `Server-Timing` is the same with
-    and without the shadow's row of another set, even where this replica's check of the
-    org has seen no labelled row yet."""
+    """Under a scope that reads a label set, the figures are held back before the read's
+    first statement, and the request's `Server-Timing` is the same with and without the
+    shadow's row of another set, even where this replica's check of the org has seen no
+    labelled row yet."""
     asked = org_labels(False)
     scope_of(READS_A_SET)
-    alone = await _timing(READS[name], hidden=False)
-    beside = await _timing(READS[name], hidden=True)
-    assert alone == beside == ("app;dur=1", True)
+    alone, held = await _timing(READS[name], hidden=False)
+    beside, held_beside = await _timing(READS[name], hidden=True)
+    assert alone == beside == "app;dur=1"
+    held += held_beside
+    assert held and all(held), held
     assert asked == []
 
 
@@ -329,18 +334,20 @@ async def test_outside_a_request_and_in_private_work_nothing_is_held_or_asked(
     assert asked == []
 
 
-async def test_under_postgres_the_keepers_check_on_the_authority_held_them_already(
+async def test_under_postgres_the_keeper_read_holds_before_the_undelivered_revisions_read(
     org_labels: Callable[[bool], list[str]],
     scope_of: Callable[[LabelScope], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under the Postgres authority the keepers found are checked against their heads
-    there (`_keepers_on_the_authority`), which decides by the same scope whatever the
-    reads before it found, so the keeper read was held there already; it now decides
-    before its first read."""
+    """Under the Postgres authority the keeper read reads the authority's undelivered
+    revisions first, and checks the keepers found against their heads there
+    (`_keepers_on_the_authority`): the scope decides before the first of those reads,
+    whatever they find."""
     heads_read: list[Any] = []
+    held: list[bool] = []
 
     async def no_unpublished(*_: Any, **__: Any) -> list[Any]:
+        held.append(request_work.store_parts_withheld())
         request_work.note_pg_statement(1.0)
         return []
 
@@ -358,6 +365,7 @@ async def test_under_postgres_the_keepers_check_on_the_authority_held_them_alrea
         with request_work.bind(work):
             await _keepers(_FiguresCH(hidden))
         assert work.store_parts_withheld
+    assert held == [True, True]
     assert heads_read == [[], []]
 
 
@@ -507,17 +515,20 @@ ORG_DECIDED: dict[str, Read] = {
 async def test_a_label_blind_read_whose_finds_key_the_next_reads_decides_first(
     name: str, org_labels: Callable[[bool], list[str]]
 ) -> None:
-    """In an org that may hold a labelled row, the request's `Server-Timing` is the same
-    with and without a row the caller is not served among those the read takes; in one
-    that holds none, the read keeps its figures."""
+    """In an org that may hold a labelled row, the figures are held back before the read's
+    first statement, and the request's `Server-Timing` is the same with and without a row
+    the caller is not served among those the read takes; in one that holds none, the read
+    keeps its figures."""
     asked = org_labels(True)
-    alone = await _timing(ORG_DECIDED[name], hidden=False)
-    beside = await _timing(ORG_DECIDED[name], hidden=True)
-    assert alone == beside == ("app;dur=1", True)
+    alone, held = await _timing(ORG_DECIDED[name], hidden=False)
+    beside, held_beside = await _timing(ORG_DECIDED[name], hidden=True)
+    assert alone == beside == "app;dur=1"
+    held += held_beside
+    assert held and all(held), held
     assert set(asked) == {ORG}
     org_labels(False)
-    timing, ran = await _timing(ORG_DECIDED[name], hidden=True)
-    assert ran and "ch;" in timing
+    timing, held = await _timing(ORG_DECIDED[name], hidden=True)
+    assert held and "ch;" in timing
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
@@ -532,7 +543,6 @@ async def test_a_clear_decides_before_it_reads_the_heads_of_its_filter(
     with and without such a row; in one that holds none, the clear keeps its figures."""
     postgres = authority == "postgres"
     world: list[bool] = []
-    clients: list[_FiguresCH] = []
     pg_held: list[bool] = []
 
     async def no_rule(*_: Any, **__: Any) -> Callable[[Any], bool]:
@@ -545,16 +555,15 @@ async def test_a_clear_decides_before_it_reads_the_heads_of_its_filter(
 
     async def clear(ch: _FiguresCH) -> Any:
         world.append(ch.hidden)
-        clients.append(ch)
         return await lifecycle.bulk_tombstone_scope(org=ORG, namespace=NS, user_id="u", ch=ch)
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(protection_gate, "skipper", no_rule)
     monkeypatch.setattr(pg_memory, "live_heads_in", heads_in)
     asked = org_labels(True)
-    alone, _ = await _timing(clear, hidden=False)
-    beside, _ = await _timing(clear, hidden=True)
-    held = pg_held if postgres else [h for ch in clients for h in ch.held]
+    alone, ch_held = await _timing(clear, hidden=False)
+    beside, ch_held_beside = await _timing(clear, hidden=True)
+    held = pg_held + ch_held + ch_held_beside
     assert held and all(held), held
     assert alone == beside == "app;dur=1"
     assert set(asked) == {ORG}

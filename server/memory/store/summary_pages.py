@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from server.core import label_scope, request_work
+from server.core import request_work
 from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
@@ -37,10 +37,9 @@ async def verified_summary_page(
     request's label scope hides left out; refuse an incomplete bounded scan. The digests are
     read whatever their sources the scope admits, and how many pages are read, and whose
     sources, follows the digests it leaves out, so the scope decides the request's store
-    figures before the first page (`request_work.withhold_store_parts_under`)."""
+    figures before the first page (`request_work.decided_scope`)."""
     key, ordering, comparison = _ordering(order)
-    label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
+    label = await request_work.decided_scope(org, [namespace])
     after: Any = None
     found: list[dict[str, Any]] = []
     for page in range(settings.memory_digest_listing_max_pages):

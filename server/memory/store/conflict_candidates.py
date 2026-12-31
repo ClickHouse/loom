@@ -85,9 +85,9 @@ async def peer_candidates(
     read grow with a vector there the request is not served, and a granule at the edge of
     the namespace's rows can hold a derived shadow's. `label` decides the request's store
     figures first, whether a statement is sent or not
-    (`request_work.withhold_store_parts_under`): this is the conflict check's first read,
-    and its later reads, the candidates' rows and the pinned rows past them, read under the
-    same scope."""
+    (`request_work.withhold_store_parts_under`). For the conflict check this is its first
+    read of rows the label condition judges, and its later reads, the candidates' rows on
+    either authority and the pinned rows past them, read under the same scope."""
     await request_work.withhold_store_parts_under(params["org"], label)
     if keys is not None and not keys:
         return []
