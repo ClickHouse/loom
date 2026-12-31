@@ -1306,6 +1306,23 @@ be, as a read does. The reads of a namespace's event refs decide the same way
 namespace each leaves out, before its limit, the refs of a memory whose head the condition
 leaves out, read by the refs' identities
 ([memories made stale by an event](memory-architecture.md#memories-made-stale-by-an-event)).
+The memory heads read at their stored identities beside a code answer, a search hit's code
+links and the out-of-date marks decide the same way under the request's scope
+(`code_links.heads_by_identity`, `served_heads` and `path_hint_heads`), and so do the reads
+that find those heads' memories by their code links, before the link read: it takes the
+links of memories the caller is not served, so whether the heads read runs after it tells
+nothing either. Those are a symbol's lessons and a code answer's path hints
+(`code_plane_reads.lesson_names`) and the links `memory.for_file` reads (`for_file._linked`,
+below). The out-of-date memories that `namespace.validate`, `memory.health`, a session
+start's slot and an instructions plan list (`event_ref_reads.marked_memories`) are found by
+the refs read above, which holds before it reads. The link read of a search hit's
+annotation, of the hits a session start lists and of `memory.ask`'s code grounding
+(`code_links.live_links`, through `code_link_reads._hit_links`) runs before any hold. It
+reads at the identities of served hits, so it takes no row a label hides, but the links it
+finds into repositories the caller may not read, and those of another memory id at the same
+identity, which the answer leaves out, decide whether `served_heads` runs after it: where
+`served_heads` holds the request's figures back, the answer's `Server-Timing` and ledger row
+tell such a link from none.
 The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows
@@ -1427,7 +1444,9 @@ labelled row, and under a scope whose condition reads a label column, a `memory.
 of a file only a hidden row names carries no `ch` or `pg` part in `Server-Timing` and no
 statement figures in its ledger row, as one of a file no row names does; in an org with no
 labelled row both keep them. The read of the file's links to code beside them
-(`for_file._linked`) holds the figures back in an org that may hold a labelled row. The
+(`for_file._linked`) holds the figures back by the scope of the namespaces it reads and the
+org, before it reads (`request_work.withhold_store_parts_under`): under a scope whose
+condition reads a label column, and in an org that may hold a labelled row. The
 link table carries no label column and sorts by code path before memory namespace, so
 `code_links.for_paths` reads the links of every memory namespace linked to the file, a
 shadow's and those of namespaces the caller cannot reach among them: its namespace term
@@ -6169,6 +6188,21 @@ tombstoned one included.
   against the protected version of its key under either name, hidden or served, since it
   would serve in its place: an agent's is refused 423 `memory_protected`, which names
   nothing of a hidden one ([memory protection](security.md#memory-protection)).
+  `memory.copy_to` and `memory.cross_promote` read the namespace's rules for such a version
+  before they store a labelled copy's label state, and their commit judges the copy by that
+  read (`review_policy.known`), so a protected version, hidden or served, costs no read of
+  its own.
+- **Another text.** The commit lets a row through that keeps the text of the head it lands
+  over, under the row's name or the other one, whoever may read that head. So the commit of
+  `memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.copy_to` and
+  `memory.cross_promote` judges each version of the key the request is not served as one of
+  another text than a row that repeats it (`admission.unserved`), as does the protection
+  check a labelled write makes before its label state. A write that repeats such a
+  version's text is answered as any other text is, and it reads nothing more than the
+  commit reads for any write: the statements it sends, the figures it counts and the time
+  it takes do not tell whether a hidden version holds its text. A head that is not the
+  version the request was not served, the request's own row written since among them, is
+  judged as it is.
 - **Union.** A keyed write stores its own label with the served version's entries and
   removals added (`labels.stored_label`), so a revision reaches no reader the text it
   replaces did not; a write that computes no label (a server-internal one) stores the
@@ -7011,7 +7045,7 @@ tombstoned one included.
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
   other text is when the caller is not served that version, and so is a correction's
-  ([required suites](regression-suites.md#every-write-of-a-memory-row)).
+  (**Another text**; [required suites](regression-suites.md#every-write-of-a-memory-row)).
 - **Promote.** `memory.promote` refuses a labelled source row with 422
   `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
   so the copy would reach readers the label excludes.
