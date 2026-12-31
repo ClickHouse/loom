@@ -30985,7 +30985,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`tests/integration/test_pg_delivery_barrier.py`); the mixed-version gate does not
       check this rule.
 
-1178. **A read of an org's SSO links reads that org's links** (migration
+1179. **A read of an org's SSO links reads that org's links** (migration
       `544_sso_links_by_org.sql`: the projection `by_org` on `loom.sso_links`, which holds
       the link columns those reads take sorted by `(org, namespace, email)`). It adds no
       column, no setting and no statement to a write: the table already carries the two
