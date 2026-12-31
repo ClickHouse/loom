@@ -298,12 +298,16 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
       2. Per-namespace membership + member counts.
       3. Per-namespace activity (writes / recalls) over the same window.
       4. Per-namespace memories served to agents over the same window.
+
+    The activity and served figures count every user's and session's calls, and the
+    served table has no user or session column, so a token that reads below the whole
+    namespace is refused before any statement (`whole_namespace_caller`).
     """
     from server.core.ch import get_client
 
     # Auth-off keeps a self-minted bearer's subject so per-subject role lookups
     # stay accurate on multi-member namespaces.
-    subject, org = await me_callers.caller_identity(request)
+    subject, org = await me_callers.whole_namespace_caller(request)
     subs = await me_callers.lowered_grant_aliases(org, subject)
 
     ch = get_client()

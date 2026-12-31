@@ -3077,6 +3077,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_categories",
                 "loom.memory_change_requests",
                 "loom.memory_doc_stats",
+                "loom.memory_folds",
                 "loom.memory_record_conflicts",
                 "loom.memory_reinforcement",
                 "loom.memory_spelling_freq",

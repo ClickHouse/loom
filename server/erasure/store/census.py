@@ -557,13 +557,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "records.tombstone",
     ),
     Substrate("loom.derived_facts", UID, "derived_facts.delete", "derived_facts.delete"),
-    # The usage fold's side table (keyed by identity + memory_key).
+    # The usage fold's side tables: the one an older build folds into (keyed by identity +
+    # memory_key) and the one this build folds into, one row per memory.
     Substrate(
         "loom.memory_reinforcement",
         UID,
         "memory_reinforcement.delete",
         "memory_reinforcement.delete",
     ),
+    Substrate("loom.memory_folds", UID, "memory_folds.delete", "memory_folds.delete"),
     # The three derived tables reach the user scope through the keys of the window they
     # quote (cache, precedents) or the entities only the user's memories or summaries of
     # them linked (communities) — parent-key predicates, as for the graph links. Read at
