@@ -34,6 +34,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._authority_reports import (
     REPORTS,
     answered,
@@ -1429,7 +1430,8 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     assert _ch_protector(ch_client, org, ns, kept) == [(name,)]
     assert (await _protectors(org, "knowledge_heads"))[kept] == name
     assert _waits(ch_client, org) == waiting  # and none for the document written later
-    assert api.ok("erasure.status", erasure_id=out["erasure_id"])["held_skipped"] == 2
+    erasure_counts.withheld(api.ok("erasure.status", erasure_id=out["erasure_id"]))
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 2
     written_later = _versions(ch_client, org, ns, later)
     assert _newer(written_later, backed_up)  # the reconcile published the user's version
 
@@ -1980,7 +1982,8 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
             requester="drill",
         )
         assert out["status"] == "completed", out
-        assert out["held_skipped"] == len(held), out
+        erasure_counts.withheld(out)
+        assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == len(held)
         assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
         assert _rows(ch_client, "loom.documents", org, ns, before) == 0
         erasures[scope_type] = (out["erasure_id"], held)
@@ -2022,10 +2025,14 @@ async def test_a_clickhouse_restore_replay_records_a_kept_document_committed_aga
         # The kept documents, those committed again among them, and not the later one.
         assert _waits(ch_client, org) == {(uri, "waiting") for uri in held}
         status = api.ok("erasure.status", erasure_id=erasure_id)
-        assert status["held_skipped"] == len(held)
+        erasure_counts.withheld(status)
         assert status["waiting_on_holds"] == [
-            {"hold_id": "H-1", "namespace": ns, "documents": len(held), "turns": 0}
+            {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
         ]
+        assert erasure_counts.held_documents(ch_client, org, erasure_id) == (
+            len(held),
+            {(ns, "H-1"): len(held)},
+        )
         preview = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)
         assert [(e["erasure_id"], e["documents"]) for e in preview["would_run"]["erasures"]] == [
             (erasure_id, len(held))
@@ -2122,7 +2129,8 @@ async def test_a_clickhouse_restore_replay_keeps_a_users_rows_at_another_writers
     assert head["user_id"] != user and f"source:{_MATTER}" in str(head["tags"])
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
     assert out["status"] == "completed", out
-    assert out["held_skipped"] == 1, out
+    erasure_counts.withheld(out)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
 
     # The restore: the org's rows as the backup held them, the user's version alone.
     for t, rows in backup.items():
@@ -2138,10 +2146,14 @@ async def test_a_clickhouse_restore_replay_keeps_a_users_rows_at_another_writers
     assert _chunks_of(ch_client, org, ns, shared, user) > 0
     assert _waits(ch_client, org) == {(shared, "waiting")}
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
     assert status["waiting_on_holds"] == [
-        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+        {"hold_id": "H-1", "namespace": ns, "documents": 0, "turns": 0}
     ]
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"]) == (
+        1,
+        {(ns, "H-1"): 1},
+    )
     assert _newer(_versions(ch_client, org, ns, shared), first)  # the next version is published
 
     _release(api, "H-1")
@@ -3919,7 +3931,8 @@ async def test_a_clickhouse_restore_replay_runs_beside_the_holds_written_since(
     assert _rows(ch_client, "loom.documents", org, ns, a) == 0
     assert _waits(ch_client, org) == {(b, "waiting")}
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
     assert [w["hold_id"] for w in status["waiting_on_holds"]] == ["H-2"]
 
 
@@ -3995,7 +4008,8 @@ async def test_a_clickhouse_restore_replay_keeps_and_records_the_documents_its_e
     }
     assert await _held_document(ch_client, case) == kept
     status = case.api.ok("erasure.status", erasure_id=out["erasure_id"])
-    assert status["held_skipped"] == 1
+    erasure_counts.withheld(status)
+    assert erasure_counts.held_documents(ch_client, org, out["erasure_id"])[0] == 1
     assert [w["hold_id"] for w in status["waiting_on_holds"]] == [None]
     assert await blob_gc.sweep_namespace(org, ns, 0) == 0
 

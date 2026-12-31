@@ -1359,6 +1359,23 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
     return groups or {(): []}
 
 
+def keeps_every_row(scope: LabelScope, target: str) -> bool:
+    """Whether `scope` keeps every row of `target` and of its derived shadow, decided by
+    the label state the scope was built from, never by a row: the removals were read and
+    none of the target's lapsed entries is one the request does not hold, the shadow's
+    sets were read whole (not capped, no set unread) and each one the loader found is read
+    under every mode (in `shadows`, carrying no items), and the target's own rows are read.
+    A count over every row of the namespace goes to such a caller alone. A request with no
+    caller (a worker, auth off) has no reader to hide a row from: its plain scope loads no
+    set, and it answers True."""
+    shadow = naming.shadow_of(target)
+    if scope.summary_unread or scope.shadows_unread or scope.shadows_only:
+        return False
+    if scope.unheld.get(target) or shadow in scope.capped or scope.per_item.get(shadow):
+        return False
+    return set(scope.shadows.get(shadow, ())).issuperset(scope.loaded.get(shadow, ()))
+
+
 def without_shadows(scope: LabelScope) -> LabelScope:
     """`scope` over its targets' own rows: no shadow row is read."""
     return beside_write(scope, 0)

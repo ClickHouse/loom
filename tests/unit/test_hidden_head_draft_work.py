@@ -5,8 +5,8 @@ the draft reads open and its publish can land; no draft another author wrote the
 stored outdated by the write's counted work; and its stored dry run plans the publish as
 over no parse record and no open mark, reading neither. The answer and the statements the
 request counts are those of the same write at an empty address. A bulk entry judged a
-draft over such a head has it removed with the batch's other such heads, and holds the
-same draft.
+draft over such a head has it removed with the batch's other such heads, as private
+work, and holds the same draft.
 
 The seam, the documents in memory and the counting are `test_hidden_head_write_work`'s.
 
@@ -332,21 +332,25 @@ async def test_a_draft_over_a_document_its_writer_is_served_names_the_marks_its_
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the batch's removal runs its delete effects
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_bulk_draft_over_a_hidden_head_removes_it_and_holds_as_at_an_empty_address(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when a bulk entry judged a draft over a live document its caller is not
     served is held while that document stays live (its draft reads outdated against it),
-    or holds a draft whose dry run kept that document's open mark. The batch removes the
-    document with its other such heads before any draft is stored, and the entry holds
-    the draft an empty address holds, answered alike."""
-    docs, seam, names, switch = await _world(monkeypatch, _bulk)
+    holds a draft whose dry run kept that document's open mark, or has that document
+    removed, or its address read again after, as counted work: its tombstone, its
+    delete's effects and the re-read would show in the request's counted statements,
+    which the same call at an empty address does not send. The batch removes the document
+    with its other such heads before any draft is stored, as private work, and the entry
+    holds the draft an empty address holds, answered and counted alike."""
+    docs, seam, names, switch = await _world(monkeypatch, _bulk, postgres=postgres)
     live = await _their_state(seam, names, switch)
     names[NS][URI] = live.model_copy(update={"reach_removed": [REMOVAL]})
-    out, _ = await _sent(seam, _bulk)
+    out, over_hidden = await _sent(seam, _bulk)
     head, mine = names[NS][URI], _mine(seam)
     _emptied(docs, seam, names)
-    first, _ = await _sent(seam, _bulk)
+    first, at_empty = await _sent(seam, _bulk)
     fresh = _mine(seam)
     assert head.superseded_at is not None
     assert _state(mine, head) == "open"
@@ -354,6 +358,8 @@ async def test_a_bulk_draft_over_a_hidden_head_removes_it_and_holds_as_at_an_emp
     assert [o.model_dump(exclude={"draft_id"}) for o in out.outcomes or ()] == [
         o.model_dump(exclude={"draft_id"}) for o in first.outcomes or ()
     ]
+    assert _counted(over_hidden) == _counted(at_empty)
+    assert ("store documents.insert_many", True) in over_hidden  # the removal's tombstone
 
 
 def _plain(out: Any, seam: _Seam) -> str:

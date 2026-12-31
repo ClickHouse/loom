@@ -2766,7 +2766,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `field_count` | `int` | Typed field rows written, including fields kept from the record this write folded onto. |
 | `memory_key` | `str` | The logical key the record landed on: the caller's, or one derived from the schema's identity fields, or "" (anonymous — no supersession). |
 | `key_source` | `Literal['caller', 'identity', 'anonymous']` | Where `memory_key` came from: the caller, the identity fields, or none. |
-| `fold` | `dict[str, Any]` | Supersession is a field-level fold, not a whole-record replace: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]} against the record this write folded onto; empty when there was none. |
+| `fold` | `dict[str, Any]` | What the write changed against the record it folded onto: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]}; empty when there was none. |
 | `superseded_record_id` | `str` | The record this write folded onto, now `superseded`; empty when there was none, as when the key's active record had passed its `valid_to`. |
 | `conflicts` | `int` | Field disagreements with the record this write folded onto, written to the conflicts table. |
 | `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |

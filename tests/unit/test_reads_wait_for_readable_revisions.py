@@ -823,7 +823,7 @@ async def test_the_scope_a_wait_loads_notes_nothing_the_reads_did_not(
 # by (file, function), with the reason.
 _EVERY_REVISION = {
     ("server/memory/app/apply_everywhere.py", "_undo_tags"): (
-        "an undo decides over every version of the key, read with the head's reach"
+        "an undo decides a write from the head's two newest versions, read with its reach"
     ),
     ("server/memory/app/profile_schema.py", "handle_profile_structured"): (
         "the status compares a digest taken over the user's facts with no label condition"
@@ -842,6 +842,9 @@ _EVERY_REVISION = {
         "every supporting copy decides the publication, whoever reads it"
     ),
     ("server/memory/app/past_time_records.py", "_history_start"): (
+        "a record is judged by its writer's row, which hides the record only once published"
+    ),
+    ("server/memory/app/records.py", "handle_memory_record_conflicts"): (
         "a record is judged by its writer's row, which hides the record only once published"
     ),
 }

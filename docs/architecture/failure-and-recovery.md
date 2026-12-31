@@ -977,14 +977,18 @@ thread's stack ([a pass holds the workers' event
 loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
 stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
 
-A stop with the renewals current (a shutdown, a hand-over) is not a lapse, and its cut
-passes run again at once after a restart, reruns included. A workers child reads no lapse
-either: its passes run in a process of their own and cannot hold the loop or the GIL its
-parent renews on. When a lapse cuts a pass:
+A hand-over stops the workers with the renewals current and is not a lapse. A shutdown ends
+the lease loop's renewals first and stops the workers only after the listeners and the
+instance row's stop write, so a lapse is judged as the renewals stood when the loop ended:
+the time the shutdown then takes does not count. The passes a hand-over cuts, or a shutdown
+whose renewals were current when the loop ended, run again at once after a restart, reruns
+included. A workers child reads no lapse either: its passes run in a process of their own
+and cannot hold the loop or the GIL its parent renews on. When a lapse cuts a pass:
 
-- a pass whose own hold ended within T/2 before the cut is recorded `failed` with `LoopHeld`
-  and waits at least its interval, so it lapses the lease once a run while the passes cut
-  with it run again at once;
+- a pass whose own hold ended within T/2 before the lapse was judged (the cut, or on a
+  shutdown the end of the lease loop) is recorded `failed` with `LoopHeld` and waits at
+  least its interval, so it lapses the lease once a run while the passes cut with it run
+  again at once;
 - a rerun records its interval when any hold came within T/2, or under ClickHouse-only,
   where nothing watches the loop and a step that keeps the GIL starves the Keeper renewal
   thread unseen. So a holder that no cut pass is named for (a request, a sharded worker,
@@ -1222,6 +1226,8 @@ These are such reads and tasks, each named by its query tag:
 - the mentor's read of an agent (`insights.mentor_read`);
 - the history policy's live-row count (`policy.namespace_rows`);
 - the review brief's conventions call (`code.review_brief.conventions`);
+- a repository's code index status, which its callers share, also when a caller of another
+  org starts it (tagged with the call that started it, `code.index_status` or `code.repos`);
 - a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
 - the coverage sources read (`knowledge.coverage_sources`);
 - the read of an org's extractor serving index (`knowledge.extractor_serving`);
@@ -1245,7 +1251,9 @@ shards and, as a writer's batch, send none, since a shard meters a select with a
 as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
 refresh, the card probe, the cards run and the graph settle name their org as a job does
 (`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
-them send it under either authority.
+them send it under either authority, as they take both keys in one call
+(`set_org_keys` in `server/auth/context.py`). `tests/unit/test_org_keys_census.py` fails
+on a function that sets either key by hand unless it lists the function with why.
 
 A write a request moves off its path runs in a task with none of the request's context
 but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it

@@ -93,7 +93,7 @@ A `value` answer also carries:
 | Field           | Meaning                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `recorded_at`   | When the version was written.                                                                                               |
-| `superseded_at` | When the next version of the key was written; null when it is the newest.                                                   |
+| `superseded_at` | When the next version of the key took its place, a judged retirement when it took effect; null when it is the newest.       |
 | `since`         | `current` when the key still holds this content, `changed` when it does not, `deleted` when the key has been deleted since. |
 | `valid_from`    | The date the version holds from; null when it held from an unknown time until its `valid_to`.                               |
 | `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`; with no `valid_from`, where it would.  |
@@ -257,7 +257,21 @@ lacks the row of the other name, and that row was first written by the end of th
 version it serves: the missing row may be the one a read then served. The key is one row
 across the two names: a `high` version and an expiry that anonymized the key count under
 both names where the caller may read the row of the name that holds them, and a row it
-may not read under one name, such as another writer's own row, changes no answer. One
+may not read under one name, such as another writer's own row, changes no answer. A
+delete under one name deletes the key only where the other name then held no version the
+caller may read that is not a delete, as a read with no time field then found none: a
+person's delete of their own kept version leaves them the shared one, and the tombstone
+a labelled rewrite leaves on the version it moved away from leaves the key to the row it
+wrote. After such a delete a read by key and a list serve the other name's version,
+`since` says `deleted` only past a delete that ended the key, a search keeps the key,
+and `memory.changes` reads the change to the other name's version as `revised` or
+`retired`, dated no earlier than when that version last began to be served, not as
+`restored`. A search leaves out a name whose newest version the caller may not read, as
+a read by key does, except where that version is another person's kept version, which
+the search does not read: a match on that name's version below it is then dropped. A
+version is placed at the time it counts from: a judged retirement at the time it took
+effect, so `superseded_at`, a change's time and a run's revisions date it then, and
+one that a newer version of its name overtook before then never takes the key. One
 exception fails closed by design: a version the caller may not read below a row it may
 read under the same name still counts toward the key's `high`, the expiry's anonymize
 and that name's newest delete, except another person's kept version, which the reads

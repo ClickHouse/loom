@@ -120,11 +120,13 @@ async def remember_revise_erase(bot: Agent, users: dict[str, str]) -> list[str]:
         },
     )
     status = await wait_for_erasure(bot, receipt)
+    # A caller with a principal reads the receipt without its counts (`counts_withheld`).
+    withheld = bool(status.get("counts_withheld"))
+    residue = "withheld" if withheld else status.get("residue_count")
     print(
-        f"\nerasure {receipt['erasure_id']}: status={status.get('status')} "
-        f"residue_count={status.get('residue_count')}"
+        f"\nerasure {receipt['erasure_id']}: status={status.get('status')} residue_count={residue}"
     )
-    if status.get("status") != "completed" or status.get("residue_count") != 0:
+    if status.get("status") != "completed" or residue not in (0, "withheld"):
         failures.append(f"erasure of {users['erase']} ended as {status.get('status')!r}")
 
     # 5. The erased customer's search comes back empty; the other customer's does not.

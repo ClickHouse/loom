@@ -607,24 +607,44 @@ def _store(
 
     async def unpinned_ids(
         org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
-    ) -> set[str]:
+    ) -> set[tuple[str, str]]:
         held = {_id(n) for n, _ in pins}
         return {
-            r["id"]
+            (NS, r["id"])
             for r in live
             if r["id"] in ids and r["status"] in statuses and r["id"] not in held
         }
 
     async def served_days(
-        org: str, ns: str, *, window_days: int, min_days: int, limit: int, **_: Any
+        org: str,
+        ns: str,
+        *,
+        window_days: int,
+        min_days: int,
+        statuses: tuple[str, ...],
+        limit: int,
+        **_: Any,
     ) -> list[dict[str, Any]]:
+        # As the statement answers: the candidates alone, live, unpinned and served.
         assert (window_days, min_days) == (7, 3)
-        return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+        candidates = {
+            i
+            for _name, i in await unpinned_ids(
+                org, ns, [_id(n) for n, _ in served or []], statuses=statuses
+            )
+        }
+        return [
+            {"id": _id(n), "days": d}
+            for n, d in (served or [])
+            if d >= min_days and _id(n) in candidates
+        ][:limit]
 
     async def served_days_of(
-        org: str, ns: str, ids: list[str], *, window_days: int, **_: Any
+        org: str, rows: list[tuple[str, str]], *, window_days: int, **_: Any
     ) -> dict[str, int]:
-        assert window_days == 7 and len(ids) <= store.SCAN_CAP
+        assert window_days == 7 and len(rows) <= store.SCAN_CAP
+        assert {name for name, _ in rows} <= {NS}
+        ids = {i for _, i in rows}
         return {_id(n): d for n, d in (served or []) if _id(n) in ids and d > 0}
 
     async def broad_readers(
@@ -643,9 +663,11 @@ def _store(
     async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
         return labelled
 
-    async def used_since(org: str, ns: str, ids: list[str], *, days: int, **_: Any) -> dict:
-        assert days == 30
-        return {_id(n): uses for n, uses in (used or {}).items() if _id(n) in ids and uses > 0}
+    async def used_since(org: str, pins: list[tuple[str, str]], *, days: int, **_: Any) -> dict:
+        assert days == 30 and {ns for ns, _ in pins} == {NS}
+        return {
+            (NS, _id(n)): uses for n, uses in (used or {}).items() if (NS, _id(n)) in pins and uses
+        }
 
     async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
         return guide or NamespaceGuideGetOutput(found=False)
@@ -2313,6 +2335,27 @@ async def test_unpin_without_usage_labels_is_unavailable(
     assert [(i.code, i.memory_key, i.count) for i in labelled.items] == [("unused_pin", "a", 0)]
 
 
+async def test_a_pins_label_computes_the_section_without_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `used` label on a pin says that callers label what they use here, so the section
+    is computed and the namespace is not probed. Fails when the probe is sent, or when its
+    answer, false here, decides the section."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, pinned=[(1, 40), (2, 40)], used={2: 1}, labelled=False)
+    probed: list[str] = []
+
+    async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
+        probed.append(ns)
+        return False
+
+    monkeypatch.setattr(store, "usage_labelled", usage_labelled)
+    unpin = (await _status(sections=["unpin"])).unpin
+    assert unpin is not None and unpin.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in unpin.items] == [("unused_pin", "a", 0)]
+    assert probed == []
+
+
 @pytest.mark.parametrize("version", [2, 3])
 async def test_a_pin_budget_names_the_copy_it_selected(
     monkeypatch: pytest.MonkeyPatch, version: int
@@ -2403,24 +2446,16 @@ async def test_the_usage_probe_reads_the_totals_table() -> None:
     probe reads the totals, one row a memory, and the read of the events is bounded to
     the pins and the window."""
     ch = _Statements()
+    pin = (f"{NS}~derived", _id(1))
     assert await store.usage_labelled(ORG, NS, ch=ch) is False  # type: ignore[arg-type]
-    assert await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch) == {}  # type: ignore[arg-type]
-    (probe, probe_params), (window, window_params) = ch.sent
+    assert await store.used_since(ORG, [pin], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    (probe, _probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    assert probe_params == {"org": ORG, "nss": [NS, f"{NS}~derived"]}
-    assert "FROM loom.memory_usage_events" in window
-    assert "ts >= now() - toIntervalDay({days:UInt32})" in window
-    assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert window_params == {
-        "org": ORG,
-        "nss": [NS, f"{NS}~derived"],
-        "ids": [_id(1)],
-        "days": 30,
-        "lim": 1,
-    }
+    assert "{pins:Array(Tuple(String, UUID))}" in window and "LIMIT" in window
+    assert window_params == {"org": ORG, "pins": [pin], "days": 30, "lim": 1}
     # No pin: no statement at all.
-    assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    assert await store.used_since(ORG, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
     assert len(ch.sent) == 2
 
 
@@ -4051,11 +4086,11 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(store, "SCAN_CAP", 2)
-    live = [_row(n, key) for n, key in enumerate("abcd", start=1)]
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
     _store(
         monkeypatch,
         rows=live,
-        served=[(1, 5), (2, 4), (3, 3)],
+        served=[(1, 5), (5, 4), (6, 3)],
         pinned=[(2, 40), (3, 40), (4, 40)],
         used={2: 1},
         guide=NamespaceGuideGetOutput(
@@ -4064,7 +4099,7 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     )
     out = await _status(sections=["primer", "pin", "unpin"])
     assert out.primer is not None and out.pin is not None and out.unpin is not None
-    # Three served rows and three pins against a cap of two: a part of either list
+    # Three served candidates and three pins against a cap of two: a part of either list
     # would read as the whole, and the tokens of a part are not the primer's.
     assert (out.pin.unavailable, out.pin.items, out.pin.partial) == ("too_large", [], None)
     assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
@@ -4309,7 +4344,13 @@ async def test_the_queue_counts_pending_filed_and_decided_from_the_rows() -> Non
 @needs_clickhouse
 async def test_harm_reports_are_read_most_first_and_a_retracted_one_is_not_read() -> None:
     ch = LocalCH(
+        *MEMORY,
         ddl("memory_usage_totals"),
+        *(_fact(n, f"k{n}") for n in range(1, 5)),
+        _fact(5, "k5", ns="other"),
+        # A report of a memory the namespace no longer holds live is not read.
+        _fact(6, "k6", deleted=True),
+        _usage(6, 4),
         _usage(1, 1),
         _usage(1, 2),
         _usage(2, 5),
@@ -4393,7 +4434,9 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
 @needs_clickhouse
 async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> None:
     ch = LocalCH(
+        *MEMORY,
         ddl("memory_served_daily"),
+        *[_fact(n, f"k{n}") for n in range(1, 5)],
         # Three days of the window, one of them under two agent labels.
         _served_on(1, 0),
         _served_on(1, 0, agent="other-reader"),
@@ -4411,7 +4454,9 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
     )
 
     async def served(limit: int) -> list[tuple[str, int]]:
-        rows = await store.served_days(ORG, NS, window_days=7, min_days=3, limit=limit, ch=ch)
+        rows = await store.served_days(
+            ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=limit, ch=ch
+        )
         return [(r["id"], int(r["days"])) for r in rows]
 
     assert await served(10) == [(_id(4), 4), (_id(1), 3)]
@@ -4432,9 +4477,9 @@ async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
         # Asked for, and served in another namespace alone.
         _served_on(3, 0, ns="other"),
     )
-    days = await store.served_days_of(ORG, NS, [_id(1), _id(3), _id(4)], window_days=7, ch=ch)
-    assert days == {_id(1): 2}
-    assert await store.served_days_of(ORG, NS, [], window_days=7, ch=ch) == {}
+    rows = [(NS, _id(1)), (NS, _id(3)), (NS, _id(4))]
+    assert await store.served_days_of(ORG, rows, window_days=7, ch=ch) == {_id(1): 2}
+    assert await store.served_days_of(ORG, [], window_days=7, ch=ch) == {}
 
 
 def _receipt(key: str, actor: str, days_ago: int = 0, **kw: str) -> str:
@@ -4534,6 +4579,7 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
     ]
     assert all(
         set(r) == {"id", "version", "namespace", "agent", "user_id", "session_id", "memory_key"}
+        and r["namespace"] == NS
         for r in pins
     )
     assert len(await store.pinned_rows(ORG, NS, statuses=served, limit=1, ch=ch)) == 1
@@ -4544,12 +4590,20 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
         store.citation_key(pin): len(value)
         for pin, value in zip(pins, [VALUE, VALUE, CYRILLIC, STORED_OBJECT, ROCKET], strict=True)
     }
-    # A version the table does not hold is not measured, and no row asks nothing.
-    gone = [pins[1] | {"version": 7}, pins[1] | {"id": _id(13)}]
+    # A version the table does not hold is not measured, nor one under another name, and
+    # no row asks nothing.
+    gone = [
+        pins[1] | {"version": 7},
+        pins[1] | {"id": _id(13)},
+        pins[0] | {"namespace": f"{NS}~derived"},
+    ]
     assert await store.shown_chars(ORG, NS, gone, ch=ch) == {}
     assert await store.shown_chars(ORG, NS, [], ch=ch) == {}
     ids = [_id(n) for n in range(1, 10)]
-    assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {_id(5), _id(6)}
+    assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {
+        (NS, _id(5)),
+        (NS, _id(6)),
+    }
     assert await store.unpinned_ids(ORG, NS, [], statuses=served, ch=ch) == set()
 
 
@@ -4558,8 +4612,11 @@ USAGE = (ddl("memory_usage_events"), ddl("memory_usage_totals"), view("memory_us
 
 @needs_clickhouse
 async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() -> None:
+    facts = (*(_fact(n, f"k{n}") for n in range(1, 5)), _fact(5, "k5", ns="other"))
     ch = LocalCH(
+        *MEMORY,
         *USAGE,
+        *facts,
         _event(1, "used", 2, 1),
         _event(1, "used", 1, 29),
         # Labelled before the window only.
@@ -4571,12 +4628,16 @@ async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() 
         _event(4, "used", -1, 1),
         _event(5, "used", 3, 1, ns="other"),
     )
-    ids = [_id(n) for n in range(1, 6)]
-    assert await store.used_since(ORG, NS, ids, days=30, ch=ch) == {_id(1): 3}
-    assert await store.used_since(ORG, NS, ids[1:], days=30, ch=ch) == {}
+    # A pin's labels are read under the name it is stored in: id 5's, recorded under
+    # another namespace, count for no pin of this one.
+    pins = [(NS, _id(n)) for n in range(1, 6)]
+    assert await store.used_since(ORG, pins, days=30, ch=ch) == {(NS, _id(1)): 3}
+    assert await store.used_since(ORG, pins[1:], days=30, ch=ch) == {}
     # Row 2's old label still says that somebody labels usage here.
     assert await store.usage_labelled(ORG, NS, ch=ch) is True
-    quiet = LocalCH(*USAGE, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other"))
+    quiet = LocalCH(
+        *MEMORY, *USAGE, *facts, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other")
+    )
     assert await store.usage_labelled(ORG, NS, ch=quiet) is False
 
 
