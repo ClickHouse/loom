@@ -32474,7 +32474,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_decisions_kept.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1161. **`memory.record.conflicts` serves a conflict row only to a request that reads both
+1234. **`memory.record.conflicts` serves a conflict row only to a request that reads both
       of its records** (no migration, setting, stored form or wire field;
       `record_query.record_conflicts`). Under a label scope that leaves out rows of the
       namespace, N takes a conflict row only when both records it quotes are records of
