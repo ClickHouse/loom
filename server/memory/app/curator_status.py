@@ -534,22 +534,31 @@ async def count_sections(
     """What a scheduled pass stores of each of `sections`: the number of findings the
     section lists, at most `limit` (the pending proposals for `proposals`, 1 for a
     `primer` over a startup budget), and the code of a section that cannot be computed.
-    The sections are read one after the other, and no fact a section lists is returned."""
+    The sections are read one after the other, then one read cites the live revision of
+    every fact they list, as for the answer but with no hash, and each counts the facts
+    the answer shows (`_shown`). No fact a section lists is returned."""
     out: dict[str, tuple[int, str]] = {}
     if "proposals" in sections:
         queue = await _proposals(org, ns)
         out["proposals"] = (queue.pending, queue.unavailable)
+    found: dict[str, _Section] = {}
     for name, read in (("flagged", _flagged), ("stale", _stale), ("pin", _pin)):
         if name in sections:
-            found = await read(org, ns, limit)
-            out[name] = (found.count, found.unavailable)
+            found[name] = await read(org, ns, limit)
     primer, unpin = await _pinned(
         org, ns, limit, primer="primer" in sections, unpin="unpin" in sections
     )
     if primer is not None:
         out["primer"] = (int(primer.over), primer.unavailable)
     if unpin is not None:
-        out["unpin"] = (unpin.count, unpin.unavailable)
+        found["unpin"] = unpin
+    # No write is offered: neither the write targets of an id nor a hash is read.
+    shown = sorted({f.memory_id for s in found.values() for f in s.listed})
+    revisions = await revisions_for(
+        org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
+    )
+    for name, section in found.items():
+        out[name] = (len(_shown(ns, section, revisions)), section.unavailable)
     return out
 
 
@@ -669,8 +678,12 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
         for h in harmed
         if str(h["id"]) in accepted
     ]
+    # A person's kept version holds the shared row's identity and id under the shadow:
+    # the two rows are one fact.
+    held = {(str(r["id"]), key_in_namespace(r)): r for r in by_key}
     by_fails = sorted(
-        by_key, key=lambda r: (-fails[str(r["memory_key"])], str(r["memory_key"]), str(r["id"]))
+        held.values(),
+        key=lambda r: (-fails[str(r["memory_key"])], str(r["memory_key"]), str(r["id"])),
     )
     listed += [
         _Listed(
@@ -968,15 +981,18 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
     return _Section(tuple(listed[:limit]))
 
 
-def _findings(
-    org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
-) -> CuratorFindings | None:
-    """A section's findings, each with its key and the write that applies it; None for a
-    section that was not asked for. A fact with no live revision is left out: it changed
-    after the section read it."""
-    if section is None:
-        return None
-    items = []
+def _shown(
+    ns: str, section: _Section, revisions: Mapping[Any, dict[str, Any]]
+) -> list[tuple[_Listed, Mapping[str, Any]]]:
+    """The facts of `section` the answer shows, each with its live revision, in the
+    section's order and `section.count` at most: what the answer lists and the scheduled
+    pass counts. A fact with no live revision is left out: it changed after the section
+    read it. So is a fact the revision names at another key, version or namespace than
+    the section found it at, and a fact whose count is kept by its id (harm reports,
+    days served) where the report reads the id at several keys. Only rows the report
+    reads decide it: a copy only a write reaches takes the write away (`_apply`) and
+    leaves the fact listed."""
+    shown: list[tuple[_Listed, Mapping[str, Any]]] = []
     cited: set[str] = set()
     for f in section.listed:
         revision = revisions.get(f.memory_id)
@@ -997,24 +1013,36 @@ def _findings(
             if f.memory_id in cited:
                 continue
             cited.add(f.memory_id)
-        items.append(
-            CuratorFinding(
-                memory_id=f.memory_id,
-                memory_key=str(revision["memory_key"]),
-                agent=str(revision["agent"]),
-                user_id=str(revision["user_id"]),
-                session_id=str(revision["session_id"]),
-                code=f.code,
-                title=codes.FINDING_TITLES[f.code],
-                count=f.count,
-                readers=f.readers,
-                sessions=f.sessions,
-                ref=f.ref,
-                apply=_apply(org, ns, f.code, revision),
-            )
-        )
-        if len(items) == section.count:
+        shown.append((f, revision))
+        if len(shown) == section.count:
             break
+    return shown
+
+
+def _findings(
+    org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
+) -> CuratorFindings | None:
+    """A section's findings (`_shown`), each with its key and the write that applies it;
+    None for a section that was not asked for."""
+    if section is None:
+        return None
+    items = [
+        CuratorFinding(
+            memory_id=f.memory_id,
+            memory_key=str(revision["memory_key"]),
+            agent=str(revision["agent"]),
+            user_id=str(revision["user_id"]),
+            session_id=str(revision["session_id"]),
+            code=f.code,
+            title=codes.FINDING_TITLES[f.code],
+            count=f.count,
+            readers=f.readers,
+            sessions=f.sessions,
+            ref=f.ref,
+            apply=_apply(org, ns, f.code, revision),
+        )
+        for f, revision in _shown(ns, section, revisions)
+    ]
     # The one code a section carries as `partial` is the pin section's.
     partial = (
         CuratorCode(code=section.partial, title=codes.BREADTH_UNREAD_TITLE)
@@ -1081,7 +1109,7 @@ def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApp
 
     # An ID edit can address another key. Even a key-based unpin may reach
     # a different copy under the writer's own labels.
-    if revision.get("ambiguous_id"):
+    if revision.get("ambiguous_id") or revision.get("several_targets"):
         return None
     # '' for a fact whose hash a report does not cite (high sensitivity, a value over
     # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a
