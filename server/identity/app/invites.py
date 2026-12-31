@@ -741,7 +741,7 @@ async def _grant_signed_up(invite: domain.Invite, role: GrantRoleStr, subject: s
     """Give `subject`, the account a sign-up through `invite`'s link made, the invitation's
     role, stamped as granted by its maker, with the audit row `grants.accept_invite` leaves,
     which this request, sent with no token, does not. True when the account is seen to hold
-    at least that role, a grant that landed before its reply was lost included. False when
+    at least that role, a lost reply whose role the reopen reads back included. False when
     it is not: the grant failed, and the link opens again as after a failed accept, for the
     account to accept signed in, unless it was closed meanwhile (a cancel, or an erasure
     that took its maker off). A reopen that fails leaves the link used
