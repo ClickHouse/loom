@@ -1242,15 +1242,16 @@ def _unnoted() -> Iterator[None]:
     failed names its `degraded` entry and logs a line.
 
     It binds no memo, so its reads take and fill the memos of the read around it: inside a
-    links read's pages, the copies those keep apart (`uncounted`); from `resolve` as link
-    audits (`link_audits._readable`) and the chain's starts (`decision_history._read_starts`)
-    call it, the request's own. A label scope built inside is kept in that memo without the
-    checks its build made, and a later read that takes it replays only what
-    `namespace_labels._note_taken` notes. Nothing is lost: each namespace it is built over
-    is one of the links read's scope, over which `_scope_of` built a label scope, making
-    and noting the same gate checks, before any row was read. `audit_pages.decided` holds
-    the same notes apart, and more, for a step that decides which rows of a page it serves;
-    a note a read comes to leave on the request is held apart in both."""
+    links read's pages and a link audit's checks of its samples (`link_audits._readable`),
+    the copies those keep apart (`uncounted`); from `resolve` as the chain's starts
+    (`decision_history._read_starts`) call it, the request's own. A label scope built
+    inside is kept in that memo without the checks its build made, and a later read that
+    takes it replays only what `namespace_labels._note_taken` notes. Nothing is lost: each
+    namespace it is built over is one of the links read's scope, over which `_scope_of`
+    built a label scope, making and noting the same gate checks, before any row was
+    read. `audit_pages.decided` holds the same notes apart, and more, for a step that
+    decides which rows of a page it serves; a note a read comes to leave on the request is
+    held apart in both."""
     with (
         request_work.uncollected(),
         per_item_scope.deciding(),

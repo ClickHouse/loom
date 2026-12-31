@@ -4769,12 +4769,13 @@ namespaces that hold an id an op is addressed by, with each holder's reach check
 links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
-code plane's closing read), it sends no `query_id` of Loom's (ClickHouse assigns one), and
-it records no span. A refusal's write of its pattern's hit count, which runs after the
-refusal answered (`blacklist_guard.note_hit`), is private work of the refusing request too,
-under `ch.op_named` (`<op>`). Private work's statements are left out of the statement
-capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment` carries no shape digest
-(`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
+code plane's closing read, and `knowledge.links.audit` for an extractor audit's walk, its
+read and check of a sample to label and its label counts), it sends no `query_id` of Loom's
+(ClickHouse assigns one), and it records no span. A refusal's write of its pattern's hit
+count, which runs after the refusal answered (`blacklist_guard.note_hit`), is private work
+of the refusing request too, under `ch.op_named` (`<op>`). Private work's statements are
+left out of the statement capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment`
+carries no shape digest (`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
 (`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches
 empty or expired fills it as private work, and one that joins a fill under way counts none
 of it. Each holds state past the caller's scope that every caller of the process reads, so
