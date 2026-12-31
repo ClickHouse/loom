@@ -4971,6 +4971,7 @@ export interface CollectionEntry {
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
   mine_uploads?: boolean | null;
+  embedding_route_host?: string | null;
   assistant_default_namespaces?: string[];
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
   attribution_opt_out?: OptOutEntryOut[] | null;
@@ -5038,6 +5039,8 @@ export interface CollectionSettingsSetInput {
   decision_categories?: string[] | null;
   /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored… */
   mine_uploads?: boolean | null;
+  /** The host of the org's embedding route that may embed this namespace's text, given by an admin of the namespace without an org admin's reach, for a collection… */
+  embedding_route_host?: string | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of… */
@@ -5124,6 +5127,8 @@ export interface CollectionSettingsSetOutput {
   decision_categories?: string[];
   /** Whether decisions are mined from its uploads, as stored. */
   mine_uploads?: boolean;
+  /** The host of the org's embedding route it consented to, as stored; '' for none. */
+  embedding_route_host?: string;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call… */
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name… */
@@ -26368,6 +26373,7 @@ export interface NamespaceGetOutput {
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
   mine_uploads?: boolean | null;
+  embedding_route_host?: string | null;
   assistant_default_namespaces?: string[] | null;
   assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
@@ -27048,6 +27054,8 @@ export interface NamespaceRegisterInput {
   decision_categories?: string[] | null;
   /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored… */
   mine_uploads?: boolean | null;
+  /** The host of the org's embedding route that may embed this namespace's text, given by an admin of the namespace without an org admin's reach, for a collection… */
+  embedding_route_host?: string | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of… */
@@ -28547,7 +28555,7 @@ export interface OrgEmbeddingEndpointInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
-  role?: "served";
+  role?: "served" | "content";
   include_per_item?: boolean | "own" | null;
 }
 
@@ -28560,7 +28568,7 @@ export interface VerifiedSpace {
 export interface OrgEmbeddingEndpointOutput {
   audience?: string | null;
   org: string;
-  role?: "served";
+  role?: "served" | "content";
   base_url?: string;
   has_key?: boolean;
   fallback_to_deployment?: boolean;
@@ -29122,7 +29130,7 @@ export interface OrgSetEmbeddingEndpointInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
-  role?: "served";
+  role?: "served" | "content";
   base_url?: string;
   api_key?: string | null;
   fallback_to_deployment?: boolean;
@@ -35037,7 +35045,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "mine_uploads": "", "recall_per_item": "recall_per_item", "working_for": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "embedding_route_host": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "mine_uploads": "", "recall_per_item": "recall_per_item", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -35415,7 +35423,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.plan_ontology", group: "namespace", method: "planOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "mine_uploads": "", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "embedding_route_host": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "mine_uploads": "", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_inherited_sha256": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.remove_category", group: "namespace", method: "removeCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },

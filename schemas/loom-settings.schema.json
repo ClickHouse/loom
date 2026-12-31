@@ -4319,7 +4319,7 @@
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "Failed calls in a row that open an embedding route's breaker in a process: nothing is sent to the route while it is open."
+          "description": "Failed calls in a row that open an embedding route's breaker in a process: nothing is sent to the route while it is open. As many searches' queries in a row the route does not answer in their short wait send that process's searches to the deployment's embedder for embedding_route_breaker_open_s."
         },
         "embedding_route_breaker_open_s": {
           "default": 30.0,
@@ -4356,6 +4356,20 @@
           "type": "number",
           "description": "An org's embedding route (org.set_embedding_endpoint, docs/architecture/ embedding-routes.md): the least cosine each verification canary's vector from the org's endpoint must reach against the deployment embedder's vector of the same text."
         },
+        "embedding_route_recheck_interval_s": {
+          "default": 3600.0,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "number",
+          "description": "Seconds between the re-verifications of every embedding route against the deployment's vectors; a queued model change, or a content model switch, re-verifies at once. A route that fails serves nothing until one passes."
+        },
+        "embedding_route_reply_buffer_mb": {
+          "default": 256,
+          "maximum": 4096,
+          "minimum": 4,
+          "type": "integer",
+          "description": "Megabytes of reply buffers one process gives the calls to every org's embedding route at once, each up to about 3.2 MB: 256 runs at most 83 route calls at once."
+        },
         "embedding_route_request_timeout_s": {
           "default": 10.0,
           "exclusiveMinimum": 0,
@@ -4368,7 +4382,7 @@
           "maximum": 300,
           "minimum": 1,
           "type": "number",
-          "description": "Seconds a process keeps its copy of which namespaces of a routed org the route may carry (repositories, restricted and labelled namespaces are left out); a namespace newly made one of those leaves the route's scope in another process within it."
+          "description": "Seconds a process keeps its copy of which namespaces of a routed org the route may carry: its repositories, and the namespaces whose own admin opted them in. A new repository leaves the route's scope in another process within it, and an opt-out stops routing there within it."
         },
         "embedding_send_dimensions": {
           "default": false,

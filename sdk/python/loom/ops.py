@@ -9434,6 +9434,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "declassify_role": "",
         "default_label": "",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "mine_uploads": "",
@@ -9512,6 +9513,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "dry_run": "",
+        "embedding_route_host": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
@@ -17700,6 +17702,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[list[str]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -17759,6 +17762,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17784,6 +17788,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17807,6 +17812,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[list[str]]
     mine_uploads: NotRequired[bool]
+    embedding_route_host: NotRequired[str]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
@@ -45071,6 +45077,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     assistant_max_namespaces: NotRequired[Optional[int]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
@@ -45925,6 +45932,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -46032,6 +46040,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
     mine_uploads: NotRequired[Optional[bool]]
+    embedding_route_host: NotRequired[Optional[str]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -47985,21 +47994,21 @@ class OrgDomainVerifyOutput(TypedDict, total=False):
 class OrgEmbeddingEndpointInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgEmbeddingEndpointBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class OrgEmbeddingEndpointOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     base_url: NotRequired[str]
     has_key: NotRequired[bool]
     fallback_to_deployment: NotRequired[bool]
@@ -48628,7 +48637,7 @@ class OrgScimRevokeOutput(TypedDict, total=False):
 class OrgSetEmbeddingEndpointInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     base_url: NotRequired[str]
     api_key: NotRequired[Optional[str]]
     fallback_to_deployment: NotRequired[bool]
@@ -48639,7 +48648,7 @@ class OrgSetEmbeddingEndpointInput(TypedDict, total=False):
 class OrgSetEmbeddingEndpointBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
-    role: NotRequired[Literal["served"]]
+    role: NotRequired[Literal["served", "content"]]
     base_url: NotRequired[str]
     api_key: NotRequired[Optional[str]]
     fallback_to_deployment: NotRequired[bool]

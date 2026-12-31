@@ -61,7 +61,7 @@ def endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Endpoint]:
     fake = _Endpoint()
     monkeypatch.setattr(routed.transport, "post", fake.post)
 
-    async def standard(org: str, namespace: str) -> bool:
+    async def standard(org: str, namespace: str, host: str = "") -> bool:
         return namespace == "docs"
 
     monkeypatch.setattr(embedding_route, "in_scope", standard)
@@ -237,3 +237,133 @@ def test_a_verifications_call_is_uncached_and_its_failure_is_raised(endpoint) ->
 
 def test_unit_scales_each_vector_and_leaves_a_zero_one() -> None:
     assert routed.unit([[3.0, 4.0], [0.0, 0.0]]) == [[0.6, 0.8], [0.0, 0.0]]
+
+
+def _query(embedder: FakeNGramEmbedder, text: str, *namespaces: str) -> list[float]:
+    async def run() -> list[float]:
+        with embedding_route.reading(embedding_route.Reads.of("acme", namespaces)):
+            return await embedder.embed(text)
+
+    return asyncio.run(run())
+
+
+def test_a_query_reading_the_routes_scope_alone_takes_the_routes_vector(
+    endpoint, settings_override
+) -> None:
+    """Fails when a search's query whose reads the route carries goes to the deployment, so
+    its vector is compared with stored vectors of another model, or when its request may
+    outlast half the search's embed bound."""
+    settings_override(memory_search_embed_bound_s=4.0, embedding_route_request_timeout_s=30.0)
+    routes_read_now({"acme": _route()})
+    embedder = _embedder()
+    assert _query(embedder, "what is it", "docs") == ROUTED
+    [(call, _)] = endpoint.calls
+    assert call.timeout_s == 2.0
+    assert _query(embedder, "and this", "docs", "secret-ns") != ROUTED
+    assert len(endpoint.calls) == 1
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_query_the_route_fails_goes_to_the_deployment_whatever_the_fallback(
+    endpoint, busy: bool
+) -> None:
+    """Fails when a search waits on a held route instead of answering from the deployment's
+    embedder."""
+    routes_read_now({"acme": _route(fallback=False)})
+    endpoint.fail = transport.RouteFailure("answered HTTP 503", busy=busy, retry_after_s=5)
+    embedder = _embedder()
+    assert _query(embedder, "what is it", "docs") == embedder._embed_raw("what is it")
+    assert embedding_route._breaker(_route()).failures == (0 if busy else 1)
+
+
+def test_a_query_the_route_answers_too_late_holds_none_of_the_orgs_writes(
+    endpoint, settings_override
+) -> None:
+    """Fails when a search's query that runs out of its short wait counts toward the
+    route's breaker or stands as its last error: slow queries during heavy ingestion would
+    open it, and hold every stored text of an org whose fallback is off."""
+    settings_override(embedding_route_breaker_failures=3)
+    routes_read_now({"acme": _route(fallback=False)})
+    endpoint.fail = transport.RouteFailure("no answer within 1.25 s", timed_out=True)
+    embedder = _embedder()
+    for query in ("one", "two", "three"):
+        assert _query(embedder, query, "docs") == embedder._embed_raw(query)
+    held = embedding_route._breaker(_route())
+    assert (held.failures, held.open_until, held.kept) == (0, 0.0, False)
+    endpoint.fail = None
+    assert _many(embedder, ["stored text"]) == [ROUTED]
+
+
+def test_queries_a_route_keeps_answering_too_late_skip_it_in_this_process_alone(
+    endpoint, monkeypatch, settings_override
+) -> None:
+    """Fails when a route that answers stored text but no search's query in its short wait
+    adds that wait to each search of its org until a recheck fails it, or to several
+    searches each time the skip runs out, when the searches' skip reaches the route's
+    breaker or its calls of stored text, or when a query answered in time leaves the late
+    count, so a route that recovered is skipped after its next late query."""
+    settings_override(embedding_route_breaker_failures=3, embedding_route_breaker_open_s=30)
+    routes_read_now({"acme": _route(fallback=False)})
+    tried: list[str] = []
+
+    async def late_for_queries(call: transport.Call, texts: list[str]) -> Any:
+        tried.append(texts[0])
+        if texts[0].startswith(("stored", "in time")):
+            return [list(ROUTED) for _ in texts], 3
+        raise transport.RouteFailure("no answer within 1.25 s", timed_out=True)
+
+    monkeypatch.setattr(routed.transport, "post", late_for_queries)
+    embedder = _embedder()
+    assert _query(embedder, "one", "docs") == embedder._embed_raw("one")
+    assert _many(embedder, ["stored text"]) == [ROUTED]  # leaves the queries' count
+    for query in ("two", "three", "four"):
+        assert _query(embedder, query, "docs") == embedder._embed_raw(query)
+    assert tried == ["one", "stored text", "two", "three"]  # "four" skipped the route
+    held = embedding_route._breaker(_route())
+    assert (held.failures, held.open_until, held.kept) == (0, 0.0, False)
+    assert _many(embedder, ["stored again"]) == [ROUTED]
+    held.queries_skip_until = 0.0  # the skip has run out
+    # One late query starts the skip again: only an answered query resets the count.
+    for query in ("five", "six"):
+        assert _query(embedder, query, "docs") == embedder._embed_raw(query)
+    assert tried[-2:] == ["stored again", "five"]
+    held.queries_skip_until = 0.0
+    assert _query(embedder, "in time", "docs") == ROUTED
+    # After an answered query, one late query goes to the route and starts no skip.
+    assert _query(embedder, "seven", "docs") == embedder._embed_raw("seven")
+    assert tried[-2:] == ["in time", "seven"]
+    assert held.queries_skip_until == 0.0
+
+
+def test_a_route_failure_in_a_jobs_lane_is_the_providers_and_a_busy_one_a_hold(
+    endpoint,
+) -> None:
+    """Fails when a route that did not answer is held inside a job's lane, where only a
+    provider failure makes the lane probe it, or when a route asking to wait is probed."""
+    from server.core.errors import ProviderUnavailableError
+
+    routes_read_now({"acme": _route(fallback=False)})
+
+    def isolated() -> list[list[float]]:
+        async def run() -> list[list[float]]:
+            with embedding_route.isolating(), embedding_route.storing("acme", "docs"):
+                return await _embedder().embed_many(["one"])
+
+        return asyncio.run(run())
+
+    endpoint.fail = transport.RouteFailure("answered HTTP 500")
+    with pytest.raises(ProviderUnavailableError) as down:
+        isolated()
+    assert down.value.extra["provider"] == "embed-route" and "HTTP 500" in down.value.message
+    endpoint.fail = transport.RouteFailure("asked to wait", busy=True, retry_after_s=7)
+    with pytest.raises(EmbeddingRouteHeld):
+        isolated()
+
+
+def test_a_request_carries_the_routes_own_concurrency(endpoint) -> None:
+    """Fails when a process sends a route fewer or more calls at once than the route's
+    concurrency, however many processes are live."""
+    routes_read_now({"acme": _route(concurrency=5)})
+    _many(_embedder(), ["one"])
+    [(call, _)] = endpoint.calls
+    assert call.concurrency == 5
