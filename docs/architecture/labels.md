@@ -2452,10 +2452,9 @@ so the batch reads its heads again and leaves that key (`namespace_rollback._Mov
 batch refused past `LOOM_PG_ADMISSION_ROUNDS` reads (`protection_gate.rejudged`), or,
 under the Postgres authority, when the organisation's blacklist or grants change while a
 batch is written, ends the call with 503 `ADMISSION_CONTENDED`. The version then of a key
-that goes out of the caller's reads is not written back over its head, unless the scope was
-past a bound (below). The key's head would then be one the caller does not read, and a
-hidden head drops its key from the caller's history, its reads at a past time and the
-change feed
+that goes out of the caller's reads is not written back over its head. The key's head
+would then be one the caller does not read, and a hidden head drops its key from the
+caller's history, its reads at a past time and the change feed
 ([reading labelled rows](#reading-labelled-rows)), where a key created since lists its
 delete; that version's `memory.revision` row, labelled as the version is, would be one the
 caller is not served where it is served the delete of a key created since. One head
@@ -2520,23 +2519,30 @@ write of the call. A caller who reads the namespace whole plans it by every row.
 
 An applied rollback answers 503 `label_state_unavailable` (`retry_after_s` 5) before it
 plans while the caller's scope was read short by a failure a read again may clear
-(`namespace_rollback.refuse_unverified`): `removals_unverified` (the removals could not be
+(`namespace_rollback.refuse_short_scope`): `removals_unverified` (the removals could not be
 read, or the gate check that holds a lapsed entry could not verify), `shadows_unread` (the
 shadow's label sets, or the grant of a namespace one names, could not be read) or
 `items_unchecked` (a set that carries items was refused unchecked). Such a scope hides rows
 the caller may read, so the call would tombstone a key whose version then is one of them
-where a healthy read sets it back. The refusal follows the removal summary and its grants
-and the label sets, never the rows. A dry run answers by the rows the scope admits. A scope
-past a bound hides such rows too, but no read again clears it, so that rollback is not
-refused and runs by the rows the scope admits: past `label_removals_max`,
-`items_past_bound`, or, under the Postgres authority, a capped shadow, whose sets one read
-stopped at `SETS_READ_MAX` and whose terms bind only the sets read. Its answer and the
-call's writes still depend on no row the scope hides, but a key whose head the scope hides,
-though the caller may read it, is the pass's (below), which sets it back by its own history
-to its version then, even one the caller does not read, where a scope read whole has the
-call tombstone it as a key that goes out of the caller's reads. Once the caller's reads are
-whole again, `memory.history` lists nothing of that key, where it lists the delete of a key
-created since; under the Postgres authority its revision rows tell the two apart too.
+where a healthy read sets it back. A dry run answers by the rows the scope admits. A scope
+past a bound no read again clears hides such rows too, and refuses a dry run and an applied
+rollback alike, with the same 503 (`namespace_labels.LabelSetsPastBound`), whose message
+names the bound and what lifts it: the org holds more removal entries than
+`label_removals_max` (a platform admin raises `LOOM_LABEL_REMOVALS_MAX`), the shadow's sets
+that carry items are more than one request checks (`items_past_bound`), or, under the
+Postgres authority, the shadow is capped, its sets one read stopped at `SETS_READ_MAX` and
+its terms binding only the sets read; no setting raises the last two. The same rollback is
+refused again while the bound holds. Run by such a scope, a key whose head the scope hides,
+though the caller may read it, would be the pass's (below), which would set it back by its
+own history to its version then, even one the caller does not read, where a scope read
+whole has the call tombstone it as a key that goes out of the caller's reads. Once the
+caller's reads were whole again, `memory.history` would list that head ending with no
+delete, which tells the caller that a version it does not read existed, and the caller
+would have written a version from content it could not read. Each refusal is decided by
+the removal summary and its grants and the label sets, never by the rows, before the call
+waits for publication or reads a row, so it is the same whatever rows the scope hides. On
+ClickHouse a capped shadow's terms judge the sets past the read in a subquery of
+`label_sets`, so that scope hides no row the caller may read and the rollback runs.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 of the shadow and of the namespace where a removal hides rows, the namespace's first, are

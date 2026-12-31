@@ -27,7 +27,9 @@ refuses the batch, makes the batch read its heads again, which leaves that key (
 `_Moved`). The keys whose head the caller does not read are written after the answer,
 apart and as private work too, page by page to the last, and nothing the call answers,
 counts or audits for its caller depends on what is checked or found there
-(`roll_back_apart`)."""
+(`roll_back_apart`). So every key the pass writes is one whose head the caller does not
+read: a scope past a bound that hides rows the caller may read refuses the rollback before
+any read (`refuse_short_scope`)."""
 
 from __future__ import annotations
 
@@ -98,24 +100,58 @@ async def leaves_out(org: str, name: str) -> bool:
     return (await reads_scope(org, name)).leaves_out(name)
 
 
-async def refuse_unverified(org: str, namespace: str) -> None:
-    """503 `label_state_unavailable` while the caller's scope of `namespace` was read short
-    by a failure a read again may clear: `removals_unverified` (the removals could not be
-    read, or the gate check that holds a lapsed entry could not verify), `shadows_unread`
-    (the shadow's label sets, or the grant of a namespace one names, could not be read) or
-    `items_unchecked` (a set that carries items was refused unchecked). Such a scope hides
-    rows the caller may read, so an applied rollback would tombstone a key whose version
-    then is one of them where a healthy read sets it back. Decided by the removal summary
-    and its grants and the label sets alone, never by rows. A scope past a bound, past
-    `label_removals_max`, `items_past_bound` or a capped shadow under the Postgres
-    authority, hides such rows too, but no read again clears it, so that rollback runs by
-    the rows the scope admits, and a key whose head it hides is the pass's, which can set it
-    back to a version the caller does not read (docs/architecture/labels.md)."""
+# What a rollback past each bound (`refuse_short_scope`) is refused with: the bound, and
+# what lifts it.
+_PAST_REMOVALS: Final = (
+    "The organisation holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so rows "
+    "the caller may read are hidden; nothing was rolled back. A platform admin raises "
+    "LOOM_LABEL_REMOVALS_MAX above the organisation's entries."
+)
+_PAST_ITEMS: Final = (
+    "The namespace's derived shadow holds more label sets that carry items than one request "
+    f"checks ({label_scope.SHADOW_IDS_BOUND_MAX:,}), or they hold more item rows "
+    f"({label_scope.LABEL_ITEM_ROWS_LOADED_MAX:,}), so rows the caller may read are hidden; "
+    "nothing was rolled back. No setting raises this bound."
+)
+_PAST_SETS: Final = (
+    "The namespace's derived shadow holds more label sets than one read loads under the "
+    f"Postgres memory authority ({namespace_labels.SETS_READ_MAX:,}), so rows the caller may "
+    "read are hidden; nothing was rolled back. No setting raises this bound."
+)
+
+
+async def refuse_short_scope(org: str, namespace: str, *, dry_run: bool) -> None:
+    """Refuse a rollback of `namespace` whose caller's scope hides rows the caller may read,
+    before it reads a row, decided by the removal summary and its grants and the label sets
+    alone, never by rows, so the refusal is the same whatever rows the scope hides.
+
+    A scope read short by a failure a read again may clear refuses an applied rollback 503
+    `label_state_unavailable` (`LabelStateUnavailable`): `removals_unverified` (the removals
+    could not be read, or the gate check that holds a lapsed entry could not verify),
+    `shadows_unread` (the shadow's label sets, or the grant of a namespace one names, could
+    not be read) or `items_unchecked` (a set that carries items was refused unchecked). The
+    call would tombstone a key whose version then is one of those rows where a healthy read
+    sets it back; a dry run answers by the rows the scope admits.
+
+    A scope past a bound no read again clears refuses a dry run and an applied rollback
+    alike, 503 `label_state_unavailable` (`LabelSetsPastBound`, naming the bound and what
+    lifts it), which the same rollback meets again: past `label_removals_max` (the summary
+    unread with no failed read), `items_past_bound`, or a capped shadow whose term binds only
+    the sets read (no `admit`: the sets are kept in Postgres). A key whose head such a scope
+    hides would be the pass's (`roll_back_apart`), which could set it back to a version the
+    caller does not read, so that once its reads are whole again its history would show that
+    head end with no delete (docs/architecture/labels.md)."""
     scope = await reads_scope(org, namespace)
-    if scope.removals_unverified or scope.shadows_unread or scope.items_unchecked:
+    if not dry_run and (scope.removals_unverified or scope.shadows_unread or scope.items_unchecked):
         raise namespace_labels.LabelStateUnavailable(
             "The label state of the namespace could not be read whole; nothing was rolled back."
         )
+    if scope.summary_unread and not scope.removals_unverified:
+        raise namespace_labels.LabelSetsPastBound(_PAST_REMOVALS)
+    if scope.items_past_bound:
+        raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS)
+    if scope.capped and scope.admit is None:
+        raise namespace_labels.LabelSetsPastBound(_PAST_SETS)
 
 
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:

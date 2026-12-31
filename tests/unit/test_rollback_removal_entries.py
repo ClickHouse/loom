@@ -152,25 +152,33 @@ _CLEARED_BY_A_READ = [
     pytest.param(_short(shadows_unread=True), id="shadows-unread"),
     pytest.param(_short(items_unchecked=True), id="items-unchecked"),
 ]
-# Past a bound no read again clears: more removals than one read takes
-# (`label_removals_max`), which hides every removal entry, and more item rows than one
-# request checks (`items_past_bound`), a flag the condition does not read.
+# Past a bound no read again clears, each with what its refusal names: more removals than
+# one read takes (`label_removals_max`), which hides every removal entry, more sets that
+# carry items or item rows than one request checks (`items_past_bound`), a flag the
+# condition does not read, and, under the Postgres authority, which builds no subquery of
+# the sets, a shadow whose sets one read stopped in (`capped` with no `admit`).
 _PAST_A_BOUND = [
     pytest.param(
         label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (1,)}, summary_unread=True),
+        "LOOM_LABEL_REMOVALS_MAX",
         id="removals-past-bound",
     ),
-    pytest.param(_short(items_past_bound=True), id="items-past-bound"),
+    pytest.param(_short(items_past_bound=True), "carry items", id="items-past-bound"),
+    pytest.param(
+        replace(_HIDES, capped=frozenset({SHADOW})), "Postgres", id="sets-capped-under-postgres"
+    ),
 ]
 
 
 async def _refused(world: World) -> tuple[int, dict[str, Any]]:
     """The status and detail of an applied rollback in `world`, which must be refused
     `LabelStateUnavailable` before it reads a row, and write, audit and lease nothing."""
-    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
 
     with pytest.raises(LabelStateUnavailable) as refused:
         await rollback(dry_run=False)
+    # Refused as a read again may clear it, not as past a bound.
+    assert not isinstance(refused.value, LabelSetsPastBound)
     assert world.reads == []
     await pass_done()
     assert (world.applied, world.audited, world.leased) == ([], [], [])
@@ -228,30 +236,64 @@ async def test_a_caller_who_reads_the_namespace_whole_answers_503_while_its_shad
     assert not answer(await rollback(dry_run=True))["applied"]
 
 
-@pytest.mark.parametrize("scope", _PAST_A_BOUND)
-async def test_a_scope_past_a_bound_rolls_back_by_the_rows_it_admits(
-    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(("scope", "bound"), _PAST_A_BOUND)
+async def test_a_scope_past_a_bound_refuses_the_rollback_before_it_reads_a_row(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, bound: str, dry_run: bool
 ) -> None:
     """A caller whose scope is past a bound no read again clears, in a namespace with a key
-    whose rows carry a removal entry it does not hold and in one without it: the org holds
-    more removals than one read takes, which hides every removal entry, or
-    `items_past_bound`, which changes no condition, so that case pins only that the
-    rollback is not refused. Fails when the applied rollback is refused, or when its
-    answer, the audit rows the caller is served, the reads the request counts or the keys
-    the call writes differ with that key; the pass still writes it after the answer."""
+    whose rows carry a removal entry it does not hold and in one without it. Such a scope
+    hides rows the caller may read, so a key whose head it hides would be the pass's, set
+    back to a version the caller may not read, and once its reads are whole again its
+    history would show that head end with no delete. Fails when a dry run or an applied
+    rollback is not refused `LabelSetsPastBound` naming the bound, when it waits for the
+    publication, reads a row, writes, audits, takes a mark or a lease or spawns a pass, when
+    the hidden key is written, or when the refusal differs with that key."""
+    from server.auth.namespace_labels import LabelSetsPastBound
+
     seen = []
     for hidden in (False, True):
         world = seeded_world(monkeypatch, hidden=False, scope=scope)
         if hidden:
             _removed(world)
-        out = await rollback(dry_run=False)
-        seen.append(
-            (answer(out), audit(await served(world.audited)), world.counted(), _by_call(world))
-        )
+        if scope.capped:
+            _under(monkeypatch, world, "postgres")
+        waited = AsyncMock()
+        monkeypatch.setattr(memory_rollback, "wait_published", waited)
+        with pytest.raises(LabelSetsPastBound) as refused:
+            await rollback(dry_run=dry_run)
+        assert (world.reads, waited.await_count) == ([], 0)
+        assert (world.applied, world.audited, world.leased, world.marks) == ([], [], [], {})
+        if hidden:
+            assert world.heads[NS, _REMOVED].value == f"{_REMOVED} now"
+        seen.append((refused.value.status_code, refused.value.to_detail()))
     assert seen[0] == seen[1]
-    assert seen[0][0]["applied"]
-    assert (NS, [f"{PREFIX}plain"]) in seen[0][3]
-    assert world.heads[NS, _REMOVED].value == f"{_REMOVED} then"
+    status, detail = seen[0]
+    assert (status, detail["reason"]) == (503, "label_state_unavailable")
+    assert bound in detail["message"] and "nothing was rolled back" in detail["message"]
+
+
+async def test_a_shadow_capped_on_clickhouse_rolls_back_as_one_read_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shadow whose sets one read stopped in, on ClickHouse, whose term judges the sets
+    past the read in a subquery, so the scope hides no row the caller may read. Fails when
+    a dry run or the applied rollback is refused, or when they answer or write otherwise
+    than for a scope that read the shadow whole."""
+    seen = []
+    for capped in (frozenset(), frozenset({SHADOW})):
+        scope = replace(_HIDES, capped=capped, admit=label_scope.AdmitContext())
+        world = seeded_world(monkeypatch, hidden=False, scope=scope)
+        _removed(world)
+        planned = await rollback(dry_run=True)
+        applied = await rollback(dry_run=False)
+        seen.append((answer(planned), answer(applied), world.applied))
+    assert seen[0] == seen[1]
+    assert seen[1][2] == [
+        (NS, [f"{PREFIX}plain"], True),
+        (SHADOW, [f"{PREFIX}mine", f"{PREFIX}new"], True),
+        (NS, [_REMOVED], False),
+    ]
 
 
 @_AUTHORITIES

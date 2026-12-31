@@ -1353,10 +1353,10 @@ version it was written over, and the rollback's audit row names who rolled back
   sets `truncated` and sorts with those keys, `sample` lists the keys in key order, and
   the call deletes its live row as it deletes a key created since, with a delete that
   carries that row's label. The version at `as_of` is not written back over it, then or
-  after the call, unless the caller's scope was past a bound (below): the live row would
-  then be one the caller does not read, so `memory.history` would list it nothing of the
-  key, where it lists the delete of a key created since, and under the Postgres authority
-  its audit rows would tell the two apart too. So the key stays deleted to the readers of
+  after the call: the live row would then be one the caller does not read, so
+  `memory.history` would list it nothing of the key, where it lists the delete of a key
+  created since, and under the Postgres authority its audit rows would tell the two apart
+  too. So the key stays deleted to the readers of
   that version until an administrator who reads it sends a rollback to the same `as_of`
   that names the key in `memory_keys`, which writes that version back. `memory_keys`
   matches by key alone, so that rollback also sets back the key under every other agent,
@@ -1372,18 +1372,20 @@ version it was written over, and the rollback's audit row names who rolled back
   write it. A caller who reads every row of the namespace has every key of it counted,
   named and written by the call. While the removals, the shadow's label sets, a grant
   that decides what the caller reads or an item's access check could not be read (a
-  failed read; past `label_removals_max` the call runs, as below), or a check of them
-  could not verify, an applied rollback answers 503 `label_state_unavailable` and writes
-  nothing; send it again. A dry run still answers. Past a bound no read again clears
-  (more removals than `label_removals_max`, more item rows, or sets that carry items,
-  than one request checks or, under the Postgres authority, more label sets than one read
-  loads, `SETS_READ_MAX`), the call runs by the rows the bound leaves the caller, and a
-  live row the bound hides though the caller may read it is written after the answer: the
-  key is set back to its version at `as_of` even when the caller does not read that
-  version, where with a whole read the call deletes it as a key that goes out of the
-  caller's reads. Once the caller's reads are whole again, `memory.history` lists nothing
-  of that key, where it lists the delete of a key created since; under the Postgres
-  authority its revision rows tell the two apart too.
+  failed read), or a check of them could not verify, an applied rollback answers 503
+  `label_state_unavailable` and writes nothing; send it again. A dry run still answers.
+- Past a bound no read again clears, the caller's reads hide rows it may read, so a dry
+  run and an applied rollback alike answer 503 `label_state_unavailable` before they read
+  or write a row, and the same rollback is refused again while the bound holds. The
+  message names the bound: more removal entries in the organisation than
+  `LOOM_LABEL_REMOVALS_MAX`, which a platform admin raises; more label sets that carry
+  items than one request checks (1,000), or more item rows on them (20,000); or, under the
+  Postgres authority, more label sets in the derived shadow than one read loads (50,000).
+  No setting raises the last two. Run by such a scope, a live row the bound hides would be written
+  back to its version at `as_of` even when the caller does not read that version, and
+  once the caller's reads were whole again `memory.history` would list that row ending
+  with no delete. The refusal follows the caller's label state alone, so it is the same
+  whatever rows the bound hides.
 - In the shadow, and in the namespace when a removal hides rows of it from the caller, the
   call writes a key only over the live row it read: it deletes a key created after
   `as_of`, or one that goes out of the caller's reads, and sets a key back to its version
