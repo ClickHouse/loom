@@ -107,7 +107,8 @@ def parse_key(text: str) -> tuple[str, tuple[str, ...]]:
 # A page at a time past the cursor, compared column by column so the primary index reads
 # only the range past it. With the kind fixed, the order is the reverse table's own
 # across every key asked, so under `REVERSE_IN_ORDER` a read stops near its LIMIT,
-# whether it binds one key or several.
+# whether it binds one key or several. The keys asked bound even a first read's range, so
+# every read takes the settings.
 _DOCUMENTS_AFTER = after_key_sql(
     ("target_namespace", "target_key", "namespace", "source_uri"),
     ("String", "UInt64", "String", "String"),
@@ -131,21 +132,24 @@ async def _paged(
     after: tuple[Any, ...],
     last: Any,
     limit: int,
+    *,
+    later: str | None = None,
 ) -> list[dict[str, Any]]:
     """Every row of a keyset read, `params[key]` bound a slice at a time and each slice
     read `limit` rows a page from `after`, the next page from `last(row)` of the page's
-    last row, bound column by column (`after_key_params`): no row is left past a cap."""
+    last row, bound column by column (`after_key_params`): no row is left past a cap.
+    A slice's reads after its first run `later` when given, `sql` otherwise."""
     out: list[dict[str, Any]] = []
     for part in chunks(params[key]):
-        at = after
+        at, statement = after, sql
         while True:
             rows = await ch.query_all(
-                sql, params | {key: part, "lim": limit} | after_key_params(at)
+                statement, params | {key: part, "lim": limit} | after_key_params(at)
             )
             out += rows
             if len(rows) < limit:
                 break
-            at = last(rows[-1])
+            at, statement = last(rows[-1]), later or sql
     return out
 
 
@@ -244,35 +248,41 @@ async def links_into(
 
 
 # One thread in blocks smaller than a granule of `loom.operator_edges` (index_granularity
-# 8192): a FINAL read in that table's key order then stops within a few granules of each
-# part past its LIMIT. On its threads it would read every granule past the cursor that the
-# `to_key` index keeps, and in blocks of a whole granule, several more granules of each
-# part, as its `to_key` filter keeps few rows of each.
+# 8192): a FINAL read in that table's key order then stops past its LIMIT within the
+# granules each part's PREWHERE reads ahead. On its threads it would read every granule
+# past the cursor that the `to_key` index keeps, and in blocks of a whole granule, several
+# more granules of each part, as its `to_key` filter keeps few rows of each.
 _EDGES_IN_ORDER: Final = " SETTINGS max_threads = 1, max_block_size = 1024"
 # `to_key` has a bloom index; a run reflection's edge is not a derivation of the row. A
 # page at a time past the cursor, compared column by column so the primary index reads only
-# the range past it, in the order of the sort key's prefix past the org: under
-# `_EDGES_IN_ORDER` a read stops near its LIMIT.
+# the range past it, in the order of the sort key's prefix past the org.
+_EDGES_AFTER = after_key_sql(("namespace", "from_key", "to_key"), ("String",) * 3)
 _MEMORY_EDGES = f"""
     SELECT DISTINCT namespace, from_key, to_key
     FROM loom.operator_edges FINAL
     WHERE org = {{org:String}} AND relation = 'derived_from' AND tombstoned_at IS NULL
       AND to_key IN {{uris:Array(String)}}
       AND from_key != concat('reflection:', run_id)
-      AND {after_key_sql(("namespace", "from_key", "to_key"), ("String",) * 3)}
+      AND {_EDGES_AFTER}
     ORDER BY namespace, from_key, to_key
-    LIMIT {{lim:UInt32}}{_EDGES_IN_ORDER}
+    LIMIT {{lim:UInt32}}
 """
+# A slice's first read keeps its threads: its cursor bounds nothing, and one thread reading
+# every granule of the org that the `to_key` index keeps, as a read finding fewer edges
+# than its LIMIT does, took two to five times as long. From the second read on, the cursor
+# bounds the key range, and a read runs under `_EDGES_IN_ORDER`.
+_MEMORY_EDGES_IN_ORDER = _MEMORY_EDGES + _EDGES_IN_ORDER
 
 
 async def memory_edges(
     org: str, uris: Sequence[str], *, limit: int = FOUND_PAGE, ch: _CHClient | None = None
 ) -> list[MemoryEdge]:
     """Every live `derived_from` edge into one of `uris` (the person's item addresses),
-    from a memory key of any namespace of the org, read `limit` a page. Each read reads on
-    from its cursor until it holds `limit` edges, through the granules the `to_key` index
-    keeps, plus a few granules of each part (`_MEMORY_EDGES`), so the reads together read
-    those granules once, plus a few per read."""
+    from a memory key of any namespace of the org, read `limit` a page. A slice's first
+    read reads every granule the `to_key` index keeps, on its threads; each later read
+    reads on from its cursor until it holds `limit` edges, through those granules, plus
+    the granules each part's PREWHERE reads ahead (`_MEMORY_EDGES_IN_ORDER`). So the reads
+    of a slice read those granules at most twice, plus those read ahead."""
     if not uris:
         return []
     rows = await _paged(
@@ -283,6 +293,7 @@ async def memory_edges(
         ("", "", ""),
         lambda r: (str(r["namespace"]), str(r["from_key"]), str(r["to_key"])),
         limit,
+        later=_MEMORY_EDGES_IN_ORDER,
     )
     return sorted(
         {MemoryEdge(str(r["namespace"]), str(r["from_key"]), str(r["to_key"])) for r in rows},
@@ -297,13 +308,13 @@ async def memory_edges(
 # Neither sort key holds `label_set_id`: each table's `label_set_bloom` index keeps the
 # read to the granules holding the sets asked. The two tables' rows are merged and sorted
 # under DISTINCT, so a read keeps its threads.
+_LABELLED_AFTER = after_key_sql(
+    ("namespace", "agent", "user_id", "session_id", "memory_key", "label_set_id"),
+    ("String",) * 5 + ("UInt64",),
+)
 _LABELLED_AT = (
     "org = {org:String} AND namespace IN {shadows:Array(String)} AND (namespace, label_set_id)"
-    " IN {sets:Array(Tuple(String, UInt64))} AND "
-    + after_key_sql(
-        ("namespace", "agent", "user_id", "session_id", "memory_key", "label_set_id"),
-        ("String",) * 5 + ("UInt64",),
-    )
+    f" IN {{sets:Array(Tuple(String, UInt64))}} AND {_LABELLED_AFTER}"
 )
 _LABELLED_KEYS = f"""
     SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, label_set_id

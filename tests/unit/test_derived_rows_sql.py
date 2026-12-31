@@ -388,21 +388,21 @@ def _kept_apart(tmp_path: Path, table: str, *inserts: str) -> KeptCH:
         f" WHERE database = 'loom' AND table = '{table}' AND active",
         path=ch.path,
     )
-    assert int(parts["n"]) == PARTS
+    assert int(parts["n"]) == len(inserts)
     return ch
 
 
 class _Measured:
-    """A client over `path` that keeps, of each read, its parameters, the rows it took and
-    the rows ClickHouse read to answer it."""
+    """A client over `path` that keeps, of each read, the rows it took and the rows
+    ClickHouse read to answer it."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.reads: list[tuple[dict[str, Any], list[dict[str, Any]], int]] = []
+        self.reads: list[tuple[list[dict[str, Any]], int]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         rows, read = rows_read(sql, params, path=self.path)
-        self.reads.append((params, rows, read))
+        self.reads.append((rows, read))
         return rows
 
 
@@ -429,7 +429,7 @@ async def test_each_read_of_the_documents_built_from_items_reads_about_the_edges
         (f"wiki://acme/p{i:05}", item[1]) for i in range(edges) for item in (X, Y)
     ]
     reads = [
-        (len(rows), len({r["target_key"] for r in rows}), read) for _, rows, read in measured.reads
+        (len(rows), len({r["target_key"] for r in rows}), read) for rows, read in measured.reads
     ]
     straddling = [1, 1, 1, 2, 1, 1, 1, 0] if edges == 7_000 else [1] * 8 + [0]
     assert [(taken, items) for taken, items, _ in reads] == [
@@ -462,20 +462,21 @@ async def test_each_read_of_the_memory_edges_into_an_item_reads_on_only_to_its_l
 ) -> None:
     """The item is named by 16,000 memory edges spread among 384,000 others of the org,
     in two parts, so the `to_key` index keeps every granule: its reads take 4,000 edges
-    each, five reads in all. Fails when a read reads every edge before its cursor (a tuple
+    each, five reads in all. The first, whose cursor bounds nothing, reads them all on its
+    threads. Fails when a later read reads every edge before its cursor (a tuple
     comparison the primary index does not prune) or every granule past its limit (a read
     on its threads): each reads all 400,000, so the reads together read about the square
-    of the edges over 4,000. Each read reads at most the org's edges from its cursor to
-    the last it takes and four granules of each part."""
+    of the edges over 4,000. Each later read reads at most the org's edges from its cursor
+    to the last it takes and four granules of each part."""
     ch = _kept_apart(tmp_path, "operator_edges", *(_operator_edges_part(p) for p in range(PARTS)))
     measured = _Measured(ch.path)
 
     found = await derived_rows.memory_edges(ORG, [_ITEM], limit=4_000, ch=measured)  # type: ignore[arg-type]
 
     assert [e.memory_key for e in found] == [f"notes/{n:07}" for n in range(0, EDGE_ROWS, EVERY)]
-    assert [len(rows) for _, rows, _ in measured.reads] == [4_000] * 4 + [0]
+    assert [len(rows) for rows, _ in measured.reads] == [4_000] * 4 + [0]
     spans, start = [], ""
-    for _, rows, read in measured.reads:
+    for rows, read in measured.reads:
         end = " AND from_key <= {end:String}" if rows else ""
         [span] = run(
             [],
@@ -485,5 +486,5 @@ async def test_each_read_of_the_memory_edges_into_an_item_reads_on_only_to_its_l
         )
         spans.append((int(span["n"]), read))
         start = rows[-1]["from_key"] if rows else start
-    over = [(span, read) for span, read in spans if read > span + 4 * 8192 * PARTS]
+    over = [(span, read) for span, read in spans[1:] if read > span + 4 * 8192 * PARTS]
     assert over == [], spans

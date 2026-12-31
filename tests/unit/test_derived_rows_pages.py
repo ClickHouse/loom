@@ -9,9 +9,10 @@ A defect these fail on: a read capped at one page (the rows past it never judged
 scrubbed), a page that restarts from the first row (a loop or a duplicate), a cursor
 taken from a column out of the sort order (a row skipped), a statement per row, a
 decided row read to its end, a census statement per key or one that loses the pairing
-of a key and its bound, a paged read whose cursor the primary index cannot prune, or a
-read of the documents built from the items or of the memory edges into them that runs on
-past its limit."""
+of a key and its bound, a read of the documents built from the items, of their links into
+a mirror, of the memory edges into the items or of the labelled rows whose cursor the
+primary index cannot prune, a documents read or a memory edges read after a slice's first
+that runs on past its limit, or a slice's first memory edges read on one thread."""
 
 from __future__ import annotations
 
@@ -30,18 +31,20 @@ OTHER = ("meetings", "meeting://acme/b")
 
 class PagedCH:
     """Serves a keyset read from `rows`: those whose sort key is past its cursor, in
-    order, `lim` at most; records each cursor it was asked from, bound as one tuple
-    (`after`) or column by column (`a0`, `a1`, ...)."""
+    order, `lim` at most; records each statement and the cursor it was asked from, bound
+    as one tuple (`after`) or column by column (`a0`, `a1`, ...)."""
 
     def __init__(self, rows: Sequence[dict[str, Any]], sort: Callable[[dict[str, Any]], Any]):
         self.rows = sorted(rows, key=sort)
         self.sort = sort
         self.afters: list[Any] = []
+        self.sqls: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         columns = [params[f"a{i}"] for i in range(len(params)) if f"a{i}" in params]
         after = params["after"] if "after" in params else tuple(columns)
         self.afters.append(after)
+        self.sqls.append(sql)
         past = [r for r in self.rows if self.sort(r) > after and self._wanted(r, params)]
         return past[: params["lim"]]
 
@@ -122,9 +125,9 @@ async def test_every_other_paged_read_starts_past_its_cursor_column_by_column() 
     """Fails when the links, memory edges or labelled rows read compares its cursor as a
     tuple, which the primary index does not prune, so each read reads every row of its
     range before the cursor. The memory edges read orders by `loom.operator_edges`' sort
-    key past the org and runs on one thread in blocks of one granule of that table; the
-    links read (an order past its table's sort key) and the labelled read (two tables'
-    rows merged under DISTINCT) sort what they read and keep their threads."""
+    key past the org, and a slice's first read, whose cursor bounds nothing, keeps its
+    threads; the links read (an order past its table's sort key) and the labelled read
+    (two tables' rows merged under DISTINCT) sort what they read and keep their threads."""
     ch = RecordingCH(strict=False)
     await derived_rows.links_into(ORG, [("wiki", "wiki://acme/notes")], ["mirror"], ch=ch)  # type: ignore[arg-type]
     await derived_rows.memory_edges(ORG, ["meeting://acme/planning"], ch=ch)  # type: ignore[arg-type]
@@ -142,16 +145,45 @@ async def test_every_other_paged_read_starts_past_its_cursor_column_by_column() 
     assert labelled.count("(memory_key = {a4:String} AND label_set_id > {a5:UInt64})") == 2
     for sql in (links, edges, labelled):
         assert not re.search(r"\)\s*>\s*\{after:", sql)
-    assert edges.endswith(
-        "ORDER BY namespace, from_key, to_key LIMIT {lim:UInt32}" + derived_rows._EDGES_IN_ORDER
-    )
-    assert "SETTINGS" not in links and "SETTINGS" not in labelled
+    assert edges.endswith("ORDER BY namespace, from_key, to_key LIMIT {lim:UInt32}")
+    assert all("SETTINGS" not in sql for sql in (links, edges, labelled))
     starts = [[s.params.get(f"a{i}") for i in range(6)] for s in ch.calls]
     assert starts == [
         ["", "", "", "", None, None],
         ["", "", "", None, None, None],
         ["", "", "", "", "", 0],
     ]
+
+
+async def test_a_memory_edges_read_runs_on_one_thread_once_its_cursor_bounds_it() -> None:
+    """Fails when a slice's first memory edges read, whose cursor bounds nothing, runs on
+    one thread: a read finding fewer edges than its limit then reads every granule of the
+    org that the `to_key` index keeps on one thread, two to five times as long as on its
+    threads in an org of tens of millions of edges. Fails too when a later read keeps its
+    threads, which read every granule past its cursor whatever its limit: from the second
+    read on, it runs on one thread in blocks smaller than a granule of
+    `loom.operator_edges`."""
+    a, b = (f"meeting://acme/{c * 40_000}" for c in "ab")  # too long to share a slice
+    rows = [{"namespace": "wiki", "from_key": f"notes/{i}", "to_key": a} for i in range(3)]
+    rows.append({"namespace": "wiki", "from_key": "notes/9", "to_key": b})
+    ch = PagedCH(rows, lambda r: (r["namespace"], r["from_key"], r["to_key"]))
+    edges = await derived_rows.memory_edges(ORG, [a, b], limit=2, ch=ch)  # type: ignore[arg-type]
+    assert [e.memory_key for e in edges] == ["notes/0", "notes/1", "notes/2", "notes/9"]
+    # Slice a in two reads, the second on from its first page; then slice b in one.
+    assert ch.afters == [("", "", ""), ("wiki", "notes/1", a), ("", "", "")]
+    assert ["SETTINGS" in sql for sql in ch.sqls] == [False, True, False]
+    first, later = derived_rows._MEMORY_EDGES, derived_rows._MEMORY_EDGES_IN_ORDER
+    assert ch.sqls == [first, later, first]
+    assert " ".join(later.split()) == " ".join(first.split()) + derived_rows._EDGES_IN_ORDER
+
+
+def test_the_in_order_settings_run_a_read_on_one_thread() -> None:
+    """Fails when the settings of the documents read or of the later memory edges reads
+    lose `max_threads = 1`: on its threads, a FINAL read in key order reads ahead through
+    every granule past its cursor that its key range or skip index keeps, whatever its
+    LIMIT."""
+    for settings in (REVERSE_IN_ORDER, derived_rows._EDGES_IN_ORDER):
+        assert dict(re.findall(r"(\w+) = (\w+)", settings)).get("max_threads") == "1", settings
 
 
 def test_the_memory_edges_read_merges_in_blocks_smaller_than_a_granule_of_its_table() -> None:
