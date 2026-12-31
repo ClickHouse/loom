@@ -507,9 +507,9 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
         "a delete names actor, delete_receipt_sha256, due, grace_s, immediate, name, reason, "
         "reissue, version",
     )
+    refusal = (400, "a delete's version is null or a positive integer")
     for bad in (0, "2", 1.5, True):
         r = client.post(f"{url}/delete", json={**body, "version": bad})
-        refusal = (400, "a delete's version is null or a positive integer")
         assert (r.status_code, r.json()["error"]) == refusal, bad
     r = client.post(f"{url}/delete", json={**body, "grace_s": 1.5})
     assert r.status_code == 400 and "grace_s" in r.json()["error"]
