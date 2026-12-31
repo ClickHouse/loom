@@ -158,10 +158,6 @@ PASSED: dict[str, tuple[str, ...]] = {
 # with that table, which a call of the read names for its condition there; its other
 # calls name a table of `TABLES` as any read's do.
 BESIDE: dict[str, str] = {
-    # The record history start renders the record tables' conditions, which hold no writer
-    # column (`label_scope.OWN_ACTOR_COLUMNS`), apart from its writers' names in
-    # `loom.memory` (`key_sql` naming that table).
-    "server.memory.store.record_query:record_history_start": "loom.memory_record_versions",
     # The active decision records render the records' condition apart from that of their
     # writers' rows in `loom.memory` (`namespaces_sql` naming that table).
     "server.memory.store.records:active_decision_records": "loom.memory_records",
@@ -243,7 +239,7 @@ NAMED = (
     "server.memory.store.past_time:_changes",
     "server.memory.store.past_time:heads_behind",
     "server.memory.store.instructions:locate_repo_keys",
-    "server.memory.store.record_query:record_history_start",
+    "server.memory.store.record_query:_hidden_by_writer",
 )
 
 

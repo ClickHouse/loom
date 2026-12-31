@@ -746,9 +746,10 @@ To undo only the timer you reviewed, call `memory.touch` with the same identity,
 integer or its decimal text. For a client that rounds large numbers, copy
 `version_text` from the `memory.touch` reply or the touched key in `results`.
 Leave out the other expiry fields. A changed or missing row at the read gives 409.
-A concurrent change during the write can give 503 `ADMISSION_CONTENDED`. Neither
-clears the timer. A server that does not recognize the field refuses the call
-because it has no expiry to set or clear.
+A concurrent change during the write can give 503 `ADMISSION_CONTENDED`. A delete
+during the write gives that 503 with `retryable: true`, and the call sent again then
+gives 409. None of them clears the timer. A server that does not recognize the field
+refuses the call because it has no expiry to set or clear.
 
 ## Undecided, or only for this session or branch
 

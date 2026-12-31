@@ -484,8 +484,9 @@ async def write_version(
     *,
     read: Mapping[str, Any] | None,
     actor: str = "",
-) -> None:
-    """Write a report version stamped with its writer. `people`: everyone the version
+) -> dict[str, Any]:
+    """Write a report version stamped with its writer and answer it as written: `row`
+    with the stamp, which `row` itself does not take. `people`: everyone the version
     names (`people_named`) and its writer; `read`: the head the version was built from,
     None for a report's first version. `actor` stamps a server process in place of the
     token's principal, with `source_class` `derived`, for a version the server files on
@@ -509,7 +510,7 @@ async def write_version(
             lease=rules.writer_lease_name(row["org"]),
             insert=reports_store.insert_version,
         )
-        return
+        return stamped
     pg_reports.refuse_unstorable(stamped)
     org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
     if (
@@ -535,6 +536,7 @@ async def write_version(
     )
     if not wrote:
         raise HeadMoved
+    return stamped
 
 
 def blank_version(org: str, namespace: str, reporter: str) -> dict[str, Any]:
@@ -1198,10 +1200,10 @@ async def handle_knowledge_reports_update(
 
 
 async def updated_report(input: KnowledgeReportsUpdateInput) -> dict[str, Any]:
-    """The report version `knowledge.reports.update` stored for `input`, every column of
-    it, for a caller in process that needs one the op does not answer: an accepted
-    correction plan keeps the revision its resolve put the report on
-    (`corrections_apply._resolve`)."""
+    """The report version `knowledge.reports.update` stored for `input`, as its write
+    stamped it (`write_version`), for a caller in process that needs a column the op
+    does not answer: an accepted correction plan keeps the revision its resolve put the
+    report on (`corrections_apply._resolve`)."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     if input.action is None and not input.related:
@@ -1256,13 +1258,13 @@ async def updated_report(input: KnowledgeReportsUpdateInput) -> dict[str, Any]:
             next_row["version"] = int(row["version"]) + 1
             next_row["updated_at"] = naive_utc_now()
             people = {*people_named(row), maintainer}
-            await write_version(next_row, maintainer, started_s, people, read=row)
-        return row, next_row
+            stored = await write_version(next_row, maintainer, started_s, people, read=row)
+        return row, stored
 
-    row, next_row = await rereading(change, refuse_busy)
-    if ra is not None and next_row["state"] == "taken":
-        next_row = await _settled(input.org, input.namespace, row["report_id"], ra) or next_row
-    return next_row
+    row, stored = await rereading(change, refuse_busy)
+    if ra is not None and stored["state"] == "taken":
+        stored = await _settled(input.org, input.namespace, row["report_id"], ra) or stored
+    return stored
 
 
 async def _settled(

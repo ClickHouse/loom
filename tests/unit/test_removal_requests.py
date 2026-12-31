@@ -774,6 +774,16 @@ def _taken_by_erasure(world: _World, report_id: str = "rep-1") -> None:
     )
 
 
+async def test_a_finished_request_is_answered_as_its_write_stamped_it(world: _World) -> None:
+    """Fails when the write that finishes a request answers the version as built from
+    the head it read, before the write stamps it: the stored version holds the assignee
+    the finish writes as."""
+    _taken_by_erasure(world)
+    written = await app.finish(ORG, NS, "rep-1", ERASURE)
+    assert written == world.inserts[-1]
+    assert (written["state"], written["actor"], written["written_by"]) == ("resolved", OLGA, OLGA)
+
+
 async def test_a_hold_released_after_the_ledger_row_is_gone_resolves_the_request(
     world: _World,
 ) -> None:

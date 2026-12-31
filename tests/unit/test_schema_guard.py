@@ -248,10 +248,22 @@ async def test_an_additive_leg_continues_and_the_ledger_names_the_table(
         reinforcement_weight=0.5,
         reinforcement_half_life_days=30.0,
     )
-    rows = [{"namespace": "n", "memory_key": "k1", "rank_score": 0.9, "reinforcement_count": 0}]
+    # A row stored in `n`, so the fold read names it and the guard refuses that read.
+    rows = [
+        {
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "k1",
+            "rank_score": 0.9,
+            "reinforcement_count": 0,
+        }
+    ]
     folded = await ms._fold_reinforcement_into_rows(c, q, rows)
     assert folded == 0 and rows[0]["rank_score"] == 0.9
-    # The holds are read beside it, from a table that is not pending.
+    # No statement on the pending table reaches ClickHouse. The holds read beside the fold
+    # reads a table the service has, and the fold's refusal cuts it.
     assert not any("loom.memory_reinforcement" in sql for _, sql in fake.calls)
     assert request_work_columns(bag)["schema_skipped"] == "memory_reinforcement"
 

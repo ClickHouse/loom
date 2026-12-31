@@ -1344,7 +1344,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,768 | 74.8 | 18,692 |
-| `assistant`, `standard` | 39 | 73,639 | 73.6 | 18,409 |
+| `assistant`, `standard` | 39 | 73,646 | 73.6 | 18,411 |
 | `all`, `standard` | 89 | 154,611 | 154.6 | 38,652 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
