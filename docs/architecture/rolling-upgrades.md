@@ -34646,6 +34646,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1315. **A `namespace.restore` tombstones a restored key's head under the other name that
+      its caller is not served as private work** (no migration, no setting, no stored
+      form, no wire field; `snapshot_rows.supersede_other_names`,
+      `labels.supersede_unserved`). Once the restored rows are in, N splits the heads of
+      the restored keys under the other name by the request's label scope of the target,
+      which it reads whatever those heads hold. A head the caller is served is tombstoned
+      on the request, as N-1 does. A head it is not served is tombstoned as private work,
+      still before the answer. Its statements, under the Postgres authority its commit
+      included, count in no `ch` or `pg` part of `Server-Timing`, no figure of the ledger
+      row and no statement count, span or step of the write trace, and a failure of it is
+      logged from no request and leaves the head for the key's next write. N-1 tombstones
+      every such head on the request, as counted statements, and a failure of the
+      tombstone fails its restore after the rows are in, with no audit row, so a retry
+      restores the snapshot again. So while both builds serve, N-1's write trace row for a
+      restore over such a head counts those statements and their spans, and its ledger
+      row's `out_ch_share_wait_ms` and `out_ch_share_peak` can grow with them, where N's
+      do not; over a failed tombstone N-1 answers an error where N answers the restore.
+      Both builds tombstone the same heads and leave the same ones (a kept version, one a
+      person pinned or verified). N reads the request's label scope of the target once for
+      a restore with a key to supersede, a memo hit where the restore read it already. A
+      rollback needs no step. `tests/unit/test_namespace_restore_unserved.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
