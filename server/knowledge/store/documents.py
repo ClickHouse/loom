@@ -19,7 +19,14 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import audit_label, ch_params, governance_journal, label_scope
+from server.core import (
+    audit_label,
+    ch_params,
+    governance_journal,
+    label_scope,
+    replica_versions,
+    request_work,
+)
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -480,10 +487,11 @@ async def known_uris(
     `get_many_by_uris` finds them but without reading any text: the version of each row
     and head is all it reads, and the label columns too while the label condition leaves
     rows of the namespace out, so a head it leaves out is unknown. A derived shadow's head
-    is judged under its target's scope (`label_hidden`)."""
+    is judged under its target's scope (`label_hidden`). The request's store figures are
+    held back by that scope first (`judged_scope`)."""
+    scope = await judged_scope(org, namespace)
     if not source_uris:
         return set()
-    scope = await label_scope.scope(org, [target_of(namespace)])
     return set((await _by_label(org, namespace, source_uris, scope, ch))[0])
 
 
@@ -597,7 +605,9 @@ async def tags_of(
     """{address: tags} of `source_uris`: every tag any stored row of the address carries,
     of any version, a deleted one included, as `held_addresses_sql` reads them, so a read
     that holds addresses alone leaves out what a statement leaves out. An address with no
-    row is absent. One statement for each list of addresses a parameter carries."""
+    row is absent. One statement for each list of addresses a parameter carries, which
+    takes every row whatever label columns it carries: its caller holds the request's store
+    figures back first (`copy_freshness.kept`)."""
     client = ch or _default_client()
     out: dict[str, list[str]] = {}
     for part in ch_params.chunks(sorted(set(source_uris))):
@@ -644,6 +654,18 @@ def held_addresses_sql(
     )
 
 
+async def judged_scope(org: str, namespace: str) -> label_scope.LabelScope:
+    """The request's scope of `namespace`'s target, for a read that takes the target's heads
+    by address, counted, whatever label columns they carry, and judges them by it after
+    the read. The request holds its store figures back by the scope and the org first
+    (`request_work.withhold_store_parts_under`), for a list of no address too: a caller
+    may pass what its own read of the target found, and the hold must not tell whether
+    that read found a row."""
+    scope = await label_scope.scope(org, [target_of(namespace)])
+    await request_work.withhold_store_parts_under(org, scope)
+    return scope
+
+
 async def admitted_heads(
     org: str,
     namespace: str,
@@ -656,13 +678,15 @@ async def admitted_heads(
     `columns` and the label columns, less the heads the label condition leaves out: what a
     read that serves a head's existence, revision or labels without its text answers
     from. A derived shadow's head is judged under its target's scope with its entries too,
-    which a capped shadow's head is judged by (`label_scope.admits`)."""
+    which a capped shadow's head is judged by (`label_scope.admits`). The request's store
+    figures are held back by that scope first (`judged_scope`)."""
+    scope = await judged_scope(org, namespace)
     if not source_uris:
         return {}
     entries = ("input_namespaces",) if is_shadow(namespace) else ()
     selected = (*columns, *label_scope.DEPENDENT_COLUMNS, *entries)
     heads = await head_columns(org, namespace, source_uris, selected, deleted=False, ch=ch)
-    return _admitted(heads, namespace, await label_scope.scope(org, [target_of(namespace)]))
+    return _admitted(heads, namespace, scope)
 
 
 def _admitted(
@@ -695,7 +719,10 @@ async def label_hidden(
     answers as missing there, as it does from `revision_heads`, `known_uris` and
     `admitted_heads`: a worker that reads a shadow's heads does not call them.
     `own_write` is as in `get_many_by_uris`. `scope` is the request's scope of
-    `namespace`'s target when the caller took it already."""
+    `namespace`'s target when the caller took it already. The request's store figures are
+    held back by that scope first (`judged_scope`), whether or not the condition leaves a
+    row of the namespace out: the caller reads the target's rows at these addresses,
+    counted, before or after."""
     judged = await label_judged(
         org, namespace, source_uris, own_write=own_write, ch=ch, scope=scope
     )
@@ -715,11 +742,11 @@ async def label_judged(
     label condition keeps, by address, with its version and label columns, and apart from
     them the sources it leaves out. Both empty, with no read, while the condition leaves no
     row of the namespace out, so a derived shadow's sources always come with their rows."""
-    if not source_uris:
-        return {}, set()
     if scope is None:
-        scope = await label_scope.scope(org, [target_of(namespace)])
-    if not scope.leaves_out(namespace):
+        scope = await judged_scope(org, namespace)
+    else:
+        await request_work.withhold_store_parts_under(org, scope)
+    if not source_uris or not scope.leaves_out(namespace):
         return {}, set()
     kept, hidden = await _by_label(org, namespace, source_uris, scope, ch, own_write)
     return {uri: rows[0] for uri, rows in kept.items()}, hidden
@@ -744,12 +771,15 @@ async def label_split(
     left under the target, which carries that row's own label. For a read that notes the
     rows it keeps (`audit_label.note`): a row the condition keeps for this reader may carry
     a label another reader of the namespace does not read. `own_write` is as in
-    `get_many_by_uris`."""
+    `get_many_by_uris`. The shadow's rows are read uncounted in a request (`_newest`), the
+    target's counted, and the request's store figures are held back by the target's scope
+    first (`judged_scope`)."""
+    scope = await judged_scope(org, namespace)
     if not source_uris:
         return {}, set()
-    target = target_of(namespace)
-    scope = await label_scope.scope(org, [target])
-    return await _by_label(org, target, source_uris, scope, ch, own_write, both_names=True)
+    return await _by_label(
+        org, target_of(namespace), source_uris, scope, ch, own_write, both_names=True
+    )
 
 
 async def _by_label(
@@ -1301,6 +1331,40 @@ async def live_versions(
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
 
 
+# `live_versions` as one replica holds it: each source's index in the list asked, and the
+# version of its live document.
+_LIVE_ON_REPLICA_SQL = (
+    "SELECT indexOf({uris:Array(String)}, source_uri) AS i, version AS v "
+    "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL LIMIT {n:UInt32}"
+)
+
+
+async def live_versions_on_replicas(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    cluster: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, int]] | None:
+    """`live_versions` as each replica of `cluster` holds them, one dict per replica, in
+    one statement (`replica_versions.versions_on_replicas`): on a self-hosted
+    ReplicatedMergeTree a replica may not hold yet a row another acknowledged, and no read
+    on one replica, a sequentially consistent one included, rules that out. Each replica
+    reads its own parts, and one that does not answer fails the statement. None when
+    fewer distinct servers answered than the cluster lists."""
+    if not source_uris:
+        return []
+    params = {"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)}
+    found = await replica_versions.versions_on_replicas(
+        ch or _default_client(), cluster, [("documents", _LIVE_ON_REPLICA_SQL)], params
+    )
+    if found is None:
+        return None
+    return [{source_uris[i - 1]: v for i, v in replica.items()} for replica in found["documents"]]
+
+
 class PageDocument(TypedDict):
     """What a page of search hits reads of one live document: its address and title,
     the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
@@ -1843,15 +1907,16 @@ async def revision_heads(
     shadow's are read uncounted, as `_newest` reads them, and the label scope
     `label_hidden` judges them by, their target's, is taken first, whatever the shadow
     holds: built inside the read, which takes it only for a live head, it would fill the
-    request's memo of scopes only where the shadow holds one."""
+    request's memo of scopes only where the shadow holds one. A target's rows are read
+    counted and judged after the read, so with no `hidden` the request's store figures are
+    held back by that scope first (`judged_scope`), for a list of no address too; a caller
+    that passes `hidden` held them back with its own `label_hidden`."""
     from server.core import pg
 
+    scope = await judged_scope(org, namespace) if hidden is None else None
     if not source_uris:
         return {}
     shadow = is_shadow(namespace)
-    scope = (
-        await label_scope.scope(org, [target_of(namespace)]) if shadow and hidden is None else None
-    )
     ch = ch or _default_client()
     authority = pg.enabled()
     with uncounted_in_request(shadow):

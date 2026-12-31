@@ -10,7 +10,9 @@ import pytest
 import server.transport.lean_results as lr
 from server.code.api.models_search import CodeSearchInput
 from server.code.app.search.shared import page_plan
+from server.code.domain.extract.lang_reference import REFERENCE_HEAD_CHARS, reference_chunk
 from server.code.domain.units import CodeUnit, budget_units, estimate_json_tokens
+from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import code_lean
@@ -129,7 +131,7 @@ def test_source_comes_with_bodies_auto_and_cards_stay_places() -> None:
     assert full["results"][0]["unit_id"] and full["route"] == "hybrid"
 
 
-def test_matching_lines_are_few_short_in_source_order_and_numbered_only_on_whole_bodies() -> None:
+def test_matching_lines_are_few_short_and_in_source_order() -> None:
     body = "".join(f"    quota_{i} = usage_limit({i})  # {'x' * 200}\n" for i in range(6))
     whole = _unit("quota.py", "def quota():\n" + body, start=100)
     query = {"query": "where is the quota usage_limit set"}
@@ -152,6 +154,64 @@ def test_matching_lines_are_few_short_in_source_order_and_numbered_only_on_whole
     assert "lines" not in lean_code("code.search", _reply(_two()), {"query": "zz"})["results"][0]
 
 
+def test_a_skeleton_can_have_as_many_lines_as_the_class() -> None:
+    # A prepended doc comment can offset the missing method body.
+    row = _unit(
+        "quota.py",
+        "Quota checks\nclass Quota:\n    def check(self):\n    # … body elided …\n",
+        kind="class_skeleton",
+    )
+    place = lean_code("code.search", _reply([row]), {"query": "quota"})["results"][0]
+    assert "body" not in place
+    assert place["lines"] == ["Quota checks", "class Quota:"]
+
+
+def test_a_reference_head_can_have_as_many_lines_as_the_fixture() -> None:
+    path = "tests/queries/0/0100.reference"
+    text = "filename\u2028".ljust(REFERENCE_HEAD_CHARS, "x") + "\noriginal second line\n"
+    chunk = reference_chunk(path, text.encode())
+    row = _unit(path, chunk.content, start=1, end_line=chunk.end_line, kind=chunk.kind)
+    for budget in (0, 300):
+        args = {"query": "reference filename", "token_budget": budget}
+        place = lean_code("code.search", _reply([row]), args)["results"][0]
+        assert "body" not in place
+        assert place["lines"] == [text[: code_lean.PLACE_LINE_CHARS]]
+
+
+def test_only_source_after_a_function_preface_gets_line_numbers() -> None:
+    row = _unit(
+        "quota.go",
+        "Quota counts requests.\nOne per call.\nfunc Quota() int {\r\n    return count\r\n}\r\n",
+        start=1,
+        end_line=3,
+    )
+    place = lean_code("code.search", _reply([row]), {"query": "quota"})["results"][0]
+    assert "body" not in place
+    assert place["lines"] == ["Quota counts requests.", "1: func Quota() int {"]
+
+
+def test_matching_lines_follow_physical_line_breaks_in_a_continuation() -> None:
+    row = _unit(
+        "quota.py",
+        '# … continued from def check():\n    label = "a\u2028b"\n    return quota(label)\n',
+        start=51,
+        end_line=52,
+    )
+    place = lean_code("code.search", _reply([row]), {"query": "label quota"})["results"][0]
+    assert place["lines"] == ['51: label = "a\u2028b"', "52: return quota(label)"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["x = quota  # … line continues\n", "quota\r", "quota\n… continued at line 11\n"],
+)
+def test_an_incomplete_line_or_window_is_never_a_whole_definition(body: str) -> None:
+    row = _unit("quota.py", body, end_line=10, kind="other")
+    place = lean_code("code.search", _reply([row]), {"query": "quota"})["results"][0]
+    assert "body" not in place
+    assert place["lines"] == [body.split("\n")[0].strip()]
+
+
 @pytest.mark.parametrize(
     "marker",
     [
@@ -169,10 +229,10 @@ def test_a_line_the_chunker_wrote_is_no_matching_line_in_any_language(marker: st
     lines = lean_code("code.search", _reply([piece, _unit("b.py", "x = 1\n")]), query)["results"][
         0
     ]["lines"]
-    assert [line.split(": ", 1)[1] for line in lines] == [
-        source.strip(),
-        "// the limit",
-    ]
+    if marker.startswith("… continued at line"):
+        assert lines == [source.strip(), "// the limit"]
+    else:
+        assert lines == [f"11: {source.strip()}", "12: // the limit"]
 
 
 def test_places_fit_the_budget_and_a_call_can_set_its_own() -> None:
@@ -420,10 +480,10 @@ def test_a_budget_the_call_names_bounds_the_lessons_after_the_places(
     query = {"query": "clear the cached relationship"}
     noted: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(
-        code_lean.request_work, "note_reply_carried", lambda op, kept: noted.append((op, kept))
+        request_work, "note_reply_carried", lambda op, kept: noted.append((op, kept))
     )
     call = _validated_input(1, OPERATIONS_BY_NAME["code.search"], {**query, "token_budget": 9}, "r")
-    assert call.token_budget == 0
+    assert isinstance(call, CodeSearchInput) and call.token_budget == 0
 
     whole = lr.mcp_op_result("code.search", answer, query, None)
     assert whole["lessons"] == lessons and whole["lessons_left_out"] == 1 and noted == []

@@ -150,6 +150,8 @@ async def write_steps(
         ident = {"org": org, "namespace": namespace, "agent": AGENT, "session_id": session}
         if s["op"] == "set":
             body = {**ident, "memory_key": key, "value": s["value"]}
+            # The next row may conflict with this one. Finish each verdict in file order.
+            body["wait_for_verdict"] = True
             body["run_id"] = s.get("run_id", ANON)
             if s.get("proposed"):
                 body["proposed"] = True

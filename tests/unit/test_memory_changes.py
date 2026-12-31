@@ -968,6 +968,61 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     assert full.statements("AS kind")[0].params["kinds"] == ["added"]
 
 
+def _after_the_kinds_are_named(sql: str) -> list[str]:
+    """The words of a page statement after the subquery its outer select reads from."""
+    start = sql.index("(", sql.index("AS kind"))
+    depth = 0
+    for at in range(start, len(sql)):
+        depth += {"(": 1, ")": -1}.get(sql[at], 0)
+        if depth == 0:
+            return sql[at + 1 :].split()
+    raise AssertionError("the subquery of the page statement does not close")
+
+
+@pytest.mark.parametrize(
+    ("kinds", "opens"),
+    [
+        (["added", "deleted"], ["WHERE", "kind", "IN", "{kinds:Array(String)}", "ORDER", "BY"]),
+        ([], ["ORDER", "BY"]),
+    ],
+    ids=["some-kinds", "every-kind"],
+)
+async def test_a_page_of_some_kinds_filters_in_a_clause_of_its_own(
+    kinds: list[str], opens: list[str]
+) -> None:
+    """A page asked for some kinds filters on the kind in a WHERE of the outer select,
+    which names the kind: the subquery that select reads from ends the statement
+    `store._changes` builds, so the filter has no clause to join. Fails when the filter
+    is appended as one more condition: it then follows the subquery's closing
+    parenthesis, and ClickHouse refuses the statement as a syntax error."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    query = ChangeQuery(
+        org="o",
+        namespace="ns",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=11,
+        until_ns=99,
+        now_s=1_900_000_123,
+    )
+    ch = (
+        RecordingCH()
+        .on("LIMIT 1 OFFSET", [])
+        .on("AS kind", _page_rows(["k1"]))
+        .on("content_sha256", _detail_rows)
+    )
+    got = await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=kinds, after=None, limit=2, ch=ch
+    )
+    assert got is not None
+    (sent,) = ch.statements("AS kind")
+    assert _after_the_kinds_are_named(sent.sql)[: len(opens)] == opens
+
+
 async def test_the_page_and_the_counts_cap_the_touched_keys_they_look_up() -> None:
     """The heads leg of a page reads the keys after the cursor and up to the span's end,
     as the history does, and the page and the counts statements look their sets of

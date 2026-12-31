@@ -8,7 +8,9 @@ then registers the warehouse when it is new, applies the content migrations to t
 database on the warehouse's writer service, and registers the shard last, `active`: no
 namespace is placed on it before its tables exist. A run that stopped midway is run again
 as it was; once the shard is registered, a run that names its database, kind and org
-registers nothing.
+registers nothing. `--shard` registers a shard another cell registered under the id that
+cell gave it: an org moves between two cells only over shards both hold under one id
+(docs/architecture/cells.md#content-shards).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ class Plan:
     """What a run registers: shard `database` of `warehouse`, `kind` (`dedicated` to `org`,
     or `pooled`) at `target_bytes`, and the warehouse with `writer`, `search` and
     `cloud_service` when `registers_warehouse`. `shard` is the shard registered already, 0
-    while there is none."""
+    while there is none; `shard_id` the id another cell gave it, 0 for a new id."""
 
     warehouse: str
     database: str
@@ -40,6 +42,7 @@ class Plan:
     search: str = ""
     cloud_service: str = ""
     shard: int = 0
+    shard_id: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -54,14 +57,17 @@ async def plan(
     writer: str = "",
     search: str = "",
     cloud_service: str = "",
+    shard_id: int = 0,
 ) -> Plan:
     """The run for shard `database` of `warehouse`: dedicated to `org` when one is named,
     else pooled, at `target_bytes` or else `content_shard_target_bytes`. A warehouse not
     registered takes its `writer` service endpoint, its `search` one (the writer's when
     '') and the ClickHouse Cloud service whose backups hold it; a registered one takes
-    none, or the ones it has. ShardRefused for what `register_warehouse` and
-    `register_shard` refuse, for a new warehouse with no writer and for other services
-    than a registered one's."""
+    none, or the ones it has. `shard_id` registers it under the id another cell gave it.
+    ShardRefused for what `register_warehouse` and `register_shard` refuse, for a new
+    warehouse with no writer, for other services than a registered one's, and for a
+    `shard_id` other than the one the shard is registered under here or one with this
+    cell's number."""
     kind = "dedicated" if org else "pooled"
     target = target_bytes or settings.content_shard_target_bytes
     search = search or writer
@@ -75,13 +81,28 @@ async def plan(
     held = [s for s in registry.shards.values() if s.warehouse == warehouse]
     same = next((s for s in held if s.database == database), None)
     if same is not None and (same.kind, same.org) == (kind, org):
+        if shard_id and shard_id != same.shard:
+            raise ShardRefused(f"the shard is registered here as shard {same.shard}")
         return Plan(warehouse, database, kind, org, same.target_bytes, False, shard=same.shard)
+    if shard_id:
+        content_directory.check_shard_id(shard_id)
+    if shard_id in registry.shards:
+        raise ShardRefused(f"shard {shard_id} is registered here already")
     if found is None:
         content_directory.check_warehouse(warehouse, writer, search)
     others = [(s.kind, s.org, s.database) for s in held]
     content_directory.check_shard(kind, org, database, target, others)
     return Plan(
-        warehouse, database, kind, org, target, found is None, writer, search, cloud_service
+        warehouse,
+        database,
+        kind,
+        org,
+        target,
+        found is None,
+        writer,
+        search,
+        cloud_service,
+        shard_id=shard_id,
     )
 
 
@@ -101,6 +122,12 @@ async def add(run: Plan) -> Plan:
     await content_migrate.apply_at(*content_directory.writer_route(unregistered, warehouse))
     async with content_directory.writing() as w:
         shard = await content_directory.register_shard(
-            w, run.kind, run.org, run.warehouse, run.database, run.target_bytes
+            w,
+            run.kind,
+            run.org,
+            run.warehouse,
+            run.database,
+            run.target_bytes,
+            shard_id=run.shard_id,
         )
     return replace(run, shard=shard)

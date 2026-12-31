@@ -77,7 +77,7 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
     if reads_whole_namespace(input):
-        scan_ceiling.refuse_search(input.org, input.namespace)
+        await scan_ceiling.refuse_search(input.org, input.namespace)
     # The org's scan share is checked before the query embedding.
     tenant_slots.check_vector_scan(input.org)
     embedder = get_embedder()

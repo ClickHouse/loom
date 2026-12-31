@@ -94,6 +94,7 @@ from server.core import (
     per_item_scope,
     pg,
     public_grants,
+    unconfirmed,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -201,6 +202,7 @@ from server.knowledge.app import (
 from server.knowledge.app import document_removals as removals_app
 from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app import writes as knowledge_writes
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -3110,6 +3112,20 @@ async def _reader_check(client: _SettingsRecorder) -> None:
     assert got is not None and len(client.sent) == 2, client.sent
 
 
+async def _text_write_settle(
+    client: _SettingsRecorder, listing: unconfirmed.Listing | None
+) -> None:
+    """A failed text write's settle, on the deployment `listing` names (None: one server),
+    which reads whether the write's row landed: on every replica the cluster lists on a
+    self-hosted replicated one (`live_versions_on_replicas`)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(knowledge_writes, "get_client", lambda: client)
+        patch.setattr(unconfirmed, "_listing", listing)
+        await knowledge_writes.RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
+            "acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0
+        )
+
+
 async def _source_cover(client: _SettingsRecorder) -> None:
     """A connected turn's covering decisions, each of which may retire a person's only
     readable copy (`source_covering.Cover`): the org's sources that may hold the tenant,
@@ -3429,21 +3445,13 @@ async def _rolling_version_heads(client: _SettingsRecorder) -> None:
 
 
 async def _viewer_compute(client: _SettingsRecorder) -> None:
-    """A compute read by a caller who is not an org admin: the org's ledger retention, read
-    in three statements, and the compute statement, whose left-out scan names the held and
-    marked calls. Their answers decide which calls the caller reads the compute of. The
-    query log's first day, which decides none, is stood in for."""
+    """A compute read by a caller who is not an org admin: the compute statement, which
+    leaves the held and marked rows out, so its answer decides which calls the caller reads
+    the compute of. The query log's first day, which decides none, is stood in for."""
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost as cost_app
     from server.insights.store import cost as cost_store
     from server.insights.store import usage_measures
-
-    async def query_all(
-        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
-    ) -> list[dict[str, Any]]:
-        await _SettingsRecorder.query_all(client, sql, params, settings)
-        # The namespaces' bounds, an aggregate with no GROUP BY, answer one row.
-        return [{"days": 0, "lengthened": None}] if "minIf(retention_days" in sql else []
 
     async def no_log_read(*_a: Any, **_k: Any) -> None:
         return None
@@ -3457,8 +3465,6 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
         "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
     )
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(client, "query_all", query_all)
-        patch.setattr(pg, "enabled", lambda: False)
         patch.setattr(cost_app, "_org_admin", lambda org: False)
         patch.setattr(usage_measures, "compute_from", no_log_read)
         await cost_app._compute(
@@ -3471,9 +3477,8 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
             ch=client,  # type: ignore[arg-type]
         )
     # The recorder keeps each statement's first 120 characters.
-    statements = " ".join(sql for sql, _ in client.sent)
-    for read in ("minIf(retention_days", "SELECT table_name,", "compute_cpu_s"):
-        assert read in statements, read
+    ((sql, _),) = client.sent
+    assert "compute_cpu_s" in sql
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -4573,6 +4578,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         ["kb://acme/notes.md"],
+        scope=LabelScope(targets=("docs",)),
         ch=c,  # type: ignore[arg-type]
     ),
     "held values a text keeps": lambda c: held_items.held_by_ref(
@@ -4580,6 +4586,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "kb://acme/notes.md",
         ["0123abcd"],
+        scope=LabelScope(targets=("docs",)),
         ch=c,  # type: ignore[arg-type]
     ),
     # A write that does not land puts these back; a move copies these where it goes.
@@ -4593,6 +4600,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "kb://acme/notes.md",
+        document=SimpleNamespace(label_set_id=0, reach_removed=[], revision=1, content=""),  # type: ignore[arg-type]
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A relabel in place moves the document's held rows, and their decisions, to its label.
+    "held rows a relabel moves": lambda c: held_items.relabel(
+        "acme",
+        "docs",
+        "kb://acme/notes.md",
+        was={},
+        label={"label_set_id": 7, "reach_removed": []},
         ch=c,  # type: ignore[arg-type]
     ),
     # A namespace admin releases or purges the held row this answers, and a purge keeps
@@ -5344,7 +5361,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
-    # The org's ledger retention and the left-out scan a viewer's compute read is bounded by.
+    # The read of a failed text write's row at its version, which decides whether its
+    # chunks are dropped: on one server, and on every replica of a replicated cluster.
+    "text write settle": lambda c: _text_write_settle(c, None),
+    "text write settle on every replica": lambda c: _text_write_settle(
+        c, unconfirmed.Listing("loom", False, {})
+    ),
+    # The marked and held rows a viewer's compute read leaves out.
     "viewer's compute read": _viewer_compute,
 }
 

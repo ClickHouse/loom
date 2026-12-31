@@ -58,42 +58,76 @@ def gate_order(hits: list[Any]) -> list[Any]:
     return out
 
 
-def _gate_top_sim(gated: list[Any]) -> float | None:
-    """The cosine the below-threshold gate reads, over rows in the gates' order
-    (`gate_order`): the first row's by default, or the best cosine among them when
-    memory_search_abstain_top_sim_scope == "window" — under rrf a lexical-only match can
-    hold rank 1 while the relevant row sits at rank 2 with 0.36."""
-    if not gated:
-        return None
-    from server.settings import settings as _s_gate
-
-    if str(_s_gate.memory_search_abstain_top_sim_scope) == "window":
-        return max(1.0 - float(h.distance) for h in gated)
-    return 1.0 - float(gated[0].distance)
-
-
 # Hit `source` values whose `distance` is a genuine cosine — the planes the
-# per-hit flag may judge. Mirrors `_COSINE_PLANES` in observability/metrics.
+# confidence gates and per-hit flag may judge. Mirrors `_COSINE_PLANES` in
+# observability/metrics.
 _FLAG_COSINE_PLANES: frozenset[str] = frozenset(
     {"fact", "chunk", "summary", "entity_summary", "observation", "anchor"}
 )
 
 
+def _has_cosine(hit: Any) -> bool:
+    """Whether `hit.distance` is a genuine vector cosine (not a synthesized
+    record-plane lexical score, derived/computed evidence score, or tier row)."""
+    if str(getattr(hit, "source", "fact") or "fact") not in _FLAG_COSINE_PLANES:
+        return False
+    comps = getattr(hit, "score_components", None) or {}
+    return not any(c in comps for c in TIER_COMPONENTS)
+
+
+def _select_gate_hits(gated: list[Any]) -> tuple[Any | None, Any | None]:
+    """Pick `(top, runner_up)` for the abstain gate, calibrator, and iterative judge
+    over rows in `gate_order`.
+
+    Uses cosine-backed rows when present so synthesized distances (record-plane
+    lexical scores, derived/computed evidence, tier rows) neither trigger false
+    abstention nor suppress it under `window` scope. Falls back to `gated` when
+    no row carries a genuine cosine. `runner_up` stays the first other non-replaced
+    row in `gate_order` so the margin term does not collapse on out-of-order pools."""
+    if not gated:
+        return None, None
+    cosine = [h for h in gated if _has_cosine(h)]
+    if cosine:
+        from server.settings import settings as _s_gate
+
+        if str(_s_gate.memory_search_abstain_top_sim_scope) == "window":
+            top = max(cosine, key=lambda h: 1.0 - float(h.distance))
+        else:
+            top = cosine[0]
+        pool = cosine
+    else:
+        top = gated[0]
+        pool = gated
+    # A replaced fact seated behind the one that replaced it is no rival of the top hit.
+    second = next(
+        (
+            h
+            for h in pool
+            if h is not top and REPLACED_LIFT not in (getattr(h, "score_components", None) or {})
+        ),
+        None,
+    )
+    return top, second
+
+
+def _gate_top_sim(gated: list[Any]) -> float | None:
+    """The cosine the below-threshold gate and iterative judge read, over rows in
+    the gates' order (`gate_order`)."""
+    top, _ = _select_gate_hits(gated)
+    return None if top is None else 1.0 - float(top.distance)
+
+
 def _flag_below_threshold(hits: list[Any], abstain_threshold: float) -> int:
     """Mark every served row whose un-boosted similarity is below the abstain threshold the
-    response's gate used. The gate reads the first row of `gate_order`; a k=30 window carries
-    a tail the gate never looked at, and a caller who wants "abstain means abstain" per row
-    reads this flag.
+    response's gate used. A single hit can clear the gate while others in the same window
+    fall below the threshold. The flag lets the caller judge those rows individually.
     Rows without a cosine (tier rows, derived / computed evidence, record-plane lexical rows)
     are left unset. Returns how many rows were flagged."""
     if abstain_threshold <= 0.0 or not hits:
         return 0
     flagged = 0
     for h in hits:
-        if str(getattr(h, "source", "fact") or "fact") not in _FLAG_COSINE_PLANES:
-            continue
-        comps = getattr(h, "score_components", None) or {}
-        if any(c in comps for c in TIER_COMPONENTS):
+        if not _has_cosine(h):
             continue
         try:
             sim = 1.0 - float(getattr(h, "distance", 1.0))
@@ -212,27 +246,16 @@ def _calibrate_final_hits(
         _flag_below_threshold(ctx.page_tail, abstain_threshold)
     from server.memory.domain.retrieval_calibration import calibrate_retrieval
 
-    # KNOWN ISSUE, deliberately not fixed here. The first row of `gate_order` (the served rank
-    # 1, or after a rerank the fused rank 1) is not guaranteed to carry the best
-    # cosine: RRF/lexical fusion can put a weak row first, and under the default
-    # namespace_scope="all_mine" a row from another namespace can win it, so a query can
-    # abstain while a 0.63 hit sits at rank 1. Taking max/second-max by value instead is wrong
-    # three ways: (a) `distance` is not a cosine on every hit — record-plane rows store 1.0 -
-    # lexical_rank_score (a token-overlap score), so a max reads that as a similarity and
-    # suppresses abstention indefinitely; (b) second-highest-by-value is by construction the
-    # smallest gap in the set, which collapses `calibrate_retrieval`'s margin term and invents
-    # a *new* class of false abstention ([0.35, 0.05, 0.34] goes 0.443/"high" ->
-    # 0.327/"abstain"); (c) the iterative judge reads the same first row, and would disagree
-    # with the verdict about what the top hit is.
-    # A real fix needs the hit model to distinguish cosine from synthesized distances.
     # One list for every gate below: the served rows in fused order (a reranker's moves
-    # undone among them).
+    # undone among them). `_select_gate_hits` reads cosine-backed rows when present so
+    # synthesized distances neither trigger false abstains nor suppress real ones, while
+    # keeping `runner_up` in `gate_order` so the margin term does not collapse.
     gated = gate_order(final_hits)
-    # A replaced fact seated behind the one that replaced it is no rival of the first row.
-    second = next((h for h in gated[1:] if REPLACED_LIFT not in h.score_components), None)
-    second_similarity = 1.0 - second.distance if second else 0.0
+    top, second = _select_gate_hits(gated)
+    top_similarity = 1.0 - float(top.distance) if top is not None else 0.0
+    second_similarity = 1.0 - float(second.distance) if second is not None else 0.0
     calibration = calibrate_retrieval(
-        top_similarity=_gate_top_sim(gated) or 0.0,
+        top_similarity=top_similarity,
         second_similarity=second_similarity,
         result_count=len(final_hits),
         graph_seeds=run.graph_seeds,
@@ -242,8 +265,6 @@ def _calibrate_final_hits(
         evidence_support_count=evidence_support_count,
         abstain_threshold=abstain_threshold,
     )
-    # The first row of `gate_order`, as the calibrator above; see the note there before
-    # changing it.
     abstain, abstain_code, abstain_reason = _finalize_abstain(
         gated,
         calibration=calibration,

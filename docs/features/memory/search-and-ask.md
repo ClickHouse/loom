@@ -237,8 +237,10 @@ the refused read with an empty or partial result.
 
 A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 `session_id` or `session_ids`) over a namespace past `LOOM_SEARCH_SCOPE_CEILING_ROWS`
-vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
-does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
+vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`;
+`memory.search_trace` does the same. The answer carries the namespace's count in
+`vector_rows` only when the caller's labels hide no row of the namespace. Narrow it by
+agent, user or session, or with `read_scope` ([search cost
 per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 
 `namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
@@ -1149,11 +1151,15 @@ one runs outside the cache too. A hit that neither quotes nor restates a memory 
 interval between two event dates, which prints the dates alone, and a typed record or a
 session passage with no parent memory) is listed under its own key. A stored answer lists
 each hit of its window under the hit's own key alone, since the read that serves it
-compares that list with the fresh window. So an answer is not stored when its window holds
-an entity summary, or a hit that quotes or names a memory under another key (a chunk with
-a parent memory, a digest of memories it names, an observation, a derived aggregate, the
-note on code that moved, changed or went) while no hit of the window has that memory's
-key.
+compares those rows with the fresh window. So an answer is not stored when its window
+holds an entity summary, or a hit that quotes or names a memory under another key (a chunk
+with a parent memory, a digest of memories it names, an observation, a derived aggregate,
+the note on code that moved, changed or went) while no hit of the window has that memory's
+key. A stored answer also lists each ranked row its window leaves out, under the row's key
+and the keys of the memories it quotes, as a cached response lists it. The read that
+serves a stored answer compares none of those rows. A `user_id` erasure and
+`memory.redact` delete a stored answer by their keys, and a `namespace` erasure by the
+namespace such a row is stored in.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

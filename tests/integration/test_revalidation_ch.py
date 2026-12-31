@@ -84,15 +84,16 @@ def _write_copies(
     )
 
 
-def _statements(ch: Any, tag: str) -> list[tuple[int, int]]:
-    """Each statement tagged `tag`: its rows read and its query condition cache setting."""
+def _statements(ch: Any, tag: str) -> list[tuple[int, int, int]]:
+    """Rows read, parts selected and query condition cache setting of each tagged read."""
     ch.command("SYSTEM FLUSH LOGS query_log")
     rows = ch.query(
-        "SELECT read_rows, Settings['use_query_condition_cache'] FROM system.query_log "
+        "SELECT read_rows, ProfileEvents['SelectedParts'], Settings['use_query_condition_cache'] "
+        "FROM system.query_log "
         "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String})",
         parameters={"tag": tag},
     ).result_rows
-    return [(int(read), int(cache or 1)) for read, cache in rows]
+    return [(int(read), int(parts), int(cache or 1)) for read, parts, cache in rows]
 
 
 async def _page(org: str, after: str, limit: int, tag: str) -> tuple[list[dict[str, Any]], str]:
@@ -130,7 +131,7 @@ async def test_a_page_reads_the_sources_own_live_copies_with_the_cache_off(ch_cl
     assert await _page(org, last, 50, tag) == ([], "")
     statements = _statements(ch_client, tag)
     assert len(statements) == 3  # two for the page, one for the empty page past it
-    assert {cache for _, cache in statements} == {0}
+    assert {cache for _, _, cache in statements} == {0}
 
 
 @pytest.mark.slow
@@ -140,16 +141,15 @@ async def test_a_page_reads_near_its_own_range(ch_client: Any) -> None:
     org = unique_org("revalidate")
     _write_copies(ch_client, org, 0, PAGE)
     _write_copies(ch_client, org, PAGE, 200_000)
-    [[parts]] = ch_client.query(
-        "SELECT uniqExact(_part) FROM loom.documents WHERE org = {org:String}",
-        parameters={"org": org},
-    ).result_rows
     tag = f"it-revalidate-{uuid.uuid4().hex}"
     rows, last = await _page(org, "", PAGE, tag)
     assert len(rows) == PAGE and last == _uri(PAGE - 1)
-    read = sum(r for r, _ in _statements(ch_client, tag))
-    # Each statement reads its page and at most two granules of 64 rows a part past it.
-    assert read <= 2 * (PAGE + 2 * 64 * int(parts)), read
+    statements = _statements(ch_client, tag)
+    assert len(statements) == 2
+    # A part whose key range overlaps the page can cost a granule even if it returns
+    # no row of the org. Count the parts selected by each read, including those.
+    read = sum(r for r, _, _ in statements)
+    assert read <= sum(PAGE + 2 * 64 * parts for _, parts, _ in statements), statements
 
 
 class _Changes:

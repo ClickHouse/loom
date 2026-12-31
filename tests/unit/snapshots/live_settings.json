@@ -154,6 +154,7 @@
  "content_move_postings_rows",
  "content_move_range_seconds",
  "content_move_statement_seconds",
+ "content_move_term_df_rows",
  "content_org_lists_state_ttl_s",
  "content_org_max_bytes",
  "content_org_max_written_bytes_per_hour",
