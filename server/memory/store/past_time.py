@@ -1053,20 +1053,21 @@ async def heads_behind(
     the keys `scope_reduction` leaves out because the version that decides at the bound
     is hidden, where a namespace without the versions the request may not read names
     the key (`_reduced`), and whose head the head check answers for before the label
-    check: one above every history row the request may read (`pending`), or one the
-    retention window removes (`_WINDOW_DUE`), whenever that head was first written. The
-    page counts each of those as a read by key answers it and, but for the erasure fence,
-    as that namespace counts it, and no such key is on the page. Each carries whether a
+    check: a live one above every history row the request may read (`pending`), or one
+    the retention window removes (`_WINDOW_DUE`), a delete too, as the head check judges
+    the window before the delete, whenever that head was first written. The page counts
+    each of those as a read by key answers it and, but for the erasure fence, as that
+    namespace counts it, and no such key is on the page. Each carries whether a
     consolidation wrote a version of it, hidden or not (`Head.consolidated`): every
     version at or below the bound, where a read by key judges its 256 newest. Under a
     user erasure the fence drops the key for it, where that namespace drops it only for a
     readable one. A key with no readable history row carries no such flag, so under the
     fence it keeps that namespace's judgement.
 
-    A deleted head is left out, and so are the keys of a user under an unfinished
-    erasure (`_UNFENCED`). One statement, over the scope's range of the heads and of the
-    history. The heads are ClickHouse's under either authority: the question is which
-    key of its head table its history lacks.
+    A deleted head is left out but for the list's window test, and so are the keys of a
+    user under an unfinished erasure (`_UNFENCED`). One statement, over the scope's range
+    of the heads and of the history. The heads are ClickHouse's under either authority:
+    the question is which key of its head table its history lacks.
 
     The key columns are the sort key's, so ClickHouse would build the set of the
     history's keys as a key condition, which `NOT IN` cannot narrow a read by: on a
@@ -1090,21 +1091,24 @@ async def heads_behind(
         where += _UP_TO
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
     settled = "created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
+    label = await label_scope.scope(query.org, [query.namespace])
+    grouped = listed is not None and label.reads_labels
+    # The list's form takes deleted heads too, for its window test alone.
+    live = "" if grouped else "tombstoned_at IS NULL AND "
     heads = f"""
             SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
                    tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at,
                    namespace, label_set_id, actor
             FROM loom.memory FINAL
             PREWHERE org = {{org:String}} AND /*key*/
-            WHERE tombstoned_at IS NULL AND /*label*/{where}{_UNFENCED}"""
+            WHERE {live}/*label*/{where}{_UNFENCED}"""
     # The test that the history holds no row of the key that the request may read.
     unread = f"""({_KEY_COLS}) NOT IN (
                   SELECT {_KEY_COLS}
                   FROM loom.memory_versions
                   WHERE org = {{org:String}} AND /*key*/ AND /*label*/{where})"""
-    label = await label_scope.scope(query.org, [query.namespace])
     settings = None
-    if listed is None or not label.reads_labels:
+    if listed is None or not grouped:
         sql = f"""{heads}
               AND {settled}
               AND {unread}
@@ -1128,6 +1132,8 @@ async def heads_behind(
         # version at or below the bound, where a read by key judges its 256 newest. The
         # settle window bounds only the heads of keys with no readable history row: a key
         # named for its life at the bound counts whenever its head today was first written.
+        # A deleted head never answers `pending` (`app.past_time.head_verdict`), but the
+        # head check judges the window before the delete, so the window test takes it.
         sql = f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                namespace, label_set_id, actor, consolidated
@@ -1151,8 +1157,9 @@ async def heads_behind(
                 GROUP BY {_KEY_COLS}
                 HAVING NOT admitted AND unhidden AND {reduced.named})
         ) USING ({_KEY_COLS})
-        WHERE (first_write <= toDateTime({{k_settle:UInt32}}, 'UTC') AND {unread})
-           OR (hidden AND (newest > held{due}))
+        WHERE (head_tombstoned_at IS NULL
+               AND first_write <= toDateTime({{k_settle:UInt32}}, 'UTC') AND {unread})
+           OR (hidden AND ((head_tombstoned_at IS NULL AND newest > held){due}))
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         SETTINGS join_use_nulls = 0, use_index_for_in_with_subqueries = 0

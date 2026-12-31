@@ -346,9 +346,10 @@ its versions. A key whose versions are all hidden from the caller, with a readab
 newest version the history lacks, adds a `pending` gap, as it does where those versions
 were never written. So does a key the statement leaves out for a hidden version that
 decides then, which its readable versions alone would have named, when the caller reads
-its row today and that row's version is above every version of it the caller may read,
-whenever that row was first written; a `retention_window` gap counts it instead when the
-retention window removes that row. A read of the key by its key answers the same, and so
+its row today, that row is not deleted, and its version is above every version of it the
+caller may read, whenever that row was first written; a `retention_window` gap counts it
+instead when the retention window removes that row, a deleted one too, since the window
+is judged before the delete. A read of the key by its key answers the same, and so
 does a namespace without the hidden versions, except while a user erasure is unfinished
 and a consolidation wrote a hidden version of the key at or below the time asked: a read
 by key then drops the key, and so does the list when a hidden version decides, where

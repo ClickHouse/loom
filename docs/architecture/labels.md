@@ -1325,11 +1325,12 @@ The other labelled tables follow the same placement:
   version that decides at the bound, where a namespace without the hidden versions names
   the key: the readable versions alone pass the naming statement's test, and the condition
   admits one of them that may decide (`past_time._admitted` over those versions). It
-  counts such a key as `pending` when that head is above every history row the condition
-  admits, and as `retention_window` when the window removes that head
-  (`past_time._WINDOW_DUE`), whenever that head was first written, since that namespace
-  names the key for its life at the bound. The head check answers before the label check,
-  so a read by key answers so, and that namespace counts the key so. Under a user erasure
+  counts such a key as `pending` when that head is live and above every history row the
+  condition admits, and as `retention_window` when the window removes that head
+  (`past_time._WINDOW_DUE`), a deleted head too, whenever that head was first written,
+  since that namespace names the key for its life at the bound. The head check answers
+  before the label check, and judges the window before the delete, so a read by key
+  answers so, and that namespace counts the key so. Under a user erasure
   the fence drops such a key when a consolidation wrote a version of it, hidden or not,
   judging every version at or below the bound, where a read by key judges its 256 newest
   (`past_time.Head.consolidated`); that namespace drops it only for a readable one, so the

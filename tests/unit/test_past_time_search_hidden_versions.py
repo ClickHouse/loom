@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -31,11 +31,14 @@ import pytest
 
 from server.core import ch as ch_module
 from server.core import label_scope, pg, request_work
-from server.core.past_time import record_bound_ns
+from server.core.past_time import record_bound_ns, resolve_instants
+from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
+from server.memory.app import past_time_list
 from server.memory.app.search import past_time as search
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.settings import settings
 from tests.unit._past_time_labels import (
     HIDDEN,
     MINE,
@@ -71,7 +74,8 @@ class _Version:
     """One version of a key of agent `a`: its name, label set and removals, its text and
     the second value of its text's stored vector, when it was recorded (or its stamp),
     when it is stated to hold from, whether it is a delete, its status, its sensitivity,
-    its tags, and the reason it was redacted at its record time ('' for none)."""
+    its tags, the reason it was redacted at its record time ('' for none), and when it
+    expires."""
 
     namespace: str
     key: str
@@ -86,6 +90,7 @@ class _Version:
     sensitivity: str = ""
     tags: tuple[str, ...] = ()
     redaction: str = ""
+    expires_at: datetime | None = None
 
     @property
     def sha(self) -> str:
@@ -100,7 +105,7 @@ _ROW_COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version,"
     " label_set_id, input_namespaces, reach_removed, created_at, updated_at, memory_id,"
     " valid_at, tombstoned_at, status, content_sha256, sensitivity, tags, redacted_at,"
-    " redaction_reason"
+    " redaction_reason, expires_at"
 )
 _EMBEDDING_COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_type, scope,"
@@ -117,7 +122,7 @@ def _row(v: _Version) -> str:
         f" {_at(_WRITTEN)}, {_at(v.at)}, '{uuid.uuid5(uuid.NAMESPACE_URL, v.key)}',"
         f" {_at(v.valid_at)}, {_at(v.at if v.deleted else None)}, '{v.status}', '{v.sha}',"
         f" '{v.sensitivity}', {list(v.tags)}, {_at(v.at if v.redaction else None)},"
-        f" '{v.redaction}')"
+        f" '{v.redaction}', {_at(v.expires_at)})"
     )
 
 
@@ -510,3 +515,82 @@ async def test_a_search_about_a_world_time_after_2106_judges_the_head(
     assert _hits(answer_without) == _WITHOUT_M
     assert answer == answer_without
     assert counted == counted_without
+
+
+async def _list(
+    clickhouse: Any, history: tuple[_Version, ...], heads: tuple[_Version, ...], *, world_time: bool
+) -> Any:
+    """The one page of `memory.list` at the time asked, about the record alone or about
+    that time as a world time too, over a namespace whose history holds `history` and
+    whose heads today are `heads`."""
+    clickhouse(_setup(history, heads))
+    times = {"known_as_of": _ASKED} | ({"as_of": _ASKED} if world_time else {})
+    input = MemoryListInput(org=ORG, namespace=NS, agent="a", limit=10, **times)
+    asked = past_time_list.asked(input)
+    assert asked is not None
+    with request_work.http_owner({}):
+        out = await past_time_list.list_at(input, *asked)
+    assert out.next_cursor is None
+    return out.model_dump()
+
+
+async def _read_key(
+    clickhouse: Any, history: tuple[_Version, ...], heads: tuple[_Version, ...], *, world_time: bool
+) -> Any:
+    """What a read of the key `m` at the time asked, about the record alone or about that
+    time as a world time too, answers with its coverage, over a namespace whose history
+    holds `history` and whose heads today are `heads`."""
+    clickhouse(_setup(history, heads))
+    instants = resolve_instants(known_as_of=_ASKED, as_of=_ASKED if world_time else None, now=_NOW)
+    assert instants is not None
+    with request_work.http_owner({}):
+        read = await reads.read_keys(ORG, NS, ("a", "-", "-"), ["m"], instants)
+    answer = read.answers["m"]
+    return answer.verdict, sorted(answer.gaps), read.coverage.model_dump()
+
+
+def _window_count(coverage: Any) -> int | None:
+    """How many answers the coverage counts as removed by the retention window."""
+    gaps = [gap for gap in coverage["gaps"] if gap["reason"] == "retention_window"]
+    return gaps[0]["count"] if gaps else None
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("way", HIDDEN)
+async def test_a_key_hidden_at_the_time_asked_whose_deleted_head_the_window_removes_answers_alike(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str, world_time: bool
+) -> None:
+    """A key whose version at the time asked is hidden, above one the reader reads, and
+    whose head today is a delete the reader reads that the retention window removes,
+    answers on each read as in the namespace without the hidden version, and the list
+    counts what a read of the key answers: the read by key answers `not_retained`, since
+    the head check judges the window before the delete, the list counts the key once as
+    `retention_window`, and the search leaves it out as a key deleted since. Fails when
+    the list's statement that reads the heads leaves out every deleted head: the list
+    counts no gap for the key, where the namespace without the hidden version counts it
+    and a read of the key answers `not_retained`."""
+    monkeypatch.setattr(settings, "retention_memory_days", 3650)
+    readable = _Version(NS, "m", SHARED, _READABLE_TEXT, 0.2)
+    # The key's head today: a delete past its own expiry, which the window removes.
+    delete = replace(readable, at=_LATER, deleted=True, expires_at=_LATER + timedelta(days=1))
+    held = (readable, delete)
+    both = (readable, _hidden(way, at=_BETWEEN), delete)
+    runs = []
+    for versions in (both, held):
+        heads = _heads(versions)
+        runs.append(
+            (
+                await _read_key(clickhouse, versions, heads, world_time=world_time),
+                (await _search(clickhouse, versions, heads, world_time=world_time))[0],
+                await _list(clickhouse, versions, heads, world_time=world_time),
+            )
+        )
+    (key, answer, page), (key_without, answer_without, page_without) = runs
+    assert key_without[:2] == ("not_retained", ["retention_window"])
+    assert key == key_without
+    assert _hits(answer_without) == _WITHOUT_M
+    assert answer == answer_without
+    assert [e["memory_key"] for e in page_without["entries"]] == ["a", "z"]
+    assert _window_count(page_without["coverage"]) == 1
+    assert _window_count(page["coverage"]) == 1
+    assert page == page_without

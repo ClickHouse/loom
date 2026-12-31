@@ -29085,6 +29085,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_list_hidden_keys.py` and
       `tests/unit/test_past_time_search_hidden_versions.py` check N's side; the
       mixed-version gate does not check this rule.
+1125. **A list of memory at a past time counts a key hidden at the record time whose
+      deleted head the retention window removes** (no migration, no setting, no wire
+      field; `past_time.heads_behind`). For a caller whose labels read label columns, N's
+      statement that reads the heads a list counts takes a deleted head the caller reads
+      into its window test: a key the naming statement leaves out for a hidden version
+      that decides at the record time, whose head today is a delete the retention window
+      removes, counts once as `retention_window`, as a read of the key answers
+      `not_retained`, since the head check judges the window before the delete, and as a
+      namespace without the hidden version counts it. N-1 leaves every deleted head out
+      of that statement and counts no gap for the key, so `complete`, the gap counts and
+      the coverage sentence of a list page can differ between builds. A read by key and a
+      search answer the same on both builds. The statement binds the same parameters and
+      reads the same rows and bytes (measured in the change), and a cursor holds the same
+      key position on both builds. The change stores nothing, so a rollback needs no
+      step. `tests/unit/test_past_time_search_hidden_versions.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

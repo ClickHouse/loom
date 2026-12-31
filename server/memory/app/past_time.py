@@ -1553,8 +1553,8 @@ async def heads_behind(
     to those whose label columns it keeps (`store.heads_behind`). With `listed` (a list)
     the keys also include those the page leaves out for a hidden version that decides at
     the bound, where a namespace without the hidden versions lists the key, and whose
-    head the history is behind or the window removes: the head check answers for them
-    before the label check, as for the rest.
+    head the history is behind or the window removes, a deleted head too: the head check
+    answers for them before the label check, and judges the window before the delete.
 
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.
