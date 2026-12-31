@@ -49,6 +49,8 @@ from server.core.ch_errors import is_throw_if_refusal
 from server.core.content_directory import Entry, ShardRange
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_seal
@@ -410,9 +412,10 @@ async def release_holds(result: Released, stop_at: float) -> None:
     """For each hold let go, until `stop_at` (monotonic): the rule on every content
     namespace it covered, then its keys deleted. A hold whose release fails keeps its key,
     so a later pass reads it again; it is noted on the pass, or counted `unreadable` where a
-    namespace's holds cannot be read. So does a hold on a namespace that is not active,
-    counted `not_active`. A pass reads one page of the holds let go from a random start,
-    which keeps holds that stay in place from filling every page."""
+    namespace's holds cannot be read. A hold on a namespace that is not active keeps its key
+    too: it is left, counted `not_active`, and not noted as a failure. A pass reads one page
+    of the holds let go from a random start, which keeps holds that stay in place from
+    filling every page."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))
@@ -426,9 +429,16 @@ async def release_holds(result: Released, stop_at: float) -> None:
             result.unreadable += 1
         except Exception as e:  # noqa: BLE001 — one hold's failure leaves the rest to run
             pass_context.note_failure(e, "content hold release")
-            log.warning("content holds: release of H-%d left for a later pass: %s", hold_no, e)
+            named = _named(org, owner, hold_no)
+            log.warning("content holds: release of %s left for a later pass: %s", named, e)
             result.failed.append(f"{org}/{owner}/H-{hold_no}")
     result.left |= len(let_go) >= page
+
+
+def _named(org: str, owner: str, hold_no: int) -> str:
+    """The hold as a log line names it, by the key of its row: every owner numbers its
+    holds from 1."""
+    return f"{log_value(org)}/{log_value(owner)}/H-{hold_no}"
 
 
 async def _covered(org: str, owner: str) -> list[Entry]:
@@ -439,46 +449,64 @@ async def _covered(org: str, owner: str) -> list[Entry]:
     return [e for e in entries if owners.get(e.namespace, e.namespace) == owner]
 
 
-# The namespaces this process ruled for a hold let go whose key it left in place, by hold,
-# each as its id, generation and shards: a pass that leaves the hold again does not rule
-# them again. A restore and a move's flip each serve the namespace at a later generation, so
-# it is then ruled once more, a flipped one on both its copies (`apply_rule`), and so it is
-# after a restart, which forgets the record. A move that is aborted leaves the namespace as
+# What this process did for each hold let go whose key it left in place: the namespaces it
+# ruled, each as its id, generation and shards, and whether it said that it left the hold. A
+# pass that leaves the hold again rules none of them again and says so at debug. A restore
+# and a move's flip each serve the namespace at a later generation, and a change of its
+# writer-bucket count gives it other shard entries, so it is then ruled once more, a flipped
+# one on both its copies (`apply_rule`); a move that is aborted leaves the namespace as
 # recorded, on the copy that took the rule.
+#
+# An entry is only a reason to skip a rule that ran, so one that is gone costs one more run
+# of the rule, which ends no version twice: after a restart, in another process that takes
+# the workers lease, an hour after the entry was last written, and when the bound drops it.
+# The hour ends an entry that no pass of this process removes (its hold's key deleted by
+# another process, gone with its org, or deleted in a transaction whose answer was lost),
+# and a hold that waits longer is said at info once an hour at most. The bound is the
+# release page at its largest (`content_hold_release_page`), so the holds one pass leaves
+# always fit.
 _Placed = tuple[int, int, tuple[ShardRange, ...]]
-_ruled: dict[tuple[str, str, int], set[_Placed]] = {}
+_ruled: TtlCache[tuple[str, str, int], tuple[frozenset[_Placed], bool]] = TtlCache(
+    3600, name="knowledge.content_holds_ruled", maxsize=10_000
+)
 
 
 async def _let_go(org: str, owner: str, hold_no: int, result: Released) -> None:
     """Apply the rule on each active content namespace the hold `hold_no` of `owner`
-    covered, under its writer leases and once for the hold (`_ruled`), then delete the
-    hold's key and the source keys under it. A namespace being restored or dropped, or moved
-    and not flipped yet, leaves the hold, with its key, for a later pass, counted
-    `not_active`: no pass can release it before the namespace is active, so it is not
-    counted in `left`. A flipped move's namespace is active: the rule reaches its source
-    copy too (`apply_rule`)."""
+    covered, under its writer leases and once for the hold while its record lives
+    (`_ruled`), then delete the hold's key and the source keys under it, and the record once
+    that delete committed. A namespace being restored or dropped, or moved and not flipped
+    yet, leaves the hold, with its key, for a later pass, counted `not_active`: no pass can
+    release it before the namespace is active, so it is not counted in `left`. The first
+    pass that leaves it says so at info and the later ones at debug. A flipped move's
+    namespace is active: the rule reaches its source copy too (`apply_rule`)."""
     hold, waiting = (org, owner, hold_no), ""
+    ruled, said = _ruled.get(hold) or (frozenset[_Placed](), False)
     for entry in await _covered(org, owner):
         placed = (entry.ns_id, entry.generation, entry.shards)
         if entry.state != "active":
             waiting = entry.state
-        elif placed not in _ruled.get(hold, ()):
+        elif placed not in ruled:
             async with content_writer.operation_leases(
                 org, entry.namespace, range(entry.writer_buckets), entry=entry
             ):
                 result.erased += await apply_rule(entry, await read(entry))
-            _ruled.setdefault(hold, set()).add(placed)
+            ruled |= {placed}
+            _ruled.put(hold, (ruled, said))
     if waiting:
         result.not_active += 1
-        log.info(
-            "content holds: release of H-%d left for a later pass: a namespace it covers is %s",
-            hold_no,
+        log.log(
+            logging.DEBUG if said else logging.INFO,
+            "content holds: release of %s left for a later pass: a namespace it covers is %s",
+            _named(org, owner, hold_no),
             waiting,
         )
+        if not said:
+            _ruled.put(hold, (ruled, True))
         return
     async with pg.transaction() as conn:
         await hold_keys.delete_hold(conn, org, owner, hold_no)
-    _ruled.pop(hold, None)
+    _ruled.pop(hold)
     result.holds += 1
 
 

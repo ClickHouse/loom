@@ -23,7 +23,7 @@ import pytest
 
 from scripts.codegen import content_schema
 from server.code.domain.index.repo_documents import address_prefix
-from server.core import ch_params, content_directory, content_placement, pg
+from server.core import ch_params, content_directory, content_placement, pg, ttl_cache
 from server.core.content_directory import Entry, ShardRange, doc_bucket
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.knowledge.app import content_erasure, content_holds, content_writer
@@ -48,6 +48,7 @@ from server.settings import settings
 from server.workers import pass_context
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import server_error
+from tests.unit.clock_fake import ManualClock
 
 TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
 MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
@@ -220,12 +221,6 @@ def test_a_wait_names_the_sagas_erasure_or_a_fresh_one_outside_a_saga() -> None:
 # -- the release leg ---------------------------------------------------------------------
 
 
-@pytest.fixture(autouse=True)
-def _nothing_ruled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No namespace is ruled for a hold by an earlier case: the record is the process's."""
-    monkeypatch.setattr(content_holds, "_ruled", {})
-
-
 async def test_the_release_leg_reaches_content_shards_under_the_postgres_authority_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -310,7 +305,8 @@ _NONE = {"holds": 0, "erased": 0, "waits": 0, "unreadable": 0, "not_active": 0, 
 
 
 class _LetGo:
-    """The holds with a key and no active record, and the orgs whose hold rule fails."""
+    """The holds with a key and no active record, and the orgs and namespaces whose hold
+    rule fails."""
 
     def __init__(self) -> None:
         self.keys: list[tuple[str, str, int]] = []
@@ -354,7 +350,7 @@ def let_go(monkeypatch: pytest.MonkeyPatch) -> _LetGo:
         return content_holds.Holds(entry.namespace)
 
     async def apply_rule(entry: Entry, holds: content_holds.Holds) -> int:
-        if entry.org in f.fails:
+        if f.fails & {entry.org, entry.namespace}:
             raise BackendUnavailableError("the shard's writer is down", retry_after_s=1)
         return 1
 
@@ -380,11 +376,13 @@ async def test_a_hold_left_for_a_namespace_that_is_not_active_rules_the_active_o
     takes the owner's writer leases at every pass while its mirror is being moved, or when
     a namespace listed after the mirror waits for it: the owner is ruled in the first pass
     and once, the mirror once it is active, and the hold's key goes then. Each pass that
-    leaves the hold counts it `not_active` and says so in a log line."""
+    leaves the hold counts it `not_active`; the first says so in an info log line that names
+    the hold by org, namespace and number, which no other hold has, and the next at debug,
+    so a hold that waits is not a line at every pass."""
     moving = Entry(**{**MIRROR.__dict__, "state": "moving"})
     let_go.keys = [("acme", "team", 1)]
     let_go.covered["acme"] = [moving, TEAM] if mirror_first else [TEAM, moving]
-    caplog.set_level(logging.INFO, logger=content_holds.log.name)
+    caplog.set_level(logging.DEBUG, logger=content_holds.log.name)
     left = []
     for _ in range(2):
         result = content_holds.Released()
@@ -392,9 +390,14 @@ async def test_a_hold_left_for_a_namespace_that_is_not_active_rules_the_active_o
         left.append((result.erased, result.holds, result.not_active, result.left))
     assert left == [(1, 0, 1, False), (0, 0, 1, False)]
     assert let_go.leased == ["team"] and let_go.keys == [("acme", "team", 1)]
-    assert [r.getMessage() for r in caplog.records] == [
-        "content holds: release of H-1 left for a later pass: a namespace it covers is moving"
-    ] * 2
+    line = (
+        "content holds: release of acme/team/H-1 left for a later pass: "
+        "a namespace it covers is moving"
+    )
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.INFO, line),
+        (logging.DEBUG, line),
+    ]
     let_go.covered["acme"] = [MIRROR, TEAM] if mirror_first else [TEAM, MIRROR]
     result = content_holds.Released()
     await content_holds.release_holds(result, FOREVER)
@@ -458,7 +461,7 @@ async def test_a_short_page_with_a_hold_on_a_namespace_that_is_not_active_leaves
 
 
 async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
-    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+    let_go: _LetGo, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     noted: list[str] = []
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
@@ -470,12 +473,91 @@ async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
     await content_holds.release_holds(result, FOREVER)
     assert (result.holds, result.erased, result.failed) == (1, 1, ["acme/team/H-1"])
     assert noted == ["content hold release"] and let_go.keys == [("acme", "team", 1)]
-    # The key of the hold that failed stays, so the next call reads the hold.
+    # The line names the hold by the key of its row: `zeta/docs` has an H-1 too.
+    [warned] = [r.getMessage() for r in caplog.records if r.name == content_holds.log.name]
+    assert warned.startswith("content holds: release of acme/team/H-1 left for a later pass: ")
+    # The key of the hold that failed stays, so the next call reads the hold, and its rule,
+    # which did not return, runs.
     let_go.fails = set()
     again = content_holds.Released()
     await content_holds.release_holds(again, FOREVER)
-    assert (again.holds, again.failed) == (1, []) and let_go.keys == []
+    assert (again.holds, again.erased, again.failed) == (1, 1, []) and let_go.keys == []
     assert noted == ["content hold release"]
+
+
+async def test_a_hold_whose_rule_fails_on_one_namespace_is_ruled_there_alone_by_the_next_pass(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failure forgets the namespaces ruled before it, which rules them again
+    at each pass for as long as it lasts, or when a namespace is recorded before its rule
+    returned, which deletes the hold's key over a rule that did not run: the next pass
+    takes the leases of the namespace whose rule failed alone, and its rule runs."""
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": None)
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, MIRROR]
+    let_go.fails = {MIRROR.namespace}
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.erased, result.holds, result.failed) == (1, 0, ["acme/team/H-1"])
+    assert let_go.leased == ["team", MIRROR.namespace]
+    let_go.fails = set()
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert let_go.leased == ["team", MIRROR.namespace, MIRROR.namespace]
+    assert (again.erased, again.holds, again.failed) == (1, 1, []) and let_go.keys == []
+
+
+async def test_the_record_of_a_hold_goes_once_its_key_is_deleted_and_not_before(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the record of the namespaces ruled for a hold outlasts the hold's key,
+    held until its life or the bound ends it, or goes before the key does: a delete that
+    fails keeps the record, so the next pass deletes the key over the rule that ran and
+    rules nothing again, and from then the record has no entry for the hold."""
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": None)
+    hold, delete = ("acme", "team", 1), hold_keys.delete_hold
+    failed: list[int] = []
+
+    async def delete_hold(conn: Any, org: str, namespace: str, hold_no: int) -> None:
+        if not failed:
+            failed.append(hold_no)
+            raise BackendUnavailableError("the delete did not commit", retry_after_s=1)
+        await delete(conn, org, namespace, hold_no)
+
+    monkeypatch.setattr(hold_keys, "delete_hold", delete_hold)
+    let_go.keys = [hold]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.erased, result.holds, result.failed) == (1, 0, ["acme/team/H-1"])
+    assert hold in content_holds._ruled
+    again = content_holds.Released()
+    await content_holds.release_holds(again, FOREVER)
+    assert (again.erased, again.holds, again.failed) == (0, 1, [])
+    assert let_go.leased == ["team"] and let_go.keys == []
+    assert hold not in content_holds._ruled
+
+
+async def test_a_hold_left_for_longer_than_its_record_lives_is_ruled_and_named_once_more(
+    let_go: _LetGo, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the record of a hold left in place never ends, so that an entry no pass
+    removes stays for as long as the process runs, or is renewed by each pass that reads
+    it: within the hour after its last write the owner is ruled once and the hold named at
+    info once, and the first pass after that hour rules the owner and names the hold at
+    info again. The hour and the bound are the ones the page states."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    let_go.keys = [("acme", "team", 1)]
+    let_go.covered["acme"] = [TEAM, Entry(**{**MIRROR.__dict__, "state": "moving"})]
+    caplog.set_level(logging.DEBUG, logger=content_holds.log.name)
+    record = content_holds._ruled
+    assert (record.ttl_s, record.maxsize) == (3600, 10_000)
+    for later in (0.0, 3599.0, 2.0):
+        clock.advance(later)
+        await content_holds.release_holds(content_holds.Released(), FOREVER)
+    assert let_go.leased == ["team", "team"]
+    said = [r.levelno for r in caplog.records if r.name == content_holds.log.name]
+    assert said == [logging.INFO, logging.DEBUG, logging.INFO]
 
 
 async def test_a_hold_let_go_under_unreadable_holds_is_counted_and_not_noted(
