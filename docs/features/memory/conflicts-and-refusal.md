@@ -293,8 +293,11 @@ the stub over the hidden version's document beside the row's embed and before th
 document (under the Postgres authority once the row is published), as private work, so a
 stub that fails names nothing in `degraded`. Until it is in, the replaced value serves the
 hidden version's readers, and a stub that is not stored leaves it serving as one that fails
-above does. The blacklist, the erased-content, review-rule, protection and required-suite
-refusals and a pinned key still answer on the request.
+above does. A hidden version under the key's other name is tombstoned after the answer,
+as the process's work, which the request neither waits for nor counts
+([one current version per key](../../architecture/labels.md#one-current-version-per-key)).
+The blacklist, the erased-content, review-rule, protection and required-suite refusals and
+a pinned key still answer on the request.
 
 Who waits:
 

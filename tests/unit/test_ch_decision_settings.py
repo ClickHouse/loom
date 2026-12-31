@@ -223,6 +223,8 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_marks,
+    document_parses,
     document_purge,
     document_removals,
     documents,
@@ -678,21 +680,29 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 
 async def _label_reached_step(client: _SettingsRecorder) -> None:
-    """A namespace erasure's step over one namespace a label of the erased name reaches:
-    the keys it takes whole, the counts of its deletes, its documents and the rows its plan
-    leaves."""
+    """A namespace erasure's step over one derived shadow a label of the erased name
+    reaches: the keys it takes whole, the counts of its deletes, its documents, the rows
+    its plan leaves, then the shadow's episodes no version left carries the label of, the
+    holds on their addresses and the counts of their deletes."""
     from server.erasure.store.mutations import recorded_scope
 
     async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
-        return {"team": labels.Reached((), ("ops#5:everyone",))}
+        return {"team~derived": labels.Reached((), ("ops#5:everyone",))}
 
-    row = {"detail": json.dumps({"label_reach": {"team": [0]}})}
+    mark = "00000000-0000-4000-8000-000000000001"
+    answers = {
+        "AS mark FROM loom.document_marks": [{"source_uri": "a.md", "cause": "code", "mark": mark}]
+    }
+    read: list[str] = []
+    row = {"detail": json.dumps({"label_reach": {"team~derived": [0]}})}
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
         patch.setattr(labels, "label_reached_rows", reached)
         patch.setattr(label_reach.pg, "enabled", lambda: False)
         with label_reach.request_scope(row), recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
             await label_reach.erase_label_reached("acme", "ops")
-    assert any("loom.documents" in sql for sql, _ in client.sent)
+    assert any("loom.documents" in sql for sql in read)
+    assert any("FROM loom.document_open_marks" in sql for sql, _ in client.sent)
 
 
 async def _link_check(client: _SettingsRecorder) -> None:
@@ -1430,22 +1440,34 @@ async def _speaker_added_step(client: _SettingsRecorder) -> None:
 
 
 async def _label_reached_release(client: _SettingsRecorder) -> None:
-    """The release runner of a label namespace erasure's held document, which reads the
-    holds and the versions a release deletes, then runs the document steps (the clustered
-    copies' lease taken)."""
+    """The release runner of a label namespace erasure's held document in a derived shadow,
+    written again during the hold: it reads the holds and the versions stored, then the
+    labels of the named versions and the episodes of those labels no other version
+    carries, deleting them, and runs the steps of those versions alone."""
     doc = "doc://acme/notes"
     rows = [{"source_uri": doc, "decision_keys": label_reach.version_keys([1])}]
+    mark = "00000000-0000-4000-8000-000000000001"
+    answers: dict[str, Rows] = {
+        "groupUniqArray(version) AS versions": [{"source_uri": doc, "versions": [1, 2]}],
+        "DISTINCT source_uri, label_set_id, reach_removed": [
+            {"source_uri": doc, "label_set_id": 9, "reach_removed": []}
+        ],
+        "AS mark FROM loom.document_marks": [{"source_uri": doc, "cause": "code", "mark": mark}],
+    }
+    read: list[str] = []
 
     @asynccontextmanager
     async def lease(org: str, ns: str, *, wait_s: float = 0.0) -> AsyncIterator[bool]:
         yield True
 
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
         patch.setattr(vector_ivf_maintenance, "clusters_lease", lease)
         await label_reach.release_reached(
             "acme", "team~derived", [doc], erasure_id="e-1", rows=rows
         )
-    assert any("loom.documents" in sql for sql, _ in client.sent)
+    assert any("DISTINCT source_uri, label_set_id, reach_removed" in sql for sql in read)
+    assert any("AS mark FROM loom.document_marks" in sql for sql in read)
 
 
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
@@ -1489,6 +1511,42 @@ async def _facet_mirror_lists(client: _SettingsRecorder) -> None:
     ((_, sent),) = client.sent
     assert sent["use_query_condition_cache"] == 0 and sent["readonly"] == 2
     assert sent["max_execution_time"] == 30 and type(sent["max_execution_time"]) is int
+
+
+async def _stored_episode_labels(client: _SettingsRecorder) -> None:
+    """The newest stored label of each episode of a shadow document a wave writes, read at
+    sequential consistency: a replica behind the newest version reads none or an older
+    label, and the version written next would take the head's label in its place."""
+    await document_marks.episode_labels(
+        [("acme", "team~derived", "a.md", "code", "00000000-0000-4000-8000-000000000001")],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [s.get("select_sequential_consistency") for _, s in client.sent] == [1]
+
+
+async def _shadow_parse_stamps(client: _SettingsRecorder) -> None:
+    """Which text the stored parse of each shadow document a wave writes no parse of was
+    taken from, read at sequential consistency: a replica behind reads the replaced
+    document's parse, or none, and the wave's episode versions would be served or withheld
+    by a parse no longer in force."""
+    await document_parses.text_stamps(
+        "acme",
+        [("team~derived", "a.md")],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [s.get("select_sequential_consistency") for _, s in client.sent] == [1]
+
+
+async def _shadow_version_labels(client: _SettingsRecorder) -> None:
+    """The label of the version a shadow document's parse in force was taken from, when it
+    is not the head's text: what a new episode raised from that parse carries, which a
+    reach erasure of that version finds it by. Read at sequential consistency."""
+    await documents.labels_of_versions(
+        "acme",
+        [("team~derived", "a.md", 3)],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [s.get("select_sequential_consistency") for _, s in client.sent] == [1]
 
 
 async def _held_originals(client: _SettingsRecorder) -> None:
@@ -4993,6 +5051,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["a.md", "b.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The label a shadow document's mark episodes carry decides who reads them.
+    "label heads of shadow documents' episodes": lambda c: documents.mark_label_heads(
+        "acme",
+        "team~derived",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "stored labels of shadow documents' episodes": _stored_episode_labels,
+    "stored parses of shadow documents a wave writes no parse of": _shadow_parse_stamps,
+    "labels of the versions shadow documents' parses were taken from": _shadow_version_labels,
     # A search's facet counts admit a mirror's copies by the list each group carries, and
     # count them by the admission term that picks the copies of the admitted lists.
     "facet counts' access-list groups": _facet_mirror_lists,

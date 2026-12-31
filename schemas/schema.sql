@@ -3407,7 +3407,10 @@ CREATE TABLE IF NOT EXISTS loom.document_marks
     `closed_how` LowCardinality(String) DEFAULT '',
     `closed_by` String DEFAULT '',
     `closed_channel` LowCardinality(String) DEFAULT '',
-    `version` UInt64
+    `version` UInt64,
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `withheld` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, cause, mark_id)
@@ -7548,7 +7551,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `decision_categories` Array(String) DEFAULT [],
     `recall_per_item` LowCardinality(String) DEFAULT '',
     `bulk_per_item` LowCardinality(String) DEFAULT '',
-    `mine_uploads` Bool DEFAULT false
+    `mine_uploads` Bool DEFAULT false,
+    `embedding_route_host` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

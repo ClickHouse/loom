@@ -33,6 +33,7 @@ from server.core import (
     leases,
     naming,
     pg,
+    request_work,
     retention_stamps,
     rmt_carry,
 )
@@ -328,6 +329,7 @@ async def source_publication(
         async with AsyncExitStack() as stack:
             conn = None
             if pg.enabled():
+                await request_work.withhold_store_parts_in(key[0])
                 durable = await pg_memory.heads_by_keys(
                     [key], include_tombstoned=True, durable=True
                 )
@@ -1891,6 +1893,8 @@ async def _embedding_sources(
 
     keys = [identity_key(r) for r in rows]
     if pg.enabled():
+        for org in sorted({k[0] for k in keys}):
+            await request_work.withhold_store_parts_in(org)
         heads = await pg_memory.heads_by_keys(keys, include_tombstoned=True, durable=True)
     else:
         found = (

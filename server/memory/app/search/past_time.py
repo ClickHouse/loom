@@ -53,6 +53,7 @@ from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import vector_index_read
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import past_time
 from server.memory.app.past_time import (
@@ -217,7 +218,10 @@ async def _query_vector(input: MemorySearchInput, embedder: Any) -> list[float] 
     if input.search_mode == "lexical":
         return None
     try:
-        return await bounded_embed(embedder, input.query)
+        # The search at another time reads the addressed namespace's history alone.
+        return await bounded_embed(
+            embedder, input.query, reads=Reads.of(input.org, (input.namespace,))
+        )
     except Exception as e:  # noqa: BLE001 — the words leg answers when the embedder cannot
         log.warning("past-time search: query embed failed, words leg only: %s", type(e).__name__)
         degradations.partial("embedder", "words_leg_only", e)

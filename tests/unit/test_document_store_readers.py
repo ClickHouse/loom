@@ -97,6 +97,7 @@ READS: dict[str, frozenset[str]] = {
             "item_addresses",
             "known_uris",
             "label_hidden",
+            "labels_of_versions",
             "label_split",
             "list_deleted",
             "list_rows_at",
@@ -104,6 +105,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_uris_by_link",
             "live_versions",
+            "mark_label_heads",
             "mining_heads",
             "ordinary_live_source_uris",
             "own_document_counts",
@@ -371,9 +373,9 @@ APPLIES = frozenset(
         "knowledge.app.item_links_read.visible",
         "knowledge.app.link_audits._read",
         "knowledge.app.link_audits._readable",
-        "knowledge.app.link_filters._holding",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.link_filters._not_linked",
+        "knowledge.app.link_filters._readable",
         "knowledge.app.link_targets._not_withheld",
         "knowledge.app.link_targets._usable_targets",
         "knowledge.app.link_targets.newly_replaced",
@@ -620,6 +622,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # an uploaded mail thread's write reads the revision its part holds at the uploader's
     # own address, so the same text again is `unchanged` and a newer one is not overwritten
     "knowledge.app.mail_ingest._write_own": "writer",
+    # a mark wave reads the labels of the shadow documents and versions it raises
+    # episodes from, under the wave's claims, to label each episode it writes
+    "knowledge.app.mark_writes._described": "writer",
+    "knowledge.app.mark_writes._shadow_labels": "writer",
     # a source media job reads the stored copy's revision: a withheld store transcript or
     # a newer revision still supersedes the job, or the job would write over the copy
     "knowledge.app.media_sources._head_revision": "writer",
