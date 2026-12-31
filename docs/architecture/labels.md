@@ -271,13 +271,17 @@ leave it out for a reader that row hides: they check the head's writer's row too
 id (`records.decision_record_versions`) is read from the head when one holds it, judged by
 that row (`pg_records.heads_of_pairs`), and the history read of the versions no head
 serves leaves out each one whose head that row hides, which the history holds active too.
-The other reads of the projection (the search's records leg, the counts, the history of a
-record no head holds) judge such a version by the label it carries, and the decision reads
-of the history that take no `FINAL` (`records._DECISION_HISTORY_VERSIONS`,
-`_DECISION_RECORD_HISTORY`, `_FIRST_VERSIONS`) may judge a version `loom reconcile` or the
-record relabel sent again by the copy sent first until a merge folds the two. A restamp
-copies the label columns of the version it rewrites, so it publishes a version this build
-did not label with the defaults it carries.
+A decision's view in a knowledge read (`decision_targets.reader_view`) reads no text from
+the history in place of a head the head read left out, as under the ClickHouse authority
+below. The search's records leg judges such a version by its writer's row as the
+projection holds it (`records.writer_hidden`), as under the ClickHouse authority. The
+other reads of the projection (the counts, the history of a record no head holds) judge
+such a version by the label it carries, and the decision reads of the history that take no
+`FINAL` (`records._DECISION_HISTORY_VERSIONS`, `_DECISION_RECORD_HISTORY`,
+`_FIRST_VERSIONS`) may judge a version `loom reconcile` or the record relabel sent again
+by the copy sent first until a merge folds the two. A restamp copies the label columns of
+the version it rewrites, so it publishes a version this build did not label with the
+defaults it carries.
 
 The record relabel walks every head once, so the versions published before the build that
 labels record versions, and those published before their writer's row took or lost a
@@ -356,20 +360,27 @@ each active record asked, then those rows' label columns, two reads for the whol
 and only for a request whose scope leaves out rows of the namespace. It covers whichever
 write gives the row the removal without that write touching the record: republishing the
 record from each such write would have every memory write path find and rewrite the key's
-active record. The decision reads judge the key's active record by that row too: the
-active records of a key (`records.active_decision_records`), which decision trust, the
-worklist's people fields, the conflict list's decision people and a decision's versions
-read, and an active version read by key and id (`records.decision_record_versions`) leave
-out a record whose writer's row, its newest version at the key, of any type and deleted or
-not, the request's label scope leaves out. The term is part of the record statement
-(`records._writer_hidden`), added only for a request whose scope leaves out rows of the
-namespace, where it reads the namespace's memory rows at the keys once more. The record a
-decision key is judged by whoever reads (`records.judged_record_labels`), which a decision
-strata report's stored figures leave out when it carries a label, carries that row's label
-columns, read in the same statement. A record whose writer has no row at the key is judged
-by its own label. A record a later write superseded is judged by the label it was written
-with, as a closed version is under Postgres, and the other reads of the records (the
-search's records leg, the counts) judge a record by its own label.
+active record. The decision reads and the search's records leg judge the key's active
+record by that row too: the active records of a key (`records.active_decision_records`),
+which decision trust, the worklist's people fields, the conflict list's decision people
+and a decision's versions read, an active version read by key and id
+(`records.decision_record_versions`), and the records leg of `memory.search`
+(`side_legs._search_memory_records`) leave out a record whose writer's row, its newest
+version at the key, of any type and deleted or not, the request's label scope leaves out.
+The term is part of the record statement (`records.writer_hidden`), added only for a
+request whose scope leaves out rows of the namespace, where it reads the namespace's
+memory rows at the keys once more; the records leg, which names no key, reads every memory
+row under the names it reads. A decision's view in a knowledge read
+(`decision_targets.reader_view`) falls back to the key's record history only when the
+history's newest record is not active: an active one is a record the read of the active
+records left out. The record a decision key is judged by whoever reads
+(`records.judged_record_labels`), which a decision strata report's stored figures leave
+out when it carries a label, carries its own label columns joined with that row's, read in
+the same statement, since the reads judge it by both: a declassification rewrites the row
+alone, so a record can keep a removal its row lost. A record whose writer has no row at
+the key is judged by its own label. A record a later write superseded is judged by the
+label it was written with, as a closed version is under Postgres, and the counts of the
+records judge a record by its own label.
 
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
@@ -1217,22 +1228,22 @@ of `rows_today` and `bounds_and_heads`), the upstream rule's reads
 search guidance and the worklist reach, and the rule's ladder and Postgres heads,
 `upstream_reads._ladder` and `pg_head_versions`), the decision rows, records and run records
 that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
-and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
-`records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
-a block not yet sent reads the same with and without hidden decisions), a render of
-working-memory blocks (`working_memory._render_rows`), and the decision heads and the other
-documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
-`document_state.admitted_head_facts`; **Removal counts** under
-[mined decisions](#mined-decisions)). A write that passes one of them the plain filter of
-the names it decides on has the figures held back where labels may be, as a read does. The
-namespaces a decision part's bare key is hinted in are found by an org-wide lookup
-(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
-and bytes it reads grow with the active decision records at the key that the caller's labels
-admit in namespaces the caller does not read. By the same sort as above, a read under the
-plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
-of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
-org that may hold a labelled row the org check holds the read's figures back anyway; in an
-org that holds none, nothing holds them back for those rows.
+and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`,
+`decision_record_versions`, and `records._run_records`, which `run_decision_keys` and
+`decision.decisions_for_runs` read, so a block not yet sent reads the same with and without
+hidden decisions), a render of working-memory blocks (`working_memory._render_rows`), and
+the decision heads and the other documents a removal or a restore of documents counts by
+(`decision_lineage._admitted_heads`, `document_state.admitted_head_facts`; **Removal
+counts** under [mined decisions](#mined-decisions)). A write that passes one of them the
+plain filter of the names it decides on has the figures held back where labels may be, as a
+read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
+lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
+rows and bytes it reads grow with the active decision records at the key that the caller's
+labels admit in namespaces the caller does not read. By the same sort as above, a read under
+the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
+there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.
+In an org that may hold a labelled row the org check holds the read's figures back anyway;
+in an org that holds none, nothing holds them back for those rows.
 
 The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
 which have no key or id to find, read by the names alone too: the label condition sits in

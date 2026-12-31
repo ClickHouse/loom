@@ -23,6 +23,7 @@ from server.memory.domain.search_sql import (
     _build_where,
     bind_unspaced,
     identity_bounds,
+    label_of,
     names_sql,
 )
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
@@ -37,7 +38,7 @@ from server.memory.domain.search_types import (
     row_label,
     row_namespace,
 )
-from server.memory.store import lexical_pool
+from server.memory.store import lexical_pool, records
 from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
@@ -262,7 +263,8 @@ async def _search_memory_records(
         "limit": int(limit),
     }
     # The search's label scope, after FINAL: a record whose newest version it leaves out
-    # is not served, nor one past its `valid_to`, as memory.record.query serves it.
+    # is not served, nor one past its `valid_to`, as memory.record.query serves it, nor
+    # one whose writer's memory row at the key it leaves out (`records.writer_hidden`).
     where = [
         "r.org = {org:String}",
         names_sql(q, params, alias="r", table=""),
@@ -270,6 +272,8 @@ async def _search_memory_records(
         "r.tombstoned_at IS NULL",
         current_record_sql("r"),
     ]
+    if hidden := records.writer_hidden(label_of(q), params, alias="r.", keyed=False):
+        where.append(hidden)
     where += _record_identity_where(q, params)
     recency_expr, temporal_expr = _record_rank_terms(q, params)
     where_sql = " AND ".join(where)

@@ -31006,29 +31006,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1180. **A decision's active record is served only to a reader its writer's memory row at
       the key is served to** (no migration, no setting, no stored form, no wire field;
       `records.active_decision_records`, `records.decision_record_versions`,
-      `records.judged_record_labels`, `records._writer_hidden`). A record carries the removals its writer's row had when
-      the record was written, and a `memory.set` under the writer's identity can add one
-      to the row without writing the record. On N, under the ClickHouse authority, when
-      the caller's label scope leaves out rows of the namespace (a lapsed removal entry it
-      does not hold, or removals it could not read), the active records of a key and an
-      active version read by key and id leave out a record whose writer's row, its newest
-      version at the key, of any type and deleted or not, the scope leaves out, whatever
-      label the record carries: decision trust, the worklist's people fields, the
-      conflict list's decision people, a decision's versions and an answer's decision
-      versions no longer serve it. Under the Postgres authority the head reads already
-      judged a record so, and N's version read by key and id no longer reads a version
-      whose head that row hides from the record history, where N-1 served it by its own
-      label. N holds back the store figures of a version read by key and id under the
-      same conditions as an active-records read. On N, under the ClickHouse authority,
-      the record a decision key is judged by in a decision strata report
-      (`records.judged_record_labels`) carries its writer's row's label, so a report N
-      stores leaves out such a decision, where one N-1 stores counts it. N-1 judges such
-      a record by its own label, so while both serve, a reader whom the row's removal
-      leaves out can be served the record by an N-1 replica and not by an N one, and the
-      stored report figures depend on the build that reported last. Both builds write the
-      same memory rows and records, so no operator step is needed and a rollback needs
-      none; a report a rolled-back build stores counts such a decision again.
-      `tests/unit/test_decision_records_writer_row_sql.py` and
+      `records.judged_record_labels`, `records.writer_hidden`,
+      `side_legs._search_memory_records`, `decision_targets.reader_view`). A record
+      carries the removals its writer's row had when the record was written, and a
+      `memory.set` under the writer's identity can add one to the row without writing the
+      record. On N, under the ClickHouse authority, when the caller's label scope leaves
+      out rows of the namespace (a lapsed removal entry it does not hold, or removals it
+      could not read), the active records of a key, an active version read by key and id
+      and the records leg of `memory.search` leave out a record whose writer's row, its
+      newest version at the key, of any type and deleted or not, the scope leaves out,
+      whatever label the record carries: decision trust, the worklist's people fields, the
+      conflict list's decision people, a decision's versions, an answer's decision
+      versions and a search no longer serve it. Under the Postgres authority the head
+      reads already judged a record so; N's version read by key and id no longer reads a
+      version whose head that row hides from the record history, and N's records leg
+      judges a record by its writer's row as the projection holds it, where N-1 served
+      both by the record's own label. Under either authority, N's view of a decision in a
+      knowledge read no longer serves the text of the key's newest record from its history
+      when that record is active and the read of the active records left it out, where N-1
+      served it. N holds back the store figures of a version read by key and id under the
+      same conditions as an active-records read. On N, under the ClickHouse authority, the
+      record a decision key is judged by in a decision strata report carries its own label
+      and its writer's row's, so a report N stores leaves out such a decision, where one
+      N-1 stores counts it. N-1 judges such a record by its own label, so while both
+      serve, a reader whom the row's removal leaves out can be served the record by an N-1
+      replica and not by an N one, and the stored report figures depend on the build that
+      reported last. Both builds write the same memory rows and records, so no operator
+      step is needed and a rollback needs none; a report a rolled-back build stores counts
+      such a decision again. `tests/unit/test_decision_records_writer_row_sql.py` and
       `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
       gate does not check this rule.
 

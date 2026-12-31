@@ -362,13 +362,13 @@ row is stored with a label set or in the namespace's shadow, or carries a remova
 by its document's head at the head's revision, and one whose label columns that read did
 not return counts as carrying a label. A precision item is judged by the head of the
 decision it sampled. A mined decision is judged by one record of its key, read whatever
-the reporting admin reads: the extractor's, else the first by writer, judged by its
-writer's memory row at the key, or by its own label where that writer has no row there;
-under the Postgres memory authority the key's one head, judged by its writer's memory
-row. A report counts a mined decision for its caller only while the caller reads that
-record: an admin who reads only another writer's record at the key, the extractor's
-carrying a removal they do not hold, stores what an admin who reads both stores, and is
-answered the stored report's figures for the decision. The stored report counts none of them: the gold of an item that
+the reporting admin reads: the extractor's, else the first by writer, judged by its own
+label and by its writer's memory row at the key, as the reads judge it; under the Postgres
+memory authority the key's one head, judged by its writer's memory row. A report counts a
+mined decision for its caller only while the caller reads that record: an admin who reads
+only another writer's record at the key, the extractor's carrying a removal they do not
+hold, stores what an admin who reads both stores, and is answered the stored report's
+figures for the decision. The stored report counts none of them: the gold of an item that
 carries a label counts neither as found nor as missed, a precision item whose decision
 carries one counts in no precision figure, and a mined decision that carries one pairs
 with no gold. Such an item's gold still settles where its two labels agree without reading
