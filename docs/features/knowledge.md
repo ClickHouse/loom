@@ -12585,9 +12585,10 @@ written.
 Under the Postgres authority, after a ClickHouse restore, a newer version that no read
 serves can sit above the revision a read answers until an operator's reconcile publishes
 it. A guarded `knowledge.add` or `knowledge.upsert` that names the revision a read serves,
-and a guarded `knowledge.delete` that names it or finds no document served, then answer
-`conflict` naming the revision a read serves (0 for none), with a `note` saying that
-reading again and sending the call again change nothing until then
+and a guarded `knowledge.delete` that names it or, below a newer version the caller would
+be served, finds no document served, then answer `conflict` naming the revision a read
+serves (0 for none), with a `note` saying that reading again and sending the call again
+change nothing until then
 ([storage authority](../architecture/storage-authority.md#knowledge-documents)).
 
 A guarded write whose title, text, description, tags, metadata and original equal the live

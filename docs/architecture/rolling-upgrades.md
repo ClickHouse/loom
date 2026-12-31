@@ -30331,11 +30331,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `note`** (no migration, no setting, no stored form; the answer field `note`;
       `writes._delete`, `writes._delete_found`, `writes._head_conflict`). Under the
       Postgres authority, a guarded single delete that names the revision a read serves,
-      or finds no document served, answers its `conflict` on N, where the same delete
-      without `expected_revision` would answer 409 `head_unpublished` itself, not for the
-      other name's document, with the `note` a guarded text write's `conflict` carries
-      over such a head: reading again and sending the call again change nothing until
-      the reconcile. A `conflict` on another revision carries none on either build. N
+      or finds no document served, answers its `conflict` on N with the `note` a guarded
+      text write's `conflict` carries over such a head, saying that reading again and
+      sending the call again change nothing until the reconcile. It does so where the
+      same delete without `expected_revision` would answer 409 `head_unpublished` for its
+      own document, not the one under the address's other name
+      ([labels](labels.md#one-current-version-per-key)). A `conflict` on another revision
+      carries none on either build. N
       decides it by the reads that choose that 409's reason (`writes.head_refusal`), two
       or three statements more on that path, so the ledger row's compute differs between
       the builds. N-1 answers the same `conflict` without `note`, which a client reads as

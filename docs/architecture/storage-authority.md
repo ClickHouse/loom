@@ -3577,7 +3577,8 @@ delete carries `detail.reason: "head_unpublished"` and names both reconciles, an
 `conflict` of a single text write or a single delete says in its `note` that reading
 again changes nothing: a guarded single delete that names the revision a read serves, or
 finds no document served, carries it where the same delete without `expected_revision`
-would answer that reason itself, not for the other name's document, from the same reads.
+would answer that reason for its own document, not the one under the address's other
+name ([labels](labels.md#one-current-version-per-key)), from the same reads.
 A text write answers either before it stores the original's bytes, embeds or inserts a
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
