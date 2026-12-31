@@ -807,8 +807,8 @@ def _counted_outcomes() -> set[str]:
 
 # The two functions an outcome is handed to: the counter and the wrapper the handlers call.
 _COUNTERS = ("record_memory_write", "count_write")
-# Two of the functions that pick the outcome a caller counts from a variable: the ones
-# the scan reads (`_literal_outcomes` says which outcomes are out of its reach).
+# Two of the functions that pick the outcome a caller counts from a variable: the ones the
+# scan reads (`_literal_outcomes` says which outcomes are out of its reach).
 _DECIDERS = (set_commit._set_write_outcome, bulk_rows.entry_outcomes)
 # What binds or returns a value: the statements of a function that can name an outcome.
 _BINDS = ast.Return | ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr
@@ -845,14 +845,13 @@ def _parsed(function: Any) -> ast.AST:
 
 def _decided(function: ast.AST) -> set[str]:
     """The literals (`_strings`) the function parsed as `function` names where it picks an
-    outcome. Read: every literal under the value of a node of `_BINDS`, a call's arguments
-    and a subscript's key under it included, and every literal handed to a method of a
-    bare name that stands under a value the function returns (the list an `append` fills).
-    Nothing else is read: no literal handed to any other call that stands outside the
-    value of a node of `_BINDS` (a log line, an error's text, the name an unbound
-    `getattr` takes), none a `for` statement runs over, no parameter's default, and none a
-    `yield` statement gives. A literal handed to a counter is read by the module's walk
-    (`_counted`)."""
+    outcome. Read: every literal under the value of a node of `_BINDS`, and every literal
+    under what is handed to a method of a bare name that stands under a value the function
+    returns (the list an `append` fills); under either, a call's arguments and a
+    subscript's key are read too. Nothing else is read: no literal handed to a call that
+    stands outside both (a log line, an error's text, the name a `getattr` takes there),
+    none a `for` statement runs over, no parameter's default, and none a `yield` statement
+    gives. A literal handed to a counter is read by `_counted`, the module's walk."""
     nodes = list(ast.walk(function))
     values = [n.value for n in nodes if isinstance(n, ast.Return) and n.value is not None]
     returned = {n.id for value in values for n in ast.walk(value) if isinstance(n, ast.Name)}
