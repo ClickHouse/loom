@@ -302,6 +302,8 @@ def _bare(declared: str) -> str:
 def reads_namespace(org: str) -> Callable[[str], Awaitable[bool]]:
     """Whether the request's caller may read a namespace (VIEWER), a grant that cannot be
     verified counting as no: the namespace hint's check."""
+    # Not kept through private work: a hint checks the namespaces found holding a key,
+    # which the caller may not read, and an unverified one is named as an unread one.
     return lambda ns: row_in_scope(org, ns, Role.VIEWER, hides_answer=False)
 
 
