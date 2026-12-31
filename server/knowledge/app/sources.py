@@ -3307,8 +3307,8 @@ async def handle_knowledge_source_inspect(
 async def _fill_inspected_sync(
     src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
-    """What inspect adds to its sync block: the live copies a withheld source holds, one
-    statement (`count_assigned_copies`) sent for a withheld source alone, and the container
+    """What inspect adds to its sync block: the live copies a withheld source holds (one
+    statement, `count_assigned_copies`, sent for a withheld source alone) and the container
     past the health's bound longest, worked out from `detail` with no read."""
     if output.sync.copies_withheld is not None:
         output.sync.copies_withheld = await store.count_assigned_copies(
