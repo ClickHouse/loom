@@ -2965,6 +2965,22 @@ carry its head's label:
   namespace itself, never of its shadow, so a reader whose scope leaves out none of those
   rows reads every source of the graph, and the graph is withheld from any other reader,
   as below.
+- The code link worker rules a labelled memory by its target's `code_change_policy`, as
+  reads do, since a derived shadow holds no registry row (`code_change.policy_for`, which
+  `code_link_policy.revised_namespaces` and `apply_policies` read). Under `revise` it marks
+  the memory's edited links due and asks the judge whether its changed claims still hold,
+  for the memory's writer and under the shadow's name, which the model endpoint check holds
+  as a restricted scope. A correction is stored as the `suggestion` of the memory's own
+  links, which carry the shadow's name and its memory id, and a read serves it only beside
+  a head the caller is served: `memory.get` matches a link to its head by memory id and by
+  the text, files, repository and user the link was made from (`code_state`), and a
+  symbol's lessons read each row at its link's identity (`code_plane_reads`). A person's
+  kept version holds the shared row's memory id, so the policy pass judges no id that two
+  live heads hold (`code_link_policy._policy_heads`, and `_unchanged` before each judgement
+  and before the marks are settled): their links stay due behind the rest. The pass's
+  counts and errors are the deployment's (`workers.status`, served to a platform admin),
+  its model spend is the org's, as a labelled write's embedding is, and it writes no audit
+  or request ledger row.
 - A worker that writes `loom.memory` rows through a memory op (the profile fold, the
   structured profile) leaves out a row that carries removals, since the op stores none of
   them.
