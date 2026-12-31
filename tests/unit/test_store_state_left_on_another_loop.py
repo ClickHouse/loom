@@ -113,7 +113,9 @@ def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, guard: str,
     pytester.makeini(_INNER_INI)
     pytester.makeconftest(f"from tests.conftest import _shared_loop  # noqa: F401\n{guard}\n")
     pytester.makepyfile(test_inner=_STORES + tests)
-    result = pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
     # A conftest that fails at import ends the run with no summary line for the outcomes.
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
     return result
