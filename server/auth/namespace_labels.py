@@ -3208,7 +3208,7 @@ async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> _Ve
     (`citing`)."""
     from server.auth import authz
 
-    apart = reach.apart()
+    apart = reach.in_noted_apart()
     async with slots:
         with (
             request_work.handler_checks_unnoted(),

@@ -711,8 +711,8 @@ def test_a_seen_cut_is_noted_for_the_request_too_and_another_request_takes_it() 
             with reach.cuts_seen() as apart:
                 reach.note_withheld("col-apart-seen")
                 reach.note_unlisted()
-            assert reach.apart() and (apart.withheld, apart.unlisted) == ({}, False)
-        assert not reach.apart()
+            assert reach.in_noted_apart() and (apart.withheld, apart.unlisted) == ({}, False)
+        assert not reach.in_noted_apart()
         assert reach.withheld_namespaces() == {"col-a"} and not seen.unlisted
         reach.note_unlisted()
     assert (seen.withheld, seen.unlisted) == ({"col-a": "labelled_namespace"}, True)

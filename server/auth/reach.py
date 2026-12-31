@@ -543,8 +543,10 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
     the block too, which takes those the request read: for work whose reads the rows a
     caller may not read decide (a write's citation, `namespace_labels.citing`), so a later
     read of the request reads what it would have had the block not run. Nothing changes
-    outside a bound request. A `withheld_held` or `cuts_seen` block holds none of its
-    cuts, one opened inside it included (`apart`)."""
+    outside a bound request. A `withheld_held` block around it holds none of its cuts, and
+    neither does a `cuts_seen` block around it or opened inside it (`in_noted_apart`). A
+    `withheld_held` block opened inside it keeps what it notes, so a check there opens
+    none (`namespace_labels._gate_check`)."""
     held = _BOUND.get()
     if held is None:
         yield
@@ -563,7 +565,7 @@ def noted_apart(*, reads_apart: bool = False) -> Iterator[None]:
         _BOUND.reset(token)
 
 
-def apart() -> bool:
+def in_noted_apart() -> bool:
     """Whether the request's reads run inside a `noted_apart` block, whose notes no read
     outside it may take: a check there keeps no cut for a later one
     (`namespace_labels._gate_check`)."""
@@ -958,7 +960,6 @@ __all__ = [
     "AudienceWithheld",
     "Cuts",
     "Reach",
-    "apart",
     "audience_allows",
     "audience_cut",
     "audience_namespaces",
@@ -972,6 +973,7 @@ __all__ = [
     "cuts_seen",
     "for_token",
     "header_names_audience",
+    "in_noted_apart",
     "login_handle",
     "narrowed",
     "note_cuts",
