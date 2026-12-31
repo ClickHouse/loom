@@ -379,47 +379,6 @@ def test_re_verify_deletes_the_heads_a_saga_completed_without_their_step_left(
     assert f"deleted {found}; left 0" in out
 
 
-@_LOCAL
-def test_the_paged_delete_goes_on_past_a_page_a_legal_hold_keeps_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when the paged delete of the label heads a namespace erasure left stops at a
-    page whose rows a legal hold keeps, which its delete leaves: past the rows that stay
-    (`doc://d`, written since), one key a page, the hold keeps the document whose head
-    comes first in key order, and the delete takes the two heads after it. The recount
-    finds the held one left."""
-    monkeypatch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
-    monkeypatch.setattr(steps_memory, "LABEL_HEADS_LEFT_PAGE", 1)
-    held: dict[str, Any] = {}
-
-    async def beside(_org: str, _st: str, _scope: Any, run: Any, **_: Any) -> int:
-        kept = DocFilter(mode="exclude", doc_keys=((held["address"],),), namespaces=("team",))
-        with erasure_mutations.doc_filter_scope(kept):
-            return int(await run())
-
-    monkeypatch.setattr(saga_steps, "beside_holds", beside)
-    older = {"id": ERASURE, "org": "acme", "steps_completed": ["documents.tombstone"]}
-
-    async def scenario() -> tuple[int, list[dict[str, Any]]]:
-        ch = _client(tmp_path)
-        await _write(ch, _WRITERS)
-        await _merged(ch)
-        await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
-        await _write(ch, (("doc://d", 11, "u1"),))
-        first = await ch.query_one(
-            "SELECT source_uri, cityHash64(namespace, source_uri) AS address FROM"
-            f" {HEADS} WHERE source_uri != 'doc://d'"
-            " ORDER BY cityHash64(namespace, source_uri, version) LIMIT 1"
-        )
-        held.update(first)
-        left = await hygiene._label_heads_left(ch, older, "namespace", ["team"], resume=True)
-        return left, await ch.query_all(_STORED)
-
-    left, heads = asyncio.run(scenario())
-    assert (left, [h["source_uri"] for h in heads]) == (1, [held["source_uri"], "doc://d"])
-    assert "deleted 2; left 1" in capsys.readouterr().out
-
-
 class _PageReads:
     """`ch`, counting the page reads of the paged delete of the label heads left."""
 
@@ -435,16 +394,63 @@ class _PageReads:
 
 
 @_LOCAL
+def test_under_an_exclude_filter_the_paged_delete_keeps_the_held_head_and_takes_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the paged delete of the label heads a namespace erasure left, past the
+    rows that stay (`doc://d`, written since) and under a legal hold's exclude filter,
+    takes the held head, leaves another, or reads a page of the held head: one key a
+    page, the hold keeps the document whose head comes first in key order, and the
+    delete reads the two heads after it, a page each, then an empty page, and takes
+    both. The recount finds the held one left."""
+    monkeypatch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
+    monkeypatch.setattr(steps_memory, "LABEL_HEADS_LEFT_PAGE", 1)
+    held: dict[str, Any] = {}
+
+    async def beside(_org: str, _st: str, _scope: Any, run: Any, **_: Any) -> int:
+        kept = DocFilter(mode="exclude", doc_keys=((held["address"],),), namespaces=("team",))
+        with erasure_mutations.doc_filter_scope(kept):
+            return int(await run())
+
+    monkeypatch.setattr(saga_steps, "beside_holds", beside)
+    older = {"id": ERASURE, "org": "acme", "steps_completed": ["documents.tombstone"]}
+
+    async def scenario() -> tuple[int, int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        await _write(ch, _WRITERS)
+        await _merged(ch)
+        await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
+        await _write(ch, (("doc://d", 11, "u1"),))
+        first = await ch.query_one(
+            "SELECT source_uri, cityHash64(namespace, source_uri) AS address FROM"
+            f" {HEADS} WHERE source_uri != 'doc://d'"
+            " ORDER BY cityHash64(namespace, source_uri, version) LIMIT 1"
+        )
+        held.update(first)
+        counted = _PageReads(ch)
+        left = await hygiene._label_heads_left(
+            cast(Any, counted), older, "namespace", ["team"], resume=True
+        )
+        return left, counted.pages, await ch.query_all(_STORED)
+
+    left, pages, heads = asyncio.run(scenario())
+    assert (left, pages) == (1, 3)
+    assert [h["source_uri"] for h in heads] == [held["source_uri"], "doc://d"]
+    assert "deleted 2; left 1" in capsys.readouterr().out
+
+
+@_LOCAL
 def test_each_run_of_a_held_scopes_pages_lists_only_the_heads_it_may_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the delete of the label heads a namespace erasure left reads, in each
     run `beside_holds` makes of a held scope (outside the held namespaces, then one per
     page of its erasable documents), every head left in the scope, which costs the
-    square of the scope: the namespace is held, its first page holds `doc://a` and
-    `doc://b`, its second `doc://c` and `doc://d`, written since. One key a delete page:
-    only the second page's run, whose rows that stay are its own `doc://d`, pages, and
-    it reads its one head left and an empty page after it."""
+    square of the scope: the namespace is held, its first page holds `doc://c` and
+    `doc://d`, written since, its second `doc://a` and `doc://b`. One key a delete page:
+    only the first page's run, whose rows that stay are its own `doc://d`, pages, and it
+    reads its one head left and an empty page after it, where a page read without the
+    filter would also read `doc://a`'s and `doc://b`'s pages."""
     monkeypatch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
     monkeypatch.setattr(steps_memory, "LABEL_HEADS_LEFT_PAGE", 1)
     keys: dict[str, int] = {}
@@ -452,7 +458,7 @@ def test_each_run_of_a_held_scopes_pages_lists_only_the_heads_it_may_delete(
     async def beside(_org: str, _st: str, _scope: Any, run: Any, **_: Any) -> int:
         with erasure_mutations.doc_filter_scope(DocFilter(mode="outside", namespaces=("team",))):
             n = int(await run())
-        for uris in (("doc://a", "doc://b"), ("doc://c", "doc://d")):
+        for uris in (("doc://c", "doc://d"), ("doc://a", "doc://b")):
             page = DocFilter(
                 mode="include",
                 doc_keys=(tuple(keys[u] for u in uris),),

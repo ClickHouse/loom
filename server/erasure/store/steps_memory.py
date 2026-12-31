@@ -2738,13 +2738,12 @@ async def delete_label_heads_left(
     keys of the scope's rows that stay (`_heads_kept`), usually few, and holds none of the
     rows it deletes; past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are
     read in key order and deleted a page at a time, each page after the last key of the
-    one before, so a page whose rows a legal hold keeps, which its delete leaves, does
-    not stop the pages after it. Both reads take the legal hold filter the run is under
-    (`beside_holds`), as the delete does: a run of a held scope's pages lists only the
-    rows it may delete, and under one page's filter the rows that stay are that page's
-    alone. Every statement is a decision, its reads sequentially consistent. A document
-    written between a read and its delete loses its head until its next write, which
-    keeps its held values out. The rows deleted."""
+    one before, so the reads end whatever a delete takes. Both reads take the legal hold
+    filter the run is under (`beside_holds`), as the delete does: a run of a held
+    scope's pages lists only the rows it may delete, and under one page's filter the
+    rows that stay are that page's alone. Every statement is a decision, its reads
+    sequentially consistent. A document written between a read and its delete loses its
+    head until its next write, which keeps its held values out. The rows deleted."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope)
     held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
