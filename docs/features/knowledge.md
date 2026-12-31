@@ -3999,7 +3999,11 @@ call retired. An email thread written in parts is one document: the address of a
 its parts lists the thread at its first part's address and retires every part. An
 address in `add` that is neither a live copy of this
 source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
-which names it, and nothing is written.
+which names it, and nothing is written. A copy your labels do not let you read answers
+the same way, as an address that holds nothing. The parts of an email thread they do not
+let you read are neither retired nor named in `retired`, and when they hide its first
+part the call retires only the parts you named; the source's next turn retires the rest
+([labels](../architecture/labels.md)).
 
 - **Which sources.** A source whose copies live in the namespace itself (one assigned to
   a worker subject, and one added with a shared credential), and a mirrored source,
@@ -4027,13 +4031,17 @@ which names it, and nothing is written.
   carries `document_id`, the upstream's id. A mirrored source's entry keeps the address
   alone, and `inspect` shows no entry of a mirrored source: every reader of the namespace
   reads `inspect`, and a mirrored copy's title, upstream id and address are only for the
-  readers its access admits.
+  readers its access admits. A copy that carries a label, which some reader of the
+  namespace may not read, is listed by its address alone too.
 - **An assigned source's turns.** `knowledge.source.worker.put` for a listed document
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it
   answers a turn, which removes one an upload in flight wrote while the document was
-  being listed. The claim names the listed documents to the worker, which reads none
-  of them: a listed document costs no fetch and takes none of the turn's uploads.
+  being listed. The claim names the upstream id of each listed document whose entry
+  keeps one, and the worker reads none of those: such a document costs no fetch and
+  takes none of the turn's uploads. An entry listed by its address alone names no
+  upstream id, so the worker fetches and uploads that document each turn and is
+  answered `unchanged`.
 - **A source added with a shared credential.** The copy is retired, and the sync
   worker's turns store no document at a listed address: one is counted among the
   turn's skipped documents and is not fetched.

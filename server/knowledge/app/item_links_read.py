@@ -834,12 +834,6 @@ def _address(row: HeadRow) -> Address:
     return (str(row["namespace"]), str(row["source_uri"]))
 
 
-def _reached(row: HeadRow) -> Address:
-    """The address whose reach decides whether the reader reaches a head row: a derived
-    shadow's row's in its target."""
-    return (naming.target_of(str(row["namespace"])), str(row["source_uri"]))
-
-
 @dataclass(frozen=True, slots=True)
 class ServedRow:
     """A row a links answer serves, as the run's record of its reads takes it
@@ -890,11 +884,9 @@ async def visible(
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
-    its label scope's admission and the caller's reach (`link_targets.readable_rows`),
-    and maps to None: a derived shadow's row is reached through its target, the namespace
-    a grant names and a reply shows (the gate refuses every caller a shadow), and the
-    label scope alone judges the row itself. The reach is asked only for the rows the
-    label scope admits, so a row it drops runs no gate check and no read of its
+    its label scope's admission and the caller's reach (`link_targets.reached_rows`: a
+    derived shadow's row's through its target), and maps to None. The reach is asked only
+    for the rows the label scope admits, so a row it drops runs no gate check and no read of its
     namespace's withheld copies. `link_targets.readable_rows` keeps what a check notes, a
     platform grant's `namespace.platform_access` audit row, a check the stored answer of
     an idempotent call records and the audience's cut, only for a namespace with a row
@@ -917,8 +909,8 @@ async def visible(
     copies = [_address(r) for r in rows if r["namespace"] in scope.mirrors]
     out: dict[Address, Admitted | None] = {}
     if ordinary:
-        reach = await link_targets.readable_rows(org, {_reached(r) for r in ordinary})
-        out |= {_address(r): None for r in ordinary if _reached(r) in reach}
+        reach = await link_targets.reached_rows(org, {_address(r) for r in ordinary})
+        out |= {_address(r): None for r in ordinary if _address(r) in reach}
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
         # A copy the caller did not name is listed as search and listing list it, before

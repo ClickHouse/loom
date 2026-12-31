@@ -3205,6 +3205,16 @@ async def copies_at(
     return {str(r["source_uri"]): bool(r["named"]) for r in rows}
 
 
+class NamedCopy(NamedTuple):
+    """A live copy `copies_named` finds: its title, the host's document id ('' for a copy
+    whose metadata names none), and whether it carries a label column (a label set or a
+    removal entry), so that a reader of its namespace may be one it is not served to."""
+
+    title: str
+    document_id: str
+    labelled: bool
+
+
 async def copies_named(
     org: str,
     namespace: str,
@@ -3212,18 +3222,40 @@ async def copies_named(
     *,
     tag: str = "",
     prefix: str = "",
+    scope: label_scope.LabelScope | None,
     ch: _CHClient | None = None,
-) -> dict[str, tuple[str, str]]:
-    """{address: (title, the host's document id)} of the live documents the sync wrote
-    at `uris` that are one source's own: under `tag` for a source whose documents carry
-    its tag (`domain.home`), inside the key range `prefix` for an assigned source
-    (`assigned_prefix`). The id is '' for a copy whose metadata names none. Points of
-    the documents' sorting key inside `(org, namespace)`; no document's text is read."""
+) -> dict[str, NamedCopy]:
+    """{address: copy} of the live documents the sync wrote at `uris` that are one
+    source's own (`_named_copy_rows`). A copy the request's label scope `scope` leaves out
+    (`label_scope.admits`) is left out, as an address with no copy; None keeps every copy,
+    for a caller that acts on each whatever a reader may see (a retention plan), and for a
+    mirrored source's exclusion, whose mirror copies carry no label column."""
+    rows = await _named_copy_rows(org, namespace, uris, tag=tag, prefix=prefix, ch=ch)
+    return {
+        str(r["source_uri"]): NamedCopy(
+            str(r.get("title") or ""),
+            str(r.get("document_id") or ""),
+            labelled=bool(r.get("label_set_id") or r.get("reach_removed")),
+        )
+        for r in rows
+        if scope is None or label_scope.admits({**r, "namespace": namespace}, scope)
+    }
+
+
+async def _named_copy_rows(
+    org: str, namespace: str, uris: list[str], *, tag: str, prefix: str, ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    """The rows of the live documents the sync wrote at `uris` that are one source's own:
+    under `tag` for a source whose documents carry its tag (`domain.home`), inside the key
+    range `prefix` for an assigned source (`assigned_prefix`), each with its title, the
+    host's document id ('' for none) and its label columns. Points of the documents'
+    sorting key inside `(org, namespace)`; no document's text is read."""
     if not uris:
-        return {}
-    rows = await (ch or _default_client()).query_all(
+        return []
+    return await (ch or _default_client()).query_all(
         "SELECT source_uri, title, "
-        "JSONExtractString(metadata, 'source_document_id') AS document_id "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+        "label_set_id, reach_removed "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri IN {uris:Array(String)} AND startsWith(source_uri, {prefix:String}) "
@@ -3240,10 +3272,6 @@ async def copies_named(
             "limit": len(set(uris)),
         },
     )
-    return {
-        str(r["source_uri"]): (str(r.get("title") or ""), str(r.get("document_id") or ""))
-        for r in rows
-    }
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -4541,6 +4569,7 @@ __all__ = [
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "GapSource",
+    "NamedCopy",
     "PAGE_START",
     "REVISIONS_PAGE",
     "STATES_PAGE",
