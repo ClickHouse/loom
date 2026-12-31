@@ -1436,10 +1436,11 @@ written, a copy a caller asks for is refused where a live version of its key at 
 identity, under either name, is locked (423 `LOCKED`) or pinned (409 `PINNED_CONFLICT`),
 naming nothing of one the caller is not served, and where a pinned row of another identity
 in the destination holds the key, as the caller's `memory.set` is; a copy rule's run
-writes over no live version but its own copy, and the owner's run takes one its caller is
-not served for none, proposing under a new id ([copy rules](copy-rules.md#outcome)). A
-copy whose label cannot be stored is refused with the label rule's reason
-(`label_too_wide`, `derived_from_mirror`), the copy rule's refused item for a run. A copy
+writes over no live version but its own copy, and the owner's run takes a row its caller
+is not served for none, proposing over such a copy under a new id and beside another
+memory under the other name ([copy rules](copy-rules.md#outcome)). A copy whose label
+cannot be stored is refused with the label rule's reason (`label_too_wide`,
+`derived_from_mirror`), the copy rule's refused item for a run. A copy
 whose writer has no principal behind it, a caller with none bound to the request or a rule
 whose owner names no subject, is labelled as [a derivation leg's](#derivation-legs) row is
 (`labels.derive_label`), which names the source.
@@ -4527,18 +4528,23 @@ tombstoned one included.
     store figures held they differ only in the ledger row's
     [compute](../features/observability/cost-and-usage.md), which counts the statements
     tagged with the request's id, and in time.
-  - **A copy rule's key.** A preview and the owner's run take a copy of the source that
-    their caller is not served for none, and a proposal over it takes a new id
-    ([copy rules](copy-rules.md#outcome)). Still, a live row at the key that is not the
-    source's copy refuses the proposal as `collision` whether or not the caller is served
-    it, and so does a lock or a pin on a hidden copy the proposal would write over or
-    supersede. A requested run judges every copy, since it writes on the owner's standing,
-    so an outcome a copy its service account is not served decided answers as
-    `collision`. The bound of 25 undecided proposals counts those the caller is not
-    served, so a new match beside them can answer `deferred`. Under the ClickHouse
-    authority a run on another replica within its watermark poll of a new label set
-    (`acl_watermark_poll_seconds`) may not read the proposal just written under that set,
-    and writes the source's proposal again over it, one more version and audit row.
+  - **A copy rule's key.** A preview and the owner's run take a row at the key that their
+    caller is not served for none: a copy of the source decides nothing and a proposal
+    over it takes a new id, and a row of another identity, or another memory under the
+    other name, holds the key against nothing and stays as it is beside the proposal
+    ([copy rules](copy-rules.md#outcome)). Still, another memory at the copy's identity
+    under the name the proposal lands in refuses it at the write as `collision` whether or
+    not the caller is served it, as one written there since the preview does: the
+    proposal would replace it, and a run replaces only the source's copy. So does a lock
+    or a pin on a hidden copy the proposal would write over or supersede. A requested run
+    judges every row, since it writes on the owner's standing, so a row its service
+    account is not served can decide `collision`: an outcome a copy decided answers so,
+    and a live row that is not the source's copy refuses so. The bound of 25 undecided
+    proposals counts those the caller is not served, so a new match beside them can
+    answer `deferred`. Under the ClickHouse authority a run on another replica within its
+    watermark poll of a new label set (`acl_watermark_poll_seconds`) may not read the
+    proposal just written under that set, and writes the source's proposal again over it,
+    one more version and audit row.
   - **A move's `old_edges_kept`.** `memory.move` answers `old_edges_kept: false` when only
     a row its caller cannot read keeps the old key's edges, so a live link out of the old
     key beside that answer tells the caller that such a row rests there

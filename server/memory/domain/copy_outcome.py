@@ -3,10 +3,10 @@
 A selected memory is first checked against the rows a rule never copies
 (`source_exclusion`). One that passes is judged against the destination's rows at its
 key (`outcome_with`), beside the copy that answers for it (`deciding_copy`); a caller's
-call judges them less the copies it is not served (`without_hidden_copies`). The copy of a
+call judges them less the rows it is not served (`without_hidden_rows`). The copy of a
 source memory is the destination's namespace-wide row under the source's key whose lineage
-names that memory, whoever made it: a rule's run and a copy made by hand are told apart
-nowhere.
+names that memory, whoever made it (`is_copy_of`): a rule's run and a copy made by hand are
+told apart nowhere.
 """
 
 from __future__ import annotations
@@ -80,7 +80,9 @@ def source_exclusion(row: Any, *, now: datetime) -> Exclusion | None:
     return None
 
 
-def _is_copy_of(source: Any, held: Mapping[str, Any]) -> bool:
+def is_copy_of(source: Any, held: Mapping[str, Any]) -> bool:
+    """Whether `held`, a row of the destination, is `source`'s copy: at the copy's identity,
+    with lineage that names `source`."""
     return (
         (held["agent"], held["user_id"], held["session_id"]) == _COPY_IDENTITY
         and str(held.get("cross_promoted_from_memory_id") or "") == str(source.memory_id)
@@ -88,13 +90,20 @@ def _is_copy_of(source: Any, held: Mapping[str, Any]) -> bool:
     )
 
 
-def without_hidden_copies[R: Mapping[str, Any]](
-    source: Any, rows_at_key: Sequence[R], served: Callable[[R], bool]
+def without_hidden_rows[R: Mapping[str, Any]](
+    source: Any,
+    rows_at_key: Sequence[R],
+    served: Callable[[R], bool],
+    *,
+    lands: R | None = None,
 ) -> list[R]:
-    """`rows_at_key` as a caller judges them: less each copy of `source` the caller is not
-    served (`served`), which is no copy for its call, so the copy decides no outcome and
-    holds the key against none. Every other row stays, served or not."""
-    return [r for r in rows_at_key if served(r) or not _is_copy_of(source, r)]
+    """`rows_at_key` as a caller judges them: the rows it is served (`served`). A row it is
+    not served is no row for its call: a copy of `source` decides no outcome, and no row
+    holds the key against the source. `lands` is the row a write would land on, at the
+    copy's identity under the name the copy is stored in. It stays when it is not
+    `source`'s copy, served or not: a write replaces only the source's copy, so such a row
+    holds the key as a served one would."""
+    return [r for r in rows_at_key if served(r) or (r is lands and not is_copy_of(source, r))]
 
 
 def deciding_copy(
@@ -103,7 +112,7 @@ def deciding_copy(
     """The row of `rows_at_key` that is `source`'s copy and answers for it, or None: a
     live one before the tombstone a label change left under the other name, which carries
     the same id, and of two tombstones the later, whatever order the rows come in."""
-    copies = [r for r in rows_at_key if _is_copy_of(source, r)]
+    copies = [r for r in rows_at_key if is_copy_of(source, r)]
     live = next((r for r in copies if r["tombstoned_at"] is None), None)
     return live or max(copies, key=lambda r: r["tombstoned_at"], default=None)
 
