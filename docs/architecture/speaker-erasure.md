@@ -2100,7 +2100,7 @@ Under the Postgres authority a release whose removal the privacy removal funnel 
 over a head at a version ClickHouse does not hold fails that call of the runner with
 `SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
 the next pass; the same holds for the release of a row added from the identifier search
-and of the rows of the saga itself.
+and of the erasure's own wait rows, for a head written after their runner's own check.
 Under either authority a release whose removal the funnel refuses for a document written
 or deleted after the removal read it fails that call with `SpeakerDocumentsWrittenSince`,
 and its rows stay waiting the same way.
