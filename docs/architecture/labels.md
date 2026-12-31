@@ -1599,7 +1599,10 @@ The other labelled tables follow the same placement:
   reads the heads the history holds no row of (`past_time.heads_behind`) counts only the
   history rows the condition admits under the head's name, so a key whose versions there
   are all hidden, with a readable head today the history lacks, adds a `pending` gap as it
-  does in a namespace without those versions. Both statements still read every version in
+  does in a namespace without those versions. It leaves out the keys the page judged, so a
+  key the page named from its other name's history counts once, by the head a read of it
+  serves today, whether or not a hidden head there kept the page from naming it. Both
+  statements still read every version in
   the scope's range, hidden ones included, with their label columns, and the naming
   statement with `as_of` their start columns too, so the rows and bytes they add to
   `Server-Timing` still grow with hidden versions. Some keys whose deciding version is

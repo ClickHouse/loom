@@ -580,6 +580,72 @@ async def test_a_key_whose_head_then_is_hidden_above_a_readable_version_counts_n
     assert (_behind(pages), _behind(pages_without)) == (counted_with, [(reason, 1)])
 
 
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("decides", ["namespace", "shadow"])
+async def test_a_key_named_by_its_shadow_whose_namespace_head_the_history_lacks_counts_once(
+    clickhouse: Any, decides: str, world_time: bool
+) -> None:
+    """A key whose versions the reader reads sit in the shadow, and whose head in the
+    namespace the history holds no row of, is counted as a read by key answers it, by the
+    head that read serves today: once as `pending` when that head is the namespace's,
+    newer than the shadow's, and listed with no gap when it is the shadow's, about the
+    record alone and about a world time. Fails when the statement that reads the heads the
+    history lacks counts the namespace's head of a key the page named from the shadow and
+    judged: the key is counted `pending` twice, or listed and counted `pending` once."""
+    held: tuple[str, ...] = (_values(SHADOW, "m", _MINE),)
+    if decides == "namespace":
+        heads = (*held, _values(NS, "m", _SHARED, at=_LATER))
+    else:
+        held = (*held, _values(SHADOW, "m", _MINE, at=_LATER))
+        heads = (held[1], _values(NS, "m", _SHARED, at=_BETWEEN))
+    pages, _ = await _list(
+        clickhouse,
+        _setup(*_READABLE, *held, heads=(*_READABLE, *heads)),
+        world_time=world_time,
+        limit=10,
+    )
+    asked = past_time_list.asked(_asked(_ASKED if world_time else None))
+    assert asked is not None
+    with request_work.http_owner({}):
+        read = await past_time.read_keys(ORG, NS, ("a", "-", "-"), ["m"], asked[0])
+    answer = read.answers["m"]
+    if decides == "namespace":
+        assert (_listed(pages), _behind(pages)) == (["a", "z"], [("pending", 1)])
+        assert (answer.verdict, answer.gaps) == ("pending", {"pending"})
+    else:
+        assert (_listed(pages), _behind(pages)) == (["a", "m", "z"], [])
+        assert _versions_of_m(pages) == [record_bound_ns(_WRITTEN)]
+        assert answer.row is not None and answer.row.version == record_bound_ns(_WRITTEN)
+        assert (answer.verdict, answer.gaps) == ("value", frozenset())
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+async def test_a_hidden_shadow_head_beside_a_namespace_head_the_history_lacks_counts_as_without_it(
+    clickhouse: Any, world_time: bool
+) -> None:
+    """A key with a version the reader reads in the shadow, a version kept for another
+    person above it that is the shadow's head at the time asked, a shadow head today the
+    reader reads, and a newer head in the namespace the history holds no row of, answers
+    and counts as in a namespace without the hidden version: `pending` once. With the
+    hidden version the statement that names the keys leaves the key out and the heads the
+    history lacks count it; without it the page names the key from the shadow and judges
+    it `pending` by the namespace's head. Fails when the heads statement counts that key
+    again: the namespace without the hidden version counts it twice."""
+    readable = _values(SHADOW, "m", _MINE)
+    today = _values(SHADOW, "m", _MINE, at=_LATER)
+    heads = (today, _values(NS, "m", _SHARED, at=_LATER + timedelta(days=1)))
+    (pages, _), (pages_without, _) = await _runs(
+        clickhouse,
+        (readable, _hidden("kept-for-another", at=_BETWEEN), today),
+        world_time=world_time,
+        limit=10,
+        heads=heads,
+        kept=(readable, today),
+    )
+    assert (_behind(pages), _behind(pages_without)) == ([("pending", 1)], [("pending", 1)])
+    assert pages == pages_without
+
+
 def _query(world_time: bool) -> Any:
     """The scope of the whole namespace, about the record alone or about a world time."""
     return past_time.store.ScopeQuery(

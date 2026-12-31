@@ -355,9 +355,12 @@ a version of it under the other name: the keys are named from the history. One m
 statement reads the rows of the keys the page covers that the history holds no version of
 the caller may read under the row's name, at most 1,000 of them, and the page lists
 `pending` with their number, so `complete` is false. A read of such a key by its key
-answers `pending`. The statement reads the rows and the version rows between the page's
-cursor and its last key, and from the cursor to the end of the scope on the page that ends
-the list. Its rows and its version rows count together against the limit on a
+answers `pending`. A key the page named from the other name's history is not counted
+again: it answers as a read of it by its key does, by the row that read serves today,
+`pending` once when that row is the one the history lacks, and listed with no gap when
+it is the other name's. The statement reads the rows and the version rows between the
+page's cursor and its last key, and from the cursor to the end of the scope on the page
+that ends the list. Its rows and its version rows count together against the limit on a
 caller-shaped read, so the page that ends a list is refused with the same 422 when the two
 together pass the limit. Its cost is measured below.
 
@@ -522,8 +525,9 @@ The search reads the version history of the addressed namespace and nothing else
    versions of the history the caller may read. One statement reads the rows in the
    request's scope that the history holds no version of the caller may read under the
    row's name, at most 1,000 of them, and the coverage lists `pending` with their number.
-   Under the Postgres memory authority it reads ClickHouse's copy of the rows, so a key
-   whose first write is a parked delivery is not counted.
+   A candidate among them is not counted again: the guards judged it as a read of it by
+   its key does. Under the Postgres memory authority it reads ClickHouse's copy of the
+   rows, so a key whose first write is a parked delivery is not counted.
 
 Each hit carries, beside the fields of a hit of today's search:
 

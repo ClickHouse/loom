@@ -1057,7 +1057,7 @@ async def keys_at(
 
 
 # The most heads with no history one read names; a scope that holds more counts this
-# many keys in its `pending` gap.
+# many keys in its `pending` gap, less those its caller judged.
 # not a setting: bounds what one request holds of the heads the history lacks
 HEADS_BEHIND_MAX = 1000
 
@@ -1080,8 +1080,9 @@ async def heads_behind(
     history row leaves. Each name is judged apart (`ByName`), so another name's history
     of the key does not stand for the head's, and a row the request may not read there,
     such as another writer's own row, does not either. `scope_reduction` names keys from
-    the history alone, so it names none of these. With `keeps`, only the heads whose row
-    it keeps, by the row's namespace, label set and writer.
+    the history alone, so it names none of these but a key the history holds a row of
+    under the other name; the caller leaves out the keys it judged. With `keeps`, only
+    the heads whose row it keeps, by the row's namespace, label set and writer.
 
     A deleted head is left out, and so are a head first written later than the settle
     window after the bound, as the reduction leaves its partition out, and the keys of

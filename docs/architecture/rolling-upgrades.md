@@ -29925,6 +29925,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows. A rollback needs no step. `tests/unit/test_shadow_document_reads_work.py` checks
       N's side; the mixed-version gate does not check this rule.
 
+1145. **A list or a search of memory at a past time counts a key it judged once, by the head a
+      read of that key serves** (no migration, no setting, no wire field;
+      `past_time.heads_behind`, `past_time.read_scope`). N leaves out of the heads the
+      history lacks each key the page or the search judged. Such a key was named from its
+      derived shadow's history while the history holds no row the caller may read of its
+      head in the namespace, and it answers as a read of it by its key does: `pending` once
+      when that read serves the namespace's head, and listed or returned with no gap when it
+      serves the shadow's. N-1 counts the namespace's head again, so while both builds serve,
+      a page of `memory.list` with `known_as_of` or `as_of`, or `memory.search` with a time
+      field, can count such a key `pending` twice on N-1, or list or return it and count it
+      `pending` once, where N counts it once or not at all; `complete` can then be false on
+      N-1 alone. Both builds answer the same entries and hits and write nothing; N skips the
+      erasure ledger read that follows the heads statement when every head it returned was
+      judged. A rollback needs no step. `tests/unit/test_past_time_list_hidden_keys.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
