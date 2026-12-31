@@ -32775,7 +32775,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       checks N's side under both authorities; the mixed-version gate does not check this
       rule ([typed records](../features/memory/writing.md#typed-records)).
 
-1244. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
+1247. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
       ClickHouse does not hold, its caller is not served as it does without that head,
       holding no chunk, and holds its store figures back where the org may hold a labelled
       row** (no migration, no setting, no stored form, no wire field;
