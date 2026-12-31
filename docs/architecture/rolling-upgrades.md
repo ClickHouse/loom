@@ -29925,24 +29925,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the row the call's read answered, one ClickHouse does not hold, by the removals the
       head read returns. One the caller is not served refuses nothing on N: the address
       goes as it goes without that head, left as it is where the read answered a hidden
-      head or none, and deleted again where the read answered a deleted head the caller is
-      served. N-1 refuses the call 409 (`head_unpublished`, or the 409 of a moved head)
-      whichever reader the head serves. Both builds refuse over a head the caller is
-      served, and over any such head at an address with a live document the caller is
-      served under the target, where the same call without the head deletes the document:
-      that residual stays on N. So does the dataset cleanup of a served deleted head
-      deleted again below a head the caller is not served, which reads every dataset id at
-      the address with no version bound (`datasets._ids`) and sends more statements where
-      ClickHouse holds that head's catalog row. N holds back the statement count, rows and
-      bytes read of every `knowledge.bulk_delete` request in an org that may hold a
-      labelled row, from its first statement, a refusal of its hold check before the
-      claims included: its `Server-Timing` carries no `ch` or `pg` part and its ledger row
-      no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
-      sends them, so the figures it reports still grow with a head at an address that the
-      caller is not served, live or deleted. Both builds delete the same live documents,
-      judge the same served ones and file one record under the target that names every
-      address. So during the upgrade a call over such a head answers by the build that
-      serves it. A rollback needs no step, and the upgrade needs no operator step.
+      head, its orphan chunks retired where the read answered no row, and deleted again
+      where the read answered a deleted head the caller is served. N-1 refuses the call
+      409 (`head_unpublished`, or the 409 of a moved head) whichever reader the head
+      serves. Both builds refuse over a head the caller is served, and over any such head
+      at an address with a live document the caller is served under the target, where the
+      same call without the head deletes the document: that residual stays on N. So does
+      the dataset cleanup of a served deleted head deleted again below a head the caller
+      is not served, which reads every dataset id at the address with no version bound
+      (`datasets._ids`) and sends more statements where ClickHouse holds that head's
+      catalog row. N holds back the statement count, rows and bytes read of every
+      `knowledge.bulk_delete` request in an org that may hold a labelled row, from its
+      first statement, a refusal of its hold check before the claims included: its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 sends them, so the
+      figures it reports still grow with a head at an address that the caller is not
+      served, live or deleted. Both builds delete the same live documents, judge the same
+      served ones and file one record under the target that names every address. So during
+      the upgrade a call over such a head answers by the build that serves it. A rollback
+      needs no step, and the upgrade needs no operator step.
       `tests/unit/test_bulk_document_writes_labelled.py` and
       `tests/unit/test_knowledge_write_unpublished_head.py` check N's side; the
       mixed-version gate does not check this rule.

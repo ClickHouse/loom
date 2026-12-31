@@ -6841,12 +6841,12 @@ async def _bulk_delete_served(
     first, then the served ones in the namespace and the addresses served none, as
     `_bulk_delete` deletes them. An address whose namespace head, live or deleted, the
     caller is not served, with none served, is read, checked and counted as a missing one
-    is, and the figures dropped: no statement the call sends depends on that head. So is
-    an address whose head under the namespace is one the read leaves out (`_heads_above`,
+    is, and the figures dropped: no statement the call sends depends on that head. An
+    address whose head under the namespace is one the read leaves out (`_heads_above`,
     under the Postgres authority) that the caller is not served (`_may_serve_head`), with no
-    live document served there: no refusal tells that head from none. Where the read
-    answered a deleted head the caller is served, that one is deleted again, as it is with
-    no head above it."""
+    live document served there, goes as it goes with no head above it: no refusal tells
+    that head from none, a deleted head the caller is served is deleted again, and orphan
+    chunks are retired."""
     # not served: a write's prior rows; the write serves no text
     org, ns = input.org, input.namespace
     target = naming.target_of(ns)
@@ -6892,9 +6892,8 @@ async def _bulk_delete_served(
     read = dict.fromkeys(here, 0) | hidden | {d.source_uri: d.version for d in rows}
     above = await _heads_above(org, ns, read)
     # A head above the read that the caller is not served, at an address with no live
-    # document it is served under the namespace, refuses nothing. The address is left as it
-    # is, as one with a hidden head the read answered, unless that read answered a deleted
-    # head the caller is served, which is deleted again as it is with no head above it.
+    # document it is served under the namespace, refuses nothing, and the address goes as it
+    # goes with no head above it.
     unseen = {
         u
         for u, head in above.items()
@@ -6902,10 +6901,7 @@ async def _bulk_delete_served(
     }
     if kept := min(above.keys() - unseen, default=None):
         raise await head_refusal(org, ns, kept)
-    left = unseen - seen.keys()
-    here = [u for u in here if u not in left]
-    rows = [d for d in rows if d.source_uri not in left]
-    counted = sorted(hidden.keys() | left)
+    counted = sorted(hidden)
     stored_apart = apart[0].namespace if apart else ""
     if apart and (
         kept := await unpublished_head(org, stored_apart, {d.source_uri: d.version for d in apart})

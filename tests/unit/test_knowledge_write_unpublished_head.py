@@ -30,6 +30,7 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.domain import mark_notes, screen, write_outcome
+from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
@@ -437,6 +438,39 @@ def test_a_bulk_delete_deletes_again_a_served_tombstone_below_a_head_it_is_not_s
         ("a", {ONE: tombstone.version})
     ]
     assert store.documents[ONE] == tombstone
+
+
+def test_a_bulk_delete_retires_orphans_below_a_head_it_is_not_served_as_with_none(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """ONE holds no document row in ClickHouse and a chunk older than the orphan age, and
+    its head is one the read of the document leaves out that carries a removal the caller
+    does not hold. Fails when the call leaves that chunk and answers none, where the same
+    call with no head there retires it as an orphan and answers it: the answer, the chunks
+    retired, the governance records and the commits match that call's."""
+    _lacks_the_removal(monkeypatch)
+
+    async def mark_docs_superseded(
+        org: str, namespace: str, superseded: dict[str, int], *, when: Any
+    ) -> None:
+        for uri, below in superseded.items():
+            store._retire(uri, below, when)
+
+    monkeypatch.setattr(knowledge_repo, "mark_docs_superseded", mark_docs_superseded)
+    store.chunks.append({"namespace": "a", "source_uri": ONE, "doc_version": 1})
+    before = set(store.retired)
+
+    def call() -> tuple[Any, ...]:
+        out = asyncio.run(_bulk_delete_op()).model_dump()
+        seen = (out, store.retired - before, _filed(records), store.commits)
+        store.retired = set(before)
+        records.clear()
+        return seen
+
+    alone = call()
+    store.kept[ONE], store.kept_removed[ONE] = HEAD, (REMOVAL,)
+    assert call() == alone
+    assert alone[0]["deleted"][0]["chunks_tombstoned"] == 1 and alone[1] == {("a", ONE, 1)}
 
 
 def test_a_bulk_delete_refuses_an_unpublished_head_its_caller_is_served(

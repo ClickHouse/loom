@@ -5093,11 +5093,12 @@ tombstoned one included.
   the call's read of the address answered, one ClickHouse does not hold, is judged by the
   removals its head read returns. At an address where the caller is served no live
   document under the target, one it is not served refuses nothing: the address goes as it
-  goes without that head, left as one whose hidden head the read answered, or, where the
-  read answered a deleted head the caller is served, with that head deleted again. One it
-  is served refuses the call 409. Two residuals stay. Any such head over a live document
-  the caller is served refuses the call 409, served or not, as the commit of that
-  document's tombstone would, where the same call without the head deletes the document.
+  goes without that head, left as it is where the read answered a hidden head, its orphan
+  chunks retired where the read answered no row, and a deleted head the caller is served
+  deleted again. One it is served refuses the call 409. Two residuals stay. Any such head
+  over a live document the caller is served refuses the call 409, served or not, as the
+  commit of that document's tombstone would, where the same call without the head deletes
+  the document.
   And a served deleted head deleted again below a head the caller is not served has its
   datasets cleared by a read of every dataset id at the address with no version bound
   (`datasets._ids`), so where ClickHouse holds the hidden head's catalog row the call
