@@ -30896,7 +30896,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the same rows. A rollback needs no step. `tests/unit/test_snapshot_hidden_heads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1170. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
+1177. **`namespace.rollback` judges the namespace's own keys as it judges the shadow's
       when a removal hides rows of the namespace from its caller, and under Postgres waits
       only for the revisions its caller reads** (no migration, no setting, no wire field;
       no stored row changes shape). On N, when the caller's label scope leaves out rows of
