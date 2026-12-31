@@ -133,7 +133,7 @@ MAX_PREVIEW_ADDRESSES = decision_lineage.REMOVAL_EFFECTS_MAX
 _TITLE_CUT = 120  # not a setting: a refusal's title length
 _TARGET_LIMIT = (
     "A legal hold takes up to 500 targets, and for an admin whose labels may hide a "
-    "document each address a link is held at counts as one. Add a source instead of its "
+    "document, each address a link is held at counts as one. Add a source instead of its "
     "documents, or place a second hold for the same matter."
 )
 _HOLD_LIMIT = (
@@ -1413,9 +1413,10 @@ async def _change(
         )
     if len(kept) + len(fresh) > MAX_TARGETS:
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
-    # A narrowed caller's document value holds each of its forms, one the hold names too.
-    every_document = scope.leaves_out(hold.namespace)
-    asked = [t for t in add if t.key() not in named or (every_document and t.kind == "document")]
+    # A narrowed caller's document value holds each of its forms, so one the hold names
+    # is taken again for the forms the hold lacks.
+    narrowed = scope.leaves_out(hold.namespace)
+    asked = [t for t in add if t.key() not in named or (narrowed and t.kind == "document")]
     added = [t for t in add if t not in asked]
     if asked:
         added += await _validated(org, hold.namespace, asked, scope, write=write, taken=taken)
@@ -1586,12 +1587,12 @@ async def handle_knowledge_legal_hold_update(
         raise ValidationError("send add_targets, remove_targets or reason")
     if input.add_targets and not input.dry_run:
         _refuse_placement(await placement())
-    add, remove = _targets(input.add_targets), _targets(input.remove_targets)
+    add, to_remove = _targets(input.add_targets), _targets(input.remove_targets)
     scope = await _op_scope(org, ns)
     hold = await _stored_hold(org, ns, no)
-    remove = await _of_hold(org, ns, hold, remove, scope)
+    remove = await _of_hold(org, ns, hold, to_remove, scope)
     change = await _change(org, hold, add, remove, input.reason, scope, write=not input.dry_run)
-    # Links are taken once, before the lease: under it the targets taken are sent.
+    # Added links are taken once, before the lease: under it the targets taken are sent.
     add = change.added
     _reason_changed.set(change.reason != hold.reason)
     wr, digest = await would_run(org, ns, hold, change.removed)
@@ -1613,6 +1614,10 @@ async def handle_knowledge_legal_hold_update(
         await _fleet_enforces_holds()
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
+        if scope.leaves_out(ns):
+            # Which forms a narrowed removal keeps depends on the hold's other targets: a
+            # link added since the first pass keeps the forms it shares.
+            remove = await _of_hold(org, ns, hold, to_remove, scope)
         change = await _change(org, hold, add, remove, input.reason, scope, write=True, taken=True)
         _reason_changed.set(change.reason != hold.reason)
         wr, digest = await would_run(org, ns, hold, change.removed)

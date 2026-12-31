@@ -182,7 +182,7 @@ describe("PlaceLegalHoldDialog", () => {
     expect(placeErrorCopy(refusal(400, "BAD_CONFIG", { reason: "hold_limit" })).text).toMatch(/200 active legal holds/);
     const targets = placeErrorCopy(refusal(400, "BAD_CONFIG", { reason: "target_limit" })).text;
     expect(targets).toMatch(/up to 500 targets/);
-    expect(targets).toMatch(/when your labels may hide a document each address a link is held at counts as one/);
+    expect(targets).toMatch(/when your labels may hide a document, each address a link is held at counts as one/);
     const ns = placeErrorCopy(
       refusal(400, "BAD_CONFIG", { reason: "table_ttl", ttl: "namespace", retention_days: 30 }),
     );

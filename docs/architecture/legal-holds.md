@@ -564,7 +564,10 @@ the forms of it the hold lacks. A value in `remove_targets` or get's `if_removed
 hold names is that target alone, as for any admin, so removing a link's text keeps its
 other forms. Another value names each of its forms that is a target of the hold, less any
 form a target the removal keeps also gives: two links in one channel-day keep that day
-held while either stays. A value that names none of them is refused as `unknown_target`.
+held while either stays. An update takes these forms again under the lease from the stored
+hold, so a link another admin added meanwhile keeps the forms it shares, and a confirmed
+removal that so changed answers `preview_stale`. A value that names none of them is
+refused as `unknown_target`.
 Only an admin whose labels hide no row of the namespace has a link held as the one
 address it resolves to, and is refused a value that names no document with
 `unknown_document`, the answer a mistyped address gets.

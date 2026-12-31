@@ -2299,15 +2299,71 @@ def test_removing_a_link_the_hold_does_not_name_keeps_the_forms_its_other_target
     corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when, for an admin whose labels hide a row of the namespace, removing a link
-    whose text the hold does not name lets go a form another document target's forms
-    also give (the channel-day the second link is stored in), or keeps one of its own
-    forms that no other target gives."""
+    whose text the hold does not name, or naming it in get's `if_removed`, lets go a form
+    another document target's forms also give (the channel-day the second link is stored
+    in), or keeps one of its own forms that no other target gives."""
     seeded = list(dict.fromkeys(_THREAD.forms[1:] + _MESSAGE.forms))  # the channel-day once
     corpus.seed(8, ("source", "b"), *(("document", a) for a in seeded))
-    targets, _written = _hold_after(corpus, monkeypatch, hiding=True, remove_targets=[_doc(_REPLY)])
+    targets, [written] = _hold_after(
+        corpus, monkeypatch, hiding=True, remove_targets=[_doc(_REPLY)]
+    )
     own = set(_THREAD.forms) - set(_MESSAGE.forms)  # the bare link and the thread
-    assert targets == [("source", "b"), *(("document", a) for a in seeded if a not in own)]
+    kept = [("document", a) for a in seeded if a not in own]
+    assert targets == [("source", "b"), *kept]
+    assert written == [("source", "b", "id-b"), *((k, v, "") for k, v in kept)]
     assert _THREAD.readable in _MESSAGE.forms  # the channel-day both links name
+    corpus.doc(_THREAD.hidden, "a", title="Thread", reach_removed=[LAPSED])
+    corpus.doc(_THREAD.readable, "c", title="Readable")
+    answer, *_ = _told(corpus, _get_of("H-8", if_removed=[_doc(_REPLY)]))
+    assert [d["source_uri"] for d in answer["documents"]] == [_THREAD.hidden]
+
+
+def _get_of(hold_id: str, **kw: Any) -> Callable[[], Any]:
+    body = KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+    return lambda: legal_holds.handle_knowledge_legal_hold_get(body)
+
+
+# A second spelling of the reply's link: every form of it but the text is one of `_REPLY`'s.
+_AGAIN = _REPLY + "&cid=C0123ABCD"
+
+
+def test_a_removal_whose_every_form_on_the_hold_a_kept_target_gives_is_refused(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, removing (or
+    naming in get's `if_removed`) a second spelling of a link the hold names lets go a
+    form the named link still gives, or is not refused as no target of the hold, with
+    nothing written."""
+    assert _Named(_AGAIN, hidden="").forms[1:] == _THREAD.forms[1:]
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms))
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    for call in (
+        _change("H-8", remove_targets=[_doc(_AGAIN)], dry_run=True),
+        _change("H-8", remove_targets=[_doc(_AGAIN)]),
+        _get_of("H-8", if_removed=[_doc(_AGAIN)]),
+    ):
+        status, detail, *_, written = _told(corpus, call)
+        assert (status, detail["reason"], written) == (422, "unknown_target", [])
+
+
+def test_a_narrowed_removal_of_values_the_hold_names_reads_no_form(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, a removal or a
+    get `if_removed` whose every document value the hold names reads the namespace's Slack
+    workspaces to take forms, before the lease or under it; one naming another link does."""
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms))
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+
+    def reads(**kw: Any) -> list[int]:
+        *_, dry, _ = _told(corpus, _change("H-8", dry_run=True, **kw))
+        *_, wet, _ = _told(corpus, _change("H-8", **kw))
+        *_, got, _ = _told(corpus, _get_of("H-8", if_removed=kw["remove_targets"]))
+        return [sent.count("slack_team_ids") for sent in (dry, wet, got)]
+
+    assert reads(remove_targets=[_doc(_REPLY)]) == [0, 0, 0]
+    corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]), version=2)
+    assert reads(remove_targets=[_doc(_REPLY)]) == [1, 2, 1]
 
 
 def test_adding_a_value_the_hold_names_holds_its_other_forms(
@@ -2333,6 +2389,55 @@ def test_adding_a_value_the_hold_names_holds_its_other_forms(
     monkeypatch.setattr(leases, "cluster_lease", removed_meanwhile)
     targets, written = _hold_after(corpus, monkeypatch, hiding=True, add_targets=[_doc(_REPLY)])
     assert sorted(targets) == sorted([("source", "b"), *(("document", a) for a in _THREAD.forms)])
+
+
+def _message_added_meanwhile(w: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """H-8 over source b and every form of the reply's link but its text, and a lease that
+    first stores H-8 again with `_MESSAGE`'s forms added, as another admin's update between
+    an update's two passes does. The document targets of that version, in order."""
+    w.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]))
+    both = list(dict.fromkeys(_THREAD.forms[1:] + _MESSAGE.forms))  # the channel-day once
+    real_lease = w.cluster_lease
+
+    def added_meanwhile(name: str, **kw: Any) -> Any:
+        w.seed(8, ("source", "b"), *(("document", a) for a in both), version=2)
+        return real_lease(name, **kw)
+
+    monkeypatch.setattr(leases, "cluster_lease", added_meanwhile)
+    return both
+
+
+def test_a_removal_keeps_the_forms_a_link_added_before_its_lease_shares(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, for an admin whose labels hide a row of the namespace, removing a link
+    the hold does not name lets go a form that a link added between the two passes also
+    gives (the channel-day both links are stored in)."""
+    both = _message_added_meanwhile(corpus, monkeypatch)
+    targets, [meanwhile, written] = _hold_after(
+        corpus, monkeypatch, hiding=True, remove_targets=[_doc(_REPLY)]
+    )
+    assert meanwhile == [("source", "b", "id-b"), *(("document", a, "") for a in both)]
+    own = set(_THREAD.forms) - set(_MESSAGE.forms)  # the bare link and the thread
+    kept = [("document", a) for a in both if a not in own]
+    assert ("document", _THREAD.readable) in kept
+    assert targets == [("source", "b"), *kept]
+    assert written == [("source", "b", "id-b"), *((k, v, "") for k, v in kept)]
+
+
+def test_a_confirmed_removal_whose_forms_changed_before_its_lease_is_stale(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, waiting: list[WouldRun]
+) -> None:
+    """Fails when a narrowed admin's removal that lets something run is applied with the
+    hash of a dry run that let go a form a link added before the lease now keeps."""
+    _hidden_heads(monkeypatch, corpus, hiding=True)
+    remove = [_doc(_REPLY)]
+    _message_added_meanwhile(corpus, monkeypatch)
+    preview = update("H-8", remove_targets=remove, dry_run=True).would_run.preview_sha256
+    with pytest.raises(PreconditionFailedError) as e:
+        update("H-8", remove_targets=remove, confirm="H-8", preview_sha256=preview)
+    assert e.value.extra["reason"] == "preview_stale"
+    assert corpus.writes == []
 
 
 _DRIVE_LINKS = [f"https://drive.google.com/file/d/F{n:04d}/view" for n in range(251)]

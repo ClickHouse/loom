@@ -2631,7 +2631,7 @@ document by instead: the value as typed and each of its other forms, a link's th
 channel-day among them, so one link can add several targets, a copy you cannot read is
 held too, and nothing is refused as `unknown_document`. Removing a target the hold names
 removes that target alone; removing another value removes each of its forms the hold names
-that no other target's forms give. The answers of `place`, `update` and a `release` that
+that no kept target's forms give. The answers of `place`, `update` and a `release` that
 releases show a copy you cannot read as an address that holds nothing; `get`, `list` and a
 release dry run read every document
 ([who sees a hold](../../architecture/legal-holds.md#who-sees-a-hold)). While a hold

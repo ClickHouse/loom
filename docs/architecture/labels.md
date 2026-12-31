@@ -3880,8 +3880,8 @@ document by (`sources.document_address_forms`: the value as typed, then its othe
 read from the text and the namespace's Slack team ids alone, so no document is read to
 take it and a copy the caller does not read is held; a value the hold names adds the
 forms it lacks. A removed value, or one in get's `if_removed`, is that target alone when
-the hold names it, and otherwise each of its forms the hold names that no form of a kept
-target gives, read the same way. `place`, `update` and a `release` that releases answer a
+the hold names it, and otherwise each of its forms the hold names that no kept target's
+forms give, read the same way. `place`, `update` and a `release` that releases answer a
 document target's title and coverage count as the caller is served its head
 (`store.source_tags_of` with the scope's condition), so a hidden copy answers as an
 address that holds nothing. Every hold answer, `get` and `list` included, reads whether a
