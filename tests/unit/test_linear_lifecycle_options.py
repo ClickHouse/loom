@@ -414,7 +414,15 @@ def test_an_update_narrowed_to_an_audience_answers_no_team_item_of_a_source_with
     out, marked, subject, listed = _narrowed_row(added, monkeypatch)
     assert (out.items, out.added, out.removed) == ([], [], [])
     assert out.items == listed.items and marked is False
-    assert (subject["added"], subject["removed"]) == ([], [])
+    assert subject == {
+        "org": ORG,
+        "namespace": NS,
+        "name": "tracker",
+        "added": [],
+        "removed": [],
+        "include": None,
+        "mine_decisions": None,
+    }
     assert not any(team in out.model_dump_json() for team in (eng, ops, sec))
     assert [i["id"] for i in _stored(world).items] == [eng, ops, sec]
 
@@ -426,6 +434,17 @@ def test_an_update_narrowed_to_an_audience_answers_no_team_item_of_a_source_with
 
     out, _, _, listed = _narrowed_row(_update(rate_budget={"declared_rps": 0.5}), monkeypatch)
     assert out.items == listed.items == []
+
+    sent_again = _update(add_items=[{"type": "team", "id": eng}])
+    out, _, _, _ = _narrowed_row(sent_again, monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [])
+    assert _stored(world).items == [{"type": "team", "id": eng}, {"type": "team", "id": sec}]
+
+    replaced = {"type": "team", "id": eng, "include": ["issues"]}
+    out, _, subject, _ = _narrowed_row(_update(add_items=[replaced]), monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [])
+    assert (subject["added"], subject["removed"]) == ([], [])
+    assert _stored(world).items == [{"type": "team", "id": sec}, replaced]
 
     async def _probe(*a: Any, **kw: Any) -> source_probes.Probe:
         return source_probes.Probe(documents=1)  # the project is there
@@ -441,11 +460,15 @@ def test_an_update_narrowed_to_an_audience_answers_no_team_item_of_a_source_with
     assert _stored(world).items == [project]
 
     again = {"type": "team", "id": eng}
-    out = asyncio.run(
-        app.handle_knowledge_source_update(_update(add_items=[again], remove_items=[project]))
-    )
-    assert out.added == out.items == [again]
-    assert out.removed == [project]
+    back = _update(add_items=[again], remove_items=[project])
+    out, _, subject, _ = _narrowed_row(back, monkeypatch)
+    assert (out.items, out.added, out.removed) == ([], [], [project])
+    assert (subject["added"], subject["removed"]) == ([], [project])
+    assert _stored(world).items == [again]
+
+    out = asyncio.run(app.handle_knowledge_source_update(_update(add_items=[replaced])))
+    assert out.added == out.items == [replaced]
+    assert out.removed == [again]
 
 
 @pytest.mark.parametrize("options", [{}, NAMESPACE], ids=["no_option", "attested"])
@@ -463,6 +486,9 @@ def test_an_update_narrowed_to_an_audience_answers_the_team_items_no_turn_has_li
     assert out.added == [{"type": "team", "id": sec}]
     assert [i["id"] for i in out.items] == [eng, ops, sec]
     assert out.items == listed.items
+    removed = _update(remove_items=[{"type": "team", "id": ops}])
+    out, _, _, _ = _narrowed_row(removed, monkeypatch)
+    assert out.removed == [{"type": "team", "id": ops, "include": ["issues"]}]
 
 
 def test_a_source_of_projects_takes_no_lifecycle_option(
