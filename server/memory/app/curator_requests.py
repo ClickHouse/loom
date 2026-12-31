@@ -19,12 +19,12 @@ holds every revision the namespace committed (`pg_validation.published_reads`); 
 that wait, or with Postgres down, the call answers that 503.
 
 A proposal stored in the derived shadow is passed over, since the worker never asks about
-one, and of an id's other rows the one the worker would read is judged. The request row
-holds ids, keyed hash prefixes and counts. The requester is named in the audit row alone,
-which holds counts and the request's id, and carries the removal entries of the proposals
-asked about, so that no reader whose label scope leaves one out is served counts of it
-(docs/architecture/curator.md). The label scope decides the call's store figures before
-its first read, as for `curator.status`.
+one, and of an id's other rows the caller reads, the one the worker would read is judged.
+The request row holds ids, keyed hash prefixes and counts. The requester is named in the
+audit row alone, which holds counts and the request's id, and carries the removal entries
+of the proposals asked about, so that no reader whose label scope leaves one out is
+served counts of it (docs/architecture/curator.md). The label scope decides the call's
+store figures before its first read, as for `curator.status`.
 """
 
 from __future__ import annotations
@@ -92,9 +92,8 @@ class _Plan:
     chosen: list[tuple[str, str]] = field(default_factory=list)
     # The cut text of each proposal asked about, in the order of `asked`.
     texts: list[str] = field(default_factory=list)
-    # Every row of the namespace's own name read of each proposal asked about: what the
-    # counts and the estimate of the audit row turn on. A proposal passed over counts as
-    # a missing id does.
+    # The row judged of each proposal asked about: what the counts and the estimate of
+    # the audit row turn on. A proposal passed over counts as a missing id does.
     counted: list[Mapping[str, Any]] = field(default_factory=list)
 
 
@@ -237,8 +236,8 @@ async def _plan(
     namespace reads as a missing one. An id that is no UUID is not bound. A row stored
     in the derived shadow is passed over: the worker reads the namespace under the plain
     filter, which holds no shadow row, so it would never ask about one. Of an id's rows
-    under the namespace's own name, the one the worker would read is judged: the newest
-    that is neither marked `high` nor `scoped`, else the newest."""
+    under the namespace's own name that the caller reads, the one the worker would read
+    is judged: the newest that is neither marked `high` nor `scoped`, else the newest."""
     sent = list(dict.fromkeys(memory_ids))
     found = await store.chosen_rows(org, namespace, [i for i in sent if codes.is_memory_id(i)])
     # Each id's rows, newest first as the statement answers them.
@@ -267,7 +266,7 @@ async def _plan(
     plan = _Plan()
     for memory_id in sent:
         row = rows.get(memory_id)
-        if row is None and memory_id in shadow and memory_id not in target:
+        if memory_id in shadow and memory_id not in target:
             # The caller reads the row, so its key tells it nothing new.
             key = shadow[memory_id]["memory_key"]
             plan.passed_over.append(_passed(memory_id, codes.PASSED_LABELLED, key))
@@ -286,7 +285,7 @@ async def _plan(
         plan.asked.append(CuratorAsked(memory_id=memory_id, memory_key=row["memory_key"]))
         plan.chosen.append((memory_id, prefix))
         plan.texts.append(text or "")
-    plan.counted = [r for a in plan.asked for r in target[a.memory_id]]
+    plan.counted = [rows[a.memory_id] for a in plan.asked]
     return plan
 
 

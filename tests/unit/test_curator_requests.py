@@ -689,8 +689,8 @@ async def test_a_proposal_stored_in_the_shadow_is_passed_over_by_its_own_code(
     """Fails when a request asks about, files, prices or audits a proposal stored in the
     derived shadow, or answers one its caller reads as missing. The worker reads the
     namespace under the plain filter, which holds no shadow row, so it never asks about
-    one; and the request row's `asked`, which `curator.status` serves, and the audit row
-    would count a proposal a reader the label hides may not know of."""
+    one: the request row's `asked` and the estimate would count a call never made, and
+    the audit row a proposal a reader the label hides may not know of."""
     shadow = naming.shadow_of(NS)
     labelled = {"namespace": shadow, "input_namespaces": ["fin#0"], "label_set_id": 7}
     # The id of a proposal of the namespace's own name can also name a person's kept
@@ -806,12 +806,16 @@ async def test_the_audit_row_carries_the_removal_of_each_proposal_it_asks_about(
     """Fails when the audit row of a filed request counts a proposal that carries a
     removal and does not carry its entry: `audit.list` would serve its `asked`,
     `passed_over` and estimate to a reader whose label scope leaves the proposal out. A
-    proposal passed over counts as a missing id does, so its removal rides no row, and a
-    request that asks about no such proposal stores no label."""
+    proposal passed over counts as a missing id does, so its removal rides no row; so
+    does a copy of an asked id that the plan does not judge, which no count turns on;
+    and a request that asks about no such proposal stores no label."""
     removal, other = "fin#0:default_label", "hr#0:default_label"
+    # A newer copy of the second id, marked high, is not the row the worker reads.
+    copy = _proposal(2, version=2, high=True, memory_key="deploy/fact-2-copy")
     world.proposals = [
         _proposal(1, reach_removed=[removal]),
         _proposal(2),
+        {**copy, "reach_removed": [other]},
         _proposal(3, high=True, reach_removed=[other]),
     ]
     sent = await _call([_id(1), _id(2), _id(3)], dry_run=False)

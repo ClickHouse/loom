@@ -946,9 +946,9 @@ async def chosen_rows(
     `namespace` it is stored under with its label columns: the plan passes over a row
     of the shadow, and the audit row of a filed request carries the removals of the
     others (`audit_label.subject_field`). Every row of an id is answered, the newest
-    first (`_OPINION_ROWS_SORT`). An id of a
-    decided or deleted row, of another namespace, or of a row the caller's label scope
-    leaves out, answers nothing. No value is read."""
+    first (`_OPINION_ROWS_SORT`). An id of a decided or deleted row, of another
+    namespace, or of a row the caller's label scope leaves out, answers nothing. No
+    value is read."""
     if not ids:
         return []
     params: dict[str, Any] = {"org": org, "ids": list(ids)}
