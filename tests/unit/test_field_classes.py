@@ -802,7 +802,8 @@ async def test_a_read_looks_for_a_value_composed_and_decomposed(
     assert written not in (stored, form)
     composed = unicodedata.normalize("NFC", written)
     assert composed == unicodedata.normalize("NFC", form or stored)
-    # The stored spelling, composed or decomposed, is the text's only where no form is named.
+    # The text spells the stored spelling, composed or decomposed, exactly where no form
+    # is named.
     assert (composed == unicodedata.normalize("NFC", stored)) is (form is None)
     world.value(item[1], stored, ns="a")
 
@@ -1225,9 +1226,9 @@ def test_a_word_written_with_marks_that_holds_a_spelling_many_times_is_one_range
 def test_a_cut_text_that_holds_no_part_of_a_spelling_asks_for_no_word_as_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a text past ASCII that is cut on both sides and holds neither a spelling
-    nor the part of one on a side asks for the test of a place inside a word as written,
-    which the first text to ask builds."""
+    """Fails when a text past ASCII that is cut on both sides and holds neither a
+    spelling nor the part of one on a side asks for the test of a place inside a word
+    as written, which the first text to ask builds."""
     asked: list[re.Pattern[str]] = []
 
     def counted() -> re.Pattern[str]:

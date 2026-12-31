@@ -40,8 +40,8 @@ WORD: Final = rf"[^\W{_RANGES}]"
 INSIDE_A_WORD: Final = re.compile(rf"(?<={WORD})(?={WORD})")
 # One character of such a script.
 UNSPACED: Final = re.compile(f"[{_RANGES}]")
-# One mark written on a Han ideograph, the four tone marks (U+302A to U+302D) and the two
-# reading marks (U+16FF0, U+16FF1): marks of such a script that stand outside its ranges.
+# One mark written on a Han ideograph, the four tone marks (U+302A to U+302D) and the
+# two reading marks (U+16FF0, U+16FF1): marks of such a script outside its ranges.
 _IDEOGRAPH_MARKS: Final = re.compile("[\u302a-\u302d\U00016ff0\U00016ff1]")
 
 
