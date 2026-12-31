@@ -1581,7 +1581,12 @@ async def _publish(
             )
             # an ingested document's chunks follow its blocks: no key output keyed them
             effects = WriteContext.stored(
-                row, route="knowledge.ingest", actor=row["actor"], prior=prior, keys_digest=""
+                row,
+                route="knowledge.ingest",
+                actor=row["actor"],
+                prior=prior,
+                keys_digest="",
+                answers=False,
             )
             await _current(job)  # a deleted job writes no document row
             values = await _insert_held(job, parsed, revision, now, prior)
@@ -3046,6 +3051,7 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
                 actor=RECHECK_HIDDEN_ACTOR,
                 prior=head,
                 keys_digest=keys,
+                answers=False,
             )
             await _current(job)  # a deleted job writes no document row
             in_flight = True

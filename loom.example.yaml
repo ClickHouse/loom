@@ -7789,7 +7789,8 @@ settings:
   # "off" reads the value vector only; "auto" turns it on per namespace when its
   # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in
   # the background once memory_search_key_axis_auto_ttl_seconds old; a failed first
-  # probe reads as off). A per-request `key_axis` wins. [live]
+  # probe reads as off), and is off for a caller bound below the namespace or whose
+  # labels hide rows of it. A per-request `key_axis` wins. [live]
   # memory_search_key_axis: "auto"
 
   # "auto" key-axis threshold: share of a namespace's keys written more than once. 0.05

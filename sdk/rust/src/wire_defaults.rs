@@ -24073,6 +24073,12 @@ fn default_org_embedding_endpoint_output_fallback_to_deployment() -> bool {
 fn default_org_embedding_endpoint_output_concurrency() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_org_embedding_endpoint_output_model() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_embedding_endpoint_output_dims() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_verified_space_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }

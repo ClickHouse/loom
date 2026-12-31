@@ -672,7 +672,8 @@ def test_the_journal_files() -> None:
         "536_org_embedding_endpoints.sql",
         "537_ledger_reserved_namespace_index.sql",
         "538_namespace_embedding_route_host.sql",
-        "539_derived_facts_content_sha256.sql",
+        "539_document_mark_labels.sql",
+        "540_derived_facts_content_sha256.sql",
     ]
 
 
