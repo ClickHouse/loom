@@ -482,6 +482,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.decision_mining._discover": "writer",
     "knowledge.app.decision_mining._heads": "writer",
     "knowledge.app.decision_mining._pend": "writer",
+    # the documents of its sources stored in a home's derived shadow alone, which take no
+    # row and are never mined: the pass's outcome counts them
+    "knowledge.app.decision_mining._stored_apart": "count",
     # a facet count's check that the committed head of one copy of each admitted access
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",
@@ -512,6 +515,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts_by_writer": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    # whether an address holds a live document in its namespace's derived shadow, which a
+    # decision extraction refuses, naming only the address its operator asked for
+    "knowledge.app.document_reads.stored_apart": "count",
     "knowledge.app.document_reads.note_documents": "audit note",
     "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",

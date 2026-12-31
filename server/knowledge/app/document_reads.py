@@ -2179,6 +2179,27 @@ async def ordinary_row(input: KnowledgeGetInput) -> DocumentRow | None:
     return await _ordinary_get_row(input)
 
 
+async def stored_apart(input: KnowledgeGetInput) -> bool:
+    """Whether the address holds a live document in the derived shadow of its namespace's
+    target: one stored under a label that names a namespace or a person, or carries items.
+    A run with no caller is served the target's document alone (`ordinary_read`), so it
+    reads such a document as none; it asks this to say why it mines nothing there. The
+    head is read without its text, and no answer serves it. False under a caller, whose
+    read served what its labels admit there and may not learn of a row they hide."""
+    from server.auth import context
+    from server.knowledge.store import documents as documents_repo
+
+    if context.current_auth() is not None:
+        return False
+    target = naming.target_of(input.namespace)
+    if naming.is_reserved_name(target):
+        return False  # a mirror or a code store has no derived shadow
+    found = await documents_repo.head_columns(
+        input.org, naming.shadow_of(target), [input.source_uri], (), deleted=False, own_write=True
+    )
+    return bool(found)
+
+
 async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound or a
