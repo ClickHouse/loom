@@ -177,7 +177,7 @@ BASELINE = {
     # not read, and why a set-back did not read a move's source shard: a store's error text
     # in the report or the refusal `loom content restore` prints and in the finding `loom
     # doctor` prints, each to the operator who ran it; no op answers it.
-    "server/knowledge/app/content_restore.py": 3,
+    "server/knowledge/app/content_restore.py": 2,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,

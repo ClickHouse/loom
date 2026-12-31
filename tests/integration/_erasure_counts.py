@@ -1,11 +1,12 @@
 """An erasure's counts, as the stored rows keep them for a test whose caller is withheld
 them.
 
-A caller with a principal reads a namespace, namespace-list or user erasure's receipt
-without its counts (`receipts.counts_withheld`), and with `LOOM_AUTH_REQUIRED` off the
-server still verifies a token a request sends, so every receipt a test reads with a
-minted token is withheld. `withheld` checks that shape; the counts are read from where
-they are kept: the steps and census from the `erasure.completed` audit row (`kept`), the
+A caller with a principal reads a user erasure's receipt without its counts
+(`receipts.uncounted`), and a namespace or namespace-list erasure's with none but those of
+the steps and stores its scope reaches (`count_readers.cut_for`). With
+`LOOM_AUTH_REQUIRED` off the server still verifies a token a request sends, so this holds
+for every receipt a test reads with a minted token. `withheld` checks that shape; every
+count is read from where it is kept: the steps and census from the `erasure.completed` audit row (`kept`), the
 census, the stores reached, the rows a label reach plan left outside and the owner
 notices' documents from the terminal ledger row (`ledger_census`, `ledger_reached`,
 `derived_outside`, `notice_documents`), and the documents a legal hold keeps from the
@@ -20,6 +21,12 @@ from typing import Any
 
 from server.core.naming import target_of
 from server.erasure.app import label_reach
+from server.erasure.domain.count_readers import (
+    NAMESPACE_STEPS,
+    NAMESPACE_STORES,
+    SCOPES,
+    WITHHELD_NOTE,
+)
 from server.erasure.domain.owner_notices import notices_of
 from server.knowledge.domain.legal_holds import hold_label
 from tests.integration._resources import ch_client_from_env
@@ -27,15 +34,34 @@ from tests.integration._resources import ch_client_from_env
 
 def withheld(receipt: dict[str, Any]) -> None:
     """A receipt as a caller with a principal reads it (an `erasure.request` answer or an
-    `erasure.status`): its steps by name, each without its rows, its stores reached
-    without their counts, and no census, residue or held document count."""
+    `erasure.status`): no census or residue, its steps by name and its stores reached. A
+    completed namespace or namespace-list erasure's may tell the counts of the steps and
+    stores the tables of `count_readers` name and the held documents; any other tells no
+    count at all. A status names its scope; a request's answer, which does not, notes the
+    steps it cut."""
     assert receipt["counts_withheld"] is True, receipt
     assert receipt["census"] is None and receipt["residue"] == {}, receipt
     assert receipt["residue_count"] == 0, receipt
-    assert {s["rows_affected"] for s in receipt.get("steps") or []} <= {0}, receipt
-    assert all(c["residue"] is None for c in receipt.get("copies_reached") or []), receipt
-    assert receipt.get("held_skipped") is None, receipt
     assert receipt.get("derived_outside_scope") is None, receipt
+    steps, stores = receipt.get("steps") or [], receipt.get("copies_reached") or []
+    if receipt["status"] == "completed" and (
+        receipt["scope_type"] in SCOPES
+        if "scope_type" in receipt
+        else any(s["notes"] == WITHHELD_NOTE for s in steps)
+    ):
+        steps = [s for s in steps if s["step"] not in NAMESPACE_STEPS]
+        stores = [
+            c
+            for c in stores
+            if c["store"] not in NAMESPACE_STORES
+            or (c["step"] and c["step"] not in NAMESPACE_STEPS)
+        ]
+        assert {s["rows_affected"] for s in steps} <= {0}, receipt
+        assert all(c["residue"] is None for c in stores), receipt
+        return
+    assert {s["rows_affected"] for s in steps} <= {0}, receipt
+    assert all(c["residue"] is None for c in stores), receipt
+    assert receipt.get("held_skipped") is None, receipt
     assert {n["documents"] for n in receipt.get("owner_notices") or []} <= {None}, receipt
     assert {w["documents"] for w in receipt.get("waiting_on_holds") or []} <= {0}, receipt
 

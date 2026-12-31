@@ -23,6 +23,7 @@ from server.core.naming import new_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput, ErasureStatusInput
 from server.erasure.app import saga
 from server.erasure.app.handlers import handle_erasure_status
+from server.erasure.domain.count_readers import NAMESPACE_STORES
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import recovery
@@ -53,12 +54,11 @@ async def admin(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[A
 
 def _check_reach(answer: dict[str, Any], ch: Any) -> dict[str, dict[str, Any]]:
     """The stores the ledger row records, by key, beside the answer's: the answer, to a
-    caller with a principal, names each store once with its step, note and times and
-    without its counts, and the ledger row has every census key once, each with nothing
-    left."""
+    caller with a principal, names each store once with its step, note and times, and with
+    the ledger row's counts where the receipt tells them (`NAMESPACE_STORES`), and the
+    ledger row has every census key once, each with nothing left."""
     erasure_counts.withheld(answer)
     shown = answer["copies_reached"]
-    assert {(r["residue"], r["rows"]) for r in shown} == {(None, None)}
     assert all(r["label"] for r in shown)
     census = erasure_counts.ledger_census(ch, answer["erasure_id"])
     reached = erasure_counts.ledger_reached(ch, answer["erasure_id"])
@@ -67,6 +67,11 @@ def _check_reach(answer: dict[str, Any], ch: Any) -> dict[str, dict[str, Any]]:
     assert [r["store"] for r in shown] == stores
     assert [(r["step"], r["note"]) for r in shown] == [(r["step"], r["note"]) for r in reached]
     by_store = {r["store"]: r for r in reached}
+    for r in shown:
+        if (r["residue"], r["rows"]) != (None, None):
+            kept = by_store[r["store"]]
+            assert r["store"] in NAMESPACE_STORES, r
+            assert (r["residue"], r["rows"]) == (kept["residue"], kept["rows"]), r
     for key in census:
         assert by_store[key]["residue"] == 0, by_store[key]
     caches = by_store["process_caches"]

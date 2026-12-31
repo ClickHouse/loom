@@ -297,7 +297,7 @@ async def test_a_namespace_erasure_cuts_a_running_transcription_and_counts_it(
     assert at < _step(out["steps"], "documents.tombstone")[0]
     audited = await _audited(ch, out["erasure_id"])
     assert [s for s in audited["steps"] if s["step"] == CUT] == [
-        {**out["steps"][at], "rows_affected": 1}
+        {**out["steps"][at], "rows_affected": 1, "notes": ""}
     ]
     assert audited["census"]["loom.knowledge_ingestions"] == 0
     # The call answered nothing: no booking, and no transcript stored.
