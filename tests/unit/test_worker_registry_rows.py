@@ -15,7 +15,6 @@ import importlib
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -26,6 +25,7 @@ import pytest
 from server.core.sentence_cut import first_sentence
 from server.settings import Settings
 from server.workers import registry
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 _FIELDS = Settings.model_fields
@@ -131,9 +131,7 @@ print(json.dumps({
 }))
 """
     env = {"PATH": os.environ.get("PATH", ""), "LOOM_ENV_FILE": "", "PYTHONPATH": str(ROOT)}
-    out = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, env=env, cwd=ROOT, timeout=60
-    )
+    out = run_inner([sys.executable, "-c", probe], env=env, cwd=ROOT)
     assert out.returncode == 0, out.stderr[-2000:]
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got["specs"] == got["always_on"]
@@ -377,9 +375,7 @@ print(json.dumps({
 }))
 """
     env = {"PATH": os.environ.get("PATH", ""), "LOOM_ENV_FILE": "", "PYTHONPATH": str(ROOT)}
-    out = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, env=env, cwd=ROOT, timeout=60
-    )
+    out = run_inner([sys.executable, "-c", probe], env=env, cwd=ROOT)
     assert out.returncode == 0, out.stderr[-2000:]
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got == {"described": len(_ROWS), "imported": [], "preloaded": []}

@@ -18,7 +18,7 @@ from typing import Any, Final, NamedTuple
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import (
     audit_label,
@@ -56,7 +56,6 @@ from server.core.hashing import served_content_sha256, sha256_value_json
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
-from server.core.principals import subject_in
 from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.per_item_facts import caller_own_kept
@@ -2233,12 +2232,11 @@ async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
-    auth = current_auth()
     await audit.emit(
         "memory.delete_version",
         org=input.org,
         namespace=input.namespace,
-        actor=subject_in(auth, input.org) if auth is not None else "anonymous",
+        actor=caller_in(input.org) or "anonymous",
         subject={**audit.input_subject(input), "outcome": "deferred"},
         request_id=request_id_var.get() or "",
     )

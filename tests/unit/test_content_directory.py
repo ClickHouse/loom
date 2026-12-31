@@ -1335,6 +1335,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/org_lists.py", "_drop_left"): "writer",
     ("server/knowledge/app/org_lists.py", "_drop_model"): "writer",
     ("server/knowledge/app/org_lists.py", "_sample"): "writer",
+    # The restored namespaces' org list rows on their other shards.
+    ("server/knowledge/app/org_lists.py", "after_shard_restore"): "writer",
     ("server/knowledge/app/org_lists.py", "relist"): "writer",
     ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
     ("server/knowledge/app/org_lists.py", "train"): "writer",

@@ -29949,6 +29949,7 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     from server.auth.jwt import AuthInfo
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import content_search, glossary_search
     from server.knowledge.domain.access_groups import principals
     from server.knowledge.domain.content_postings import term_id
@@ -29992,7 +29993,14 @@ async def test_a_content_searchs_glossary_compares_only_its_callers_definitions(
     async def search(org: str, **kw: Any) -> Any:
         sent.clear()
         return await content_search.search(
-            org, ["docs"], "payment migration", principals(), limit=5, glossary=True, **kw
+            org,
+            ["docs"],
+            "payment migration",
+            principals(),
+            limit=5,
+            lexical_weight=KnowledgeSearchInput.model_fields["lexical_weight"].default,
+            glossary=True,
+            **kw,
         )
 
     theirs = await search(a)

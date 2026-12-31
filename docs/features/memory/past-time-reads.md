@@ -251,7 +251,10 @@ a delete aside, only where a read of that version would serve it or answer with 
 marker. A key can hold a row today in the namespace and one in its derived shadow
 ([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
 row a read with no time field serves, a live row before one deleted or past its expiry
-and a served row before a newer one, under either memory authority. The key is one row
+and a served row before a newer one, under either memory authority. Where the history
+lacks the row of the other name, and that row was first written by the end of the
+[settle window](#consistency) after the time asked, the answer adds `pending` to the
+version it serves: the missing row may be the one a read then served. The key is one row
 across the two names: a `high` version and an expiry that anonymized the key count under
 both names where the caller may read the row of the name that holds them, and a row it
 may not read under one name, such as another writer's own row, changes no answer. A
@@ -367,9 +370,14 @@ a version of it under the other name: the keys are named from the history. One m
 statement reads the rows of the keys the page covers that the history holds no version of
 the caller may read under the row's name, at most 1,000 of them, and the page lists
 `pending` with their number, so `complete` is false. A read of such a key by its key
-answers `pending`. The statement reads the rows and the version rows between the page's
-cursor and its last key, and from the cursor to the end of the scope on the page that ends
-the list. Its rows and its version rows count together against the limit on a
+answers `pending`. A key the page named from the other name's history, and one it named
+and dropped, is not counted there again: it answers as a read of it by its key does.
+Where the row the history lacks is the one served today, the key answers `pending`;
+where the other name's row is, the page lists that name's version, and counts it
+`pending` too when the row the history lacks was first written by the end of the settle
+window after the time asked. The statement reads the rows and the version rows between the
+page's cursor and its last key, and from the cursor to the end of the scope on the page
+that ends the list. Its rows and its version rows count together against the limit on a
 caller-shaped read, so the page that ends a list is refused with the same 422 when the two
 together pass the limit. Its cost is measured below.
 
@@ -534,8 +542,11 @@ The search reads the version history of the addressed namespace and nothing else
    versions of the history the caller may read. One statement reads the rows in the
    request's scope that the history holds no version of the caller may read under the
    row's name, at most 1,000 of them, and the coverage lists `pending` with their number.
-   Under the Postgres memory authority it reads ClickHouse's copy of the rows, so a key
-   whose first write is a parked delivery is not counted.
+   A candidate among them that the guards judged is not counted again, since it answers
+   as a read of it by its key does, except one they kept that the search did not reach,
+   past `top_k` or the per-key cap: that one counts as a key the search never ranked.
+   Under the Postgres memory authority the statement reads ClickHouse's copy of the rows,
+   so a key whose first write is a parked delivery is not counted.
 
 Each hit carries, beside the fields of a hit of today's search:
 
@@ -664,7 +675,19 @@ abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
 `abstained`. Its answer reads `recount` and `personalize` of its own request: with
 `recount: false` an answer the server would recount keeps the model's own number, and with
 `personalize: false` a recommendation question gets no instruction to answer from the
-user's recorded preferences first.
+user's recorded preferences first. For a count question (such as `how many books did I
+read` or `the total number of books I read`) the model lists the items it counts before its
+number, the server recounts the number from that list, and the answer starts with the
+number. The model is given the hits newest first for a question about the latest value and
+oldest first for a `how many` count or a question about what came first, and a date the
+question resolves to is named to it, a relative one such as `yesterday` against the
+request's `observation_date`. A synthesized answer reports its one model call in the fields
+an answer from today's memory reports its calls in: `synth_model` is the model that
+answered, `synth_calls` is 1, `route_tier` is `strong` with the reason `single_tier`,
+`depth` is `excerpt`, and `prompt_blocks`, the `synth_*` token and cost fields,
+`pool_facts`, `pool_chunks`, `context_tokens_est`, `grounding` and `count_recomputed`
+describe that call; `retrieval_query` holds the text searched when the question carried an
+answer format that was split off.
 
 **`search.query`** returns the memory section and, at a record time, its knowledge
 section: the addressed namespace's passages as `knowledge.search` with the same

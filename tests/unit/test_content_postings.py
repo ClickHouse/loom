@@ -13,7 +13,6 @@ import math
 import os
 import random
 import re
-import subprocess
 import sys
 from collections import Counter
 from dataclasses import replace
@@ -40,6 +39,7 @@ from server.knowledge.store import content_postings as store
 from server.knowledge.store import shard_writes
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.workers import leader, pass_context
+from tests._inner_run import run_inner
 from tests.unit import clickhouse_local
 
 KEY = bytes(range(16))
@@ -75,9 +75,8 @@ def test_term_ids_are_pinned_and_the_same_in_every_process() -> None:
         f"print([term_id(w) for w in {list(PINNED)!r}])"
     )
     env = {**os.environ, "PYTHONHASHSEED": "random"}
-    out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True
-    )
+    out = run_inner([sys.executable, "-c", code], env=env)
+    assert out.returncode == 0, out.stdout + out.stderr
     assert out.stdout.strip() == str(list(PINNED.values()))
     assert postings.CORPUS_TERM not in {postings.term_id(w) for w in PINNED}
 

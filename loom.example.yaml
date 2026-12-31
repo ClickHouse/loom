@@ -2788,7 +2788,8 @@ settings:
 
   # Missing and stale paths ingested per run, the missing ones first; also the rows a
   # retirement scan reads a page and the refused paths a pass retires, with
-  # reconciliation on or off. [restart]
+  # reconciliation on or off, and the orphan and oversize paths a scan retires.
+  # [restart]
   # code_reconcile_heal_per_pass: 200
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
