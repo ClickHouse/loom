@@ -460,7 +460,7 @@ const restExcept = (n: number, total: number) =>
   `Showing the first ${n} of ${total}. Settle these to list the rest, ` +
   "except suggestions that name memories you cannot read or that changed since.";
 
-/** The line where List all lists none of a count above the suggestions a list read examines. */
+/** The line where a read lists none of a count above the suggestions a list read examines. */
 const NEWEST_NOT_SHOWN =
   "The newest 500 suggestions name memories you cannot read or that changed since. " +
   "The Review queue's Suggestions tab reads the older ones.";
@@ -1961,7 +1961,7 @@ describe("Assistant: the worklist card", () => {
     expect(card).not.toHaveTextContent("The count includes");
   });
 
-  // Fails when the line is read off the card's first answer and not the List all answer,
+  // Fails when the line is read off a first answer that lists rows, not the List all answer,
   // when an answer that ends before the limit it was asked with reads as cut there, when
   // one that fills the limit says that settling its rows lists every other one counted, or
   // when one that ends before the limit under a count above the 500 suggestions a list read
@@ -2013,6 +2013,40 @@ describe("Assistant: the worklist card", () => {
       // A hundred rows take jsdom longer to draw than the default allows on a busy runner.
     },
     20_000,
+  );
+
+  // Fails when a first answer that lists none of the suggestions it counts is read as cut,
+  // over a List all that would examine the same suggestions and list none again: a read
+  // that lists no row examined every suggestion of its scan, whatever its limit. Fails too
+  // when the line is not the one the count picks, when the heading is read without it, or
+  // when another kind that lists no row is read so: no scan bounds its read.
+  it.each<[string, number, string]>([
+    ["a list read examines whole", 37, COUNT_INCLUDES],
+    ["of all a list read examines", 500, COUNT_INCLUDES],
+    ["above all a list read examines", 501, NEWEST_NOT_SHOWN],
+  ])(
+    "says what the suggestions' count holds where the card's own read lists no row of a count %s",
+    async (_what, total, line) => {
+      const card = await openWorklist({
+        ...WORKLIST,
+        kinds: [
+          ...WORKLIST.kinds,
+          suggestions(total, { truncated: true }),
+          kind("audit_note", 40, { truncated: true }),
+        ],
+      });
+      expect(drawn(card)).toHaveLength(0);
+      expect(unlistedLine(card)?.textContent).toBe(line);
+      expect(cutLine(card, SUGGESTED)).toBeNull();
+      expect(readButton(card, SUGGESTED)).toBeNull();
+      expect(tabLink(card)?.textContent ?? null).toBe(line === NEWEST_NOT_SHOWN ? OPEN_SUGGESTIONS : null);
+      expect(within(card).getByRole("heading", { name: SUGGESTED })).toHaveAccessibleDescription(line);
+      expect(cutLine(card, "Audit note")?.textContent).toBe("Showing 0 of 40");
+      expect(readButton(card, "Audit note")).not.toBeNull();
+      expect(unlistedLine(card, "Audit note")).toBeNull();
+      expect(vi.mocked(namespaceWorklist)).toHaveBeenCalledTimes(1);
+      expect(await axeViolations(card)).toEqual([]);
+    },
   );
 
   // Fails when a kind with no words for what its count holds beyond its rows is read as the

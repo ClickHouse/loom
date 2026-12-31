@@ -3289,6 +3289,8 @@ cannot read or that changed since.", in the tab's words for what it does not sho
 **List all** lists none of a larger count, the line is "The newest 500 suggestions name
 memories you cannot read or that changed since. The Review queue's Suggestions tab reads
 the older ones." with **Open the suggestions in the Review queue**, which opens that tab.
+Where the card's first read lists none of the kind, the line for its count stands at once
+and there is no **List all**: it would examine the same suggestions.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied

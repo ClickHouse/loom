@@ -77,7 +77,7 @@ import { useCardSection } from "./section";
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
  * answer but three: the rows the card shows of a kind and those it holds back, which it
- * counts, the scan of the suggestions' list read (below), named where List all lists none
+ * counts, the scan of the suggestions' list read (below), named where a read lists none
  * of a count above it, and the most orphaned decisions a purge takes, named where their
  * count is capped. The card compares only the suggestions' count and the limit of its own
  * List all with the number of that kind's rows, and that count with the scan, and shows a
@@ -964,7 +964,8 @@ function useQuestionTexts(
  *  show beside List all, which reads that kind alone in the scope the card's answer names:
  *  the answer that lands replaces the section's entry, rows and the fields a row reads from
  *  its answer, and a read that fails replaces nothing. The read is the section's own state
- *  and is stopped when the section leaves. */
+ *  and is stopped when the section leaves. Suggestions of which the answer lists none have
+ *  no List all, which would examine the same ones: the section says what the count holds. */
 export function KindSection({
   kind: first,
   namespace,
@@ -1004,7 +1005,8 @@ export function KindSection({
   // With no served read recorded, a count of 0 is not the row's own.
   const served = answer.served_recorded ? periodOf(answer) : null;
   const more = useShowMore(rows, FIRST_ROWS, ROWS);
-  // List all, or Retry, stands under the rows until an answer lands.
+  // List all, or Retry, stands under the rows until an answer lands, but for suggestions
+  // of which the answer lists none (below).
   const offered = k.truncated && all === null;
   // The five-row fold opens where List all cannot bring the rest: a failed read, or a
   // reason that is settled. A role still loading keeps the fold, so a card restored at
@@ -1050,19 +1052,23 @@ export function KindSection({
     );
   };
   const total = totalWords(k);
-  // What stands under a List all answer of the suggestions, the kind whose count holds
-  // what no list shows the caller. List all asked for the op's largest limit; the first
-  // answer names no limit, so the card never reads it so.
-  // - Short of that limit, under a count the list read scans whole: the rows are every one
-  //   a read shows the caller, and the kind says what else its count includes.
+  // What stands under the suggestions, the kind whose count holds what no list shows the
+  // caller. A read examines the newest suggestions, up to the scan, and lists the first the
+  // caller may be shown, up to its limit. One that lists none examined them all, at any
+  // limit. One that lists some ended before its limit only where the card knows the limit:
+  // List all asked for the op's largest, and the first answer names none.
+  // - Ended, under a count the list read scans whole: the rows are every one a read shows
+  //   the caller, and the kind says what else its count includes.
   // - No row, under a count above the scan: the read examined its newest suggestions and
   //   may show none, and one the caller may be shown can wait past them. The kind says so
-  //   and links to the tab, which reads on. The cut line would name rows to settle.
+  //   and links to the tab, which reads on. The cut line would name rows to settle, and
+  //   List all would examine the same suggestions.
   // - Any other answer with more counted is cut: settling its rows lists the rest.
-  const suggestionsListed = !!spec?.unlisted && all !== null;
+  const suggestionsKind = !!spec?.unlisted;
+  const ended = rows.length === 0 || (all !== null && rows.length < WORKLIST_MAX_LIMIT);
   const scannedWhole = k.total <= SUGGESTIONS_SCAN;
-  const shortWithinScan = suggestionsListed && rows.length < WORKLIST_MAX_LIMIT && scannedWhole;
-  const noRowAboveScan = suggestionsListed && rows.length === 0 && !scannedWhole;
+  const shortWithinScan = suggestionsKind && ended && scannedWhole;
+  const noRowAboveScan = suggestionsKind && rows.length === 0 && !scannedWhole;
   // Every row a read shows the caller is listed: what else the count holds.
   const countLine =
     spec?.unlisted && (!k.truncated || shortWithinScan) && k.total > rows.length ? countIncludes(spec.unlisted) : null;
