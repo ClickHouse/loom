@@ -177,7 +177,7 @@ def quoted_names(names: Iterable[Any]) -> str | None:
     they cannot be listed together (`names_fit`) or when the list as written is past the
     bound `quoted_name` holds one name to: names are listed together or not at all, and
     an answer that cannot list them counts them. Names that cannot be listed together are
-    not quoted: a list of any length costs what `names_fit` reads of it."""
+    not quoted."""
     named = list(names)
     # A value that is no string is written `NAME_NOT_SHOWN`, and `names_fit` reads strings.
     if not all(isinstance(name, str) for name in named) or not names_fit(named):

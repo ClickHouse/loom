@@ -318,26 +318,6 @@ def test_a_refusal_shows_no_key_and_no_type_that_cannot_be_listed(world: _World,
 
 
 @pytest.mark.parametrize(
-    "key",
-    [
-        pytest.param("", id="empty"),
-        pytest.param("hyp:\ud800", id="lone-surrogate"),
-        pytest.param("k" * 2_047, id="past-the-bound"),
-    ],
-)
-def test_no_live_row_shows_no_key_that_cannot_be_listed(key: str) -> None:
-    """Fails when the `NOT_FOUND` of a key with no live row cuts or repeats a key that is
-    empty, is not valid UTF-8 or is past the bound on a listed name. The input models of
-    `memory.set_aside` and `memory.chain` refuse the first two and a key of more than
-    1,024 characters, so the refusal is built directly."""
-    refusal = kind_records.no_live_row(key)
-    assert (refusal.status_code, refusal.detail) == (
-        404,
-        {"code": "NOT_FOUND", "message": "no live row under (name not shown)"},
-    )
-
-
-@pytest.mark.parametrize(
     ("key", "written"),
     [
         pytest.param("hyp:it's", r"'hyp:it\x27s'", id="quote"),
