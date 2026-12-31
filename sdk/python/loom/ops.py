@@ -32515,8 +32515,8 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
 
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     name: Required[str]
-    documents_pending: NotRequired[int]
-    documents_on_hold: NotRequired[int]
+    documents_pending: NotRequired[Optional[int]]
+    documents_on_hold: NotRequired[Optional[int]]
     copies: NotRequired[str]
     documents_withheld: NotRequired[bool]
     change_id: NotRequired[str]
@@ -32607,16 +32607,17 @@ class KnowledgeSourceSetRetentionOutput(TypedDict, total=False):
 class WouldDelete(TypedDict, total=False):
     "What a retention change deletes for good when it applies, counted as of `as_of`."
 
-    documents: Required[int]
-    by_type: Required["RetentionByType"]
-    decisions_deleted: Required[int]
+    documents: Required[Optional[int]]
+    by_type: Required[Optional["RetentionByType"]]
+    decisions_deleted: Required[Optional[int]]
     restorable: NotRequired[Literal[False]]
-    decisions_kept: Required[int]
-    decisions_exact: NotRequired[bool]
+    decisions_kept: Required[Optional[int]]
+    decisions_exact: NotRequired[Optional[bool]]
     documents_on_hold: NotRequired[Optional[int]]
-    unknown_time: Required[int]
-    shortened: NotRequired[int]
+    unknown_time: Required[Optional[int]]
+    shortened: NotRequired[Optional[int]]
     shortened_on_hold: NotRequired[Optional[int]]
+    counts_withheld: NotRequired[bool]
     as_of: Required[str]  # date-time as ISO-8601 text
     expires_at: Required[str]  # date-time as ISO-8601 text
     preview_sha256: NotRequired[str]
@@ -32681,12 +32682,13 @@ class RulePreview(TypedDict, total=False):
     index: NotRequired[Optional[int]]
     rule_id: NotRequired[str]
     kind: NotRequired[str]
-    matches: Required[int]
-    partial: NotRequired[int]
+    matches: Required[Optional[int]]
+    partial: NotRequired[Optional[int]]
     sample: NotRequired[list["RuleSample"]]
-    unchecked: NotRequired["RuleUnchecked"]
+    unchecked: NotRequired[Optional["RuleUnchecked"]]
     warnings: NotRequired[list[Literal["name_only", "over_half"]]]
     meeting_id: NotRequired[str]
+    counts_withheld: NotRequired[bool]
 
 
 class RuleSample(TypedDict, total=False):

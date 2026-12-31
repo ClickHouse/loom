@@ -443,8 +443,19 @@ def _stop_line(
     return [f"To stop the deletion: {stop}"] if stop else []
 
 
+# A preview whose counts the server withholds: the caller's labels may hide a document of
+# the namespace, and the change reaches every document.
+WITHHELD = (
+    "  Counts withheld: your labels may hide documents of this namespace, and the change "
+    "reaches every document."
+)
+
+
 def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
-    """What a change deletes and the threads it cuts, then what it keeps."""
+    """What a change deletes and the threads it cuts, then what it keeps; that the counts
+    are withheld when the server withholds them."""
+    if would.get("counts_withheld") is True:
+        return [WITHHELD]
     lines: list[str] = []
     found = _found(would)
     if found:
@@ -480,6 +491,13 @@ def _shortened(would: Mapping[str, Any]) -> int:
 def _cuts(would: Mapping[str, Any]) -> int:
     """The threads a preview cuts older messages from, the held ones included."""
     return _shortened(would) + int(would.get("shortened_on_hold") or 0)
+
+
+def confirms(would: Mapping[str, Any]) -> bool:
+    """Whether applying a preview takes the name and the hash: it deletes a document or
+    cuts a thread, or its counts are withheld, which the server confirms whatever it
+    deletes."""
+    return would.get("counts_withheld") is True or bool(_found(would) or _cuts(would))
 
 
 def shortened_lines(n: int, *, timed: bool = False, held: int = 0) -> list[str]:
@@ -608,7 +626,7 @@ def follow_preview_lines(
         f"{missing} of {total} transcripts."
     ]
     flags = ["--follow-store"]
-    if _found(would):
+    if _found(would) or would.get("counts_withheld") is True:
         lines += would_delete_lines(would)
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
@@ -662,7 +680,7 @@ def preview_lines(
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     flags = _value_flags(args)
-    if _found(would) or _cuts(would):
+    if confirms(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
         expires = f" This preview expires at {utc_minute(would.get('expires_at'))}."
@@ -743,8 +761,9 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                 kind = await _kind(agent, args.name)
                 would = preview.get("would_delete") or {}
                 shortened = _shortened(would)
-                # Cutting older messages from threads takes the confirm, as deleting does.
-                if _found(would) or _cuts(would):
+                # Cutting older messages from threads takes the confirm, as deleting does,
+                # and so does a preview whose counts are withheld.
+                if confirms(would):
                     _say(out, preview_lines(preview, namespace, args, kind)[:-2])
                     with contextlib.redirect_stdout(out):  # input() prompts there
                         prompt = "Type the source's name to confirm: "

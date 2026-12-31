@@ -2490,10 +2490,10 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; always zero for a mirrored source because its counts are withheld. |
-| `documents_on_hold` | `int` | With `delete_documents`: the source's live documents a legal hold preserves. |
+| `documents_pending` | `int \| None` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; zero for a mirrored source that keeps its documents, a worker source… |
+| `documents_on_hold` | `int \| None` | With `delete_documents`: the source's live documents a legal hold preserves. |
 | `copies` | `str` | What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a mirrored source Loom syncs itself (shared, connected or crawl), whose copies are… |
-| `documents_withheld` | `bool` | True when a removal for good of a mirrored source's documents answers no count: a mirror's counts are withheld, and the change row keeps it. |
+| `documents_withheld` | `bool` | True when the answer counts no document: a removal for good of a mirrored source's documents, whose counts are withheld, or a caller whose labels may hide a document of the namespace, since the removal reaches every copy, those the caller… |
 | `change_id` | `str` | With `delete_documents`: the source's change that records the removal, with its reason, requester and the copies it found. '' without it. |
 
 ## `knowledge.source.rotate`

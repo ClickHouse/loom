@@ -2044,6 +2044,12 @@ describe("retiredMessage", () => {
       "Retired d; its mirrored copies are queued for retirement once sync is on for this deployment",
     );
   });
+
+  // Fails when an assigned source's withheld count reads as every copy removed.
+  it("withholds an assigned source's count when the answer does", () => {
+    expect(retiredMessage("d", null, true, "namespace", true)).toBe("Retired d; its copies are being removed");
+    expect(retiredMessage("d", 0, true, "namespace", true)).toBe("Retired d; its copies are removed");
+  });
 });
 
 describe("removedForGoodMessage", () => {
@@ -3116,6 +3122,26 @@ describe("a source's retention in words", () => {
     expect(retentionSavedToast(30, change, "slack", 3)).toMatch(
       /^Retention set to 30 days\. Older messages of 3 threads will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
     );
+  });
+
+  // Fails when a preview whose counts are withheld reads as deleting nothing, prints a
+  // count, or is saved without the typed confirm the server asks of it.
+  it("says a withheld preview deletes what it reaches and asks for the confirm", () => {
+    const counts = ["documents", "by_type", "decisions_deleted", "decisions_kept", "decisions_exact"] as const;
+    const withheld = {
+      ...W,
+      ...Object.fromEntries(counts.map((k) => [k, null])),
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+    };
+    expect(previewSentences(withheld, "gdrive", "all", 30)).toEqual([
+      "Your labels may hide documents of this namespace, so no count is shown. Everything older than 30 days, including what you cannot read, will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    expect(previewSentences(withheld, "recording", "all", 0, true)[0]).toContain(
+      "Every transcript Zoom deleted, including what you cannot read,",
+    );
+    expect(previewDeletes(withheld)).toBe(true);
   });
 
   // Fails when a pending change that only cuts threads reads as "0 documents will be

@@ -16998,8 +16998,8 @@ export interface KnowledgeSourceRemoveInput {
 
 export interface KnowledgeSourceRemoveOutput {
   name: string;
-  documents_pending?: number;
-  documents_on_hold?: number;
+  documents_pending?: number | null;
+  documents_on_hold?: number | null;
   /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
   copies?: string;
   documents_withheld?: boolean;
@@ -17058,26 +17058,28 @@ export interface KnowledgeSourceSetRetentionInput {
 }
 
 export interface WouldDelete {
-  /** Documents the change deletes for good when it applies; held documents are counted in documents_on_hold instead. */
-  documents: number;
-  /** documents by item type. */
-  by_type: RetentionByType;
-  /** Mined decisions deleted with them, those no person kept. */
-  decisions_deleted: number;
+  /** Documents the change deletes for good when it applies; held documents are counted in documents_on_hold instead. Null when counts_withheld. */
+  documents: number | null;
+  /** documents by item type; null when counts_withheld. */
+  by_type: RetentionByType | null;
+  /** Mined decisions deleted with them, those no person kept; null when counts_withheld. */
+  decisions_deleted: number | null;
   /** Always false: these deletions cannot be restored. */
   restorable?: false;
-  /** Mined decisions a person kept (pinned, confirmed, edited or with an outcome), which stay and read 'source gone'. */
-  decisions_kept: number;
+  /** Mined decisions a person kept (pinned, confirmed, edited or with an outcome), which stay and read 'source gone'; null when counts_withheld. */
+  decisions_kept: number | null;
   /** False when the change deletes more than 5,000 documents: decisions_deleted and decisions_kept then count the decisions of the first 5,000 only and are lower… */
-  decisions_exact?: boolean;
+  decisions_exact?: boolean | null;
   /** Counted documents under a legal hold, deleted when the hold is released; namespace admins only. */
   documents_on_hold?: number | null;
-  /** Documents in scope with no item time, which retention never deletes. */
-  unknown_time: number;
+  /** Documents in scope with no item time, which retention never deletes; null when counts_withheld. */
+  unknown_time: number | null;
   /** Chat threads kept with their newer messages that lose those past retention when the change applies, every earlier version included; held threads are counted in… */
-  shortened?: number;
+  shortened?: number | null;
   /** Chat threads under a legal hold that lose their messages past retention when the hold is released; namespace admins only. */
   shortened_on_hold?: number | null;
+  /** True when the caller's labels may hide a document of the namespace: every count is null, the hash binds the change alone, and the change takes the dry run's… */
+  counts_withheld?: boolean;
   /** The moment the counts describe, UTC. */
   as_of: string; // date-time
   /** When the preview's hash stops confirming the change, UTC. */
@@ -17155,18 +17157,20 @@ export interface RulePreview {
   rule_id?: string;
   /** The rule's kind; '' for a rule this server cannot read. */
   kind?: string;
-  /** Stored items the rule deletes whole. */
-  matches: number;
+  /** Stored items the rule deletes whole; null when counts_withheld. */
+  matches: number | null;
   /** Stored items some, not all, of whose messages the rule matches: the sync removes those messages from each an hour after the confirm and keeps the rest (Slack… */
-  partial?: number;
-  /** The first 20 matches, in address order. */
+  partial?: number | null;
+  /** The first 20 matches, in address order; none when counts_withheld. */
   sample?: RuleSample[];
-  /** Stored items the rule cannot be decided on; they stay. */
-  unchecked?: RuleUnchecked;
+  /** Stored items the rule cannot be decided on; they stay. Null when counts_withheld. */
+  unchecked?: RuleUnchecked | null;
   /** name_only: a participant rule by a speaker's name, which matches anyone shown with it; over_half: the rule matches more than half the stored items. */
   warnings?: Array<"name_only" | "over_half">;
   /** For a document rule on a recording source's transcript: the meeting id of its series (from the transcript's metadata or title), so a client can offer a meeting… */
   meeting_id?: string;
+  /** True for an added rule when the caller's labels may hide a document of the namespace: the rule deletes every stored item it matches, those the caller is not… */
+  counts_withheld?: boolean;
 }
 
 export interface RuleSample {

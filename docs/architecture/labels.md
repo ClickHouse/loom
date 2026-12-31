@@ -3642,6 +3642,36 @@ document's records and is withheld from such a caller with `hold_counts_withheld
 hold op's audit row records its counts only in an org that may hold no labelled row, and
 none for any caller elsewhere ([legal holds](legal-holds.md#counts-and-labels)).
 
+### Counts over every document
+
+A source's removal for good, a retention change and an exclusion rule delete every copy
+they reach, a copy under a removal and one in the derived shadow included, and their
+counts are the record of what goes. Each answers them only to a caller whose label scope
+keeps every row of the namespace and of its shadow (`label_scope.keeps_every_row`,
+through `served_counts.counts_whole`), decided before anything is read; a request with no
+caller counts every row.
+
+- `knowledge.source.remove` answers `documents_pending` and `documents_on_hold` null with
+  `documents_withheld: true` to any other caller. The change row of cause
+  `source_removed` keeps the count whole: no op serves it, and the retirement worker
+  reads it.
+- A dry run of `knowledge.source.set_retention` or `knowledge.source.set_rules` answers
+  such a caller a `would_delete` with every count null and `counts_withheld: true`, and
+  each added rule's preview with no match, sample, unchecked count, `over_half` warning
+  or meeting id. It plans and scans nothing, and its `preview_sha256` binds the change's
+  values alone (`source_controls.withheld_sha256`), so a confirm is stale only when its
+  bucket left the hour. Every change of such a caller that may delete takes the confirm,
+  a retention with a cut-off and an added rule alike, whatever it matches, so neither the
+  confirm nor its refusal tells what the namespace holds. What the confirm then does
+  follows every copy: it deletes at once or opens a pending change as for any caller.
+- An audit row of these ops records its counts only in an org that may hold no labelled
+  row (`served_counts.recorded`), and none for any caller elsewhere: every reader of the
+  namespace's audit lists the row, and a reader's scope at read time cannot vouch for
+  copies deleted for good, whose removal entries went with them. The ops also hold their
+  store figures back there.
+- The admins' email of a removal for good leaves the server, so in such an org it names
+  the source and why with no count, and is sent whatever the removal found.
+
 ### The request ledger of labelled rows
 
 A request's row in `loom.agent_events` is filed under the namespace the request names, the

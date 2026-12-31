@@ -202,49 +202,64 @@ class StoreCheck(BaseModel):
 
 
 class WouldDelete(BaseModel):
-    """What a retention change deletes for good when it applies, counted as of `as_of`."""
+    """What a retention change deletes for good when it applies, counted as of `as_of`.
+    Each count is null, and `counts_withheld` true, for a caller whose labels may hide a
+    document of the namespace: the change deletes every document it reaches, those the
+    caller is not served included."""
 
-    documents: int = Field(
+    documents: int | None = Field(
         ...,
         description="Documents the change deletes for good when it applies; held documents "
-        "are counted in documents_on_hold instead.",
+        "are counted in documents_on_hold instead. Null when counts_withheld.",
     )
-    by_type: RetentionByType = Field(..., description="documents by item type.")
-    decisions_deleted: int = Field(
-        ..., description="Mined decisions deleted with them, those no person kept."
+    by_type: RetentionByType | None = Field(
+        ..., description="documents by item type; null when counts_withheld."
+    )
+    decisions_deleted: int | None = Field(
+        ...,
+        description="Mined decisions deleted with them, those no person kept; null when "
+        "counts_withheld.",
     )
     restorable: Literal[False] = Field(
         False, description="Always false: these deletions cannot be restored."
     )
-    decisions_kept: int = Field(
+    decisions_kept: int | None = Field(
         ...,
         description="Mined decisions a person kept (pinned, confirmed, edited or with an "
-        "outcome), which stay and read 'source gone'.",
+        "outcome), which stay and read 'source gone'; null when counts_withheld.",
     )
-    decisions_exact: bool = Field(
+    decisions_exact: bool | None = Field(
         True,
         description="False when the change deletes more than 5,000 documents: "
         "decisions_deleted and decisions_kept then count the decisions of the first 5,000 "
-        "only and are lower bounds.",
+        "only and are lower bounds. Null when counts_withheld.",
     )
     documents_on_hold: int | None = Field(
         None,
         description="Counted documents under a legal hold, deleted when the hold is "
         "released; namespace admins only.",
     )
-    unknown_time: int = Field(
-        ..., description="Documents in scope with no item time, which retention never deletes."
+    unknown_time: int | None = Field(
+        ...,
+        description="Documents in scope with no item time, which retention never deletes; "
+        "null when counts_withheld.",
     )
-    shortened: int = Field(
+    shortened: int | None = Field(
         0,
         description="Chat threads kept with their newer messages that lose those past "
         "retention when the change applies, every earlier version included; held threads "
-        "are counted in shortened_on_hold instead.",
+        "are counted in shortened_on_hold instead. Null when counts_withheld.",
     )
     shortened_on_hold: int | None = Field(
         None,
         description="Chat threads under a legal hold that lose their messages past "
         "retention when the hold is released; namespace admins only.",
+    )
+    counts_withheld: bool = Field(
+        False,
+        description="True when the caller's labels may hide a document of the namespace: "
+        "every count is null, the hash binds the change alone, and the change takes the "
+        "dry run's confirm.",
     )
     as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
     expires_at: AwareDatetime = Field(
@@ -324,7 +339,9 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     equal to the source's name and the `preview_sha256` of an unexpired dry run, and waits
     one hour as a pending change that `cancel_pending` cancels. Turning `follow_store` on
     takes two steps: `start_store_check` first, then, once the check is done, a dry run and
-    a confirm of the transcripts it found Zoom deleted. Namespace admin; not served on MCP."""
+    a confirm of the transcripts it found Zoom deleted. A caller whose labels may hide a
+    document of the namespace is previewed no count (`counts_withheld`), and every change
+    that sets a retention takes the confirm. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -908,19 +925,23 @@ class RulePreview(BaseModel):
     kind: str = Field(
         default="", description="The rule's kind; '' for a rule this server cannot read."
     )
-    matches: int = Field(..., description="Stored items the rule deletes whole.")
-    partial: int = Field(
+    matches: int | None = Field(
+        ..., description="Stored items the rule deletes whole; null when counts_withheld."
+    )
+    partial: int | None = Field(
         default=0,
         description="Stored items some, not all, of whose messages the rule matches: the "
         "sync removes those messages from each an hour after the confirm and keeps the rest "
-        "(Slack channel-days).",
+        "(Slack channel-days). Null when counts_withheld.",
     )
     sample: list[RuleSample] = Field(
-        default_factory=list, description="The first 20 matches, in address order."
+        default_factory=list,
+        description="The first 20 matches, in address order; none when counts_withheld.",
     )
-    unchecked: RuleUnchecked = Field(
+    unchecked: RuleUnchecked | None = Field(
         default_factory=RuleUnchecked,
-        description="Stored items the rule cannot be decided on; they stay.",
+        description="Stored items the rule cannot be decided on; they stay. Null when "
+        "counts_withheld.",
     )
     warnings: list[Literal["name_only", "over_half"]] = Field(
         default_factory=list,
@@ -932,6 +953,13 @@ class RulePreview(BaseModel):
         description="For a document rule on a recording source's transcript: the meeting id "
         "of its series (from the transcript's metadata or title), so a client can offer a "
         "meeting rule for the whole series; '' otherwise.",
+    )
+    counts_withheld: bool = Field(
+        default=False,
+        description="True for an added rule when the caller's labels may hide a document of "
+        "the namespace: the rule deletes every stored item it matches, those the caller is "
+        "not served included, so no count, sample, over_half warning or meeting id is "
+        "answered.",
     )
 
 
@@ -972,7 +1000,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     the source's name; adding one that deletes also needs the `preview_sha256` of an
     unexpired dry run. Sending a stored `document` rule again removes its copy when an
     earlier confirm stopped before it did. A mirrored source takes `document` rules alone,
-    and its answers name no copy's title. Namespace admin; not served on MCP."""
+    and its answers name no copy's title. A caller whose labels may hide a document of the
+    namespace is previewed no count or sample (`counts_withheld`), and adding any rule takes
+    the name and the hash. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -5917,7 +5947,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
     `delete_documents` true every copy of the source's documents is removed for good and
     cannot be restored: the call records `reason` and `requester` on the source's change
     row, removes copies for up to 20 seconds, answers how many are still live in
-    `documents_pending`, and the sync worker removes the rest. A person gives it, so MCP
+    `documents_pending` (no count for a caller whose labels may hide a document of the
+    namespace: `documents_withheld`), and the sync worker removes the rest. A person gives
+    it, so MCP
     refuses it, and it waits until every live server runs the version that records them (503
     OVERLOADED, reason rollout_incomplete). With it the call also takes a source already
     retired (removed keeping its documents, or retired with its namespace), so those
@@ -5957,15 +5989,18 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     name: str
     # Live documents still to go that the call did not remove or retire itself: a
     # namespace source's with `delete_documents` (zero without it), and an assigned
-    # source's copies; always zero for a mirrored source because its counts are withheld.
-    # That includes a worker source in a mirror.
-    documents_pending: int = 0
+    # source's copies; zero for a mirrored source that keeps its documents, a worker source
+    # in a mirror included. Null when `documents_withheld`.
+    documents_pending: int | None = 0
     # With `delete_documents`: the source's live documents a legal hold preserves. They
-    # stay until the hold is released, then are removed. Zero without it.
-    documents_on_hold: int = 0
+    # stay until the hold is released, then are removed. Zero without it, null when
+    # `documents_withheld`.
+    documents_on_hold: int | None = 0
     copies: str = Field(default="", description=_COPIES)
-    # True when a removal for good of a mirrored source's documents answers no count: a
-    # mirror's counts are withheld, and the change row keeps it.
+    # True when the answer counts no document: a removal for good of a mirrored source's
+    # documents, whose counts are withheld, or a caller whose labels may hide a document
+    # of the namespace, since the removal reaches every copy, those the caller is not
+    # served included. The change row keeps what the removal found.
     documents_withheld: bool = False
     # With `delete_documents`: the source's change that records the removal, with its
     # reason, requester and the copies it found. '' without it.

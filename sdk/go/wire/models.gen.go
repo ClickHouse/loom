@@ -15972,8 +15972,8 @@ type KnowledgeSourceRemoveOutput struct {
 	Mirrored          *bool              `json:"mirrored,omitempty"`
 	Degraded          *[]string          `json:"degraded,omitempty"`
 	Name              string             `json:"name"`
-	DocumentsPending  *int64             `json:"documents_pending,omitempty"`
-	DocumentsOnHold   *int64             `json:"documents_on_hold,omitempty"`
+	DocumentsPending  Optional[int64]    `json:"documents_pending,omitempty"`
+	DocumentsOnHold   Optional[int64]    `json:"documents_on_hold,omitempty"`
 	Copies            *string            `json:"copies,omitempty"`
 	DocumentsWithheld *bool              `json:"documents_withheld,omitempty"`
 	ChangeID          *string            `json:"change_id,omitempty"`
@@ -29107,15 +29107,16 @@ type RuleOut struct {
 
 // RulePreview is a model used by Loom operations.
 type RulePreview struct {
-	Index     Optional[int64] `json:"index,omitempty"`
-	RuleID    *string         `json:"rule_id,omitempty"`
-	Kind      *string         `json:"kind,omitempty"`
-	Matches   int64           `json:"matches"`
-	Partial   *int64          `json:"partial,omitempty"`
-	Sample    *[]RuleSample   `json:"sample,omitempty"`
-	Unchecked *RuleUnchecked  `json:"unchecked,omitempty"`
-	Warnings  *[]string       `json:"warnings,omitempty"`
-	MeetingID *string         `json:"meeting_id,omitempty"`
+	Index          Optional[int64]         `json:"index,omitempty"`
+	RuleID         *string                 `json:"rule_id,omitempty"`
+	Kind           *string                 `json:"kind,omitempty"`
+	Matches        *int64                  `json:"matches"`
+	Partial        Optional[int64]         `json:"partial,omitempty"`
+	Sample         *[]RuleSample           `json:"sample,omitempty"`
+	Unchecked      Optional[RuleUnchecked] `json:"unchecked,omitempty"`
+	Warnings       *[]string               `json:"warnings,omitempty"`
+	MeetingID      *string                 `json:"meeting_id,omitempty"`
+	CountsWithheld *bool                   `json:"counts_withheld,omitempty"`
 }
 
 // RuleSample is a model used by Loom operations.
@@ -35545,16 +35546,17 @@ type WorklistNotListed struct {
 
 // WouldDelete is a model used by Loom operations.
 type WouldDelete struct {
-	Documents        int64                `json:"documents"`
-	ByType           RetentionByType      `json:"by_type"`
-	DecisionsDeleted int64                `json:"decisions_deleted"`
+	Documents        *int64               `json:"documents"`
+	ByType           *RetentionByType     `json:"by_type"`
+	DecisionsDeleted *int64               `json:"decisions_deleted"`
 	Restorable       *bool                `json:"restorable,omitempty"`
-	DecisionsKept    int64                `json:"decisions_kept"`
-	DecisionsExact   *bool                `json:"decisions_exact,omitempty"`
+	DecisionsKept    *int64               `json:"decisions_kept"`
+	DecisionsExact   Optional[bool]       `json:"decisions_exact,omitempty"`
 	DocumentsOnHold  Optional[int64]      `json:"documents_on_hold,omitempty"`
-	UnknownTime      int64                `json:"unknown_time"`
-	Shortened        *int64               `json:"shortened,omitempty"`
+	UnknownTime      *int64               `json:"unknown_time"`
+	Shortened        Optional[int64]      `json:"shortened,omitempty"`
 	ShortenedOnHold  Optional[int64]      `json:"shortened_on_hold,omitempty"`
+	CountsWithheld   *bool                `json:"counts_withheld,omitempty"`
 	AsOf             string               `json:"as_of"`
 	ExpiresAt        string               `json:"expires_at"`
 	PreviewSHA256    *string              `json:"preview_sha256,omitempty"`

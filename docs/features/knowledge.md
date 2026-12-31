@@ -1218,12 +1218,15 @@ restored. Before the retired row, the call writes a change of the source (cause
 or `other`), its `requester` (an email address or a principal, the caller by default) and
 the copies it found. It removes copies for up to 20 seconds, then answers
 `documents_pending`, the copies left, `documents_on_hold` and `change_id`. A mirrored
-source's copies are removed from the namespace's mirror, and its count is withheld
-(`documents_withheld`). The namespace's admins are emailed which source lost how many
-documents and why, never a title, an address or who asked. The row also carries the
-request for the sync worker, even when no document is counted yet (a sync turn running at
-that moment may still write one); the worker removes what is left the same way and clears
-the request once none is left. A request whose change cannot be read waits: the worker
+source's copies are removed from the namespace's mirror, and its counts are withheld:
+null, with `documents_withheld: true`. So are they for a caller whose labels may hide a
+document of the namespace, since the removal deletes those copies too
+([labels](../architecture/labels.md#counts-over-every-document)). The namespace's admins
+are emailed which source lost how many documents and why, never a title, an address or
+who asked; in an org that may hold labelled rows the email gives no count. The row also
+carries the request for the sync worker, even when no document is counted yet (a sync
+turn running at that moment may still write one); the worker removes what is left the
+same way and clears the request once none is left. A request whose change cannot be read waits: the worker
 never retires those documents restorably instead. The call waits for every live server to
 run the release that records the removal (`OVERLOADED`, reason `rollout_incomplete`), and
 MCP refuses `delete_documents`. A worker source's owner, with the writer role, or the
@@ -2614,7 +2617,9 @@ deletes first.
 A change that deletes nothing (a longer retention, or none) is in force at once. One that
 deletes stored documents is previewed, confirmed with the source's name and the
 preview's hash, and waits one hour as a pending change, which a namespace admin cancels
-with `cancel_pending`:
+with `cancel_pending`. An admin whose labels may hide a document of the namespace is
+answered a preview with no count (`counts_withheld: true`), since the change deletes
+those documents too, and confirms every retention that has a cut-off:
 
 ```bash
 loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -4096,7 +4101,9 @@ loom sources rules add --namespace legal --name board-calls --title-contains "[p
 ```
 
 The dry run answers what the rule matches among the stored items, with up to 20 samples,
-the items it cannot be decided on and why, and the hash. A rule that matches stored items
+the items it cannot be decided on and why, and the hash; to an admin whose labels may
+hide a stored item of the namespace it answers no count or sample (`counts_withheld:
+true`), and every rule that admin adds takes the confirm. A rule that matches stored items
 deletes them for good, with the decisions mined only from them, one hour after the
 confirm (`--confirm` with the source's name and `--preview-sha256`); until then the
 pending change's cancel (`loom sources rules cancel --cancel-pending <id>`, or the

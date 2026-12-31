@@ -32,8 +32,10 @@ import {
   returnsAtNextSync,
   returnsNowLine,
   RULE_CHOICES,
+  RULE_COUNTS_WITHHELD,
   RULE_WORDS,
   ruleAddedToast,
+  ruleDeleteLines,
   ruleRemovalLine,
   rulesErrorLine,
   rulesInOrder,
@@ -306,6 +308,47 @@ describe("Exclude from its source…'s words", () => {
       stops,
       "2 other stored transcripts will be deleted for good 1 hour after you confirm.",
       "This transcript is on legal hold and will be deleted when the hold is released.",
+    ]);
+  });
+
+  // Fails when a dry run whose counts are withheld prints a count, a hold or a decision,
+  // or reads as deleting nothing.
+  it("words a withheld dry run without a count", () => {
+    const withheld = WOULD({
+      documents: null,
+      by_type: null,
+      decisions_deleted: null,
+      decisions_kept: null,
+      decisions_exact: null,
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+    });
+    expect(deleteForGoodBody(withheld, false)).toBe(
+      "Loom deletes this document for good, now or once no legal hold covers it, and never reads it again. This cannot be undone.",
+    );
+    expect(seriesBody("845", withheld, false)).toEqual([
+      "Loom stops reading meeting 845 now: none of its meetings is downloaded again.",
+      "Your labels may hide documents of this namespace, so no count is shown. Its stored transcripts, including those you cannot read, will be deleted for good 1 hour after you confirm.",
+    ]);
+    expect(ruleDeleteLines(withheld, [])).toEqual([
+      "What it matches will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    const preview: RulePreview = {
+      index: 0,
+      rule_id: "",
+      kind: "participant",
+      matches: null,
+      partial: null,
+      sample: [],
+      unchecked: null,
+      warnings: ["name_only"],
+      meeting_id: "",
+      counts_withheld: true,
+    };
+    expect(previewLines(preview, "recording", { kind: "participant", value: { speaker_name: "Ben" } })).toEqual([
+      RULE_COUNTS_WITHHELD,
+      "Matches anyone shown as 'Ben'. Use an email to match one person.",
     ]);
   });
 

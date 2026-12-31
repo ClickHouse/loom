@@ -400,6 +400,8 @@ def _unchecked_words(count: int, reason: str, one: str, many: str) -> str:
 
 
 def _would_lines(would: Mapping[str, Any], *, kind: str, now: bool, title: str) -> list[str]:
+    if would.get("counts_withheld") is True:
+        return []  # the rule's preview says so
     held = int(would.get("documents_on_hold") or 0)
     documents = int(would.get("documents") or 0)
     lines: list[str] = []
@@ -432,9 +434,12 @@ def _would_lines(would: Mapping[str, Any], *, kind: str, now: bool, title: str) 
 
 
 def deletes(answer: Mapping[str, Any]) -> bool:
-    """Whether a dry run's rules delete or rewrite a stored item: the confirm needs the
+    """Whether a dry run's rules delete or rewrite a stored item, or its counts are
+    withheld, which the server confirms whatever the rules match: the confirm needs the
     name and the hash."""
     would = answer.get("would_delete") or {}
+    if would.get("counts_withheld") is True:
+        return True
     found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
     partial = sum(int(p.get("partial") or 0) for p in answer.get("previews") or [])
     return bool(found or partial)
@@ -452,10 +457,16 @@ def add_preview_lines(
     one, many = _nouns(kind)
     lines = [f"Exclusion rule for {_line(name)}: {rule_label(rule)}"]
     preview: Mapping[str, Any] = next(iter(answer.get("previews") or []), {})
+    withheld = preview.get("counts_withheld") is True
     if preview.get("rule_id") and not preview.get("matches"):
         lines.append(f"  Rule {_line(preview['rule_id'])} already says this; nothing is added.")
     matches = int(preview.get("matches") or 0)
-    if matches:
+    if withheld:
+        lines.append(
+            "  Counts withheld: your labels may hide stored items of this namespace, and the "
+            f"rule deletes every {one} it matches."
+        )
+    elif matches:
         lines.append(f"  Matches {_plural(matches, one, many)}:")
         lines += _sample_lines(preview)
     elif not preview.get("rule_id"):
@@ -514,6 +525,11 @@ def add_answer_lines(
     if rule.get("kind") == "document":
         title = _first_title(preview)
         would = answer.get("would_delete") or {}
+        if would.get("counts_withheld") is True:
+            return [
+                f"Added rule {rule_id}. Its document is deleted for good, once no legal hold "
+                "covers it."
+            ]
         if int(would.get("documents_on_hold") or 0):
             return [
                 f"Added rule {rule_id}. '{title}' is on legal hold and is deleted for good when "

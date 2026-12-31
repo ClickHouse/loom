@@ -30316,6 +30316,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1159. **A source's removal, retention preview and rule preview count its documents only
+      for a caller whose labels hide none of the namespace's** (no migration, no setting,
+      no stored form; wire fields `counts_withheld` on `would_delete` and on a rule
+      preview, every count of both nullable, and `documents_pending` and
+      `documents_on_hold` of `knowledge.source.remove` nullable;
+      `label_scope.keeps_every_row`). For a caller whose label scope may hide a row of the
+      namespace or of its derived shadow, N answers `knowledge.source.remove` with both
+      counts null and `documents_withheld: true`; N-1 counts every copy. For every caller,
+      N answers a mirrored source's removal for good with `documents_pending` null where
+      N-1 answers 0. N answers such a caller's `knowledge.source.set_retention` and
+      `knowledge.source.set_rules` dry runs, and their `CONFIRM_REQUIRED` and
+      `preview_stale` refusals, with every count null, `counts_withheld: true`, no rule
+      sample, and a `preview_sha256` over the change's values alone, and plans and scans
+      nothing for the dry run; N-1 answers the counts and a hash over the addresses. A dry
+      run on one build and its confirm on the other is therefore 409 `preview_stale` for
+      such a caller, who previews again, and a retention change or a rule that deletes
+      nothing applies at once on N-1 where N asks for `confirm`. In an org that may hold a
+      labelled row, or whose label state cannot be read
+      (`label_scope.may_hold_labelled_rows`), N records these ops' audit counts as null
+      for every caller, holds their store figures back, and emails a removal's admins
+      with no count, even when the removal found no copy; N-1 records, reports and emails
+      the counts, and emails nobody when it found none. In any other org a caller reads
+      the same answer, hash and audit subject on both. N's nulls reach N-1's clients too.
+      N-1's dashboard throws while it renders a withheld retention preview, and while it
+      opens Exclude from its source… on a withheld caller's document; it shows a withheld
+      rule preview as matching nothing and still asks for the name, and sends
+      follow-the-store without `confirm`, which N refuses with `CONFIRM_REQUIRED`. An
+      older `loom sources retention` or `loom sources rules add` prints a withheld
+      preview as deleting nothing and its apply command without `--confirm`, which N
+      refuses with `CONFIRM_REQUIRED`. A Rust SDK of N-1 refuses a withheld answer, since
+      a count it reads as a number is null; a Go SDK of N-1 reads the counts as 0, and a
+      Python or TypeScript client of N-1 gets null where its types say a number. A
+      rollback needs no step. `tests/unit/test_source_counts_served.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

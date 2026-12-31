@@ -770,6 +770,15 @@ one that matches, so a confirm a few minutes after the preview is answered as th
 saw it; one an hour later, or after documents changed, is refused with the new counts.
 The hash is never stored.
 
+A caller whose labels may hide a document of the namespace is answered no count: the dry
+run, the `CONFIRM_REQUIRED` refusal and a `preview_stale` one carry a `would_delete` with
+every count null and `counts_withheld: true`, and the hash covers the change's values
+alone, so it goes stale only when its bucket leaves the hour. Such a caller confirms
+every change with a cut-off, and every added rule, whatever it matches, and its dry run
+reads no plan; the confirm still plans every copy and deletes at once or opens a pending
+change as for any caller. The rule is in
+[labels](labels.md#counts-over-every-document).
+
 While a retention change is pending, another change of that source answers
 `PRECONDITION_FAILED` (`change_pending`, with the change). A cancel of a change that
 already applied answers `change_applied`; an id the source does not hold answers
@@ -1888,7 +1897,11 @@ change left by an earlier request that failed before it retired the source never
 a later removal that keeps the copies restorable into one for good, even within the
 same second. After the lease it removes copies
 through `document_removals.privacy_remove` for up to the request's bound and answers
-what is left, then emails the source's admins (a mirrored source's count withheld). The
+what is left, then emails the source's admins (a mirrored source's count withheld, and
+every count in an org that may hold labelled rows). It answers the counts null with
+`documents_withheld: true` to a caller whose labels may hide a copy of the namespace,
+and its audit row records them only in an org that may hold no labelled row
+([labels](labels.md#counts-over-every-document)). The
 sync worker's retirement of the removed source and the retirement queue's entry read the
 change first: with it, they remove the rest the same way, page by page, skip what is
 already deferred under the change, and clear the request once only held copies are left;

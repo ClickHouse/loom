@@ -267,6 +267,38 @@ describe("SourcePrivacyDialog: retention", () => {
     );
   });
 
+  // Fails when a preview whose counts the server withholds reads as deleting nothing,
+  // prints a count, or is saved without the typed name and the hash the server asks of it.
+  it("confirms a preview whose counts are withheld with the source's name", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    const withheld = would({
+      documents: null,
+      by_type: null,
+      decisions_deleted: null,
+      decisions_kept: null,
+      decisions_exact: null,
+      documents_on_hold: null,
+      unknown_time: null,
+      counts_withheld: true,
+    });
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(answer({ would_delete: withheld }))
+      .mockResolvedValueOnce(answer({ changed: true, retention_days: 30 }));
+    const { user, onClose } = open();
+    await user.click(await screen.findByRole("switch", { name: "Delete automatically" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("heading", { name: `Apply retention to ${NAME}?` });
+    const text = dialog().textContent ?? "";
+    expect(text).toContain(
+      "Your labels may hide documents of this namespace, so no count is shown. Everything older than 30 days, including what you cannot read, will be deleted 1 hour after you confirm, and cannot be restored.",
+    );
+    expect(text).not.toMatch(/\d+ (meeting transcripts?|decisions?) /);
+    await user.type(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Delete and save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(sent()[1]).toEqual({ retention_days: 30, confirm: NAME, preview_sha256: HASH });
+  });
+
   // Fails when a change that deletes nothing asks for the name, or its save carries a
   // confirm or a dry run.
   it("saves a change that deletes nothing without a confirm", async () => {

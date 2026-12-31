@@ -516,6 +516,41 @@ def test_a_preview_without_the_setting_asks_for_no_name(
     )
 
 
+def _withheld() -> dict[str, Any]:
+    """A preview whose counts the server withholds: every count null, the hash alone."""
+    counts = ("documents", "by_type", "decisions_deleted", "decisions_exact", "decisions_kept")
+    return {k: None for k in counts} | {
+        "documents_on_hold": 0,
+        "unknown_time": None,
+        "shortened": None,
+        "counts_withheld": True,
+        "preview_sha256": HASH,
+        "expires_at": "2026-12-13T14:00:00Z",
+    }
+
+
+def test_a_withheld_preview_says_so_and_its_apply_command_carries_the_confirm(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(would_delete=_withheld())],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--retention-days", "30", "--dry-run")
+    assert code == 0
+    assert cli_sources.WITHHELD in out.splitlines()
+    assert "Would delete" not in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {
+        "name": NAME,
+        "retention_days": 30,
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
 # ---- show ----
 
 
@@ -1077,6 +1112,43 @@ def test_rules_add_dry_run_prints_the_full_hash_and_a_command_that_reads_back(
     (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
     assert apply.startswith("loom sources rules add --namespace legal --name board-calls ")
     assert HASH in apply
+    assert _rule_body(apply) == {
+        "name": NAME,
+        "add": [{"kind": "title_contains", "value": {"text": "[privileged]"}}],
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
+def test_rules_add_dry_run_with_withheld_counts_says_so_and_carries_the_confirm(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preview = {
+        "index": 0,
+        "kind": "title_contains",
+        "matches": None,
+        "partial": None,
+        "sample": [],
+        "unchecked": None,
+        "warnings": [],
+        "counts_withheld": True,
+    }
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[
+                _rules_answer(previews=[preview], would_delete=_withheld())
+            ],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", "--title-contains", "[privileged]", "--dry-run")
+    assert code == 0
+    assert (
+        "  Counts withheld: your labels may hide stored items of this namespace, and the rule "
+        "deletes every stored transcript it matches." in out
+    )
+    assert "Matches" not in out and "Would delete" not in out
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
     assert _rule_body(apply) == {
         "name": NAME,
         "add": [{"kind": "title_contains", "value": {"text": "[privileged]"}}],

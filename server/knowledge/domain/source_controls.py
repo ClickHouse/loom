@@ -821,6 +821,19 @@ def digest_sorted(values: Mapping[str, Any], as_of: datetime, sorted_uris: Seque
     return hashlib.sha256(head + b"\n".join(sorted_uris) + b"\n").hexdigest()
 
 
+def withheld_sha256(values: Mapping[str, Any], as_of: datetime) -> str:
+    """The preview hash of a caller whose counts are withheld: the change's values and the
+    preview's as_of alone, marked so it never equals a hash over addresses. Neither the
+    hash nor whether it confirms moves with a document that caller is not served."""
+    return digest_sorted({**values, "counts_withheld": True}, as_of, [])
+
+
+def withheld_bucket(values: Mapping[str, Any], now: datetime, sha: str) -> datetime | None:
+    """The live bucket whose withheld preview of `values` is `sha`, newest first; None
+    when none is."""
+    return next((b for b in live_buckets(now) if withheld_sha256(values, b) == sha), None)
+
+
 def preview_sha256(values: Mapping[str, Any], as_of: datetime, uris: Sequence[str]) -> str:
     """The hash a confirming call sends: the change's values, the preview's as_of and the
     addresses it deletes, in any order and with duplicates."""
