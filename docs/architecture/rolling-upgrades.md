@@ -33857,7 +33857,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `label_removals_max` is raised. `tests/unit/test_rollback_unread_label_state.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1285. **The link worker rules a labelled memory by its target's `code_change_policy`** (no
+1287. **The link worker rules a labelled memory by its target's `code_change_policy`** (no
       migration, no setting, no stored form, no wire field;
       `code_link_policy.revised_namespaces` and `apply_policies` look the policy up through
       `code_change.policy_for`). Under a target's `revise`, N marks a labelled memory's
