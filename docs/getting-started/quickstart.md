@@ -6,8 +6,7 @@ seo:
 # Quickstart
 
 Install Loom, then save and recall your first memory. One person on one machine runs
-[Loom Lite](#solo-start-no-docker) with no Docker once its packages are published.
-Until then, the [Docker install](#prerequisites) is the start that runs. A local
+[Loom Lite](#solo-start-no-docker) with `loom lite` and no Docker. A local
 installation listens on localhost and works without an API key.
 
 [Solo start, no Docker](#solo-start-no-docker) ·
@@ -19,10 +18,8 @@ installation listens on localhost and works without an API key.
 
 [Loom Lite](../architecture/loom-lite.md) is one process on embedded chDB and its embedded
 Keeper. It needs no Docker and no separate database. Data stays in `~/.loom/lite`. The
-machine needs at least 4 GiB of memory. `clickhouse-loom-lite` is not on PyPI yet, and
-`@clickhouse/loom-lite` is not on npm ([Loom Lite](../use-cases/loom-lite.md)). A final
-release publishes both once the Pillow release Lite pins is on PyPI. Use the
-[Docker install](#prerequisites).
+machine needs at least 4 GiB of memory. Start it with `loom lite`. The package command is
+`clickhouse-loom-lite` ([Loom Lite](../use-cases/loom-lite.md)).
 
 The dashboard is at <http://127.0.0.1:7777/>. Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false`
 to disable [adoption telemetry](../features/observability/telemetry.md#can-i-disable-telemetry).

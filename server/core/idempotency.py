@@ -16,14 +16,14 @@ replica reads such a commit, `server.memory.app.update._commits_key`); under Cli
 only the ops in `ROW_REPLAY_OPS` record it on the revision they write (`client_op_id`).
 
 A stored answer belongs to whoever caused it: the row key
-is `scoped_key` over the caller's org, subject, the end user its token is
+is `scoped_key` over the caller's own org and subject, the end user its token is
 pinned to, the parties its call runs through, the operation and the client's key,
-the row carries the org the call acted in and that subject for erasure, and both
-transports consult the cache only after the token, authorization and policy gates
-have admitted the call. A replay therefore never reaches an anonymous caller,
-another tenant, another end user of the same subject, a call of the subject
-through another party or another operation. The body hash holds the audience a
-content call was answered for (`request_hash`).
+the row carries the org the call acted in and the caller as it is there
+(`principals.subject_in`), and both transports consult the cache only after the
+token, authorization and policy gates have admitted the call. A replay therefore
+never reaches an anonymous caller, another tenant, another end user of the same
+subject, a call of the subject through another party or another operation. The body
+hash holds the audience a content call was answered for (`request_hash`).
 
 The row of a call to an op addressed by a row's id also records, in `row_namespace`,
 the namespace its handler's check admitted the caller on as the one that holds that
@@ -349,10 +349,12 @@ def scoped_key(
 @dataclass(frozen=True)
 class Scope:
     """One request's replay row: its key, and the org and subject the row is stamped
-    with. The key is a hash of the caller's org, subject and pinned end user, the
+    with. The key is a hash of the caller's own org and subject, its pinned end user, the
     parties its call runs through, the op and the client's key. `org` is the org the
-    row is filed under, the one the call acted in, and `subject` the caller's:
-    erasure finds an org's or a principal's cached answers by them."""
+    row is filed under, the one the call acted in, and `subject` the caller as it is in
+    that org (`principals.subject_in`), so an operator there is never named as the member
+    who shares its handle. Erasure deletes an org's rows whole, by `org`
+    (`delete_idempotency_by_user`)."""
 
     key: str
     org: str
@@ -368,13 +370,14 @@ def scope(
     pinned_user: str,
     acting_parties: Mapping[str, str],
     filed_under: str,
+    filed_as: str,
 ) -> Scope:
     """The replay row of a request by (org, subject, `pinned_user`) through
     `acting_parties` to `operation`. `pinned_user` is "" for a caller with no pin and
-    `acting_parties` empty for a call through no party; neither has a default, so a
-    call site that leaves one out fails the type check. `filed_under` is the org the
-    call acted in, which the row carries; the key is hashed over `org`, the caller's
-    own."""
+    `acting_parties` empty for a call through no party; no parameter has a default, so
+    a call site that leaves one out fails the type check. The key is hashed over `org`
+    and `subject`, the caller's own. The row carries `filed_under`, the org the call
+    acted in, and `filed_as`, the caller as it is there (`principals.subject_in`)."""
     key = scoped_key(
         client_key,
         org=org,
@@ -383,7 +386,7 @@ def scope(
         pinned_user=pinned_user,
         acting_parties=acting_parties,
     )
-    return Scope(key=key, org=filed_under, subject=subject)
+    return Scope(key=key, org=filed_under, subject=filed_as)
 
 
 def _to_str(v: Any) -> str:
@@ -537,8 +540,8 @@ async def store(
     applied, so a refusal now would invite another attempt. A failed insert means the next
     retry runs the handler again (`store_failed`), unless its op committed its key with
     the write.
-    `org` is the org the call acted in and `subject` the admitted caller's (the
-    `Scope` the key was made from), so erasure can delete the row. `row_namespace`:
+    `org` is the org the call acted in, by which erasure deletes the row, and `subject`
+    the admitted caller as it is there (the `Scope`'s). `row_namespace`:
     for an op addressed by a row's id, the namespace its handler's check admitted the
     caller on as the one that holds the row, or "-" for none; "" records nothing.
     `handler_checks`: each other namespace the call's handler was admitted on, with the
@@ -986,8 +989,8 @@ async def _pg_store(
 
 # A marker is a row under a scoped key whose operation is never replayed (the generic
 # gate never reads its key): it records that the request's answer completed, as a run id
-# and a state, never question or answer text. It is filed under the org and subject as
-# every row is, so an erasure of either deletes it, and it lives `ttl_s`, at most `TTL`.
+# and a state, never question or answer text. It is filed under the org as every row
+# is, so the org's erasure deletes it, and it lives `ttl_s`, at most `TTL`.
 _PG_MARKER_READ = (
     "SELECT response_body, expires_at < now() AS expired FROM loom.idempotency "
     "WHERE org = $1 AND key_hash = $2 AND state = 'done'"

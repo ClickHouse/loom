@@ -4782,6 +4782,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("ops.incidents", &[("reply_offset", "")]),
     ("ops.projection_failures.list", &[("audience", "audience")]),
     ("org.apply_ontology", &[("audience", "audience")]),
+    ("org.embedding_endpoint", &[("audience", "audience")]),
     (
         "org.export_ontology",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -4794,6 +4795,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("org.plan_ontology", &[("audience", "audience")]),
     ("org.public_grants", &[("audience", "audience")]),
     ("org.register_ontology", &[("audience", "audience")]),
+    ("org.set_embedding_endpoint", &[("audience", "audience")]),
     ("org.set_inherited_ontology", &[("audience", "audience")]),
     ("org.set_model_calls", &[("audience", "audience")]),
     ("org.set_public_grants", &[("audience", "audience")]),

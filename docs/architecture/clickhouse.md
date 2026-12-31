@@ -3422,12 +3422,33 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 `lower(content) LIKE '%…%'` guard; a literal under three characters cannot use it.
 
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
-`memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
-on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
-`memory_type`. A read of `loom.memory` by a large set of keys, such as the page statement
-of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngram'`: the
-sort key already narrows it, and checking each key against each granule's ngram filter
-took seconds for 75,000 keys.
+`memory_id`, `content_sha256` and `memory_key`; `ngrambf_v1` on `memory_key` and code
+symbol names; `minmax` on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on
+`status` and `memory_type`. A read of `loom.memory` by a large set of keys, such as the
+page statement of `decision.review_queue`, sets
+`ignore_data_skipping_indices = 'memory_key_ngram'`: the sort key already narrows it, and
+checking each key against each granule's ngram filter took seconds for 75,000 keys.
+
+`loom.memory` sorts by `agent`, `user_id` and `session_id` before `memory_key`, so a read
+by exact key that names no identity (`reads.rows_at_keys`, `usage.newest_key_ids`,
+`private_notes.keys_held`) narrows to its namespace through the sort key and no further.
+`memory_key_ngram` drops a granule only when it lacks one of the key's 3-grams, which
+granules of keys that differ only in a number often do not. `memory_key_bloom`, a
+`bloom_filter(0.001)` on the whole key in blocks of four granules, drops the granules that
+do not hold the key: a point read of a key that a few rows hold reads a few blocks of the
+namespace instead of all of it. A key that hundreds of sessions hold has a row in a
+granule of each, and its read still reads those blocks; a read of tens of such keys reads
+most of the namespace. The filter is sized for 0.1% rather than the 1% of the other bloom
+filters because each false positive adds a block of four scattered granules to a read
+under `FINAL`. Inserts and merges write it into every new part; a part stored before
+migration 542 has it once the out-of-band build has run
+([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), since an old month's
+parts rarely merge again. Under `FINAL`, a read whose other conditions use an index on a
+column outside the sort key (`status_skip`, `type_skip`) reads back every granule whose
+key range meets one the indexes kept (`use_skip_indexes_if_final_exact_mode`), which in a
+namespace of many sessions is nearly all of them, so the key's index narrows such a read
+little. The review queue's page statement, which ignores `memory_key_ngram`, keeps
+`memory_key_bloom`: its pass over 75,000 keys costs about 10 ms at most.
 
 ### The word split
 
@@ -4863,11 +4884,17 @@ request read first:
 
 Those access reads are every read of the grant cache (a grant map, or an org value such as
 the collection tree, the groups or the labels), the gate's read of one namespace's grants
-(`authz.read_grant_role`), the account registry's reads of a subject's accounts and
-aliases (`aliases._rows`, `aliases._tie_rows`, `aliases.account_handles`,
-`alias_rows.admitted`, `alias_rows.holders_of`, and the account check of a namespace
-admin's person export, `aliases.held_by_loom_principal` with its namespaces) and, under
-ClickHouse-only, the read of the namespaces a caller's grants name
+(`authz.read_grant_role`), the subject reads of `server.auth.aliases` (`aliases._rows`,
+`aliases._tie_rows`, `aliases.account_handles`) and every read in `server.auth.alias_rows`,
+the account check of a namespace admin's person export (`aliases.held_by_loom_principal`
+with its namespaces), the statement that folds each granted spelling onto its person for
+a grant listing, a member count and a grant resolution (`grants._PERSON_OF`), a reader's
+contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the mail guard's
+person stores (`mail_guard.facts_for`), three other reads that check a verified email
+(`namespaces.login_emails`, `admin_users._contacts` and the whole-org statement of
+`aliases.held_by_loom_principal`), `person.remove`'s read of the links of the account it
+releases (`sso_links.forget_account`), the reads before a link write (`sso_links._write`)
+and, under ClickHouse-only, the read of the namespaces a caller's grants name
 ([sharing](sharing.md#read-cost)).
 
 A readiness check is the exception: its answer is cached for every probe and op, so its
