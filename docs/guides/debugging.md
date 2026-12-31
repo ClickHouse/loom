@@ -62,8 +62,10 @@ labels are judged after the read (in `stewardship.assign`, `stewardship.review`,
 `knowledge.query`, `knowledge.source.inspect` or `knowledge.source.locate`, among others),
 under a label scope that can leave a row there out, for a list, a count, a search, a
 namespace snapshot, or a report or pass that scans a namespace (`memory.inspect`,
-`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired` and
-`memory.reindex`) under a label scope that can leave a row out, and, in an org that may hold
+`memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired`,
+`memory.reindex`, and an `insights.query` report over `memory`, `documents`,
+`memory_usage_totals` or `memory_record_conflicts`) under a label scope that can leave a
+row out, and, in an org that may hold
 a labelled row, for every such read and scan, a write's read of a key's head or versions or
 of the documents it cites, a change request's settling, a dictionary facet's read of live
 versions, a links read's head read and a native withhold's check of an address included, a
@@ -107,9 +109,11 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`, 
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a compute summary, a label scope, or a read, a scan, a knowledge
-write by address or a conversation read in an org that may hold a labelled row (above) is a
-held request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
+a blacklist sweep, a compute summary, a label scope, or a read, a scan (of a
+namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
+start a document read at a past time reports), a knowledge write by address or a
+conversation read in an org that may hold a labelled row (above) is a held request,
+over HTTP and MCP alike. Its ledger row leaves out the statement figures: it has no
 `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
 `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
 refused statement and each connection checkout adds to the last two, so they grow with

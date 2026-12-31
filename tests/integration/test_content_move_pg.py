@@ -88,6 +88,7 @@ from tests.integration.test_content_holds_pg import _finish, _place, _release
 from tests.integration.test_content_restore_pg import _backed_up as _backed_up_shard
 from tests.integration.test_content_restore_pg import _drop as _drop_shard
 from tests.integration.test_vector_leg_pg import _query, _values
+from tests.unit.test_content_search import LEXICAL
 
 pytestmark = pytest.mark.asyncio
 
@@ -1317,7 +1318,9 @@ async def _served(org: str, texts: dict[str, str]) -> tuple[list[str], list[str]
         got = await shard_reads.get(org, "docs", uri, caller)
         assert got.document is not None and got.document.text == text, uri
     page = await shard_reads.list_page(org, "docs", caller, limit=50)
-    answer = await content_search.search(org, ["docs"], "spread notes", caller, limit=50)
+    answer = await content_search.search(
+        org, ["docs"], "spread notes", caller, limit=50, lexical_weight=LEXICAL
+    )
     assert answer.coverage == []
     return [d.source_uri for d in page.documents], [h.source_uri for h in answer.hits]
 
@@ -1353,7 +1356,9 @@ async def _ranking(org: str, shard_ids: list[int]) -> dict[str, tuple[Any, ...]]
     refreshed: its rank in each leg and its fused score."""
     await refresh_term_stats(shard_ids)
     content_bm25.reset_cache()
-    answer = await content_search.search(org, ["docs"], "spread notes", principals(), limit=50)
+    answer = await content_search.search(
+        org, ["docs"], "spread notes", principals(), limit=50, lexical_weight=LEXICAL
+    )
     assert answer.coverage == []
     return {h.source_uri: (h.vector_rank, h.lexical_rank, round(h.score, 9)) for h in answer.hits}
 
@@ -1552,7 +1557,9 @@ async def test_a_split_cut_short_goes_on_and_is_not_set_back_once_its_drop_is_cl
     _near_first(monkeypatch, entry)
 
     async def finds(caller: frozenset[bytes]) -> set[str]:
-        answer = await content_search.search(org, ["docs"], "spread", caller, limit=50)
+        answer = await content_search.search(
+            org, ["docs"], "spread", caller, limit=50, lexical_weight=LEXICAL
+        )
         return {h.source_uri for h in answer.hits}
 
     assert narrowed in await finds(ana) and narrowed not in await finds(principals())
