@@ -29869,6 +29869,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_lineage_labels.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1144. **The cascade's counts leave out the edges of a decision its caller is not
+      served** (no migration, no setting, no stored form, no wire field;
+      `decision_sources.cascade_counts`, `decision_sources.cascade_by_sources`,
+      `decision_sources.source_decisions`, `decision_lineage._counted_scope`). On N,
+      `knowledge.inspect`'s `cascade` and `knowledge.source.inspect`'s and
+      `knowledge.source.list`'s `cascade` count an edge, for a caller whose label scope
+      leaves rows of the namespace out, only while that scope admits its decision's row
+      by key and id; an edge whose decision has no row (a purged decision's `deleted`
+      edge, an earlier incarnation's) counts for no such caller. A caller whose scope
+      leaves no row out counts every edge on both builds. N holds back the store
+      figures of these counts and of a source's `decisions` (`Server-Timing` has no `ch`
+      and no `pg` part, and the ledger row carries no statement count, rows or bytes
+      read) where the caller's scope reads a label column or the org may hold a
+      labelled row. N-1 counts every edge for every caller and sends the figures of the
+      counts and of a source's `decisions`. While both serve, one report can count
+      differently by the replica that answers it. Neither build writes anything for a
+      count, so a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_cascade_counts_labels.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

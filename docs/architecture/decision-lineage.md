@@ -757,8 +757,20 @@ while its document is gone is kept with `kept_by = restored`.
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the served decisions mined from it alone that a removal would retire or
 delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
-namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
-count the cascade's edges by state.
+namespace report's `cascade`, `knowledge.source.inspect`'s `cascade` and `decisions`, and
+`knowledge.source.list`'s `cascade` count the cascade's edges by state.
+
+Those counts take an edge only while the caller is served its decision's row, read by
+key and id under the caller's scope of the namespace: an edge is served only with that
+row, so counting it serves it ([cascade counts](labels.md#mined-decisions)). A caller
+whose scope leaves no row of the namespace out counts every edge. For a caller whose
+scope leaves rows out, an edge whose decision row carries a
+[removal entry](labels.md#reading-labelled-rows) it does not hold counts as no edge, and
+so does an edge whose decision has no row to judge: a purged decision's `deleted` edge, or
+an earlier incarnation's at a key a later decision holds. `deleted` then reads 0. Each
+count reads the namespace's decision rows before the condition leaves one out, so the
+scope and the org decide before the read whether the request holds its store figures
+back, and the scope alone decides the statement's form.
 
 The preview, the source and legal hold previews that share it, and the deleted document
 list's `decisions_retired`, `decisions_restorable`, `decisions_restorable_until` and
