@@ -4514,13 +4514,19 @@ person. Tags match as stored, case-sensitively.
   review rule, the audit row), conditional on the version of the head it read (a
   revision since answers 409 `PRECONDITION_FAILED`, one of the tags alone included, which
   keeps the content hash), and keeps the row's `char_limit` and its provenance tags
-  (`fact_scope.kept_tags`).
+  (`fact_scope.kept_tags`). The version keeps the row's label where the row is stored: it
+  adds no text of its own, so the applier's run is not read
+  ([revisions](./labels.md#revisions)).
   `undo` reads the two newest versions with the head's reach, not through
   `memory.history` (it serves no text), and writes the older one's tags back only while
   both are live versions of one memory that differ in scope tags alone (the history of a
-  key also lists a deleted memory's versions). A row named by id is found through
-  `namespace_for_id` with the writer role and by key through `row_reach`; a row the
-  caller cannot write answers `not_found`, as a missing one does.
+  key also lists a deleted memory's versions). A head in a derived shadow reads that
+  shadow's versions alone; a head in the target reads the target's versions and the
+  shadow's versions the caller reads. Each is judged by the target's label scope
+  (`list_history`): a version the caller may not read is read as one never stored, so
+  neither the answer nor the tags written back come from it. A row named by id is found
+  through `namespace_for_id` with the writer role and by key through `row_reach`; a row
+  the caller cannot write answers `not_found`, as a missing one does.
 - **Ending.** A session row ends once its lineage has had no run open for
   `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
   those of the lineage's own id and of each session of the lineage that wrote a row
