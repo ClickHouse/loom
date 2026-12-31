@@ -1729,9 +1729,10 @@ so the Memories list can show them. A decision's, requirement's, hypothesis's or
 experiment's row, or one tagged a decision, whose label from any of the three would store
 it apart from the namespace is not written, since its typed record is stored in the
 namespace, and nor is such a row that matches a stored version the caller does not read,
-wherever that version is stored; `skipped_kind_row_apart` counts those. Save such a row's text with `memory.set`
-under a type of no kind and without the `decision` tag. A restore answers 503 when a
-grant, the sealing root or the caller's reads cannot be read, and writes nothing.
+wherever that version is stored; `skipped_kind_row_apart` counts those. Save such a row's
+text with `memory.set` under a type of no kind and without the `decision` tag. A restore
+answers 503 when a grant, the sealing root, the caller's reads or the label state (the label
+and item sets of the stored versions it matches) cannot be read, and writes nothing.
 
 During a rolling upgrade, a replica of the earlier build can answer a restore. That build
 does not read `labelled_memories`: it restores the rest of the file, answers

@@ -3275,12 +3275,12 @@ label before its first write (`snapshot_rows.restore_plan`):
 A decision's or another kind's row whose label from any of the three is stored apart is
 not written and is counted in `skipped_kind_row_apart` (`labels.kind_row_apart`): it would
 lie in the target's derived shadow, beside no typed record. The count is of the payload's
-own rows, judged by each row's type and tags. A row that matches a stored version the
-caller is not served (`labels.served_by`, under the caller's label scope of the version's
-namespace) is left out and counted whatever that version's label, so the count says
-nothing of where such a version lies, in the shadow or in the namespace behind a removal
-entry, only what a read of it already answers. A row matched to a version the caller is
-served, and any other row, is judged by the label the plan gave it.
+own rows, judged by each row's type and tags. Such a row that matches a stored version
+the caller is not served (`labels.served_by`, under the caller's label scope of the
+version's namespace) is left out and counted whatever that version's label, so the count
+says nothing of where such a version lies, in the shadow or in the namespace behind a
+removal entry, only what a read of it already answers. Such a row matched to a version
+the caller is served, and every other such row, is judged by the label the plan gave it.
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was

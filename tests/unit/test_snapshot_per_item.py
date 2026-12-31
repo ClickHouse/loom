@@ -446,6 +446,8 @@ class _World:
         self.unheld: tuple[str, ...] = ()
 
         async def scope(org: str, targets: Any) -> LabelScope:
+            # A version of the shadow is judged under the scope of its target.
+            assert list(targets) == ["team"]
             every = frozenset({PLAIN_SET, ITEM_SET, KEPT_SET})
             return LabelScope(
                 targets=("team",),
@@ -771,13 +773,12 @@ async def test_a_kinds_row_on_a_version_the_caller_is_served_is_judged_by_where_
         ("semantic", (), True),
     ],
 )
-async def test_a_kinds_row_the_restore_keeps_for_its_caller_is_judged_by_the_tags_it_is_stored_with(
+async def test_a_kept_kinds_row_is_left_out_and_a_kept_row_of_no_kind_restores_tagged(
     world: _World, memory_type: str, tags: tuple[str, ...], restored: bool
 ) -> None:
     """Fails when a kind's or a decision's row Loom cannot verify, kept for its caller and
-    so stored in the shadow under the payload's tags and the restore's tag, is written,
-    or when a kept row of no kind is not: a kept row is judged by the tags it is stored
-    with (`RestoredRow.tags`)."""
+    so stored in the shadow, is written rather than left out and counted, or when a kept
+    row of no kind is not written in the shadow with the restore's tag."""
     kept = _payload("kept", entries=(MINE_KEPT,), memory_type=memory_type, tags=tags)
     planned, counts = await world.plan(kept)
     if not restored:
