@@ -29802,15 +29802,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1142. **The other reads at keys, ids or a block's identity that can take a row their caller
-      is not served hold the request's store figures back too** (no migration, no setting,
-      no stored form, no wire field; `request_work.withhold_store_parts_under`,
-      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
-      bytes read of a request whose `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
-      `served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`,
-      `guidance_heads`, `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`,
-      history read (`history.list_history`, `versions_by_hashes`, `key_versions`,
-      `status_at_version` with the Postgres journal's read before it), past-time statement
+1142. **The other reads that can take a row their caller is not served, at keys, ids or a
+      block's identity or over a namespace's records, hold the request's store figures back
+      too** (no migration, no setting, no stored form, no wire field;
+      `request_work.withhold_store_parts_under`, `request_work.withhold_store_parts_in`). N
+      holds back the statement count, rows and bytes read of a request whose
+      `reads.kind_heads`, `heads_at_keys`, `actors_by_key`, `served_heads_holding`,
+      `key_holds_established_fact`, `whole_rows`, `rows_at_keys`, `guidance_heads`,
+      `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`, history read
+      (`history.list_history`, `versions_by_hashes`, `key_versions`, `status_at_version`
+      with the Postgres journal's read before it), past-time statement
       (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
       `_authority_heads`, the Postgres heads of `rows_today`), upstream read
       (`upstream_reads.version_states` and `keys_of_ids`, which `heads_filled` builds,
@@ -29853,18 +29854,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
       `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
       while both builds serve, the figures N-1 reports for such a request still grow with a
-      row at the key that the caller is not served. For a reader with a label set read on
-      its own rows alone, the builds answer and write differently about a decision stored in
-      a derived shadow: on N, `decision.review` reads the status of a version of the
-      reader's own rows of such a set; `decision.review`, `decision.review_queue`,
-      `memory.verify`, `stewardship.review` and a served decision's review fields fold the
-      records made on one; and the review queue counts them in its filters, its marked view
-      and its total. N-1 leaves those records out, so a confirm whose earlier record sits on
-      such a version is a repeat on N and stores no record, where N-1 stores another.
-      Otherwise both builds answer the same body and write the same rows. A rollback needs
-      no step: N-1 offers such a reader the confirm again.
-      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      row the caller is not served. For a reader with a label set read on its own rows
+      alone, the builds answer and write differently about a decision stored in a derived
+      shadow: on N, `decision.review` reads the status of a version of the reader's own rows
+      of such a set; `decision.review`, `decision.review_queue`, `memory.verify`,
+      `stewardship.review` and a served decision's review fields fold the records made on
+      one; and the review queue counts them in its filters, its marked view and its total.
+      N-1 leaves those records out, so a confirm whose earlier record sits on such a version
+      is a repeat on N and stores no record, where N-1 stores another. Otherwise both builds
+      answer the same body and write the same rows. A rollback needs no step: N-1 offers
+      such a reader the confirm again. `tests/unit/test_reads_at_keys_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -1,7 +1,7 @@
-"""The keyed reads beside the point reads of `test_keyed_read_store_figures.py`: reads at
-keys, ids or a block's identity that prune by the names alone and judge the rows after, over
-memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others
-below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`,
+"""The reads beside the point reads of `test_keyed_read_store_figures.py` that prune by the
+names alone and judge the rows after: reads at keys, ids or a block's identity over memory
+(`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others below),
+its history (`history.list_history`, `versions_by_hashes`, `key_versions`,
 `status_at_version`) and at a past time (`past_time.scope_filled`, `heads_filled`, `ladder`,
 `holders_at`, `key_of_id`, `_authority_heads`), the upstream rule's ladder and change reads
 (`upstream_reads._ladder`, `pg_head_versions`, `changed_upstreams`), decision rows, records,
@@ -10,13 +10,13 @@ record histories and run records (`records._in_scope`, `active_decision_records`
 (`decision_reviews.records_of`), the record plane's reads at keys and record ids
 (`records.scoped_record_rows`, `kind_record_history`, `decision_record_versions`,
 `record_query.record_heads`, `hidden_records`, `record_field_states`,
-`history_audience_cost`, `memory.record.query`'s and `memory.record.history`'s read of
-records by id, `server.memory.app.records._records_by_ids`, and the count of a namespace's
-records, `record_query.active_record_tally`), working memory
-(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
-(`source_claims.document_pair`).
-The rows and bytes such a read takes grow with a row at the key its caller is not served, so
-a request whose label scope reads a label column holds its store figures back
+`history_audience_cost`, and `memory.record.query`'s and `memory.record.history`'s read of
+records by id, `server.memory.app.records._records_by_ids`) and over a namespace's records
+(`memory.record.query`'s page statement, now, for an audience and at a past time, and the
+count `record_query.active_record_tally`), working memory (`working_memory._block_rows`,
+`_render_rows`, `_pg_write`) and a knowledge write's pair (`source_claims.document_pair`).
+The rows and bytes such a read takes grow with a row its caller is not served, so a request
+whose label scope reads a label column holds its store figures back
 (`request_work.withhold_store_parts_under`). Under the plain filter the request holds them
 back in an org that may hold a labelled row (`request_work.withhold_store_parts_in`): a
 table sorts by namespace name, so once the parts merge, a granule at the edge of a
@@ -30,8 +30,8 @@ under a scope that reads a label set of the shadow or leaves rows of the namespa
 their removals, or, under the plain filter and for a read or write whatever its caller
 reads, in an org that may hold a labelled row; one that holds them back under the plain
 filter in an org that holds none; one that decides on its scope less the versions an open
-publication request lets in, so that such a request alone holds nothing back; one that
-holds them back only after a statement, ClickHouse's or Postgres's, has run
+publication request lets in, so that such a request alone holds nothing back; one that holds
+them back only after a statement, ClickHouse's or Postgres's, has run
 (`ch_fake.holds_figures`); a read of no key that sends a statement or holds them back; a
 `working_memory.get` whose `Server-Timing` tells a hidden block from no block; a
 `memory.history` whose `Server-Timing` tells a key whose every version is hidden from a key
@@ -40,9 +40,9 @@ is hidden from runs that recorded none; a request through one of the record plan
 (`knowledge.links.confirm`, `knowledge.links.audit`, `question.ask`, `run.get`,
 `knowledge.source.worker_assign_preview`, `memory.record.query`, `memory.record.history`,
 `namespace.inventory`) whose `Server-Timing` or ledger row tells a record hidden at the key
-from none there; and a `memory.record.query`, now or at a past time, whose answer,
-`Server-Timing` or ledger row tells a record that only its writer's memory row hides from
-no record.
+from none there; and a `memory.record.query`, now, for an audience or at a past time, whose
+answer, `Server-Timing` or ledger row tells a record that only its writer's memory row hides
+from no record, or that holds the figures back only after its page statement.
 """
 
 from __future__ import annotations
@@ -55,9 +55,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 
+from server.auth import reach
 from server.core import label_scope, pg, request_work
 from server.core.errors import NotFoundError
 from server.core.label_scope import LabelScope, RequestedRow
@@ -100,7 +102,13 @@ from server.memory.store import (
 from server.memory.store.reads import WriterKey
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
-from tests.unit.ch_fake import HoldSeeingCH, RecordingCH, holds_figures, pg_statement
+from tests.unit.ch_fake import (
+    HELD_AT_STATEMENTS,
+    HoldSeeingCH,
+    RecordingCH,
+    holds_figures,
+    pg_statement,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
 from tests.unit.memory_rows import memory_head
 
@@ -169,6 +177,33 @@ async def _departed_states(ch: RecordingCH) -> Any:
     page = await decision_mark_reads.page_decisions(ORG, [], departed=[(NS, DECISION_KEY)])
     assert page.read
     return page
+
+
+# A record time before every record: memory.record.query reads the version history there.
+BEFORE = datetime(2020, 1, 1, tzinfo=UTC)
+ASKED = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=RECORD_SCHEMA)
+
+
+def _record_query(at: datetime | None) -> Read:
+    """`memory.record.query` of the schema's records, now or at the record time `at`."""
+    asked = ASKED.model_copy(update={"known_as_of": at})
+    return lambda ch: records_app.handle_memory_record_query(asked)
+
+
+async def _record_query_for_audience(ch: RecordingCH) -> Any:
+    """`memory.record.query` for an audience that narrows the read. The transports leave
+    `Server-Timing`'s store parts out of such an answer, so the hold keeps its ledger row's
+    figures."""
+    with mock.patch.object(reach, "narrowed", lambda: True):
+        return await records_app.handle_memory_record_query(ASKED)
+
+
+# memory.record.query's paths, each holding before its page statement.
+RECORD_QUERIES: dict[str, Read] = {
+    "now": _record_query(None),
+    "for an audience": _record_query_for_audience,
+    "at a past time": _record_query(BEFORE),
+}
 
 
 # Each read at keys under the request's label scope of NS, whose condition is tested after
@@ -249,6 +284,7 @@ SERVED: dict[str, Read] = {
     "memory.record history by id": lambda ch: records_app._records_by_ids(
         ORG, NS, [MID], history=True
     ),
+    **{f"memory.record.query {name}": query for name, query in RECORD_QUERIES.items()},
     "decision.pr_block rows at keys": lambda ch: pr_block._at_keys(
         ORG, NS, [DECISION_KEY], WHOLE_NAMESPACE
     ),
@@ -378,6 +414,8 @@ def clickhouse(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(decision_reviews, "_default_client", client)
     monkeypatch.setattr(record_query, "_default_client", client)
     monkeypatch.setattr(records_app, "get_client", client)
+    monkeypatch.setattr(past_time_records, "get_client", client)
+    monkeypatch.setattr(past_time_app, "_fence", _no_fence)
     yield
 
 
@@ -787,16 +825,6 @@ async def _links_confirm(ch: RecordingCH) -> Any:
         await findings.handle_knowledge_links_confirm(asked)
 
 
-# A record time before every record: memory.record.query reads the version history there.
-BEFORE = datetime(2020, 1, 1, tzinfo=UTC)
-
-
-def _record_query(at: datetime | None) -> Read:
-    """`memory.record.query` of the schema's records, now or at the record time `at`."""
-    asked = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=RECORD_SCHEMA, known_as_of=at)
-    return lambda ch: records_app.handle_memory_record_query(asked)
-
-
 # The record reads at keys, record ids or a namespace's records, each named by the function
 # the test calls and the request paths through it that no earlier read held the figures
 # back for.
@@ -812,8 +840,7 @@ RECORD_PATHS: dict[str, Read] = {
     "(kind_record_history)": (
         lambda ch: decision_current.held_versions_by_key(ORG, NS, [DECISION_KEY])
     ),
-    "records.handle_memory_record_query": _record_query(None),
-    "records.handle_memory_record_query at a past time": _record_query(BEFORE),
+    **{f"records.handle_memory_record_query {n}": q for n, q in RECORD_QUERIES.items()},
     "records.handle_memory_record_history": lambda ch: records_app.handle_memory_record_history(
         MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=MID)
     ),
@@ -826,7 +853,7 @@ RECORD_PATHS: dict[str, Read] = {
 
 
 @pytest.fixture
-def record_world(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], Any]:
+def record_world(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Any]:
     """The ClickHouse authority, a finding schema that declares a link and a request that
     reads whole namespaces; each call makes the client of a world with `hidden` rows the
     request is not served beside the keys every record read reads."""
@@ -853,7 +880,9 @@ def record_world(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], Any]:
 
 
 async def _no_fence(*_: Any) -> past_time_app.Fence:
-    """No erasure reaches the namespace."""
+    """The read of the erasure ledger, a statement of the request, noted as `HoldSeeingCH`
+    notes one: no erasure reaches the namespace."""
+    HELD_AT_STATEMENTS.append(request_work.store_parts_withheld())
     return past_time_app.Fence()
 
 
@@ -874,7 +903,7 @@ async def _figures(path: Read, ch: Any) -> tuple[str, dict[str, str]]:
 async def test_a_record_read_beside_a_hidden_row_tells_none(
     name: str,
     scope: LabelScope,
-    record_world: Callable[[int], Any],
+    record_world: Callable[..., Any],
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
@@ -898,7 +927,7 @@ async def test_a_record_read_beside_a_hidden_row_tells_none(
 @pytest.mark.parametrize("name", sorted(RECORD_PATHS))
 async def test_a_record_read_in_an_org_with_no_labelled_row_keeps_its_figures(
     name: str,
-    record_world: Callable[[int], Any],
+    record_world: Callable[..., Any],
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
@@ -911,20 +940,28 @@ async def test_a_record_read_in_an_org_with_no_labelled_row_keeps_its_figures(
     assert columns["out_ch_statements"] != "0"
 
 
-# A record of the namespace whose writer's memory row took a removal after the record was
-# written: the record's own row carries none, so every statement that reads it finds it, and
-# only the check of its writer's row drops it (`record_query.hidden_records`).
-WRITERS_ROW_HIDES = {
+# A record of the namespace, one row that answers every statement memory.record.query sends
+# for it: its page row, current row, version row, writer and field. The writer is judged by
+# its memory row at the key (`record_query.hidden_records`), which the test installs.
+RECORD_ROW = {
     "record_id": MID,
     "rid": MID,
+    "schema_name": RECORD_SCHEMA,
     "memory_key": "k",
     "org": ORG,
     "namespace": NS,
     "agent": "a",
     "user_id": "-",
     "session_id": "-",
+    "record_json": "{}",
+    "status": "active",
+    "since": "current",
+    "version": 1,
+    "next_version": 0,
     "retired": False,
     "retired_now": False,
+    "field_name": "name",
+    "value_state": "value",
 }
 
 
@@ -934,18 +971,21 @@ class _RecordsCH(_VersionsCH):
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         await super().query_all(sql, params, **kw)
-        return [dict(WRITERS_ROW_HIDES) for _ in range(self.hidden)]
+        return [dict(RECORD_ROW) for _ in range(self.hidden)]
 
 
-async def _writers_rows(keys: list[Any], **_: Any) -> dict[Any, dict[str, Any]]:
-    """Each writer's memory row at its key: it carries the removal the reader does not
-    hold."""
-    return {k: {"namespace": NS, "reach_removed": ["other"]} for k in keys}
+def _writers_rows(removed: list[str]) -> Callable[..., Awaitable[dict[Any, dict[str, Any]]]]:
+    """Each writer's memory row at its key, carrying the removal entries `removed`."""
+
+    async def heads(keys: list[Any], **_: Any) -> dict[Any, dict[str, Any]]:
+        return {k: {"namespace": NS, "reach_removed": removed} for k in keys}
+
+    return heads
 
 
-@pytest.mark.parametrize("at", [None, BEFORE], ids=["now", "at a past time"])
+@pytest.mark.parametrize("name", sorted(RECORD_QUERIES))
 async def test_a_record_query_beside_a_record_its_writers_row_hides_tells_none(
-    at: datetime | None,
+    name: str,
     record_world: Callable[..., Any],
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
@@ -955,21 +995,40 @@ async def test_a_record_query_beside_a_record_its_writers_row_hides_tells_none(
     finds a record whose writer's memory row took a removal since, which the check of that
     row then drops: the answer, `Server-Timing` and the ledger row read the same with and
     without such a record, whatever the page statement found."""
-    monkeypatch.setattr(record_query, "label_heads_by_identity_keys", _writers_rows)
+    monkeypatch.setattr(record_query, "label_heads_by_identity_keys", _writers_rows(["other"]))
     scope_of(LEAVES_REMOVED_OUT)
     org_labels(True)
-    query = _record_query(at)
     seen = {}
     for case, hidden in {"no record": 0, "a record its writer's row hides": 1}.items():
         ch = record_world(hidden, _RecordsCH)
         with _request() as work:
-            out = await query(ch)
+            out = await RECORD_QUERIES[name](ch)
             timing = server_timing_header(1, narrowed=False)
         seen[case] = (out.rows, out.truncated, timing, request_work_columns(work))
     assert seen["no record"] == seen["a record its writer's row hides"], seen
     rows, _, timing, columns = seen["no record"]
     assert (rows, timing) == ([], "app;dur=1")
     assert not any(c.startswith(("out_ch_", "out_pg_")) for c in columns), columns
+
+
+@pytest.mark.parametrize("name", sorted(RECORD_QUERIES))
+async def test_a_record_query_serves_the_record_when_its_writers_row_hides_nothing(
+    name: str,
+    record_world: Callable[..., Any],
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control of the test above: the same record, whose writer's memory row carries
+    no removal, is served, so the record that test leaves out is the one the check of its
+    writer's row drops."""
+    monkeypatch.setattr(record_query, "label_heads_by_identity_keys", _writers_rows([]))
+    scope_of(LEAVES_REMOVED_OUT)
+    org_labels(True)
+    ch = record_world(1, _RecordsCH)
+    with _request():
+        out = await RECORD_QUERIES[name](ch)
+    assert [(r.record_id, r.field_states) for r in out.rows] == [(MID, {"name": "value"})]
 
 
 class _RunsCH:

@@ -1162,16 +1162,20 @@ its writer's row (`record_query.hidden_records`: under ClickHouse through
 finds; under any other scope it reads nothing. `memory.record.query`'s page statement judges
 each record by its own label alone, so it finds a record that only its writer's memory row
 hides, which that check drops after: the op holds the figures back by the request's scope
-before the page statement, now and at a past time
+before the page statement, now, for an audience and at a past time
 (`server.memory.app.records.handle_memory_record_query`, `past_time_records.query_at`), so
-an empty page holds them as a page with such a record does. The count of a namespace's
-active records (`record_query.active_record_tally`, which `namespace.inventory`, the counts
-of a `grants.create` to `public` and those of a label change that sets `working_for` read
-through `records.record_tally`) reads the namespace's records by its names and applies the
-condition after the merge, so it holds them back by the scope before its statement. Its
-count still takes a record that only its writer's memory row hides, since `hidden_records`
-judges the records a read serves one by one and the count reads no writer's row. The
-namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+an empty page holds them as a page with such a record does. The answer still counts such a
+record in one place: its `truncated` compares the rows the page statement found with the
+limit, a record that only its writer's row hides among them, and at a past time also a
+record the head check drops because the scope leaves its current row out
+(`past_time_records._withheld`). The count of a namespace's active records
+(`record_query.active_record_tally`, which `namespace.inventory`, the counts of a
+`grants.create` to `public` and those of a label change that sets `working_for` read through
+`records.record_tally`) reads the namespace's records by its names and applies the condition
+after the merge, so it holds them back by the scope before its statement. Its count still
+takes a record that only its writer's memory row hides, since `hidden_records` judges the
+records a read serves one by one and the count reads no writer's row. The namespaces a
+decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
 and bytes it reads grow with the active decision records at the key that the caller's labels
 admit in namespaces the caller does not read. By the same sort as above, a read under the
