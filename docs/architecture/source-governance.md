@@ -2100,8 +2100,14 @@ unfinished mutation held the leg back it can have purged some of the source's, i
 window closing hours later. One `knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
-counted. The receipt is filed and the entry written `done` under the sources lease, unless a
-home was added since the walk ended. A pass cut anywhere is run again whole:
+counted. The row is stored whole, the compliance record, and `audit.list` and
+`erasure.export` serve a caller with a principal its counts as `null` and no `hold_ids`
+(`failure_reason.caller_audit_subject`, `receipts.uncounted`): the counts take the copies at
+every home, the mirror's among them, which each reader reads through its own access list,
+and a named hold says a copy was deferred. The copies are gone by the time the row is read,
+so no such caller can be judged to read them all. With auth off the row is served as stored
+([audit log](../features/observability/audit.md#the-row)). The receipt is filed and the
+entry written `done` under the sources lease, unless a home was added since the walk ended. A pass cut anywhere is run again whole:
 `privacy_remove` writes its records before its tombstones, the next pass reads them, and a
 pass that finds the entry's receipt filed already files no second one.
 

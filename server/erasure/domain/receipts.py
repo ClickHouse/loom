@@ -382,7 +382,10 @@ def uncounted(receipt: dict[str, Any]) -> dict[str, Any]:
     entry's `documents` 0, its hold kept), each store reached (`copies_reached`, an audit row's
     `reach_extra`) without its rows or residue, and a residue failure without its counts;
     `counts_withheld` says so where the answer carries it. The ledger row keeps the counts
-    for the recovery worker and the host's commands."""
+    for the recovery worker and the host's commands. A source purge's receipt
+    (`removals.receipt_subject`) keeps no copies removed, purged or deferred, and no
+    decisions kept (each null), and names no hold that defers a copy (`hold_ids` left out),
+    since a hold it names says a copy is deferred; the stored row keeps them."""
     result = dict(receipt)
     for name, value in {
         "residue_count": 0,
@@ -392,9 +395,15 @@ def uncounted(receipt: dict[str, Any]) -> dict[str, Any]:
         "derived_outside_scope": None,
         "held_skipped": None,
         "counts_withheld": True,
+        # A source purge's receipt.
+        "removed": None,
+        "purged": None,
+        "deferred": None,
+        "decisions_kept": None,
     }.items():
         if name in result:
             result[name] = value
+    result.pop("hold_ids", None)
     if isinstance(result.get("steps"), list):
         result["steps"] = [{**s, "rows_affected": 0} for s in result["steps"]]
     # The stores reached keep their names, steps, notes and times, which no row sets.

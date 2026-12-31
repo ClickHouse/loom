@@ -390,7 +390,8 @@ async def _answered(
     admin_of = await administered_namespaces(
         org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
     )
-    # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
+    # An erasure's or a source purge's counts, to a caller from whom no row is hidden
+    # (auth off) alone.
     reads_counts = current_auth() is None
     rows = [
         AuditListRow(

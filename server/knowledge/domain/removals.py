@@ -318,7 +318,8 @@ def receipt_subject(
     """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
     was decided, the records removed and deferred, and when no live copy was left, always;
     each of the other keys only when given, so every purge's row has one shape and an
-    unset key never reads as null. Ids, names, counts and times only."""
+    unset key never reads as null. Ids, names, counts and times only. A caller with a
+    principal reads the counts null and no `hold_ids` (`receipts.uncounted`)."""
     subject: dict[str, Any] = {
         "source": source,
         "source_id": source_id,

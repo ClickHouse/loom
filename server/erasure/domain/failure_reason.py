@@ -23,6 +23,7 @@ from server.core.audit_label import without_items, without_labels
 from server.core.errors import stored_caller_text
 from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.identity.domain.label_settings_audit import scoped_label_subject
+from server.knowledge.domain.removals import COPIES_PURGED
 from server.memory.domain.audit_naming import NAMING_EVENTS, scoped_naming_subject
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
@@ -104,9 +105,10 @@ def _uncounted_one(reason: str) -> str:
 # The subject field of each audit event that carries an erasure's failure reason. A
 # build before the error-kind rule wrote the driver's text there.
 _REASON_FIELDS = {"erasure.failed": "error", "erasure.abandoned": "last_error"}
-# The audit events whose subject carries a saga's counts: a completed one's steps' rows,
-# census and stores reached, a failed or abandoned one's residue.
-_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS})
+# The audit events whose subject carries counts of rows not every reader is served: a
+# completed saga's steps' rows, census and stores reached, a failed or abandoned one's
+# residue, and a source purge's receipt, which counts the source's copies at every home.
+_COUNTED_EVENTS = frozenset({"erasure.completed", *_REASON_FIELDS, COPIES_PURGED})
 
 
 def caller_audit_subject(
@@ -170,7 +172,13 @@ def caller_audit_subject(
     subject is cut as its receipt is (`receipts.uncounted`): no step's rows, census, rows
     or residue of a store reached, residue count or residue failure counts. A failed or an
     abandoned saga's subject names no scope, so a caller with a principal reads it without
-    them whatever the scope. Each default withholds."""
+    them whatever the scope. A source purge's receipt (`knowledge.source.copies_purged`)
+    keeps its counts only for a caller who `reads_counts` too: it counts the source's
+    copies at every home, its namespace's mirror among them, whose copies each reader
+    reads through its own access list, and the copies are gone by the time it is read, so
+    no caller with a principal can be judged to read them all. For any other its copies
+    removed, purged and deferred, and the holds that defer them, are cut
+    (`receipts.uncounted`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -200,9 +208,9 @@ def caller_audit_subject(
 def _counted_subject(
     event_type: str, parsed: dict[str, Any], *, reads_counts: bool
 ) -> dict[str, Any]:
-    """An erasure audit row's subject with its counts for a caller who `reads_counts`, or
-    where a completed saga's scope keeps them for a caller with a principal; without them
-    otherwise (`caller_audit_subject`)."""
+    """An erasure audit row's or a source purge receipt's subject with its counts for a
+    caller who `reads_counts`, or where a completed saga's scope keeps them for a caller
+    with a principal; without them otherwise (`caller_audit_subject`)."""
     from server.erasure.domain import receipts  # it imports this module
 
     if event_type == "erasure.completed":

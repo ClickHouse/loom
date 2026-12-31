@@ -16,10 +16,14 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core import ch, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.principals import actor_for
 from server.erasure.app import receipt_markers
+from server.insights.app import audit as audit_app
+from server.insights.store.audit import AuditRow
 from server.knowledge.app import catalog, document_removals, mirrors
 from server.knowledge.app import revocation_purge as rp
 from server.knowledge.app.removal_audit import address_sha256
@@ -38,6 +42,7 @@ from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.revocation_queue import PendingPage, Revocation
 from server.knowledge.workers import source_governance as governance
 from server.observability import metrics_gauges
+from server.operations.base import Role
 from server.settings import settings
 
 ORG, NS, MIRROR = "acme", "eng", "eng-mirror"
@@ -1696,3 +1701,78 @@ async def test_copies_a_removal_with_its_documents_removed_are_purged_on_its_rec
     assert {r.state for r in world.records.values()} == {"purged"}
     assert "pass-removal" not in {r.pass_id for r in world.records.values()}
     assert len(world.receipts()) == 1
+
+
+VIEWER = AuthInfo(
+    subject="viewer@example.com",
+    org=ORG,
+    namespaces=(NS,),
+    roles=(Role.VIEWER,),
+    is_service_account=False,
+)
+
+
+async def _filed_and_served(
+    monkeypatch: pytest.MonkeyPatch, *, hidden: bool
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """The receipt a worker source's purge files, then as `audit.list` serves it to a
+    viewer of the namespace and with auth off. The source's copies are at its namespace
+    and, with `hidden`, at the namespace's mirror too, whose copy each reader reads
+    through its own access list: one the viewer is not served, and a hold defers it."""
+    world = World(monkeypatch)
+    world.homes = (NS, MIRROR)
+    await _queued(world, "drive/a")
+    if hidden:
+        world.copies[MIRROR] = ["drive/m"]
+        world.held = {"drive/m"}
+    await rp.run_leg(stop_at=1000.0)
+    (filed,) = world.receipts()
+    row = AuditRow(
+        ts=datetime(2026, 4, 1, 9, 20),
+        event_type=removals.COPIES_PURGED,
+        org=ORG,
+        namespace=NS,
+        actor=rp.REVOCATION_ACTOR,
+        subject=json.dumps(filed, sort_keys=True),
+        request_id="r-1",
+        row_hash="a" * 64,
+    )
+
+    async def none_read(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def none_administered(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(audit_app, "readable_names", none_read)
+    monkeypatch.setattr(audit_app, "listed_namespaces", none_read)
+    monkeypatch.setattr(audit_app, "administered_namespaces", none_administered)
+    set_current_auth(VIEWER)
+    try:
+        [viewed] = await audit_app._answered(ORG, [row], notes=False)
+    finally:
+        set_current_auth(None)
+    [whole] = await audit_app._answered(ORG, [row], notes=False)
+    assert whole.row_hash == "a" * 64
+    return filed, json.loads(viewed.subject), json.loads(whole.subject)
+
+
+async def test_a_viewer_reads_the_receipt_the_same_with_and_without_a_copy_they_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `audit.list` serves a viewer of the namespace a count of the receipt, or
+    a hold it names, that a copy they cannot read moves: the purge counts the source's
+    copies at every home, its namespace's mirror among them. The receipt is filed whole, a
+    compliance record, and a caller with no principal, from whom no copy is hidden, reads
+    it so."""
+    plain_filed, plain, _ = await _filed_and_served(monkeypatch, hidden=False)
+    filed, viewed, whole = await _filed_and_served(monkeypatch, hidden=True)
+    assert (plain_filed["removed"], plain_filed["purged"], plain_filed["deferred"]) == (1, 1, 0)
+    assert (filed["removed"], filed["purged"], filed["deferred"]) == (2, 1, 1)
+    assert filed["hold_ids"] == [HOLD]
+    assert whole == filed
+    assert viewed == plain
+    assert (viewed["removed"], viewed["purged"], viewed["deferred"]) == (None, None, None)
+    assert "hold_ids" not in viewed
+    kept = ("source", "source_id", "kind", "cause", "mechanism", "done_at", "late")
+    assert {k: viewed[k] for k in kept} == {k: filed[k] for k in kept}

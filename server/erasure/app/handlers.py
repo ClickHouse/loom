@@ -871,7 +871,8 @@ async def _as_answered(
         ),
     )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
-    # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
+    # An erasure's or a source purge's counts, to a caller from whom no row is hidden
+    # (auth off) alone.
     reads_counts = auth_context.current_auth() is None
     audited = [
         {
