@@ -71,7 +71,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import label_scope, naming, pg, request_work
-from server.core.ch import sequential_reads, uncounted_in_request
+from server.core.ch import decision_reads, sequential_reads, uncounted_in_request
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, fits_datetime_column
 from server.core.label_scope import LabelScope
@@ -1350,9 +1350,9 @@ async def ledger_and_sizes(
     holds (`refusal_store.refused_sized` takes them), in one statement for any number
     of probes: the ledger leg is the erasure fence's own predicate, and one leg reads
     the refusal scopes of the probes' users, each probe then taking the rows of its
-    own scope. User ids past one parameter's size ride a further statement. Read with
-    sequential consistency, as the fence and the probe each are when read apart; a
-    leg that fails fails the statement."""
+    own scope. User ids past one parameter's size ride a further statement. A decision
+    statement, read with sequential consistency, as the fence is when read apart; a leg
+    that fails fails the statement."""
     ch = ch or _default_client()
     ledger = unfinished_reaching_params(org, namespace, None, since_s, margin_s)
     erasures: set[tuple[str, str]] = set()
@@ -1365,7 +1365,7 @@ async def ledger_and_sizes(
             if (binds["org"], binds["ns"]) != (org, namespace):
                 raise ValueError("a read's refusal probes are of the namespace it reads")
             sql, params = f"{sql} UNION ALL {leg}", ledger | binds
-        with sequential_reads():
+        with sequential_reads(), decision_reads():
             rows = await ch.query_all(sql, params)
         for r in rows:
             scope, kind = (str(r["scope_type"]), str(r["scope_value"])), str(r["kind"])

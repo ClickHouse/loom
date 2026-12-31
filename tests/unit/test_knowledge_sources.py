@@ -35,6 +35,7 @@ from server.core.errors import (
     SourceReplacedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.principals import personal_name
 from server.core.secrets_at_rest import unseal
 from server.core.write_deadline import DEADLINE_S
@@ -726,6 +727,34 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
             [] if admin else None,
         )
         assert out.sources[0].sync.revocation is not None
+
+
+def test_a_list_counts_held_values_for_a_namespace_admin_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller who is not an admin of the namespace, and so may not list the
+    held values (`knowledge.source.held`), is answered `held_now` or costs its count: that
+    caller's list loads no label scope for it and sends no count, and `held_now` is null,
+    where an admin's list counts it."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    reads: list[str] = []
+
+    async def judged_scope(org: str, namespace: str) -> LabelScope:
+        reads.append("scope")
+        return LabelScope(targets=(namespace,))
+
+    async def counts(org: str, ns: str, names: list[str], **_: Any) -> dict[str, int]:
+        reads.append("count")
+        return dict.fromkeys(names, 3)
+
+    monkeypatch.setattr(app.documents_repo, "judged_scope", judged_scope)
+    monkeypatch.setattr(app.held_store, "held_counts", counts)
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    for admin, held_now, read in ((False, None, []), (True, 3, ["scope", "count"])):
+        reads.clear()
+        monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=admin))
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        assert (entry.access, entry.sync.held_now, reads) == ("namespace", held_now, read)
 
 
 # Fails when a list reads the namespace's sources or their sync states from a replica

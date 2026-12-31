@@ -1519,7 +1519,12 @@ async def test_a_kept_row_keeps_what_serves_its_writer_at_the_key(
         )
         await store.delete_derived(ORG, "team", ["k", "j"], identity=PERSON, kept=kept, ch=ch)
     sent = {s.sql.split()[2]: s.params for s in ch.statements(kind="execute")}
-    for table in ("loom.memory_chunks", "loom.memory_reinforcement", "loom.entity_vectors"):
+    for table in (
+        "loom.memory_chunks",
+        "loom.memory_reinforcement",
+        "loom.memory_folds",
+        "loom.entity_vectors",
+    ):
         assert sent[table]["user_keys"] == ["j"], table
     assert sent["loom.memory_chunks"]["sessions"] == ["memory.set:j"]
     for table in ("loom.memory_chunk_sources", "loom.procedure_runs"):
@@ -1556,6 +1561,7 @@ async def test_a_statement_every_key_of_which_is_kept_is_not_sent() -> None:
     assert not tables & {
         "loom.memory_chunks",
         "loom.memory_reinforcement",
+        "loom.memory_folds",
         "loom.entity_vectors",
         "loom.memory_chunk_sources",
         "loom.procedure_runs",
