@@ -423,7 +423,7 @@ class _Orphans(_Store):
     def _held(self, table: str) -> dict[str, list[dict[str, Any]]]:
         return self.facets if table == "code_test_facets" else self.contracts
 
-    async def orphan_facet_paths(
+    async def orphan_paths(
         self, org: str, ns: str, table: str, grace_s: int, limit: int
     ) -> list[str]:
         self.asked.append((table, grace_s, limit))
@@ -543,7 +543,7 @@ async def test_a_failed_orphan_read_is_an_error_and_retires_nothing(capsys: Any)
     async def fails(org: str, ns: str, table: str, grace_s: int, limit: int) -> list[str]:
         raise TimeoutError("read timed out")
 
-    store.orphan_facet_paths = fails  # type: ignore[method-assign]
+    store.orphan_paths = fails  # type: ignore[method-assign]
     counters = {"errors": 0}
     await code_backfill._retire_orphan_facets(
         SimpleNamespace(repo=store, org="o", ns="n"), counters
@@ -580,13 +580,6 @@ async def test_the_orphan_read_binds_the_grace_and_the_live_file_set(monkeypatch
     # a path whose rows went meanwhile is not counted
     assert counters["orphans_retired"] == 0
     assert ch.inserted("code_contract_facets") == ch.inserted("code_test_facets") == []
-
-
-async def test_the_orphan_read_takes_no_other_table() -> None:
-    from tests.unit.ch_fake import RecordingCH
-
-    with pytest.raises(ValueError, match="not a facet table"):
-        await CodeRepo(RecordingCH()).orphan_facet_paths("o", "n", "code_files", 60, 10)
 
 
 # ---------------------------------------------------------------- the backfill flag

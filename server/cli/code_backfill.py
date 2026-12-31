@@ -800,13 +800,10 @@ _ORPHANS_PER_READ = 1_000
 
 async def _retire_orphan_facets(run: _Run, counters: dict[str, int]) -> None:
     """The orphan sweep of `--contract-facets`: tombstone the live test facets and contract
-    facts of the paths the index no longer holds (`orphans.retire_orphan_facets`, the
-    retirement scan's step), each path counted in `orphans_retired`. Those are the rows of
-    files deleted or renamed while a build that did not retire them served, which the
-    re-read of the tip cannot see. A path's rows younger than two ingest passes are kept: a
-    file being ingested writes them before its file row. A failed read or write is named on
-    stderr and counted in `errors`, and the run still closes its index phase; the next run,
-    or the worker's next retirement scan, retires what is left."""
+    facts of the paths the index no longer holds (`orphans.retire_orphan_rows`, as the
+    retirement scan does), each path counted in `orphans_retired`. A failed read or write is
+    named on stderr and counted in `errors`, and the run still closes its index phase; the
+    next run, or the worker's next retirement scan, retires what is left."""
     from server.code.app.index import orphans
     from server.settings import settings
 
@@ -814,8 +811,13 @@ async def _retire_orphan_facets(run: _Run, counters: dict[str, int]) -> None:
     retired = 0
     while True:
         try:
-            n, done = await orphans.retire_orphan_facets(
-                run.repo, run.org, run.ns, grace_s=grace_s, limit=_ORPHANS_PER_READ
+            n, done = await orphans.retire_orphan_rows(
+                run.repo,
+                run.org,
+                run.ns,
+                orphans.FACET_TABLES,
+                grace_s=grace_s,
+                limit=_ORPHANS_PER_READ,
             )
         except Exception as e:  # noqa: BLE001 — the index phase must still close
             counters["errors"] += 1

@@ -885,13 +885,13 @@ class _OwedRepo:
             return {}
         return {"dependents_owed": {"detail": json.dumps({"at": 1, "paths": self.owed})}}
 
-    async def orphan_facet_paths(
+    async def orphan_paths(
         self, org: str, ns: str, table: str, grace_s: int, limit: int
     ) -> list[str]:
         return []  # no facet row outlived its file
 
-    async def oversize_error_files(
-        self, org: str, ns: str, prefix: str, after: str, grace_s: int, limit: int
+    async def oversize_leftover_paths(
+        self, org: str, ns: str, model: str, prefix: str, grace_s: int, limit: int
     ) -> list[str]:
         return []
 

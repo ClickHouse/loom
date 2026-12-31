@@ -2723,26 +2723,34 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
 
 
 async def _code_orphan_reads(client: _SettingsRecorder) -> None:
-    """The retirement scan's orphan step: the paths whose facet rows outlived their file,
-    the file rows that record the size cap, and the live rows of the one it finds."""
+    """The orphan sweeps: the paths whose facet, contract or registration rows outlived
+    their file, the live rows of the one found, and the files past the size cap that still
+    hold a chunk or symbol."""
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         await _SettingsRecorder.query_all(client, sql, params, settings)
-        return [{"path": "big.json"}] if "startsWith(index_error" in sql else []
+        return [{"path": "gone.py"}] if "GROUP BY path" in sql else []
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         repo = CodeRepo()
-        await orphans.retire_orphan_facets(repo, "acme", "code-app", grace_s=1800, limit=10)
+        tables = (*orphans.FACET_TABLES, "code_registrations")
+        await orphans.retire_orphan_rows(repo, "acme", "code-app", tables, grace_s=1800, limit=10)
         await orphans.oversize_leftovers(
             repo, "acme", "code-app", model="m", grace_s=1800, limit=10
         )
     # The recorder keeps each statement's first 120 characters.
     statements = " ".join(sql for sql, _ in client.sent)
-    for read in ("loom.code_test_facets", "loom.code_contract_facets", "loom.code_chunks"):
+    for read in (
+        "FROM loom.code_test_facets FINAL",
+        "FROM loom.code_contract_facets FINAL",
+        "FROM loom.code_registrations FINAL",
+        "FROM loom.code_chunks FINAL",
+    ):
         assert read in statements, read
+    assert len(client.sent) == 3 * 2 + 1  # each table's orphan read and live rows, one more
 
 
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:

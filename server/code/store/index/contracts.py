@@ -1,6 +1,6 @@
 """Contract facts (loom.code_contract_facets): each file's live rows, which the per-file
 key-diff compares a parse with and `tombstone_file` retires with a deleted file. The paths
-whose live rows outlived their file are read with the test facets' (`orphan_facet_paths`).
+whose live rows outlived their file are read in files.py (`orphan_paths`).
 
 The cross-repository reads of code.callers and code.impact are here too: a target's
 route facets (`http_route`, in `loom.code_test_facets`), definitions and published

@@ -1,7 +1,7 @@
-"""The reads of the retirement scan's orphan step on the production DDL, on clickhouse-local
-and on chDB, Loom Lite's engine, where its module is installed: the paths whose test facet
-or contract rows outlived their file, past a grace, and the file rows that record the size
-cap, with which of those still hold a live chunk or symbol."""
+"""The orphan reads on the production DDL, on clickhouse-local and on chDB, Loom Lite's
+engine, where its module is installed: the paths whose test facet, contract or registration
+rows outlived their file, past a grace, and the files past the size cap that still hold a
+live chunk or symbol whose newest row is past it."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ DDL = (
     ddl("code_files"),
     ddl("code_test_facets"),
     ddl("code_contract_facets"),
+    ddl("code_registrations"),
     ddl_less_vector_codec("code_chunks"),
     ddl("code_symbols"),
 )
@@ -48,12 +49,12 @@ def _facet(table: str, path: str, name: str, *, version: str = OLD) -> str:
     )
 
 
-def _chunk(path: str, *, model: str = "m", gone: bool = False) -> str:
+def _chunk(path: str, *, model: str = "m", gone: bool = False, version: str = OLD) -> str:
     tomb = "now()" if gone else "NULL"
     return (
         "INSERT INTO loom.code_chunks (org, namespace, embedding_model, path, chunk_id, "
         f"content, tombstoned_at, version) VALUES ('o', 'n', '{model}', '{path}', "
-        f"generateUUIDv4(), 'x', {tomb}, {OLD})"
+        f"generateUUIDv4(), 'x', {tomb}, {version})"
     )
 
 
@@ -61,6 +62,13 @@ def _symbol(path: str) -> str:
     return (
         "INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, path, "
         f"version) VALUES ('o', 'n', 'treesitter', 'pkg::{path}', 'id-{path}', '{path}', {OLD})"
+    )
+
+
+def _registration(path: str) -> str:
+    return (
+        "INSERT INTO loom.code_registrations (org, namespace, key, role, path, version) "
+        f"VALUES ('o', 'n', '', 'file', '{path}', {OLD})"
     )
 
 
@@ -77,6 +85,9 @@ ROWS = (
     _facet("code_contract_facets", "src/moved.ts", "GET /v1/b"),
     # a file being ingested writes its contract facts before its file row
     _facet("code_contract_facets", "src/young.ts", "GET /v1/c", version="DEFAULT"),
+    # registration facts of a live file and of the deleted one
+    _registration("src/live.py"),
+    _registration("src/deleted.py"),
     # files past the size cap: one that kept a chunk, one that kept a symbol, one whose
     # chunks are tombstoned or another model's, and one whose error row was written now
     _file("big.json", error=SIZE_ERROR, chunks=0),
@@ -88,23 +99,30 @@ ROWS = (
     _chunk("empty.json", model="other"),
     "INSERT INTO loom.code_files (org, namespace, path, chunk_count, index_error) "
     f"VALUES ('o', 'n', 'fresh.json', 0, '{SIZE_ERROR}')",
+    _chunk("fresh.json"),
+    # an earlier build's worker writing a file back under the cap: its new chunk lands
+    # before its file row, beside a symbol of the earlier content
+    _file("young.json", error=SIZE_ERROR, chunks=0),
+    _chunk("young.json", version="DEFAULT"),
+    _symbol("young.json"),
     # a file the parser failed on records another stage
     _file("broken.py", error="parse: SyntaxError", chunks=0),
+    _chunk("broken.py"),
 )
 
 
 async def _reads(ch: Any) -> None:
     repo = CodeRepo(ch)
     facets, contracts = "code_test_facets", "code_contract_facets"
-    assert await repo.orphan_facet_paths("o", "n", facets, 3600, 10) == ["src/deleted.py"]
+    assert await repo.orphan_paths("o", "n", facets, 3600, 10) == ["src/deleted.py"]
     orphans = ["src/moved.ts", "src/renamed.ts"]
-    assert await repo.orphan_facet_paths("o", "n", contracts, 3600, 10) == orphans
-    assert await repo.orphan_facet_paths("o", "n", contracts, 3600, 1) == orphans[:1]
+    assert await repo.orphan_paths("o", "n", contracts, 3600, 10) == orphans
+    assert await repo.orphan_paths("o", "n", contracts, 3600, 1) == orphans[:1]
+    assert await repo.orphan_paths("o", "n", "code_registrations", 3600, 10) == ["src/deleted.py"]
     prefix = f"{SKIPPED}: "
-    oversize = ["big.json", "empty.json", "gen.pb.go"]
-    assert await repo.oversize_error_files("o", "n", prefix, "", 3600, 10) == oversize
-    assert await repo.oversize_error_files("o", "n", prefix, "big.json", 3600, 1) == oversize[1:2]
-    assert await repo.paths_with_live_rows("o", "n", "m", oversize) == {"big.json", "gen.pb.go"}
+    leftovers = ["big.json", "fresh.json", "gen.pb.go"]
+    assert await repo.oversize_leftover_paths("o", "n", "m", prefix, 3600, 10) == leftovers
+    assert await repo.oversize_leftover_paths("o", "n", "m", prefix, 3600, 1) == leftovers[:1]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

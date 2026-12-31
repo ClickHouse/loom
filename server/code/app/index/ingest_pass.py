@@ -925,19 +925,13 @@ async def _retire_orphans(
     budget: PassBudget | None,
     keep: Any,
     position: str,
-) -> bool:
-    """The last step of a retirement scan: tombstone the test facets and contract facts of
-    paths with no live file row (`orphans.retire_orphan_facets`), then the chunks, symbols
-    and other rows that a file whose row records the size cap kept from its earlier content
-    (`orphans.oversize_leftovers`), its error row kept. A build that does not retire them
-    left them. Each read takes at most `code_reconcile_heal_per_pass` paths, and skips rows
-    younger than two ingest passes, which a file being ingested writes before its file row.
-    The oversize files' dependents are recorded and settled as a refused batch's are.
-
-    False when the step stopped short: a read came back full, the budget ran out, or the
-    dependents step stopped; the scan keeps `position` and the next pass runs the step
-    again. Any other failure is recorded in `result.errors` and as the ingest tier's
-    failure, and the scan completes: the next scan, an interval later, tries again."""
+) -> None:
+    """The last step of a scan that read the last path, at `position`: retire the test
+    facets and contract facts of paths with no live file row, then the rows a file past the
+    size cap kept behind its error row, and record the scan's done time. While a read comes
+    back full, the budget runs out or the dependents step stops, the scan keeps `position`
+    and the next pass runs the step again. Any other failure is recorded in `result.errors`
+    and as the ingest tier's failure, and the scan records its done time."""
     from server.code.app.index import orphans
     from server.code.app.index.reconcile import owe_dependents
     from server.embedding.embedder import get_embedder
@@ -946,19 +940,23 @@ async def _retire_orphans(
     grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
     try:
         with query_tag("code_ingest.orphans"):
-            # The budget was checked before the scan's last page, which this step follows
-            facets, done = await orphans.retire_orphan_facets(
-                repo, cfg.org, cfg.namespace, grace_s=grace_s, limit=size
+            if await _retire_spent(budget, keep, position, result, cfg, "retire@orphans"):
+                return
+            retired_facets, done = await orphans.retire_orphan_rows(
+                repo, cfg.org, cfg.namespace, orphans.FACET_TABLES, grace_s=grace_s, limit=size
             )
-            if facets:
+            if retired_facets:
                 logger.info(
                     "code_ingest: %s: retired the facet rows of %d paths with no file row",
                     cfg.label,
-                    facets,
+                    retired_facets,
                 )
+            if not done:
+                await keep(position)
+                return
             if await _retire_spent(budget, keep, position, result, cfg, "retire@oversize"):
-                return False
-            gone = await orphans.oversize_leftovers(
+                return
+            oversize = await orphans.oversize_leftovers(
                 repo,
                 cfg.org,
                 cfg.namespace,
@@ -966,54 +964,39 @@ async def _retire_orphans(
                 grace_s=grace_s,
                 limit=size,
             )
-            if not gone:
-                return done
-            if await _retire_spent(budget, keep, position, result, cfg, f"retire@0/{len(gone)}"):
-                return False
-            owed: dict[str, Any] = {}
-            await owe_dependents(repo, cfg, owed, gone, sha=head)
-            retired = await _tombstone_gone(repo, cfg, head, gone, keep_file_row=True)
-            logger.info(
-                "code_ingest: %s: retired the earlier rows of %d of %d files past the size cap",
-                cfg.label,
-                len(retired),
-                len(gone),
-            )
-            if len(retired) < len(gone):
-                result.errors.append(
-                    f"{cfg.label}: retire: orphans: {len(gone) - len(retired)} of "
-                    f"{len(gone)} tombstones failed"
+            if oversize:
+                where = f"retire@0/{len(oversize)}"
+                if await _retire_spent(budget, keep, position, result, cfg, where):
+                    return
+                owed: dict[str, Any] = {}
+                await owe_dependents(repo, cfg, owed, oversize, sha=head)
+                retired = await _tombstone_gone(repo, cfg, head, oversize, keep_file_row=True)
+                logger.info(
+                    "code_ingest: %s: retired the earlier rows of %d of %d files past the size cap",
+                    cfg.label,
+                    len(retired),
+                    len(oversize),
                 )
-            if not await _settle_retired_dependents(
-                repo, cfg, head, owed, result, budget, keep, position, at_head=True
-            ):
-                return False
-            # A failed tombstone does not count toward the cap, so failing paths cannot
-            # hold the scan: the next scan retries them.
-            return done and len(retired) < size
+                if len(retired) < len(oversize):
+                    result.errors.append(
+                        f"{cfg.label}: retire: orphans: {len(oversize) - len(retired)} of "
+                        f"{len(oversize)} tombstones failed"
+                    )
+                if not await _settle_retired_dependents(
+                    repo, cfg, head, owed, result, budget, keep, position, at_head=True
+                ):
+                    return
+                # A failed tombstone does not count toward the cap, so failing paths cannot
+                # hold the scan: the next scan retries them.
+                if len(retired) >= size:
+                    await keep(position)
+                    return
     except customer.HOLDS:
         raise
     except Exception as e:  # noqa: BLE001 — recorded here; the scan still completes
         result.errors.append(f"{cfg.label}: retire: orphans: {type(e).__name__}: {caller_text(e)}")
         result.tier_failed(cfg, "ingest", f"retire: orphans: {caller_text(e)}")
         logger.warning("code_ingest: retiring orphan rows failed for %s: %s", cfg.label, e)
-        return True
-
-
-async def _close_scan(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    result: CodeIngestResult,
-    budget: PassBudget | None,
-    keep: Any,
-    position: str,
-) -> None:
-    """A scan that read the last path runs the orphan step, then records its done time; while
-    the step stops short, it keeps `position`, the last path it read."""
-    if not await _retire_orphans(repo, cfg, head, result, budget, keep, position):
-        await keep(position)
-        return
     await keep("")
     await repo.set_state(cfg.org, cfg.namespace, _RETIRE_DONE_KEY, str(int(time.time())))
 
@@ -1043,10 +1026,8 @@ async def _retire_refused(
     cannot hold the scan at their page. Dependents are recorded before each batch is
     written, as the reconcile records them. A pass that stopped after the last tombstone
     and before the dependents step left that record with no refused path to find, so the
-    record is settled first, ahead of the scan. Past the last path the scan retires the
-    rows an earlier build left for files the index no longer holds or holds past the size
-    cap (`_retire_orphans`) before it records its done time; while that step stops short,
-    the scan keeps its position at the last path it read."""
+    record is settled first, ahead of the scan. A scan that reads the last path ends with
+    `_retire_orphans`."""
     try:
         from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import owe_dependents
@@ -1106,7 +1087,7 @@ async def _retire_refused(
                     return
             if len(page) < size:
                 position = str(page[-1]) if page else after
-                await _close_scan(repo, cfg, head, result, budget, keep, position)
+                await _retire_orphans(repo, cfg, head, result, budget, keep, position)
                 return
             after = str(page[-1])
     except customer.HOLDS:

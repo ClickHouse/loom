@@ -67,9 +67,10 @@ class _Store(MemoryStore):
         owed = [f for f in self.unread if f["path"] > after and read.get(f["path"]) != f["blob"]]
         return owed[:limit]
 
-    async def orphan_registration_paths(
-        self, org: str, ns: str, grace_s: int, limit: int
+    async def orphan_paths(
+        self, org: str, ns: str, table: str, grace_s: int, limit: int
     ) -> list[str]:
+        assert table == TABLE
         return [p for p in self.orphans if self.live(TABLE, org, ns, path=p)][:limit]
 
     def markers(self) -> dict[str, tuple[str, int]]:
@@ -332,8 +333,8 @@ def test_the_fill_step_reads_each_file_once_then_waits_a_day(
     assert result.errors == [] and not result.partial
     assert asked == [[blob_sha(TWO), "e" * 40]], "a file over the size is not asked for"
     # the file the mirror lacks and the one over the size have their `file` row, so the
-    # step ends; the last row is the tombstone of the path that is gone
-    assert (result.registration_files, result.registration_rows) == (3, 5 + 1 + 1 + 1)
+    # step ends with the orphan sweep, whose tombstones are not counted as facts written
+    assert (result.registration_files, result.registration_rows) == (3, 5 + 1 + 1)
     assert store.facts() == sorted(
         [("", blob_sha(TWO)), ("*.run", "run"), ("ops#0", "run")]
         + [("ops#0", "run_a"), ("ops#0", "run_b")]

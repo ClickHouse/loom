@@ -81,7 +81,7 @@ class _Repo:
     def _read(self, *what: Any) -> None:
         self.asked.append((*what, ch.sequential_reads_active(), ch.decision_reads_var.get()))
 
-    async def orphan_facet_paths(
+    async def orphan_paths(
         self, org: str, ns: str, table: str, grace_s: int, limit: int
     ) -> list[str]:
         self._read(table, grace_s, limit)
@@ -107,17 +107,11 @@ class _Repo:
             live = self.orphans[table][r["path"]]
             live.remove({**r, "tombstoned_at": None})
 
-    async def oversize_error_files(
-        self, org: str, ns: str, prefix: str, after: str, grace_s: int, limit: int
+    async def oversize_leftover_paths(
+        self, org: str, ns: str, model: str, prefix: str, grace_s: int, limit: int
     ) -> list[str]:
-        self._read("code_files", prefix, after, grace_s, limit)
-        return sorted(p for p in self.oversize if p > after)[:limit]
-
-    async def paths_with_live_rows(
-        self, org: str, ns: str, model: str, paths: list[str]
-    ) -> set[str]:
-        self._read("live rows", model, tuple(paths))
-        return {p for p in paths if self.oversize[p]}
+        self._read("oversize", model, prefix, grace_s, limit)
+        return sorted(p for p, held in self.oversize.items() if held)[:limit]
 
 
 class _Checks:
@@ -205,7 +199,7 @@ def test_a_completed_scan_starts_again_from_the_beginning_once_the_interval_pass
     _pass(repo, pages=5)
     assert repo.pages == ["", "src/f02.py"] and repo.tombstoned == []  # not due yet
     repo.state[w._RETIRE_DONE_KEY] = "0"  # the interval has passed
-    again = _pass(repo, pages=5)
+    again = _pass(repo, pages=6)  # three pages and a batch, then the orphan step's two reads
     assert repo.pages[2] == "" and repo.tombstoned == ["src/a_refused.py"]
     assert not again.partial
 
@@ -549,26 +543,27 @@ def test_a_completed_scan_retires_the_rows_an_oversize_file_kept_and_keeps_its_e
         ("settle", (kept, True)),
     ]
     assert repo.oversize == dict.fromkeys(oversize, set()) and set(oversize) <= repo.live
-    assert repo.asked[2:] == [
-        ("code_files", f"{SKIPPED}: ", "", 1800, PAGE, True, True),
-        ("live rows", "m", tuple(oversize), True, True),
-        # a full page of error rows: the next one is read
-        ("code_files", f"{SKIPPED}: ", "gen.pb.go", 1800, PAGE, True, True),
-    ]
+    assert repo.asked[2:] == [("oversize", "m", f"{SKIPPED}: ", 1800, PAGE, True, True)]
     assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)
 
 
 def test_an_orphan_step_cut_short_keeps_the_scan_at_its_last_path() -> None:
-    # The facet read answers PAGE paths: there may be more
+    # The facet read answers PAGE paths: there may be more, and the oversize read waits
     repo = _Repo(_live(2))
     repo.orphans["code_test_facets"] = {
         f"gone{i}.py": [_facet(f"gone{i}.py", "x")] for i in range(4)
     }
     _pass(repo)
+    assert [what[0] for what in repo.asked] == ["code_test_facets", "code_contract_facets"]
     assert repo.state[w._RETIRE_SCAN_KEY] == "src/f01.py" and w._RETIRE_DONE_KEY not in repo.state
     _pass(repo)  # one empty page past the last path, then the step again
     assert repo.pages == ["", "src/f01.py"]
     assert all(not rows for rows in repo.orphans["code_test_facets"].values())
+    assert [what[0] for what in repo.asked[2:]] == [
+        "code_test_facets",
+        "code_contract_facets",
+        "oversize",
+    ]
     assert repo.state[w._RETIRE_SCAN_KEY] == "" and repo.state[w._RETIRE_DONE_KEY]
 
     # The oversize read finds PAGE files that still hold rows
@@ -582,15 +577,38 @@ def test_an_orphan_step_cut_short_keeps_the_scan_at_its_last_path() -> None:
     assert repo.calls[1:] == [("tombstone", big[PAGE:])]
     assert repo.state[w._RETIRE_SCAN_KEY] == "" and repo.state[w._RETIRE_DONE_KEY]
 
-    # The budget runs out before the oversize read
+
+@pytest.mark.parametrize(
+    ("checks", "where", "reads"),
+    [
+        (1, "retire@orphans", []),  # the check before the page passes, the next one not
+        (2, "retire@oversize", ["code_test_facets", "code_contract_facets"]),
+    ],
+)
+def test_a_spent_budget_cuts_the_orphan_step_before_its_next_read(
+    checks: int, where: str, reads: list[str]
+) -> None:
     repo = _Repo(_live(2))
-    cut = _pass(repo, pages=1)  # the check before the page
-    assert cut.partial and "code-a:retire@oversize" in cut.cuts["walk"]
-    assert [what[0] for what in repo.asked] == ["code_test_facets", "code_contract_facets"]
+    cut = _pass(repo, pages=checks)
+    assert cut.partial and f"code-a:{where}" in cut.cuts["walk"]
+    assert [what[0] for what in repo.asked] == reads
     assert repo.state[w._RETIRE_SCAN_KEY] == "src/f01.py" and w._RETIRE_DONE_KEY not in repo.state
     _pass(repo, pages=5)
     assert repo.pages == ["", "src/f01.py"]
     assert repo.state[w._RETIRE_SCAN_KEY] == "" and repo.state[w._RETIRE_DONE_KEY]
+
+
+def test_a_failed_oversize_tombstone_is_recorded_and_does_not_hold_the_scan() -> None:
+    big = [f"big{i}.json" for i in range(PAGE)]
+    repo = _Repo([*big, *_live(2)])
+    repo.oversize = {p: {"chunk"} for p in big}
+    repo.refuses = {"big1.json"}
+    _pass(repo, errors=[f"o/code-a: retire: orphans: 1 of {PAGE} tombstones failed"])
+    assert repo.calls == [("tombstone", big)]
+    # The read came back full, but a failed tombstone does not count toward the cap: the
+    # scan completes, and the next scan retries the path.
+    assert repo.oversize["big1.json"] == {"chunk"}
+    assert repo.state[w._RETIRE_DONE_KEY] and not repo.state.get(w._RETIRE_SCAN_KEY)
 
 
 def test_a_failed_orphan_read_is_recorded_and_the_scan_completes() -> None:
@@ -600,7 +618,7 @@ def test_a_failed_orphan_read_is_recorded_and_the_scan_completes() -> None:
         raise TimeoutError("read")
 
     repo = _Repo(_live(2))
-    repo.orphan_facet_paths = times_out  # type: ignore[method-assign]
+    repo.orphan_paths = times_out  # type: ignore[method-assign]
     result = _pass(repo, errors=["o/code-a: retire: orphans: TimeoutError: TimeoutError"])
     error = result.tier_outcomes[("o", "code-a", "ingest")]
     assert error.startswith("retire: orphans: ") and tier_health.classify(error) == "timeout"

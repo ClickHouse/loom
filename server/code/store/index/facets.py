@@ -1,7 +1,6 @@
 """Test intelligence: the per-statement test facets (loom.code_test_facets),
 the closest-test scoring over them, and the source-to-test map
-(loom.code_test_map). The read of the paths whose test facet or contract rows
-outlived their file is here too, for both tables.
+(loom.code_test_map).
 """
 
 from __future__ import annotations
@@ -9,13 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import EXACT_OFF, _batched
-
-# The tables `orphan_facet_paths` reads: their names go into its SQL.
-_FACET_TABLES = {
-    "code_test_facets": "loom.code_test_facets",
-    "code_contract_facets": "loom.code_contract_facets",
-}
+from server.code.store.index.sql import _batched
 
 # How much a facet kind says about what a test IS. A statement kind or a
 # function name places a test; a tag or a format is shared by hundreds; the
@@ -143,40 +136,6 @@ class FacetsMixin(CodeRepoBase):
             for r in rows:
                 out.setdefault(str(r["path"]), []).append(r)
         return out
-
-    async def orphan_facet_paths(
-        self, org: str, ns: str, table: str, grace_s: int, limit: int
-    ) -> list[str]:
-        """The first `limit` paths, in path order, with live rows in `table`
-        (`code_test_facets` or `code_contract_facets`) and no live `code_files` row whose
-        newest row is older than `grace_s` seconds: the rows of a file deleted or renamed
-        while a build that did not retire them served. A file being ingested writes these
-        rows before its file row, so its young rows are kept. One statement; the live paths
-        are one key range of `code_files`. Exact mode is off, as on every read of
-        `code_contract_facets`: `path` is a sort-key column of both tables."""
-        source = _FACET_TABLES.get(table)
-        if source is None:
-            raise ValueError(f"not a facet table: {table!r}")
-        rows = await self._ch.query_all(
-            f"""
-            SELECT path
-            FROM {source} FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tombstoned_at IS NULL
-              AND path NOT IN (
-                  SELECT path FROM loom.code_files FINAL
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND tombstoned_at IS NULL
-              )
-            GROUP BY path
-            HAVING max(version) < toUnixTimestamp64Nano(now64(9)) - {{grace_s:UInt32}} * 1000000000
-            ORDER BY path
-            LIMIT {{limit:UInt32}}
-            {EXACT_OFF}
-            """,
-            {"org": org, "ns": ns, "grace_s": grace_s, "limit": limit},
-        )
-        return [str(r["path"]) for r in rows]
 
     async def facets_in_scope(
         self, org: str, ns: str, *, prefix: str, exact: str, kinds: list[str], limit: int = 500
