@@ -62,7 +62,7 @@ _KIND_ROWS = """
 _LIVE_KIND_ROWS = f"""{_KIND_ROWS}
       AND namespace = {{ns:String}}"""
 _SERVED_KIND_ROWS = f"""{_KIND_ROWS}
-      AND /*label*/"""
+      AND /*rows_label*/"""
 
 # Each key's identities with a live row of the kind under it.
 _LIVE_WRITERS = f"""
@@ -70,7 +70,8 @@ _LIVE_WRITERS = f"""
   """
 
 # Each key's identities whose live decision row is tagged decision:proposed, of the rows
-# the request's label condition admits.
+# the request's label condition admits, rendered on `loom.memory` at `/*rows_label*/`
+# before the records' own condition is filled.
 _PROPOSED_WRITERS = f"""
     SELECT memory_key, agent, user_id, session_id{_SERVED_KIND_ROWS}
       AND has(tags, {{proposed:String}})
@@ -1019,7 +1020,9 @@ async def writer_versions(
     time; a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read
     twice is listed twice."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
-    sql = await label_scope.filled(_WRITER_VERSIONS, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(
+        _WRITER_VERSIONS, params, org=org, targets=[namespace], table="loom.memory_versions"
+    )
     rows = await query_all_sliced(
         ch or _default_client(), sql, params, "ids", ceiling=_KEY_VERSIONS_MAX
     )
@@ -1058,6 +1061,7 @@ async def active_decision_records(
     if own_rows:
         scope = label_scope.without_shadows(scope)
     await request_work.withhold_store_parts_under(org, scope)
+    scope = label_scope.without_requested(scope)
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -1067,7 +1071,13 @@ async def active_decision_records(
             "keys": keys,
             "proposed": PROPOSED_TAG,
         }
-        sql = label_scope.fill(_ACTIVE_DECISION_RECORDS, scope, params)
+        rows_label = label_scope.namespaces_sql(scope, params, prefix="lw", table="loom.memory")
+        sql = label_scope.fill(
+            _ACTIVE_DECISION_RECORDS.replace("/*rows_label*/", rows_label),
+            scope,
+            params,
+            table="loom.memory_records",
+        )
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
         DecisionRecord(
@@ -1506,7 +1516,9 @@ async def _in_scope(
     sql = sql.replace("/*scope*/", scope_and(scope, params))
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
-    return label_scope.fill(sql, label, params), params
+    return label_scope.fill(
+        sql, label_scope.without_requested(label), params, table="loom.memory"
+    ), params
 
 
 async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[str]:
@@ -1534,7 +1546,9 @@ async def namespaces_holding(
     params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit}
     # Every namespace of the org the request's label scope admits a record in.
     sql = await label_scope.filled(_NAMESPACES_HOLDING, params, org=org, targets=None)
-    rows = await (ch or _default_client()).query_all(sql, params=params)
+    rows = await (ch or _default_client()).query_all(
+        sql, params=params, settings=naming.FINAL_SKIPS_RESERVED
+    )
     return [str(r["namespace"]) for r in rows]
 
 

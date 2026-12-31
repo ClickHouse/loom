@@ -95,5 +95,9 @@ async def keys_held(
     if not pg.enabled():
         return None
     return await pg_memory.live_keys(
-        org, label_scope.read_names(label), sorted(set(keys)), deleted=True, label=label
+        org,
+        label_scope.read_names(label, table="loom.memory"),
+        sorted(set(keys)),
+        deleted=True,
+        label=label,
     )

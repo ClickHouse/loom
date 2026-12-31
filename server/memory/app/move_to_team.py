@@ -191,8 +191,10 @@ async def _team_holds(row: dict[str, Any], note: MemoryRow) -> MemoryRow | None:
     ids += [h.memory_id for h in pinned.values()]
     if not ids:
         return None
-    # As the caller reads them: a memory their reads leave out is named by nothing.
-    shown = await memory_repo.heads_by_ids(org, team, ids, strong=True)
+    # The team's own rows as the caller reads them: a memory their reads leave out is named
+    # by nothing, and neither a person's kept version nor a labelled row of the team's
+    # derived shadow is the team's memory the note would be retired behind.
+    shown = await memory_repo.own_heads_by_ids(org, team, ids, strong=True)
     rows = [shown[i] for i in ids if i in shown]
     for held in rows:
         if (

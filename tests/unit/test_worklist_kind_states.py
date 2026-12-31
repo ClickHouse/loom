@@ -16,6 +16,7 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import worklist
+from server.memory.domain.temporal_sql import SERVED_STATUSES, VALUE_STATUSES
 from server.memory.store import reads
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -136,68 +137,51 @@ async def test_a_proposed_or_expired_hypothesis_item_carries_its_kind_state(
         "proposed",
         "unexpired",
     ]
-    # The served rows alone, the same as the Postgres twin's.
+    # The served rows alone, as the Postgres statement keeps them too.
     served = await reads.kind_heads("o", "n", key, scope=USER)
     assert [h.agent for h in served] == ["demoted", "live", "unexpired"]
 
 
-async def test_the_postgres_heads_keep_the_served_rows_at_most_a_hundred_a_key(
+async def test_the_postgres_heads_are_read_with_the_statement_s_filter_and_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Under Postgres the authority's read keeps what the ClickHouse statement keeps
+    (`pg_memory.readable_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
+    runs on a Postgres): the served rows alone by default, every row that holds its value
+    with `held`, at most a hundred a key, the identity named first leading its key. The
+    store serves what it answers, in its order."""
     now = naive_utc_now()
-    past, later = now - timedelta(days=1), now + timedelta(days=1)
 
-    def pg_row(agent: str, key: str = HYP["memory_key"], **cols: Any) -> dict[str, Any]:
+    def pg_row(agent: str) -> dict[str, Any]:
         return {
-            **row("hypothesis", memory_key=key, agent=agent, memory_id=f"id-{agent}"),
+            **row("hypothesis", agent=agent, memory_id=f"id-{agent}"),
             "actor": "",
-            "created_at": past,
+            "created_at": now - timedelta(days=1),
             "version": 1,
             "sensitivity": "",
             "value": "v",
-            "status": "active",
-            "expires_at": None,
-            "on_expire": "",
-            "valid_to": None,
             "source_class": "",
-            **cols,
         }
 
-    heads = [
-        pg_row("live"),
-        pg_row("expired", expires_at=past),
-        pg_row("demoted", expires_at=past, on_expire="demote"),
-        pg_row("superseded", status="superseded"),
-        pg_row("ended", valid_to=past),
-        pg_row("proposed", status="proposed"),
-        pg_row("unexpired", expires_at=later, valid_to=later),
-    ]
-    many = [pg_row(f"a{i:03d}", "exp:many") for i in range(reads.KIND_HEADS_PER_KEY + 1)]
+    asked: list[tuple[list[str], dict[str, Any]]] = []
 
-    async def live_key_heads(org: str, namespace: str, keys: list[str], **kw: Any):
-        return [h for h in [*heads, *many] if h["memory_key"] in keys]
+    async def readable_key_heads(org: str, keys: list[str], **kw: Any) -> list[Any]:
+        asked.append((keys, {k: kw[k] for k in ("statuses", "current", "first", "per")}))
+        return [pg_row("b"), pg_row("a")]
 
     monkeypatch.setattr(reads.pg, "enabled", lambda: True)
-    monkeypatch.setattr(reads.pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(reads.pg_memory, "readable_key_heads", readable_key_heads)
     key = [HYP["memory_key"]]
     served = await reads.kind_heads("o", "n", key, scope=WHOLE_NAMESPACE)
-    assert [h.agent for h in served] == ["demoted", "live", "unexpired"]
-    held = await reads.kind_heads("o", "n", key, scope=WHOLE_NAMESPACE, held=True)
-    assert [h.agent for h in held] == [
-        "demoted",
-        "ended",
-        "expired",
-        "live",
-        "proposed",
-        "unexpired",
+    assert [h.agent for h in served] == ["b", "a"]
+    await reads.kind_heads("o", "n", key, scope=WHOLE_NAMESPACE, held=True)
+    await reads.kind_heads("o", "n", ["exp:many"], scope=WHOLE_NAMESPACE, first=LAST)
+    per = reads.KIND_HEADS_PER_KEY
+    assert asked == [
+        (key, {"statuses": SERVED_STATUSES, "current": True, "first": None, "per": per}),
+        (key, {"statuses": VALUE_STATUSES, "current": False, "first": None, "per": per}),
+        (["exp:many"], {"statuses": SERVED_STATUSES, "current": True, "first": LAST, "per": per}),
     ]
-    capped = await reads.kind_heads("o", "n", ["exp:many", *key], scope=WHOLE_NAMESPACE)
-    by_key = [h.memory_key for h in capped]
-    assert by_key.count("exp:many") == reads.KIND_HEADS_PER_KEY
-    assert by_key.count(HYP["memory_key"]) == 3
-    # The row of the identity named first leads its key, past the cut.
-    led = await reads.kind_heads("o", "n", ["exp:many"], scope=WHOLE_NAMESPACE, first=LAST)
-    assert [h.agent for h in led] == ["a100", *(f"a{i:03d}" for i in range(99))]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

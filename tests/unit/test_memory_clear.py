@@ -185,6 +185,75 @@ async def test_clear_zero_rows_is_well_formed(
     assert all(v == 0 for v in out.rows_affected.values())
 
 
+@pytest.mark.parametrize(
+    ("possible", "left_out", "counted"),
+    [
+        (True, {}, True),
+        (False, {"unheld": {"chat": ("e1",)}}, False),
+        (False, {"summary_unread": True}, False),
+        (False, {}, True),
+    ],
+    ids=[
+        "a labelled org whose caller holds every removal",
+        "a removal the caller does not hold",
+        "removals that could not be read",
+        "an org that holds no labelled row",
+    ],
+)
+async def test_a_clear_answers_its_counts_only_where_its_caller_is_served_every_head(
+    monkeypatch: pytest.MonkeyPatch,
+    possible: bool,
+    left_out: dict[str, object],
+    counted: bool,
+) -> None:
+    """Fails when a clear answers its counts while the caller's label scope leaves out a
+    row of the namespace (`LabelScope.leaves_out`), or withholds them from a caller served
+    every row of it. The clear tombstones every live head of its filter, and leaves the
+    locked and protected ones, whatever its caller is served, and reads only rows under the
+    namespace's own name: a head it counts is kept from its caller by a removal they do not
+    hold, or by removals the scope could not read, which hide every row carrying one. A
+    count there would tell the caller of a head they are not served. The cases set the org
+    check of labelled rows (`label_scope.may_hold_labelled_rows`) against the scope, and
+    show the handler decides by the scope and does not ask the org check."""
+    import dataclasses
+
+    from server.core import label_scope
+    from server.memory import store as memory_repo
+    from server.memory.api.models_crud import MemoryClearInput
+    from server.memory.app.handlers import handle_memory_clear
+
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+    checked: list[str] = []
+
+    async def check(org: str) -> bool:
+        checked.append(org)
+        return possible
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        asked.append((org, targets))
+        return dataclasses.replace(label_scope.LabelScope(targets=targets), **left_out)
+
+    async def fake_bulk(**_kw):
+        return {
+            "loom.memory": 3,
+            "loom.memory_embeddings": 2,
+            "locked_skipped": 1,
+            "skipped_protected": 1,
+        }
+
+    monkeypatch.setattr(label_scope, "_labels_possible", check)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", fake_bulk)
+    out = await handle_memory_clear(
+        MemoryClearInput(org="acme", namespace="chat", user_id="u1", confirm_subject="u1")
+    )
+    counts = {"loom.memory": 3, "loom.memory_embeddings": 2} if counted else {}
+    left = (1, 1) if counted else (0, 0)
+    assert (out.rows_affected, out.total) == (counts, sum(counts.values()))
+    assert (out.locked_skipped, out.skipped_protected) == left
+    assert (asked, checked) == ([("acme", ("chat",))], [])
+
+
 @pytest.mark.asyncio
 async def test_clear_star_agent_tombstones_without_an_agent_filter(
     monkeypatch: pytest.MonkeyPatch,

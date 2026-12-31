@@ -1327,7 +1327,10 @@ def test_a_batch_embed_refuses_before_reading_the_cache(metered, monkeypatch, pr
         else gemini_mod.GeminiEmbedder(model="gemini-embedding-001", dim=8, api_key="k")
     )
     with pytest.raises(customer.Unattributed):
-        asyncio.run(embedder._embed_many_raw(["text"]))
+        if isinstance(embedder, embed_mod.OpenAIEmbedder):  # its cache's model is the call's
+            asyncio.run(embedder._embed_many_raw(["text"], embedder.model_name))
+        else:
+            asyncio.run(embedder._embed_many_raw(["text"]))
 
 
 def test_settings_refuse_a_feature_header_without_the_customer_header(monkeypatch) -> None:

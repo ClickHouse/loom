@@ -245,6 +245,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "CODED_WIDTH_MISMATCH": CodedWidthMismatch,
     "POLICY_FORBIDDEN": AuthInsufficient,
     "ASSISTANT_SELF_CALL": AuthInsufficient,
+    "EMBEDDING_ROUTE_HELD": BackendUnavailable,
     "EMBED_TIMEOUT": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "PROVIDER_UNAVAILABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "RETRY_BUDGET_EXHAUSTED": BackendUnavailable,  # a 503 with no SDK class: mapped by status

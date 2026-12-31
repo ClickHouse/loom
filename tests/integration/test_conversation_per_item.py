@@ -218,7 +218,8 @@ async def test_a_writer_deletes_their_session_and_the_turn_kept_for_another(
 ) -> None:
     """Fails when x's kept turn counts among the writers of a session whose turns in `eng`
     are all the bot w's: w could not delete it, and the refusal would tell w the turn
-    exists. The kept turn is erased with the session."""
+    exists. The kept turn is erased with the session, and the answer counts no row: in an
+    org that holds a labelled row a count would tell w of the turn."""
     own = Thread(writes)
     await own.say_as("w", "m0", PLAIN)
     _kept(await own.say("m1", NOTE))
@@ -228,4 +229,5 @@ async def test_a_writer_deletes_their_session_and_the_turn_kept_for_another(
     body = {"thread_id": own.id, "confirm_thread_id": own.id}
     out = await own.call("w", "conversation.delete", body)
     assert out["status"] == "completed", out
+    assert (out["rows_affected"], out["total"]) == ({}, 0)
     assert await own.stored() == {}

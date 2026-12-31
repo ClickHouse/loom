@@ -21,7 +21,12 @@ and no namespace.
 Under the Postgres authority the bots are rows of the Postgres table
 (`server.auth.pg_machines`, schemas/pg_migrations/090_service_accounts.sql), copied
 from ClickHouse at the upgrade's boot (`copy_step`); ClickHouse-only keeps the
-ClickHouse table.
+ClickHouse table. It sorts by `name` alone, so a read of one bot by name takes in the rest
+of its granule, other orgs' bots, and a read of the bots that name a namespace takes in
+every org's: inside a request those reads are private work (`ch.uncounted_in_request`),
+whatever request makes them: the read of a bot's row (`_stored`, behind `get`), its newest
+version before a save (`_save`) and the bots naming a namespace (`naming`). The saves stay
+counted. Postgres reads them by key, the bots naming a namespace within its org.
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ from server.auth import bot_flags, pg_machines
 from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
 from server.core import governance_journal, instances, mode_steps, pg, pg_registry, star_patterns
-from server.core.ch import get_client, own_write_reads
+from server.core.ch import get_client, own_write_reads, uncounted_in_request
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
 from server.core.versions import next_version
@@ -219,7 +224,7 @@ async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, 
     if pg.enabled():
         return await pg_machines.get(name, active_only=active_only)
     active = " AND active = 1" if active_only else ""
-    with own_write_reads():
+    with own_write_reads(), uncounted_in_request():
         row: dict[str, Any] | None = await (ch or get_client()).query_one(
             f"SELECT * FROM {TABLE} FINAL WHERE name = {{name:String}}{active}",
             params={"name": name},
@@ -360,7 +365,7 @@ async def naming(
         return await pg_machines.naming(org, namespace, active_only=active_only)
     ch = ch or get_client()
     active = " AND active = 1" if active_only else ""
-    with own_write_reads():
+    with own_write_reads(), uncounted_in_request():
         rows = await ch.query_all(
             f"SELECT name FROM {TABLE} FINAL WHERE org = {{org:String}}{active} "
             "AND arrayExists(r -> r.1 = {ns:String}, ns_roles)",
@@ -466,7 +471,8 @@ async def _save(row: dict[str, Any], *, ch: Any, replaces: str | None) -> None:
     # Past the name's newest row, whichever replica's clock wrote it: under
     # FINAL a later change with a lower version would be lost.
     ch = ch or get_client()
-    version = await next_version(ch, TABLE, {"name": name})
+    with uncounted_in_request():
+        version = await next_version(ch, TABLE, {"name": name})
     forget_ended("bot", name)
     try:
         await ch.insert(TABLE, [{**row, "version": version}])

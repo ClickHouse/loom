@@ -10,8 +10,10 @@ from collections.abc import Collection
 import pytest
 
 from server.auth import authz
+from server.auth.jwt import AuthInfo
 from server.code.app.repo_scope import Repository
 from server.code.domain.index import repo_documents
+from server.core import request_work
 from server.knowledge.api.models_inspect import CheckTextIn, CheckTextResult
 from server.knowledge.app import code_readers, document_checks, link_targets
 from server.knowledge.domain import check_rules
@@ -20,11 +22,15 @@ from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.domain.mark_notes import warning_text
 from server.knowledge.domain.md_links import LINKS_MAX
 from server.knowledge.store.documents import DocumentRow
+from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.principals import acting_as
 from tests.unit.test_anchoring import BILLING, ORG, PRIVATE, T0, _doc, _plan, _World
 from tests.unit.test_anchoring import world as world  # the registry, index and stores
 
 Address = tuple[str, str]
+# The check of which link targets the caller may know of, before a case stands in for it.
+_READABLE = link_targets.readable
 
 
 class _Caller:
@@ -326,3 +332,50 @@ async def test_results_keep_the_order_sent_across_repositories(
         ("b.md", False),
         ("c.md", True),
     ]
+
+
+async def test_a_withheld_document_at_a_linked_address_notes_what_no_document_there_notes(
+    world: _World, caller: _Caller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what the check of a linked address notes depends on what is stored
+    there: an operator whom a platform grant admits on `ops` checks a text that links to
+    `ops`'s `x.md`. With no document there, the check leaves the `namespace.platform_access`
+    pair and the check the stored answer of an idempotent call records; a document there
+    that a read of `ops` leaves out must leave the same, as the link is broken alike."""
+    operator = AuthInfo(
+        subject="sa:operator",
+        org="operators",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+    withheld: set[Address] = set()
+
+    async def claims(auth: object, role: Role, org: str, namespace: str, **_: object) -> bool:
+        return True  # a platform grant admits the operator
+
+    async def served(org: str, namespace: str, uris: Collection[str], **_: object) -> list[str]:
+        return [u for u in uris if (namespace, u) not in withheld]
+
+    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+
+    async def checked() -> tuple[list[str], list[tuple[str, str]], dict[object, object]]:
+        with acting_as(operator), request_work.http_owner({}):
+            request_work.begin()
+            with request_work.handler_checks_noted():
+                (result,) = await _check(_text("# A\n\n[x](knowledge:ops/x.md)\n"))
+            audit = request_work.take_platform_access()
+            return [link.link for link in result.links_broken], audit, request_work.handler_checks()
+
+    nothing = await checked()
+    withheld.add(("ops", "x.md"))
+    hidden = await checked()
+
+    assert nothing == (
+        ["knowledge:ops/x.md"],
+        [(ORG, "ops")],
+        {(ORG, "ops"): ("VIEWER", int(Role.VIEWER))},
+    )
+    assert hidden == nothing

@@ -147,29 +147,66 @@ def _file_display(query: str, result: dict[str, Any]) -> tuple[dict[str, Any], l
     return result, [i for i, row in enumerate(data["results"]) if row["path"] in paths]
 
 
+def _dump(value: dict[str, Any]) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _fits(text: str, limit: int) -> bool:
+    # Match the TypeScript cap without escaping non-ASCII source into extra tokens.
+    return len(text.encode("utf-16-le", errors="surrogatepass")) <= limit * 2
+
+
+def _restore_matches(
+    result: dict[str, Any], out: dict[str, Any], text: str, limit: int, start: int
+) -> str:
+    """Try later search leaders without displacing any source already in the reply."""
+    rows = out["data"]["results"]
+    cut = out["client_truncation"]
+    for i in range(start, len(rows)):
+        row = result["data"]["results"][i]
+        if not row.get("body") or row.get("elided"):
+            continue
+        if not (
+            row.get("via") in ("symbol", "definition")
+            or row.get("lexical_rank") == 1
+            or row.get("vector_rank") == 1
+        ):
+            continue
+        # A wrapper alone can suggest a behavior its missing implementation rejects.
+        hidden = {
+            r["symbol"]
+            for index, r in enumerate(rows)
+            if index != i and r.get("elided") and r.get("symbol")
+        }
+        if any(call.get("name") in hidden for call in row.get("callees", [])):
+            continue
+        pointer = rows[i]
+        rows[i] = row
+        cut["omitted_bodies"] -= 1
+        trial = _dump(out)
+        if _fits(trial, limit):
+            text = trial
+        else:
+            rows[i] = pointer
+            cut["omitted_bodies"] += 1
+    return text
+
+
 def fit_code_result(result: dict[str, Any], limit: int, *, preview_query: str = "") -> str:
     """Keep metadata and whole evidence; disclose every client omission separately."""
     out = result
-
-    def dump() -> str:
-        return json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-
-    def fits(text: str) -> bool:
-        # Match the TypeScript cap without escaping non-ASCII source into extra tokens.
-        return len(text.encode("utf-16-le", errors="surrogatepass")) <= limit * 2
-
-    text = dump()
-    if fits(text):
+    text = _dump(out)
+    if _fits(text, limit):
         # A hint must never displace a row or point into a truncated reply.
         if not preview_query:
             return text
         out, indexes = _file_display(preview_query, result)
         if out is not result:
-            text = dump()
+            text = _dump(out)
         if indexes:
             out = {**out, "candidate_result_indexes": indexes}
-            suggested = dump()
-            if fits(suggested):
+            suggested = _dump(out)
+            if _fits(suggested, limit):
                 return suggested
         return text
     cut: dict[str, Any] = {
@@ -192,8 +229,10 @@ def fit_code_result(result: dict[str, Any], limit: int, *, preview_query: str = 
             if row.get("body"):
                 rows[i] = {**row, "body": "", "elided": True}
                 cut["omitted_bodies"] += 1
-                text = dump()
-                if fits(text):
+                text = _dump(out)
+                if _fits(text, limit):
+                    if key == "results" and i + 1 < len(rows):
+                        return _restore_matches(result, out, text, limit, i + 1)
                     return text
     for key in _ROW_KEYS:
         rows = data.get(key)
@@ -202,8 +241,8 @@ def fit_code_result(result: dict[str, Any], limit: int, *, preview_query: str = 
         while rows:
             rows.pop()
             cut["omitted_rows"][key] = cut["omitted_rows"].get(key, 0) + 1
-            text = dump()
-            if fits(text):
+            text = _dump(out)
+            if _fits(text, limit):
                 return text
     # If uncertainty metadata itself does not fit, no partial evidence can stand in for it.
     out = {k: v for k, v in result.items() if k != "data"}
@@ -212,8 +251,8 @@ def fit_code_result(result: dict[str, Any], limit: int, *, preview_query: str = 
         "insufficient": True,
         "metadata_omitted": True,
     }
-    text = dump()
-    if fits(text):
+    text = _dump(out)
+    if _fits(text, limit):
         return text
     out = {"client_truncation": out["client_truncation"]}
-    return dump()
+    return _dump(out)

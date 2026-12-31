@@ -154,7 +154,7 @@ async def test_a_search_neither_walks_matches_nor_boosts_a_withheld_namespace(
     async def aliases(org: str, ns: str, verb_sets: Any) -> Any:
         return verb_sets
 
-    async def embedded(embedder: Any, entity: str, work: Any) -> list[float]:
+    async def embedded(embedder: Any, entity: str, work: Any, **_kw: Any) -> list[float]:
         return [0.1]
 
     class _Vectors:

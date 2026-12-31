@@ -635,7 +635,7 @@ and each call's leg joins the answer's coverage
 
 Work that reads a mirrored or connected source, or a person's own account, runs as
 private work, which keeps what it read out of logs, spans and metrics ([the
-mirror](document-sources.md#the-mirror)). This is all of it
+mirror](document-sources.md#the-mirror)). This is all of that work
 (`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
 source's sync turn and backfill, the retirement pass, `loom rechunk` over a mirror and a
 source worker's upload into a mirror):
@@ -687,6 +687,13 @@ source worker's upload into a mirror):
 - the native assistant's answer on a namespace that holds an active mirrored source,
   with its cost check and the slot, token and caller line it takes before it streams;
 - the commit of a marked request's own event row.
+
+Private work has a second use, for what it would leave on a request rather than for what it
+reads: work whose statements would tell a request's caller of rows its labels hide, such as
+a read of a key's versions under every label set or the tombstone of a version the caller
+is not served, runs uncounted (`ch.uncounted_in_request`, or `private_work` with
+`ch.op_named`), so its statements count for no request and are grouped under the op in
+`system.query_log`. [Labels](labels.md) names each such use where it describes the work.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
 its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
