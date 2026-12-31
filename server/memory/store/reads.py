@@ -473,7 +473,11 @@ async def live_heads_of_key(
 # Each id's newest version, without FINAL: memory_id is found by its bloom-filter skip
 # index, which FINAL re-expands to every granule of the key range. The namespace names
 # (`/*key*/`) prune before the versions are resolved; the label condition (`/*label*/`)
-# is tested after, on the newest version's label columns while it reads them.
+# is tested after, on the newest version's label columns while it reads them. Of the
+# entries the condition keeps for an id the namespace and its derived shadow both hold,
+# one answers, picked as a read by id that serves no deleted row picks between the two
+# names' rows (`_row_by_id`): an undeleted one, then the newer, then the namespace's
+# own, whose name sorts first.
 _STATUSES_SQL = """
         SELECT toString(memory_id) AS id,
                argMax(status, version) AS status,
@@ -487,6 +491,8 @@ _STATUSES_SQL = """
         WHERE memory_id IN {ids:Array(UUID)}/*scope*/
         GROUP BY namespace, memory_id
         HAVING /*label*/
+        ORDER BY deleted, max(version) DESC, namespace
+        LIMIT 1 BY memory_id
         SETTINGS select_sequential_consistency = 1
         """
 
@@ -507,11 +513,14 @@ async def statuses_by_ids(
     org: str, namespace: str, ids: list[str], *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """[{memory_id, status, superseded_by, expired}] for the ids among `ids` the namespace
-    holds inside `scope`, read strongly; a tombstoned row's status is `deleted`, a row past
-    its expiry the sweep has not reached is `expired`, and an id whose newest version the
-    request's label scope leaves out is absent. An id whose row a write of the same key
-    replaced under another id (two first writes of a key racing each mint one) drops out
-    once the table's parts merge, as a read by id answers found=false."""
+    holds inside `scope`, one entry an id, read strongly; a tombstoned row's status is
+    `deleted`, a row past its expiry the sweep has not reached is `expired`, and an id
+    whose newest version the request's label scope leaves out is absent. An id the
+    namespace and its derived shadow both hold answers with the row a read by id that
+    serves no deleted row picks between the two names: an undeleted one, then the newer,
+    at one version the namespace's own. An id whose row a write of the same key replaced
+    under another id (two first writes of a key racing each mint one) drops out once the
+    table's parts merge, as a read by id answers found=false."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
