@@ -187,6 +187,10 @@ def test_an_undeclared_field_refusal_lists_the_fields_together_or_counts_them(
     } | ({"fields": names} if carried else {})
 
 
+# What an enumeration's count ends with: the op a caller reads the values from.
+_LISTED_BY = "(memory_schema.list lists the enumeration)"
+
+
 @pytest.mark.parametrize(
     ("enumeration", "listed"),
     [
@@ -194,9 +198,17 @@ def test_an_undeclared_field_refusal_lists_the_fields_together_or_counts_them(
         pytest.param(["it's", 'a "b"'], r"['it\x27s', 'a \x22b\x22']", id="quote"),
         pytest.param(["plan\ufe0f"], r"['plan\ufe0f']", id="variation-selector"),
         pytest.param(
-            ["e" * 1_100, "f" * 1_100], "the field's 2 enum values", id="past-the-bound-together"
+            ["e" * 1_100, "f" * 1_100],
+            f"the field's 2 enum values {_LISTED_BY}",
+            id="past-the-bound-together",
         ),
-        pytest.param([f"value-{n}" for n in range(500)], "the field's 500 enum values", id="many"),
+        pytest.param(
+            [f"value-{n}" for n in range(500)],
+            f"the field's 500 enum values {_LISTED_BY}",
+            id="many",
+        ),
+        pytest.param(["coffee", ""], f"the field's 2 enum values {_LISTED_BY}", id="empty"),
+        pytest.param(["e" * 2_047], f"the field's 1 enum value {_LISTED_BY}", id="one"),
     ],
 )
 def test_an_enumeration_refusal_lists_the_values_together_or_counts_them(
@@ -206,7 +218,8 @@ def test_an_enumeration_refusal_lists_the_values_together_or_counts_them(
     enumeration whole however long it is, or outside `quoted_names`: the message lists the
     enum values together between brackets, each quoted with a quote mark and a character
     that renders as nothing written as its escape, or counts them when they cannot be
-    listed together."""
+    listed together, one of them an empty value or one past the bound included, and then
+    names the op that lists the enumeration."""
     declared = [{"field_name": "f", "field_type": "string", "enum_values": enumeration}]
     refused = _refused({"f": {"value": "tea"}}, declared=declared)
     assert refused.status_code == 400
@@ -215,6 +228,32 @@ def test_an_enumeration_refusal_lists_the_values_together_or_counts_them(
         "message": f"field 'f': 'tea' not in {listed}",
         "field": "f",
     }
+
+
+def test_an_enumeration_that_is_counted_is_not_quoted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the refusal of a value outside an enumeration that cannot be listed
+    together quotes the enumeration before it counts it: the enumeration is a schema's, of
+    any length, and each refused write would escape every value of it."""
+    from server.core import listed_names
+
+    quoted: list[Any] = []
+    real = listed_names.quoted_name
+
+    def quoted_name(name: Any) -> str:
+        quoted.append(name)
+        return real(name)
+
+    monkeypatch.setattr(listed_names, "quoted_name", quoted_name)
+    enumeration = [f"value-{n}" for n in range(500)]
+    declared = [{"field_name": "f", "field_type": "string", "enum_values": enumeration}]
+    refused = _refused({"f": {"value": "tea"}}, declared=declared)
+    assert refused.detail["code"] == "ENUM_VIOLATION"
+    assert set(quoted).isdisjoint(enumeration)
+    # An enumeration that is listed is quoted through the same function.
+    declared[0]["enum_values"] = enumeration[:2]
+    listed = _refused({"f": {"value": "tea"}}, declared=declared)
+    assert listed.detail["message"] == "field 'f': 'tea' not in ['value-0', 'value-1']"
+    assert quoted == enumeration[:2]
 
 
 # A caller's value past the bound on an error's text, and how a refusal quotes it: cut,
