@@ -30122,7 +30122,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and needs no step. `tests/unit/test_past_time_kept_versions.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1152. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
+1152. **An extractor audit's reads of its samples count in no request's work** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `link_audits._picked`, `link_audits._stored_sample`). Inside an HTTP request, N runs
+      as private work (`item_links_read.uncounted`) a `knowledge.links.audit` `sample`
+      call's walk, from its read of the version's samples to the draw's last round, the
+      read and check `label` makes of a stored sample's owner and ends, and every call's
+      read of the version's label counts: the sample, label-count, head, withheld-copies,
+      liveness and text reads, the gate's checks, the ends' resolution and the samples the
+      walk stores count in no `ch` or `pg` part of `Server-Timing` and in none of the
+      ledger row's statement figures, and carry no request id in `log_comment`, so
+      `cost.summary`'s compute CPU leaves them out. N's `label` takes the caller's link
+      scope before it reads the sample, whether or not one is stored; N-1 takes it only
+      for a stored sample. N-1 counts all of those statements in the request, so a sample
+      or link the caller may not read, on the walk or in the label counts, or a label of
+      a stored sample it may not read, moves those figures on N-1 alone. While both
+      serve, a call's figures and compute CPU follow the build that served it; its
+      answer, the version-wide counts included, the samples it stores and the draw's
+      positions are the same on both. A rollback needs no step.
+      `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1153. **`memory.list`, `memory.proposals` and `memory.history` serve a `high` decision
       without its people tags, and the filters, tag counts and reports named here keep it
       under no person** (`538_sql_views_high_row_tags.sql`, which replaces two views and
       stores nothing; no setting; no wire field added or removed; no stored row changes
