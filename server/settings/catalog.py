@@ -6964,7 +6964,8 @@ class MemorySearchSettings(BaseModel):
     # a 30k-row namespace); "off" reads the value vector only; "auto" turns it
     # on per namespace when its key-reuse share is at or above
     # memory_search_key_axis_auto_reuse_share (re-read in the background once
-    # memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off).
+    # memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off),
+    # and is off for a caller bound below the namespace or whose labels hide rows of it.
     # A per-request `key_axis` wins.
     memory_search_key_axis: Annotated[Literal["auto", "on", "off"], CaseFolded, LIVE] = "auto"
     # "auto" key-axis threshold: share of a namespace's keys written more than
