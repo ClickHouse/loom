@@ -7,7 +7,7 @@ import gc
 import inspect
 import logging
 import warnings
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from contextlib import ExitStack, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -419,12 +419,48 @@ def test_private_work_that_logs_apart_inside_withheld_diagnostics_logs_nothing(
 _WITHHELD = "a removal failed, and the rows stay"
 
 
+def _enter_private(stack: ExitStack) -> None:
+    stack.enter_context(diagnostics.private_work())
+
+
+def _enter_apart(stack: ExitStack) -> None:
+    stack.enter_context(diagnostics.private_work(logs_apart=True))
+
+
+def _mark(_stack: ExitStack) -> None:
+    assert request_work.mark_mirrored() and request_work.http_mirror_marked()
+
+
+def _apart_ended(_stack: ExitStack) -> None:
+    with diagnostics.private_work(logs_apart=True):
+        pass
+
+
+def _private_ended(_stack: ExitStack) -> None:
+    with diagnostics.private_work():
+        pass
+
+
+# Each context a `log_apart` call is made in, inside an HTTP request: the steps, in order,
+# that lead into it.
+_AROUND: dict[str, tuple[Callable[[ExitStack], None], ...]] = {
+    "an ordinary request": (),
+    "private work": (_enter_private,),
+    "a marked request": (_mark,),
+    "work that logs apart": (_enter_apart,),
+    "private work in work that logs apart": (_enter_apart, _enter_private),
+    "a request marked in work that logs apart": (_enter_apart, _mark),
+    "private work after work that logs apart": (_apart_ended, _enter_private),
+    "work that logs apart, after private work in it": (_enter_apart, _private_ended),
+}
+
+
 def _failure_logged_apart(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], around: str
 ) -> str:
     """The console output of a `log_apart` call that names an op, a row count and the error
     text, with `_WITHHELD` as its fixed text, made while handling a `LookupError` in an HTTP
-    request whose request id is set, inside what `around` names."""
+    request whose request id is set, inside the context `around` names (`_AROUND`)."""
     from server.core import logging_config
     from server.core.logging_config import request_id_var
 
@@ -437,25 +473,10 @@ def _failure_logged_apart(
     token = request_id_var.set("req-1")
     try:
         with ExitStack() as stack:
-            if around == "private work":
-                stack.enter_context(diagnostics.private_work())
             stack.enter_context(request_work.http_owner({}))
             stack.enter_context(request_work.bind(request_work.RequestWork()))
-            if around == "a marked request":
-                assert request_work.mark_mirrored() and request_work.http_mirror_marked()
-            if around == "private work after work that logs apart":
-                with diagnostics.private_work(logs_apart=True):
-                    pass
-                stack.enter_context(diagnostics.private_work())
-            if "work that logs apart" in around and "after work" not in around:
-                stack.enter_context(diagnostics.private_work(logs_apart=True))
-            if around == "private work in work that logs apart":
-                stack.enter_context(diagnostics.private_work())
-            if around == "a request marked in work that logs apart":
-                assert request_work.mark_mirrored() and request_work.http_mirror_marked()
-            if around == "work that logs apart, after private work in it":
-                with diagnostics.private_work():
-                    pass
+            for step in _AROUND[around]:
+                step(stack)
             try:
                 raise LookupError("the hidden key k-secret is gone")
             except LookupError as e:

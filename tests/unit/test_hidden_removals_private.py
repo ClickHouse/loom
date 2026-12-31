@@ -397,14 +397,20 @@ async def test_a_failed_removal_of_a_hidden_version_is_logged_from_no_request(
     assert hidden.apart == ["memory.delete: 1 row(s) the request is not served stay: RuntimeError"]
 
 
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
 async def test_a_failed_summary_read_after_a_hidden_versions_removal_is_logged_as_unjudged(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    marked: bool,
 ) -> None:
     """Fails when a delete of a key whose only version the caller is not served, whose read
     of the summaries that cite the key fails once the version's tombstone landed, logs that
     a row stays, logs nothing, or answers, counts, notes or logs under its request id
     otherwise than the delete of a missing key: the version went, and the summaries went
-    unjudged, which the operator is told from no request."""
+    unjudged, which the operator is told from no request. In a request a mirror leg marked,
+    whose diagnostics withhold lines, it fails when the line names the op, the error or its
+    type: there it is the fixed text alone."""
     caplog.set_level(logging.WARNING)
     _scope(monkeypatch, served=True)
     await mem.handle_memory_set(_body("built from r1", label=LABELLED))
@@ -417,42 +423,17 @@ async def test_a_failed_summary_read_after_a_hidden_versions_removal_is_logged_a
         raise RuntimeError("the summaries are unread")
 
     monkeypatch.setattr(mr, "downgrade_consolidated_dependents", unread)
-    hidden = await _call(running, _delete(KEY), caplog)
-    none = await _call(running, _delete("never"), caplog)
+    hidden = await _call(running, _delete(KEY), caplog, marked=marked)
+    none = await _call(running, _delete("never"), caplog, marked=marked)
     assert hidden.answer == none.answer and hidden.answer["tombstoned"] is False
     _same_request(hidden, none)
     assert _live(store) == {} and ("summaries unread", False) in hidden.sent
-    assert hidden.apart == [
-        "memory.delete: summaries of versions the caller is not served unjudged: RuntimeError"
-    ]
-
-
-async def test_a_failed_summary_read_in_a_marked_request_is_logged_as_unjudged_alone(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Fails when that delete, in a request a mirror leg marked, whose diagnostics withhold
-    lines, logs the op, the error or its type, says that rows stay, or logs nothing, or
-    answers, counts, notes or logs under its request id otherwise than the delete of a
-    missing key in such a request: the operator is told, from no request, by a fixed line,
-    that the summaries went unjudged."""
-    caplog.set_level(logging.WARNING)
-    _scope(monkeypatch, served=True)
-    await mem.handle_memory_set(_body("built from r1", label=LABELLED))
-    _scope(monkeypatch, served=False)
-    running = _Running()
-    _noted_store(monkeypatch, store, running)
-
-    async def unread(*_a: Any, **_kw: Any) -> tuple[int, int]:
-        running.note("summaries unread")
-        raise RuntimeError("the summaries are unread")
-
-    monkeypatch.setattr(mr, "downgrade_consolidated_dependents", unread)
-    hidden = await _call(running, _delete(KEY), caplog, marked=True)
-    none = await _call(running, _delete("never"), caplog, marked=True)
-    assert hidden.answer == none.answer and hidden.answer["tombstoned"] is False
-    _same_request(hidden, none)
-    assert _live(store) == {} and ("summaries unread", False) in hidden.sent
-    assert hidden.apart == ["summaries of versions a request is not served were left unjudged"]
+    line = (
+        "summaries of versions a request is not served were left unjudged"
+        if marked
+        else "memory.delete: summaries of versions the caller is not served unjudged: RuntimeError"
+    )
+    assert hidden.apart == [line]
 
 
 async def test_a_failed_retire_of_a_hidden_versions_vectors_is_logged_from_no_request(
