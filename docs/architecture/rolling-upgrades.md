@@ -34319,6 +34319,92 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_held_now.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1304. **A check that could not verify inside a mirror read's private work marks the answer
+      the server's where its namespace is served or its answer notes the check** (no
+      migration, no setting, no stored form, no wire field;
+      `fail_closed.keeping_unverified` in `CodeReaders.reads`, `links_read._named`,
+      `list_living._page_drafts`, `legal_holds.admin_held_sets`,
+      `marks_read._namespace_reader`, `catalog._viewer`, `CompositeCards.cards`,
+      `overlap.shown`, `consolidate._opened`, `conversations.deletable_sessions`,
+      `LiveReach._read`, `code_link_reads.readable_namespaces`,
+      `entity_read.readable_namespaces`, `use_guidance._readable_documents`,
+      `decision_trust._reads`, `decision_trust._roles`,
+      `event_ref_reads.out_of_date_slot`, `kept_count.kept_count`,
+      `code_refs.readable_repo_ids`, `namespace_lifecycle.reaches`, `binding._gated` and
+      `dupcheck_fanout._may_read_tracker`). Rule 1278 keeps the marks of a page read's own
+      checks through private work; this rule keeps every mark noted inside these checks,
+      the gate's label step's among them, which any gate check notes when the caller's
+      reach on a label's namespace could not be read. On N, such a check marks the request
+      inside the private work a request with a mirror runs its page reads in, as it does
+      outside it, when its namespace is one the caller is served or names, or when the
+      answer already notes the same unverified check (`mark_namespaces_unverified`,
+      `source_overlaps_unverified`, `source_opens_unverified`, `entity_reach_unverified`,
+      `kept_dropped`). Beside the label step's mark, N keeps there, as outside private
+      work, a linked tracker gate's own mark for a grant it could not verify on a tracker
+      the caller named (`binding._gated`, `dupcheck_fanout._may_read_tracker`), a pack's
+      repository read's for a grant it could not verify (`code_refs.readable_repo_ids`),
+      and the mark of the label scope a session's writers' read builds
+      (`conversations.deletable_sessions`). So such a list, search, inspect, pack, stack,
+      consolidation dry run or source inspect counts as the server's failure in its ledger
+      row's `status_class` (the deployment's event views). N-1 drops those marks inside
+      the private work and counts the request as answered. A document's replacers and
+      dependants keep the label step's mark on both builds, through the
+      `item_links_read.uncounted` block their read runs in. Both builds answer the same
+      body and write the same data rows; only the ledger row's `status_class` differs by
+      the replica while both serve. A rollback needs no step.
+      `tests/unit/test_gate_label_marks_kept.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1305. **A `memory.restore` tombstones a version under the other name that its caller is
+      not served as private work** (no migration, no setting, no stored form, no wire
+      field; `restore._supersede_other_name`, `restore._supersede_unserved`,
+      `labels.remove_unserved`). Once the restored row is in, N splits the key's live
+      versions under the other name by the request's label scope of the target, which it
+      reads whatever the key holds. A version the caller is served is judged and
+      tombstoned on the request, as N-1 does. A version it is not served is judged by the
+      namespace's protection rule and tombstoned as private work, still before the answer.
+      Its statements, under the Postgres authority its commit included, count in no `ch`
+      or `pg` part of `Server-Timing`, no figure of the ledger row and no statement count,
+      span or step of the write trace. Its failure lines are logged from no request. N-1
+      judges and tombstones every such version on the request, as counted statements, and
+      logs a failure with the request id. So while both builds serve, N-1's write trace
+      row for a restore over such a version counts those statements and their spans, and
+      its ledger row's `out_ch_share_wait_ms` and `out_ch_share_peak` can grow with them,
+      where N's do not. Both builds answer the same body, tombstone the same versions and
+      leave the same ones (a kept version, one newer than the restored row, one only a
+      person may change, an accepted fact beside a restored proposal). A rollback needs no
+      step. `tests/unit/test_restore_labelled_key.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1306. **The `namespace_version` of a `memory.list` answer, and the counts it remembers,
+      move for no write to a row the caller is not served** (no migration, no setting, no
+      wire field added or removed; nothing is stored; `reads.namespace_version`,
+      `reads.readable_shadow_version`, `query._change_watermark`, `query._list_counts`).
+      N reads both versions of the watermark under the request's read scope and, for the
+      namespace's rows, under its label scope: a request whose scope leaves out rows of
+      the namespace (those carrying a lapsed removal entry it does not hold or, with the
+      removals unread, any entry it does not hold), and a request whose read scope is
+      narrowed to a user or a session, are answered the newest version among the rows
+      they read. N-1 answers the newest version of every row of the namespace, and the newest
+      among the shadow rows the request's label scope reads, of every user and session.
+      Every other request is answered the same value by both builds. A poll sends the
+      value back as `known_version`, and each build answers `unchanged` only to the value
+      it would answer itself, so while both serve, a poll that carries one build's value
+      to the other is answered the full list in place of `unchanged` wherever the two
+      values differ; the client keeps the value that list names and polls with it, so a
+      client holding an N-1 value works against N at the cost of one list. A client that
+      pages a list (the dashboard's `listPages`) ends the read incomplete when a page names
+      another value than the first, so pages served by both builds can end a read early;
+      on N, as on N-1 for a write stored in the shadow alone, a revision that hides a row
+      leaves the value as it was while the row leaves the list, so two pages can name the
+      same value while their offsets shift by that row, and the read can end as done with
+      the row skipped. N keys the counts it remembers on the two versions alone; N-1 keys
+      them also on the newest version of every row of the namespace and of the whole
+      shadow. Each process remembers its own counts, so a process counts as its own build
+      does. Nothing is stored: a rollback needs no step.
+      `tests/unit/test_memory_list_change_watermark.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 1304. **The audit rows of a source's stored copies, of the decision cascade, of the extractor's
       placements, said times, settles, moves and re-derivation receipts, and of the
       `decision.record` and `memory.delete_version` rows of `loom decisions extract` carry the
