@@ -2478,6 +2478,29 @@ leg writes no raise (`anchor_subject.write_edits`) and a source observation skip
 The links leg ends an edge whose declaring document is no longer live or whose target is
 gone (`EndReplaces`), and closes the marks a crash left open on a target.
 
+A write's own planning and effects (`anchoring`, `plan_links`, `write_effects` with
+`judged`) count an edge, inside a request, only when the caller's label scope over its
+declaring document's own namespace admits that document (`link_targets.replacing`). It
+reads the namespaces of the documents that declare the edges, builds the caller's scope
+over each of their targets in one `judged_apart` block (`namespace_labels.each_scope_apart`),
+and reads the edges (S2) with the declaring documents judged under those scopes in the
+same statement, so an edge left out takes no place of the limit. A write whose only
+replacer its writer cannot read opens and answers the marks, raises the source part and
+writes the observations it would with no replacer. A replacer its writer reads counts in
+another namespace's shadow too, so its own write closes its target's marks there. The
+reads count in none of the request's work (`ch.uncounted_in_request`), and what the scope
+builds note stays in the block, a read of a mirror their item checks make included: the
+statement count and store parts of `Server-Timing`, the ledger row, the shadows noted as
+served and the platform grants kept for the call carry none of them. A scope that could
+not be built leaves its namespace's declaring documents out and marks the answer the
+server's, as it fails closed; that mark, and the time a cold build spends, can depend on
+a declaring document the writer cannot read, whose namespace only it brought in. The legs
+that write for no one, the follow leg (`anchor_subject.write_edits`) and the links leg
+(`link_pass`), and any read with no caller (a worker's parse, auth off), count every live
+edge, whatever its declaring document's label; inside a request, as the follow leg of a
+repository refresh runs, their read counts in none of its work. A write that closed no
+mark because its writer cannot read the replacer leaves the close to the links leg.
+
 **Upgrade.** The edges come with `PARSE_VERSION` 5. The reconcile leg re-parses the
 documents parsed before, and its `plan_links` call with frontmatter-only items creates
 their frontmatter edges; field edges exist only from writes. An older build keeps no
@@ -2936,9 +2959,10 @@ not be read.
   `observe_documents`; `server/knowledge/app/links_read.py`: `serve`, `derived_into`;
   `server/knowledge/app/link_confirm.py`: `confirm_sources`.
 - `server/knowledge/domain/document_links.py`: `plan_replaces`, `parse_address`, `end_all`;
-  `server/knowledge/app/link_targets.py`: `frontmatter_targets`;
+  `server/knowledge/app/link_targets.py`: `frontmatter_targets`, `replacing`, `replaced`;
   `server/knowledge/app/links_read.py`: `replacers`; `server/knowledge/store/document_links.py`:
-  `replaced`, `replaced_targets_sql`.
+  `naming`, `declaring_namespaces`, `replaced_targets_sql`; `server/auth/namespace_labels.py`:
+  `each_scope_apart`.
 
 ## Related
 
