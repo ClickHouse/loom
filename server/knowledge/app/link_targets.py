@@ -201,7 +201,8 @@ async def replacing(org: str, docs: Iterable[Address], *, judged: bool) -> list[
     writes for no one: the follow leg, the links leg), or with no caller, every live edge
     counts, whatever its declaring document's label. Inside a request the reads count in
     none of its work (`uncounted_in_request`) and the scope builds note nothing on it, as
-    rows the caller may not read decide them."""
+    rows the caller may not read decide them, but the unverified mark of a build that
+    failed (`namespace_labels.each_scope_apart`)."""
     wanted = sorted(set(docs))
     if not wanted:
         return []

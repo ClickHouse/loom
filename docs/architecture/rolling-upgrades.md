@@ -29784,7 +29784,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       raises none, and its effects skip the page and close the target's marks. N reads the
       edges as private work and holds what its scope builds note, a read of a mirror
       included, so the store parts of its `Server-Timing` and its ledger row carry none of
-      them; N-1 counts its read. The follow leg, the links leg and a worker's parse count
+      them, but the unverified mark of a build that failed
+      (`namespace_labels.each_scope_apart`); N-1 counts its read. The follow leg, the links leg and a worker's parse count
       every live edge on both builds, inside a request too, where N's read counts in none
       of its work and N-1's counts. The links leg of either build closes the marks a write
       on N left open because its writer could not read the replacer. A rollback needs no

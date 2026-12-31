@@ -34,7 +34,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
-from server.knowledge.app import link_effects, link_targets
+from server.knowledge.app import document_effects, link_effects, link_targets
 from server.knowledge.app.link_effects import CloseReplaced, LinkWave, ObserveEdges
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.domain import marks
@@ -76,18 +76,20 @@ _REPLACED = link_targets.replaced
 @dataclass
 class _LabelState:
     """What the request's loader reads in each world: the targets whose label state a read
-    fails on (`failing`), those a platform grant admits the caller on (`platform`), and
-    those whose item check reads a mirror (`mirrored`)."""
+    fails on (`failing`), those a platform grant admits the caller on (`platform`), those
+    whose item check reads a mirror (`mirrored`), and the sets the caller reads in a shadow
+    other than READ alone (`readable`)."""
 
     failing: set[str] = field(default_factory=set)
     platform: set[str] = field(default_factory=set)
     mirrored: set[str] = field(default_factory=set)
+    readable: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
 
 @pytest.fixture(autouse=True)
 def labels(monkeypatch: pytest.MonkeyPatch) -> _LabelState:
-    """The request's loader over each target: of the target's shadow it reads READ alone,
-    and it does not hold the target's removal REMOVAL."""
+    """The request's loader over each target: of the target's shadow it reads READ alone
+    unless the world says otherwise, and it does not hold the target's removal REMOVAL."""
     state = _LabelState()
 
     async def removals(org: str) -> None:
@@ -108,7 +110,7 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> _LabelState:
         shadows = [naming.shadow_of(t) for t in scope.targets or ()]
         return replace(
             scope,
-            shadows={s: (READ,) for s in shadows},
+            shadows={s: state.readable.get(s, (READ,)) for s in shadows},
             loaded={s: frozenset({READ, HIDDEN}) for s in shadows},
         )
 
@@ -190,16 +192,21 @@ EDGE_ID = _edge_id(0)
 
 
 def _links(
-    monkeypatch: pytest.MonkeyPatch, target: tuple[str, str], *replacers: Replacer
+    monkeypatch: pytest.MonkeyPatch,
+    target: tuple[str, str],
+    *replacers: Replacer,
+    each: Sequence[tuple[str, str]] = (),
 ) -> _Counted:
     """The links store's reads on clickhouse-local, holding a live replaces edge naming
-    `target` from each of `replacers`, the i-th at `r<i>.md` with the i-th edge id."""
+    `target`, or the i-th address of `each`, from each of `replacers`, the i-th at
+    `r<i>.md` with the i-th edge id, in one insert read in key order."""
     at = [(ns, f"r{i}.md") for i, (ns, _, _) in enumerate(replacers)]
+    named = list(each) or [target] * len(at)
     rows = []
     if replacers:
         rows = [
             _declarers([(a, r[1], r[2]) for a, r in zip(at, replacers, strict=True)]),
-            _replacing([(_edge_id(i), a, target) for i, a in enumerate(at)]),
+            _replacing([(_edge_id(i), a, named[i]) for i, a in enumerate(at)]),
         ]
     local = _Counted(
         "SET enable_quantized_codec = 1",
@@ -353,10 +360,15 @@ _PAGE_EDGE = _edge("e1", "kb/a.md")
 
 
 async def _observed(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, *replacers: Callable[[str], Replacer]
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    *replacers: Callable[[str], Replacer],
+    from_write: bool = False,
 ) -> tuple[Any, ...]:
     """What a write's effects write on a page built from the written source, with what
-    they left on the request, where `replacers` replace the page."""
+    they left on the request, where `replacers` replace the page. With
+    `from_write` the effects run as a stored write runs them
+    (`document_effects._write_effects`), which answers no figure."""
     store.edges, store.marks = [_PAGE_EDGE], {}
     _links(monkeypatch, PAGE, *(r(PAGE[0]) for r in replacers))
     # one instant for the effects' wave in every world, which a new mark's id is made of
@@ -364,12 +376,21 @@ async def _observed(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    done = await _as(
-        lambda: link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
-    )
+    if from_write:
+
+        async def source_changes(org: str, items: Any) -> dict[Any, Any]:
+            return dict(effects)  # the written source's page, with its new head
+
+        monkeypatch.setattr(link_effects, "source_changes", source_changes)
+        done = await _as(lambda: document_effects._write_effects(ORG, [_item(None)], {}))
+    else:
+        done = await _as(
+            lambda: link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
+        )
     (plan,) = waves.plans
     links = [(r["edge_id"], r["state"], r["target_revision_now"]) for r in plan.links]
-    return links, plan.marks.transitions, done.out.written, done.left
+    written = None if from_write else done.out.written
+    return links, plan.marks.transitions, written, done.left
 
 
 @pytest.mark.parametrize("hidden", sorted(HIDDEN_REPLACERS))
@@ -505,14 +526,17 @@ async def test_a_scope_that_could_not_be_built_hides_its_namespace_and_marks_the
 
 
 async def test_the_or_across_namespaces_keeps_only_the_declarer_its_own_scope_admits(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+    store: _Store, monkeypatch: pytest.MonkeyPatch, labels: _LabelState
 ) -> None:
     """Fails when the edge read ORs the scopes of the declaring namespaces so that one
-    namespace's scope admits another's declarer: a document of the written page's shadow
-    under a set the writer does not read would count beside one of another namespace's
-    shadow under a set it reads, which that namespace's scope admits."""
-    hidden, readable = HIDDEN_REPLACERS["labelled"], READ_REPLACERS["other_shadow_read"]
-    _links(monkeypatch, PAGE, hidden(PAGE[0]), readable(PAGE[0]))
+    namespace's scope admits another's declarer: the writer reads set HIDDEN in OTHER's
+    shadow and not in the page's, so a document of the page's shadow under HIDDEN would
+    count beside one of OTHER's shadow under it if OTHER's scope admitted the set in any
+    namespace's shadow."""
+    labels.readable[naming.shadow_of(OTHER)] = (READ, HIDDEN)
+    hidden = (naming.shadow_of(PAGE[0]), HIDDEN, ())
+    readable = (naming.shadow_of(OTHER), HIDDEN, ())
+    _links(monkeypatch, PAGE, hidden, readable)
     done = await _as(lambda: link_targets.replacing(ORG, [PAGE], judged=True))
     assert [(e["namespace"], e["edge_id"]) for e in done.out] == [
         (naming.shadow_of(OTHER), _edge_id(1))
@@ -560,3 +584,34 @@ async def test_the_follow_leg_inside_a_request_counts_every_replacer_as_a_worker
     alone = await _as(lambda: _write(written))
     assert alone.out[1].raised == 1
     assert done.left == alone.left
+
+
+@pytest.mark.parametrize("hidden", sorted(HIDDEN_REPLACERS))
+async def test_a_stored_write_observes_a_page_whose_only_replacer_is_hidden_from_its_writer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, hidden: str
+) -> None:
+    """Fails when a stored write's effects (`document_effects._write_effects`) count every
+    replacer rather than judging them for the writer: the write would skip observing a
+    page whose only replacer its writer cannot read, so the marks and links it writes
+    would tell that replacer apart from none."""
+    alone = await _observed(store, monkeypatch, from_write=True)
+    assert alone[0] == [("e1", "revised", 4)]
+    assert await _observed(store, monkeypatch, HIDDEN_REPLACERS[hidden], from_write=True) == alone
+
+
+async def test_a_declaring_namespace_past_the_cap_counts_as_hidden_in_name_order(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the declaring namespaces past the cap are not cut in name order. With
+    room for one, the page's shadow sorts first and holds only a hidden replacer, of the
+    second page, so a readable replacer in OTHER, of the first page, counts as hidden and
+    the read answers as with no replacer. The reverse table's key order reads OTHER's edge
+    first, as it names the page with the lower key, so a cut in that order keeps OTHER."""
+    monkeypatch.setattr(document_links, "NAMING_MAX", 1)
+    pages = sorted([PAGE, (PAGE[0], "kb/other.md")], key=lambda t: target_key(ORG, *t))
+    _links(monkeypatch, PAGE)
+    alone = await _as(lambda: link_targets.replacing(ORG, pages, judged=True))
+    readable, hidden = (OTHER, 0, ()), (naming.shadow_of(PAGE[0]), HIDDEN, ())
+    _links(monkeypatch, PAGE, readable, hidden, each=pages)
+    done = await _as(lambda: link_targets.replacing(ORG, pages, judged=True))
+    assert done.out == [] and done.left == alone.left
