@@ -1203,9 +1203,15 @@ and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_reco
 a block not yet sent reads the same with and without hidden decisions) and a render of
 working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
 plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
-rows and bytes it reads grow with the active decision records at the key that the caller's
+read does. The reads of a namespace's event refs decide the same way
+(`event_refs.cued_in_namespace`, `code_namespaces_of`, `has_cued_refs`, through
+`event_refs._shown`): a ref holds no label column, so where the scope leaves out rows of the
+namespace each leaves out, before its limit, the refs of a memory whose head the condition
+leaves out, read by the refs' identities
+([memories made stale by an event](memory-architecture.md#memories-made-stale-by-an-event)).
+The namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
+and bytes it reads grow with the active decision records at the key that the caller's
 labels admit in namespaces the caller does not read. By the same sort as above, a read under
 the plain filter at a key in a granule at the edge of its namespace's rows reads the rows
 there of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach.

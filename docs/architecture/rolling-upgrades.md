@@ -30409,6 +30409,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_write_work.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1160. **A namespace's out-of-date reads count only the refs of memories the caller's labels
+      admit** (no migration, no setting, no stored form, no wire field;
+      `event_refs._shown`). For a request whose label scope leaves out rows of the
+      namespace, N's reads of the namespace's event refs (`event_refs.cued_in_namespace`,
+      `has_cued_refs`, `code_namespaces_of`) leave out the refs of each memory whose head
+      the condition leaves out, before their limit. N-1 reads every ref of the namespace.
+      So while both serve, such a caller's startup `context.pack` can carry the gap line on
+      N-1 and none on N, `memory.health` can list a repository, or set
+      `event_flagged_lower_bound`, on N-1 alone, `namespace.validate` can skip
+      `event_stale` for another cause on N-1, and an instruction plan's out-of-date check
+      can stop at the 10,000-ref bound on N-1 alone, by a memory the caller cannot read. N
+      also applies the request's read scope to the repositories `memory.health` lists and
+      `namespace.validate`'s skip cause reads, which N-1 takes from every user's refs. N
+      holds the request's store figures back for those reads under a scope that reads a
+      label column and, under the plain filter, in an org that may hold a labelled row, so
+      such a `memory.health`, `namespace.validate`, startup `context.pack` or instruction
+      plan carries no `ch` part in `Server-Timing` and no `out_ch_*` in its ledger row on N
+      where N-1 reports them. A scope that leaves out no row of the namespace sends the
+      same statements on both. Both builds read the same rows and write none, so a
+      rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_event_refs_store.py` and `tests/unit/test_event_ref_reads.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

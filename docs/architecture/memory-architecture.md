@@ -2731,6 +2731,26 @@ check does not apply there; a failed read of the cause is a skipped rule and mak
 report incomplete. Each read keeps only the refs of repositories the caller may read,
 before any item is read.
 
+A read of a namespace's refs counts only the refs of memories the caller reads: those
+inside the request's read scope whose head the request's label condition admits
+([labels](labels.md#reading-labelled-rows)). That covers `memory.health`'s count, samples
+and repositories, `namespace.validate`'s `event_stale` and its skip cause, the startup
+slot's list and gap line, and the out-of-date check of an instruction plan. A ref holds no
+label column, so where the condition leaves out rows of the namespace, the read leaves out
+the refs of each memory whose head it leaves out. It does so inside its own WHERE, before
+the 10,000-ref bound, reading those heads under the namespace's own name by the refs'
+identities, a set on `loom.memory`'s sort key (`event_refs._shown`). Past 1,000 identities
+the set filters without narrowing the index, so the heads read covers the namespace's rows:
+pruning by a larger set costs more than reading them. A scope that reads none of the
+namespace's own rows leaves out every ref. So whether the gap line shows, which
+repositories are listed, and whether a count is a lower bound depend on no memory hidden
+from the caller.
+Where the condition leaves out no row of the namespace, the read is of the refs alone and
+reads no head. Each such read holds the request's store figures back by its scope before it
+reads, as a read at keys does (`request_work.withhold_store_parts_under`): the rows and
+bytes it reads grow with the refs and heads it leaves out, and a granule at the edge of the
+namespace's refs can hold its derived shadow's.
+
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
 text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`, `issue#12`,
