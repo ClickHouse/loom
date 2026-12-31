@@ -1362,21 +1362,28 @@ below). The out-of-date memories that `namespace.validate`, `memory.health`, a s
 start's slot and an instructions plan list (`event_ref_reads.marked_memories`) are found by
 the refs read above, which holds before it reads. The link read of a search hit's
 annotation, of the hits a session start lists and of `memory.ask`'s code grounding
-(`code_links.live_links`, through `code_link_reads._hit_links`) decides the same way, by the
-scope of the hits' targets and the org, before it reads. The link table carries no label
-column, and the read finds the links at the hits' keys through the key's index in every
-namespace and repository before the hits' identities narrow them: the rows and bytes it
-reads grow with the links at those keys of other namespaces' memories, a derived shadow's
-among them. The links it keeps that the answer leaves out, those into repositories the
-caller may not read and those of another memory id at the same identity, decide whether
-`served_heads`, `readable_namespaces` and `code_change_policies` run after it. Reading links
-only into repositories the caller may read would leave the shadow's links at the key in the
-read, so the read keeps every repository and holds instead. In an org that holds no labelled
-row the request holds nothing back: there the rows and bytes the read takes still grow with
-the links at the hits' keys of namespaces the caller does not read, and whether
-`served_heads`, `readable_namespaces` and `code_change_policies` run still tells a served
-memory's link into a repository the caller may not read, or another memory id's link at its
-identity, from none.
+(`code_links.live_links`, through `code_link_reads._hit_links`) decides the same way, by
+the scope of the hits' targets and the org, before it reads. It reads each hit's links at
+the identity of the row the hit was read from, under the name that row is stored under
+(`code_link_reads._identity`, `search_types.hit_row_key`, a listed row's own): a labelled
+hit's in its target's derived shadow, whose name the link worker writes on the row's
+links, while the hit names the target. So a labelled hit takes its code state from its own
+row's links and head, never from those of the target's row at the same identity (the
+shared version beside a person's kept one), and the target's `code_change_policy` decides
+whether code that is gone leaves it out, since a shadow has none of its own. The link
+table carries no label column, and the read finds the links at the hits' keys through the
+key's index in every namespace and repository before the hits' identities narrow them: the
+rows and bytes it reads grow with the links at those keys of other namespaces' memories, a
+derived shadow's among them. The links it keeps that the answer leaves out, those into
+repositories the caller may not read and those of another memory id at the same identity,
+decide whether `served_heads`, `readable_namespaces` and `code_change_policies` run after
+it. Reading links only into repositories the caller may read would leave the shadow's
+links at the key in the read, so the read keeps every repository and holds instead. In an
+org that holds no labelled row the request holds nothing back: there the rows and bytes
+the read takes still grow with the links at the hits' keys of namespaces the caller does
+not read, and whether `served_heads`, `readable_namespaces` and `code_change_policies` run
+still tells a served memory's link into a repository the caller may not read, or another
+memory id's link at its identity, from none.
 The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows

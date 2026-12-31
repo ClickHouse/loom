@@ -547,14 +547,17 @@ HIT_LINKS = {
 class _HitLinksCH:
     """A ClickHouse client whose link table holds `link` at the hits' identity, or nothing;
     every other statement (the heads, the policies) answers no row. The link read's rows
-    and bytes grow with the link."""
+    and bytes grow with the link. `asked` holds the identities each link read named."""
 
     def __init__(self, link: code_links.LinkRow | None) -> None:
         self.link = link
         self.statements = 0
+        self.asked: list[tuple[str, ...]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.statements += 1
+        if code_links.TABLE in sql:
+            self.asked += [tuple(i) for i in params["ids"]]
         if self.link is None or code_links.TABLE not in sql:
             _note(0)
             return []
@@ -573,12 +576,17 @@ _REQUEST = SimpleNamespace(org=ORG, namespace=NS)
 NS_OTHER = "ops"
 
 
-def _search_hits() -> Read:
+def _search_hits(stored: str = NS) -> Read:
     """`memory.search`'s annotation of hits read from the memories' own rows, of NS and of
-    another namespace searched."""
+    another namespace searched; NS's row stored under `stored` (its shadow for a labelled
+    one)."""
     hits = [
         SimpleNamespace(
-            namespace=ns, memory_key="k", _row_identity=("a", "-", "-"), content_excerpt="retry"
+            namespace=ns,
+            memory_key="k",
+            _row_identity=("a", "-", "-"),
+            _row_namespace=stored if ns == NS else ns,
+            content_excerpt="retry",
         )
         for ns in (NS, NS_OTHER)
     ]
@@ -590,11 +598,13 @@ def _search_hits() -> Read:
     return read
 
 
-def _startup_listing() -> Read:
+def _startup_listing(stored: str = NS) -> Read:
     """A session start's listed rows, as `context.pack` hands them to the annotation: no
-    namespace of their own, the request's."""
+    namespace of their own, the request's, and their row stored under `stored`."""
     hit = SimpleNamespace(
-        row=SimpleNamespace(value="retry"), memory_key="k", _row_identity=("a", "-", "-")
+        row=SimpleNamespace(value="retry", namespace=stored),
+        memory_key="k",
+        _row_identity=("a", "-", "-"),
     )
 
     async def read() -> list[dict[str, Any]]:
@@ -604,8 +614,9 @@ def _startup_listing() -> Read:
     return read
 
 
-def _ask_grounding() -> Read:
-    """`memory.ask`'s grounding note of the hits the search did not annotate."""
+def _ask_grounding(stored: str = NS) -> Read:
+    """`memory.ask`'s grounding note of the hits the search did not annotate, NS's row
+    stored under `stored`."""
     from server.memory.app import code_grounding
 
     hits = [
@@ -614,6 +625,7 @@ def _ask_grounding() -> Read:
             memory_key="k",
             memory_type="fact",
             _row_identity=("a", "-", "-"),
+            _row_namespace=stored if ns == NS else ns,
             _code_links=None,
         )
         for ns in (NS, NS_OTHER)
@@ -628,7 +640,7 @@ _TWO_NAMESPACES = (tuple(sorted((NS, NS_OTHER))), (NS,))
 # Each reader of the hits' links (`code_links.live_links`), the statements it sends once
 # that read finds a link (the heads, and for the annotation the namespaces' policies too),
 # and the target lists of the scopes it loads.
-HIT_READERS: dict[str, tuple[Callable[[], Read], int, tuple[tuple[str, ...], ...]]] = {
+HIT_READERS: dict[str, tuple[Callable[..., Read], int, tuple[tuple[str, ...], ...]]] = {
     "memory.search annotation": (_search_hits, 3, _TWO_NAMESPACES),
     "context.pack startup listing": (_startup_listing, 3, ((NS,),)),
     "memory.ask grounding": (_ask_grounding, 2, _TWO_NAMESPACES),
@@ -694,6 +706,41 @@ async def test_in_an_org_that_holds_no_labelled_row_the_hit_annotation_keeps_its
     _, timing, ledger = await _figures(make())
     assert "ch;" in timing and ledger["out_ch_statements"] == str(statements)
     assert set(asked) == {ORG}
+
+
+@pytest.mark.parametrize("link", sorted(HIT_LINKS))
+@pytest.mark.parametrize("name", sorted(HIT_READERS))
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, False), (PLAIN, True)],
+    ids=["a scope that reads a set", "the plain filter where labels may be"],
+)
+async def test_a_labelled_hits_links_are_read_in_its_shadow_under_its_targets_hold(
+    link: str,
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[..., None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """A labelled hit's links are read at the identity of its row in the derived shadow,
+    where the link worker wrote them, and the request still decides its figures by the
+    scope of the hit's target, NS, and the org, before the read (`scope_of` fails a hold
+    decided by the shadow's name): a link the answer leaves out at the shadow identity and
+    none answer the same body, `Server-Timing` and ledger row."""
+    make, statements, targets = HIT_READERS[name]
+    scope_of(scope, targets)
+    org_labels(possible)
+    figures = {}
+    for found in (None, HIT_LINKS[link] | {"namespace": SHADOW}):
+        ch = _hit_world(monkeypatch, found)
+        figures[found is not None] = await _figures(make(SHADOW))
+        assert (SHADOW, "a", "-", "-", "k") in ch.asked
+        assert (NS, "a", "-", "-", "k") not in ch.asked
+        assert ch.statements == (statements if found else 1)
+    assert figures[False] == figures[True]
+    assert figures[True][1:] == ("app;dur=1", {})
 
 
 _LINK_COLUMNS = (
