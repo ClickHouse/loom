@@ -13,7 +13,10 @@ from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.index.test_gate import is_test_named, is_test_path
 from server.code.domain.orientation import Excerpts, Row
 from server.code.domain.units import estimate_tokens, reply_chars
+from server.core.numbers import float32
 
+# Check the same confidence as the store after a Float32 round trip.
+_MIN_CONFIDENCE = float32(0.9)
 CALL_NOTE = "Static calls from indexed source. Test calls show usage. Coverage is unknown."
 PYTHON_FILES = r"(^|/)(pyproject\.toml|setup\.cfg|setup\.py)$"
 _SUPPORT = re.compile(
@@ -41,19 +44,24 @@ class Command(NamedTuple):
 
 def python_scripts(manifests: dict[str, str]) -> list[Command]:
     """Keep import order per command. One line may declare several commands."""
-    layout = py_layouts.layout_from_texts(manifests, ())
+    projects: dict[str, dict[str, str]] = {}
+    for path, text in manifests.items():
+        projects.setdefault(path.rpartition("/")[0], {})[path] = text
     commands = []
-    for ep in layout.entry_points[:24]:
-        if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):
-            continue
-        roots = layout.roots_for(ep.manifest)
-        base = ep.manifest.rpartition("/")[0]
-        paths = [
-            path
-            for path in lang_python.import_candidates(ep.manifest, ep.module, roots)
-            if production(path) and (not base or path.startswith(base + "/"))
-        ]
-        commands.append(Command(f"{ep.manifest}:{ep.line}", ep.attr.replace(".", "::"), paths))
+    for base, files in sorted(projects.items(), key=lambda item: (item[0].count("/"), item[0])):
+        layout = py_layouts.layout_from_texts(files, ())
+        for ep in layout.entry_points[:24]:
+            if not ep.attr or ep.group not in ("console_scripts", "gui_scripts"):
+                continue
+            roots = layout.roots_for(ep.manifest)
+            paths = [
+                path
+                for path in lang_python.import_candidates(ep.manifest, ep.module, roots)
+                if production(path) and (not base or path.startswith(base + "/"))
+            ]
+            commands.append(Command(f"{ep.manifest}:{ep.line}", ep.attr.replace(".", "::"), paths))
+            if len(commands) == 24:
+                return commands
     return commands
 
 
@@ -105,7 +113,7 @@ class Route(NamedTuple):
 def _inside(site: Row, symbol: Row) -> bool:
     return bool(
         site["tier"] == "treesitter"
-        and site["confidence"] >= 0.9
+        and site["confidence"] >= _MIN_CONFIDENCE
         and site["path"] == symbol["path"]
         and symbol["start_line"] <= site["line"] <= symbol["end_line"]
     )

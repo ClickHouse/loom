@@ -251,3 +251,24 @@ async def test_mcp_explains_indexed_calls_only_for_the_full_tour() -> None:
     assert full["next"]["action"] == "answer"
     assert "Tests call the entry or implementation" in full["evidence"]["selection"]
     assert "next" not in await evidence(True)
+
+
+async def test_parser_confidence_survives_the_float32_store_on_both_legs() -> None:
+    from server.core.numbers import float32
+
+    repo = _Package()
+    for site in repo.sites:
+        site["confidence"] = float32(0.9)
+    assert "## Runtime tour" in await repo.render()
+
+
+def test_other_projects_cannot_supply_the_source_root_of_a_command() -> None:
+    commands = package.python_scripts(
+        {
+            "pyproject.toml": '[project.scripts]\nparcel = "parcel.cli:send"',
+            "setup.cfg": "[options]\npackage_dir =\n    =lib",
+            "other/pyproject.toml": '[project]\nname = "other"',
+        }
+    )
+    assert not package.resolved_scripts(commands, {"other/parcel/cli.py"})
+    assert package.resolved_scripts(commands, {"lib/parcel/cli.py"})
