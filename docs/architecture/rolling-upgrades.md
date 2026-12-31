@@ -30031,15 +30031,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`bodies: "source"`), in `memory.search` and the ops that run its handler, and
       `memory.ask`'s deep pass. Its `Server-Timing` carries no `ch` or `pg` part and its
       ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. Hits that name no memory send no statement and hold nothing back,
-      and an org that holds no labelled row keeps its figures on both builds. N-1 counts
-      them, so while both builds serve, the figures N-1 reports for such a request still
-      grow with a row at a hit's key the caller is not served and with its links: a
-      version of another label set in the shadow, one that carries a removal the caller
-      does not hold, or rows of a derived shadow that sorts beside the target in a granule
-      the read takes. Both builds answer the same body and write the same rows. A rollback
-      needs no step. `tests/unit/test_hit_link_reads_store_figures.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      `out_pg_wait_ms`; the row says it held them back (`store_parts_withheld` in its
+      `args`), and its compute counts in `cost.summary` for an org admin alone. Hits that
+      name no memory send no statement and hold nothing back, and an org that holds no
+      labelled row keeps its figures on both builds. N-1 counts them and counts that
+      compute for every reader of `cost.summary`, so while both builds serve, the figures
+      N-1 reports for such a request still grow with a row at a hit's key the caller is not
+      served and with its links: a version of another label set in the shadow, one that
+      carries a removal the caller does not hold, or rows of a derived shadow that sorts
+      beside the target in a granule the read takes. Both builds answer the same body and
+      write the same memory rows. A rollback needs no step.
+      `tests/unit/test_hit_link_reads_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
