@@ -1209,8 +1209,10 @@ a block not yet sent reads the same with and without hidden decisions), a render
 working-memory blocks (`working_memory._render_rows`), the decision heads and the other
 documents a removal or a restore of documents counts by (`decision_lineage._admitted_heads`,
 `document_state.admitted_head_facts`; **Removal counts** under [mined
-decisions](#mined-decisions)), and the reads that follow the memories search hits name to
-their links in `loom.memory_belief_sources`, under each name the links can be stored in:
+decisions](#mined-decisions)), the decision rows the cascade's counts and a source's live
+decisions judge their edges by, read over the namespace (`decision_lineage._counted_scope`;
+**Cascade counts** there), and the reads that follow the memories search hits name to their
+links in `loom.memory_belief_sources`, under each name the links can be stored in:
 `memory.search`'s evidence support count and source passages
 (`evidence_support._evidence_support_count`, `payload._source_passages`) and `memory.ask`'s
 deep pass (`deep_evidence.fetch_raw_evidence`). A write that passes one of them the plain
@@ -1428,9 +1430,11 @@ correction's or a tracker item's document), `served_heads` (`knowledge.search` a
 `search.query` at a past time, `run.reliance`) with `served_document_heads`
 (`knowledge.citations.check`, a proposal's document source and the citation checks of
 `memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
-`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
-decision's evidence windows). Each decides by the rule of the reads at keys
-(`request_work.withhold_store_parts_under`), before the read, whatever it finds: a scope
+`memory.set` that cites a document), `served_documents` (`knowledge.bulk_add`, a
+decision's evidence windows) and `knowledge.dataset_approve`, which reads the target's
+whole document (`documents.get_one`), first and again under the source's claim. Each
+decides by the rule of the reads at keys (`request_work.withhold_store_parts_under`),
+before the read, whatever it finds: a scope
 whose condition reads a label column, one that leaves out a target's row carrying a removal
 its caller does not hold among them, holds the request's store figures back, and so does
 the plain filter where the org may hold a labelled row. `loom.documents` sorts by namespace
@@ -2936,6 +2940,31 @@ person. Who reads such a decision is the current list of the item it governs fro
   row, so a count can say a removal retires a decision that such a document keeps live.
   That happens only while the decision's row lacks a removal entry of that document
   (**Revisions** above); otherwise the caller is not served the decision either.
+- **Cascade counts.** The cascade's counts of a namespace's edges by state
+  (`knowledge.inspect`'s `cascade`, `knowledge.source.inspect`'s and
+  `knowledge.source.list`'s `cascade`, through `decision_sources.cascade_counts` and
+  `cascade_by_sources`) count an edge only while the caller's scope of the namespace,
+  with no requested version, admits its decision's row by key and id:
+  `loom.decision_sources` is served only with that row, so a count of its edges serves
+  them. A scope that leaves no row of the namespace out (`LabelScope.leaves_out`) counts
+  every edge from the edges alone, those of a decision with no row included. A scope that
+  leaves rows out keeps an edge only while its decision's row is one it admits, in a
+  statement that also reads the namespace's decision rows under the condition, applied
+  after the merge: an edge whose decision has no row (a purged decision's `deleted` edge,
+  an earlier incarnation's, one whose row the memory retention window removed) cannot be
+  judged, so no such caller counts it, and `deleted` reads 0. The scope alone decides the
+  form, so the statements, and what each asks, are the same with and without a hidden
+  decision. A source's live decisions (`knowledge.source.inspect`'s and a
+  consolidation's `decisions`, `decision_sources.source_decisions`) have one form for
+  every caller: a live edge counts only while its decision's live, decidable row is one
+  the scope admits, so no edge without such a row counts. A read of the decision rows
+  takes a row before it is judged, so the scope and the org decide before each of these
+  counts whether the request holds its store figures back
+  (`decision_lineage._counted_scope`, `request_work.withhold_store_parts_under`). Under
+  the Postgres memory authority the rows judged are ClickHouse's, which carry the label
+  each version was published with: the namespace report reads them inside its projection
+  wait, and a source's counts read what ClickHouse holds, where a revision or a delete
+  not yet published reads as before it for a hidden row and a missing one alike.
 
 ## Derived rows
 
@@ -5742,6 +5771,16 @@ tombstoned one included.
   answers a document the caller is not served, before the claim or under it, as missing; an
   edit of one stored in the shadow that names a document in `replaces` is refused 422, as a
   labelled write is, and an empty `replaces` there changes nothing.
+  `knowledge.dataset_approve` reads the target's document and judges it by the request's
+  scope of the target, before the claim and under it. A document the caller is not served
+  at the first read answers as missing (`found: false`): the approval reads nothing
+  further, judges no rule, refuses no stale snapshot or unknown column and writes
+  nothing. One hidden only under the claim answers as a document deleted there does: no
+  catalog row is written, and a retype's rows, written before the claim, are deleted.
+  The first read takes the document whatever label columns it carries, so the request
+  holds its store figures back by the scope and the org before its first statement
+  ([reading labelled rows](#reading-labelled-rows)). The approval notes the document it is
+  served at each read, so its audit row carries that document's label.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
   leaves a live document the caller is not served as it is, and judges a deleted one the
   caller is not served as none. `knowledge.restore` reads the newest row at the address

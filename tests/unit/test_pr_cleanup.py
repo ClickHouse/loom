@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from http.client import HTTPMessage
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 import yaml
 
 from scripts.ops import pr_cleanup
@@ -69,6 +71,7 @@ def test_close_only_cancels_this_pull_requests_unfinished_checks() -> None:
         dict(RUN, id=5, pull_requests=[{"number": 42}, {"number": 43}]),
         dict(RUN, id=6, event="dynamic", head_branch="refs/heads/main"),
         dict(RUN, id=7, event="dynamic", head_branch="refs/pull/420/head"),
+        dict(RUN, id=9, path=".github/workflows/pr-cleanup.yml"),
         *(
             dict(RUN, id=8, event=e)
             for e in ("push", "workflow_dispatch", "pull_request_target", "schedule")
@@ -98,14 +101,18 @@ def test_unlinked_run_needs_one_matching_closed_head_with_no_open_sibling() -> N
         assert not api.posts
 
 
-def test_sweep_includes_reruns_and_paginates_before_cancelling() -> None:
+def test_sweep_includes_reruns_and_paginates_before_cancelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
     api = Github(
         *([dict(RUN, event="push")] * 100),
         dict(RUN, id=2, run_attempt=2),
         dict(RUN, id=3, status="queued", pull_requests=[]),
         dict(RUN, id=4, status="pending"),
+        dict(RUN, id=5, path=".github/workflows/pr-cleanup.yml"),
     )
-    pr_cleanup.cleanup(api, None)
+    pr_cleanup.main(api)
     assert set(api.posts) == {f"actions/runs/{i}/cancel" for i in (2, 3, 4)}
 
 
@@ -142,12 +149,34 @@ def test_concurrent_completion_does_not_block_other_cancellations() -> None:
     assert api.posts == ["actions/runs/2/cancel"]
 
 
+def test_cleanup_event_only_queries_same_repository_closures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    event = tmp_path / "event.json"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    api = Github(RUN)
+    for action, repo in (
+        ("closed", None),
+        ("closed", "contributor/loom"),
+        ("reopened", "ClickHouse/loom"),
+        ("closed", "ClickHouse/loom"),
+    ):
+        head = dict(HEAD, repo={"full_name": repo} if repo else None)
+        payload = {"action": action, "pull_request": dict(CLOSED, head=head)}
+        event.write_text(json.dumps(payload))
+        assert not api.queries
+        pr_cleanup.main(api)
+    assert api.queries == [{"head_sha": ["abc"], "page": ["1"], "per_page": ["100"]}]
+    assert api.posts == ["actions/runs/1/cancel"]
+
+
 def test_cleanup_runs_only_the_trusted_script() -> None:
     workflow = yaml.load(
         (ROOT / ".github/workflows/pr-cleanup.yml").read_text(), Loader=yaml.BaseLoader
     )
-    assert set(workflow["on"]) == {"pull_request_target", "schedule"}
-    assert workflow["on"]["pull_request_target"] == {"types": ["closed"]}
+    assert set(workflow["on"]) == {"pull_request", "schedule"}
+    assert workflow["on"]["pull_request"] == {"types": ["closed"]}
     assert workflow["permissions"] == {}
     job = workflow["jobs"]["cleanup"]
     assert job["permissions"] == {"contents": "read", "actions": "write", "pull-requests": "read"}
@@ -160,6 +189,35 @@ def test_cleanup_runs_only_the_trusted_script() -> None:
         "persist-credentials": "false",
     }
     assert execute["run"] == "python3 -I scripts/ops/pr_cleanup.py"
+
+
+def test_fork_closures_retire_checks_without_a_write_job() -> None:
+    workflow = yaml.load(
+        (ROOT / ".github/workflows/pr-cleanup.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"cleanup", "retire"}
+    assert "permissions" not in jobs["retire"]
+    assert "secrets" not in jobs["retire"]
+
+    def runs(job: str, event: str, head: str, *, repo: str = "ClickHouse/loom") -> bool:
+        source = SimpleNamespace(repo=SimpleNamespace(full_name=head))
+        payload = SimpleNamespace(pull_request=SimpleNamespace(head=source))
+        values = {
+            "github.repository": repo,
+            "github.event": payload,
+            "github.event_name": event,
+            "github.run_attempt": "1",
+        }
+        return bool(expression_value(jobs[job]["if"], {"N": None, "C": values.__getitem__}))
+
+    for head in ("contributor/loom", ""):
+        assert runs("retire", "pull_request", head)
+        assert not runs("cleanup", "pull_request", head)
+    assert runs("cleanup", "pull_request", "ClickHouse/loom")
+    assert runs("cleanup", "schedule", "")
+    assert not runs("cleanup", "schedule", "", repo="contributor/loom")
+    assert not runs("retire", "schedule", "")
 
 
 def test_edits_only_run_contract_checks_on_open_pull_requests() -> None:
@@ -176,12 +234,16 @@ def test_edits_only_run_contract_checks_on_open_pull_requests() -> None:
             )
 
 
-def _concurrency_group(workflow: dict[str, Any], event: str, prefix: str = "") -> str:
+def _concurrency_group(
+    workflow: dict[str, Any], event: str, prefix: str = "", *, merged: bool = False
+) -> str:
     values = {
         "github.workflow": workflow["name"],
         "github.event": SimpleNamespace(number=42),
         "github.event_name": event,
-        "github.ref": "refs/pull/42/merge" if event == "pull_request" else "refs/heads/main",
+        "github.ref": "refs/pull/42/merge"
+        if event == "pull_request" and not merged
+        else "refs/heads/main",
         "github.sha": "abc",
         "github.run_attempt": "1",
         "inputs.prefix": prefix,
@@ -195,7 +257,8 @@ def _concurrency_group(workflow: dict[str, Any], event: str, prefix: str = "") -
     return re.sub(r"\${{(.*?)}}", render, workflow["concurrency"]["group"])
 
 
-def test_close_takes_every_pull_request_group_without_running_code() -> None:
+@pytest.mark.parametrize("merged", [False, True])
+def test_close_takes_every_pull_request_group_without_running_code(merged: bool) -> None:
     directory = ROOT / ".github/workflows"
     workflows = {
         path.name: yaml.load(path.read_text(), Loader=yaml.BaseLoader)
@@ -208,7 +271,7 @@ def test_close_takes_every_pull_request_group_without_running_code() -> None:
     assert "needs" not in job and "concurrency" not in job
     assert job["uses"] == "./.github/workflows/pr-retire.yml"
     assert job["with"] == {"prefix": "${{ matrix.prefix }}"}
-    assert job["if"] == "github.event_name == 'pull_request_target' && github.run_attempt == '1'"
+    assert job["if"] == "github.event_name == 'pull_request' && github.run_attempt == '1'"
     assert job["strategy"]["fail-fast"] == "false"
     called = workflows["pr-retire.yml"]
     assert set(called["on"]) == {"workflow_call"}
@@ -218,13 +281,13 @@ def test_close_takes_every_pull_request_group_without_running_code() -> None:
     assert called["jobs"]["retire"]["if"] == "github.event.action != 'closed'"
     assert called["jobs"]["retire"]["steps"] == [{"run": "exit 1"}]
     groups = [
-        _concurrency_group(called, "pull_request_target", prefix)
+        _concurrency_group(called, "pull_request", prefix, merged=merged)
         for prefix in job["strategy"]["matrix"]["prefix"]
     ]
     groups.append(_concurrency_group(workflows["ci-pr-closed.yml"], "pull_request_target"))
     assert sorted(groups) == sorted(
         _concurrency_group(w, "pull_request")
         for w in workflows.values()
-        if "pull_request" in w["on"]
+        if "pull_request" in w["on"] and w is not listener
     )
     assert all("-refs/pull/42/merge" in group for group in groups)
