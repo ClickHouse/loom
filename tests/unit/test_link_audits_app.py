@@ -12,8 +12,8 @@ not read answered otherwise than a missing one, an answer's counts that take a s
 the caller may not read or one whose check could not verify, or that stop short of the
 version's last page, an interval or labels to promote that move with such a sample, or a
 serving state and verdict that leave its label out, labels to promote answered where the
-caller's own labels already pass, a label of a sample whose text changed, a sample or label
-of a version the profile no longer runs, a label written as its version
+caller's own labels would serve the version's links strong, a label of a sample whose text
+changed, a sample or label of a version the profile no longer runs, a label written as its version
 stops running left counting, a mirrored source left out of its audit, waiting samples
 read past those a call answers, a sample whose owner or match is gone read again by every
 call, a link of a retired sample that a later draw cannot take again, a draw that keeps
@@ -85,7 +85,7 @@ from server.knowledge.app.item_links_read import (
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import hidden_text, reference_rules
 from server.knowledge.domain.addresses import decision_address, key
-from server.knowledge.domain.link_audits import Verdict
+from server.knowledge.domain.link_audits import Verdict, serving_of
 from server.knowledge.domain.source_profile import SourceProfile, StoredProfile, extractor_specs
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -1385,11 +1385,11 @@ async def test_the_serving_state_and_the_verdict_count_every_label_of_the_versio
 async def test_no_label_is_left_to_promote_where_the_caller_s_own_labels_pass(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when `labels_to_promote` answers a number where the caller's own labels already
-    pass an inline rule while a hidden label keeps the version's links leads: at two
-    labels and a floor of 0.3, the caller's two correct labels pass and the version's three,
-    one of them a hidden incorrect label, leave it undecided. The answer serves leads, its
-    interval passes the floor, and no label is left for the samples the caller reads."""
+    """Fails when `labels_to_promote` answers a number where the caller's own labels pass an
+    inline rule while a hidden label keeps the version's links leads: at two labels and a
+    floor of 0.3, the caller's two correct labels pass and the version's three, one of them
+    a hidden incorrect label, leave it undecided. The answer serves leads, its interval
+    passes the floor, and no label is left for the samples the caller reads."""
     monkeypatch.setattr(settings, "knowledge_extractor_audit_min_labels", 2)
     monkeypatch.setattr(settings, "knowledge_extractor_precision_floor", 0.3)
     _labelled(world, [A, B, C])
@@ -1403,6 +1403,54 @@ async def test_no_label_is_left_to_promote_where_the_caller_s_own_labels_pass(
     assert [getattr(got, f) for f in _COUNTS] == [2, 2, 0, 0]
     assert got.lower_bound is not None and got.lower_bound >= 0.3
     assert got.labels_to_promote is None
+
+
+D, E, F = (f"https://tracker.example.com/OPS/{n}" for n in (4, 5, 6))
+
+
+@pytest.mark.parametrize(
+    ("correct", "incorrect", "readable"),
+    [
+        pytest.param([A], [B, C], [A], id="own_labels_below_min_labels"),
+        pytest.param([A], [B, C], [], id="no_own_label"),
+        pytest.param([A, B, C], [D, E, F], [A, B, C], id="own_labels_not_below_the_floor"),
+    ],
+)
+async def test_no_label_is_left_to_promote_where_a_shipped_rule_s_own_labels_are_not_below_the_floor(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    correct: list[str],
+    incorrect: list[str],
+    readable: list[str],
+) -> None:
+    """Fails when `labels_to_promote` answers a number for a shipped rule whose version is
+    below the floor while the caller's own labels are not: at three labels and the default
+    floor, hidden incorrect labels put the version below it, and the caller's own labels,
+    fewer than three, none, or three correct ones whose interval does not reach the floor,
+    would serve its links strong. The answer serves leads, below the floor, with no label
+    left for the samples the caller reads, where the version's own labels would need some."""
+    monkeypatch.setattr(settings, "knowledge_extractor_audit_min_labels", 3)
+    world.profile = DEFAULTS
+    _labelled(world, [*correct, *incorrect])
+    for u in incorrect:
+        world.rows[f"00000000000000{u[-1]}1"]["label"] = "incorrect"
+    world.removed = {u: (FINANCE,) for u in [*correct, *incorrect] if u not in readable}
+    world.labels = LabelScope(targets=(NS,), unheld={NS: (FINANCE,)})
+
+    got = await link_audits.handle_knowledge_links_audit(_input(extractor="closing_references"))
+
+    mine = len([u for u in correct if u in readable])
+    assert (got.origin, got.serving, got.verdict) == ("default", "lead", "below_floor")
+    assert [getattr(got, f) for f in _COUNTS] == [mine, mine, 0, 0]
+    assert got.labels_to_promote is None
+    version = serving_of(
+        "default",
+        len(correct),
+        len(incorrect),
+        floor=settings.knowledge_extractor_precision_floor,
+        min_labels=3,
+    )
+    assert version.labels_to_promote is not None
 
 
 def _labelled(world: World, owners: Sequence[str]) -> None:

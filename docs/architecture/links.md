@@ -1304,8 +1304,9 @@ a shipped rule's share of correct labels to the floor, which ends `below_floor` 
 before a pass (from 51 correct of 60 at the default floor, 120 rather than 277). It counts
 from the caller's own labels (**Counts** below), so it is not what promotes the version
 when labels the caller cannot read exist. It is null when the version's links serve
-strong, for an earlier version, when the caller's own labels already pass while the
-version's links serve leads, and when no number does (a floor of 1.0).
+strong, for an earlier version, when the caller's own labels would serve them strong
+while they serve leads (an inline rule's pass, or for a shipped rule any labels not below
+the floor, none included), and when no number does (a floor of 1.0).
 
 **A version names one rule.** A version's links and labels are told apart by the source,
 the extractor id and the version alone, whichever origin the rule has, so
@@ -1473,25 +1474,25 @@ and `verdict`, and none of its request's figures. A sample counts when the calle
 scope reads the source's items where the sample is stored and the caller may read its
 owner and both ends: the check `label` passes, made by `_readable` as for the samples
 answered (`link_audits._counted`). A sample whose owner was deleted or is left out of
-reads of its namespace counts for no caller, and so does one whose check could not
-verify, which marks the answer the server's. The counts read every live sample of the
-version, 2,000 at a time in sample-id order (`COUNT_PAGE`), each page after the last
-sample id of the page before, and check each page's owners and ends in the reads
-`label`'s check makes, so the private work grows with the samples the version holds. A
-page's read runs on one thread in blocks of one granule of the table, so under `FINAL` it
-reads the samples it takes and a few granules around them, not every sample past its
-start. A version holds about as many samples as it has labels, and one draw's waiting
-samples more, since a draw answers the waiting samples before it draws others. On
-clickhouse-local, over rows generated on the tables' schema with every sample readable,
-the private work of a `status` call read 8,228 rows (761 KB) in 7 statements at 2,000
-samples, and 124,212 rows (12.1 MB) in 31 statements at 10,000, each page's read taking
-about 4,900 rows. A page's head reads read about one 64-row granule of `documents` for
-each owner and each end, so they also grow with the documents stored around them: at
-2,000 samples among 200,000 documents of the namespace, the same call read 277,972 rows
-(12.3 MB), 4,000 of them in the page's read. Since every call takes
-the caller's link scope, a `status` answer also carries what building it notes: the
-request is marked mirrored when the caller's reads hold a mirrored source it is admitted
-to, and it carries the `mirror_unread` and `extractor_links_lead` notes.
+reads of its namespace counts for no caller, and so does one whose check could not verify,
+which marks the answer the server's. The counts read every live sample of the version,
+2,000 at a time in sample-id order (`COUNT_PAGE`), each page after the last sample id of
+the page before, and check each page's owners and ends in the reads `label`'s check makes,
+so the private work grows with the samples the version holds. A page's read runs on one
+thread in blocks of one granule of the table, so under `FINAL` it reads the samples it
+takes and a few granules around them, not every sample past its start. A version holds
+about as many samples as it has labels, and one draw's waiting samples more, since a draw
+answers the waiting samples before it draws others. On clickhouse-local, over rows
+generated on the tables' schema with every sample readable, the private work of a `status`
+call read 8,228 rows (761 KB) in 7 statements at 2,000 samples, and 124,212 rows (12.1 MB)
+in 31 statements at 10,000, each page's read taking about 4,900 rows. A page's head reads
+read about one 64-row granule of `documents` for each owner and each end, so they also
+grow with the documents stored around them: at 2,000 samples among 200,000 documents of
+the namespace, the same call read 277,972 rows (12.3 MB), 4,000 of them in the page's
+read. Since every call takes the caller's link scope, a `status` answer also carries what
+building it notes: the request is marked mirrored when the caller's reads hold a mirrored
+source it is admitted to, and it carries the `mirror_unread` and `extractor_links_lead`
+notes.
 
 `serving` and `verdict` are the exception: they are the version's, every label counted,
 those of samples the caller may not read too. They decide the authority the version's
@@ -1502,25 +1503,26 @@ labels to promote from it, gives back how many labels the caller may not read an
 many of those are correct. So the interval an answer shows can lie on the other side of
 the floor from its verdict. `labels_to_promote` is the further correct labels the samples
 the caller can read would need to pass, null unless the version's links serve leads and
-null when the caller's own labels already pass while they do.
+null when the caller's own labels would serve them strong: an inline rule's pass, or for
+a shipped rule any labels not below the floor, none included.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
-admin, each current version of the namespace's sources that serves leads, with its
-verdict as its `state` (`undecided`, too few labels included, or `below_floor`) and a
-label that names what settles it (`link_audits.due_label`). `knowledge.source.list`
-answers each extractor's `serving` to a namespace admin. Neither answers a count of the
-version's labels, an interval or labels to promote: those would count every label of the
-version, so an admin who may not read some samples could read back how many labels those
-hold and how many are correct, and giving each admin its own would read the version's
-samples for every version listed. An admin's own counts are `knowledge.links.audit`'s
-(**Counts** above), and the dashboard's source page links each extractor to the Link
-audits screen for them. Each `knowledge_source_governance` pass counts
-the versions below the floor across the deployment, over the orgs that hold labels, into
-`loom.extractors.below_floor`. A pass reads the orgs in turn from the one past the org the
-last pass read, and counts an org its deadline leaves unread as the last pass that read it
-did, so a pass cut short goes on at the next. A count publishes nothing until the
-process's passes have read every labelled org once, as after a restart, since an org
-none of them read would count 0; neither does a failed count, and the last one ages out
+admin, each current version of the namespace's sources that serves leads, with its verdict
+as its `state` (`undecided`, too few labels included, or `below_floor`) and a label that
+names what settles it (`link_audits.due_label`). `knowledge.source.list` answers each
+extractor's `serving` to a namespace admin. Neither answers a count of the version's
+labels, an interval or labels to promote: those would count every label of the version, so
+an admin who may not read some samples could read back how many labels those hold and how
+many are correct, and giving each admin its own would read the version's samples for every
+version listed. An admin's own counts are `knowledge.links.audit`'s (**Counts** above),
+and the dashboard's source page links each extractor to the Link audits screen for them.
+Each `knowledge_source_governance` pass counts the versions below the floor across the
+deployment, over the orgs that hold labels, into `loom.extractors.below_floor`. A pass
+reads the orgs in turn from the one past the org the last pass read, and counts an org its
+deadline leaves unread as the last pass that read it did, so a pass cut short goes on at
+the next. A count publishes nothing until the process's passes have read every labelled
+org once, as after a restart, since an org none of them read would count 0; neither does a
+failed count, and the last one ages out
 ([LoomExtractorBelowPrecisionFloor](../operations/alerts.md#loomextractorbelowprecisionfloor)).
 
 **Gate.** `sample` and `label` show stored item text around each span, hidden passages

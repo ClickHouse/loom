@@ -358,9 +358,10 @@ async def downgrade_for(org: str, namespaces: Collection[str]) -> Downgraded:
 
 def due_label(a: Audited) -> str:
     """A lead-serving version as its worklist entry names it, from its verdict and the floor
-    alone: no count of its labels, which every admin of the namespace is listed and which
-    counts samples a reader may not read (docs/architecture/links.md#extractor-audits).
-    Their own counts are on `knowledge.links.audit`."""
+    alone, with no count of its labels: every admin of the namespace is listed the entry,
+    and a count would take samples an admin may not read
+    (docs/architecture/links.md#extractor-audits). Their own counts are on
+    `knowledge.links.audit`."""
     head = f"{a.source.name}: {a.extractor} v{a.version}"
     if settings.knowledge_extractor_precision_floor >= 1.0:
         return f"{head}: no number of correct labels promotes it at this floor"

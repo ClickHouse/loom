@@ -429,7 +429,7 @@ describe("the audit's words", () => {
       "73 more correct labels the samples you can read would need to pass",
     );
     expect(promoteWords({ serving: "lead", verdict: "below_floor", labels_to_promote: null })).toMatch(/new version/);
-    // The admin's own labels already pass while the version's links serve leads.
+    // The admin's own labels would make the version's links strong while they serve leads.
     expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_promote: null })).toBeNull();
   });
 
