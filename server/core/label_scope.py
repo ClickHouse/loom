@@ -1375,6 +1375,29 @@ def without_requested(scope: LabelScope) -> LabelScope:
     return replace(scope, requested={}) if scope.requested else scope
 
 
+def with_removals_of(scope: LabelScope, other: LabelScope) -> LabelScope:
+    """`scope` that also leaves out each row `other` leaves out by the removal entries it
+    carries: an entry either leaves unheld is unheld, while either reads the removals unread
+    so does the result, holding only the entries each unread one holds (`allowed`), and the
+    result is `removals_unverified` where either is. For a read in one principal's scope of
+    rows taken on another's authority, such as the source of a copy rule's run with nobody
+    present, which reads as the rule's owner reads too (`copy_rules._evaluate`). Of `other`
+    only the removal part is read: the shadows `scope` reads stay as they are."""
+    unheld = {
+        target: tuple(sorted({*scope.unheld.get(target, ()), *other.unheld.get(target, ())}))
+        for target in {*scope.unheld, *other.unheld}
+    }
+    unread = [s for s in (scope, other) if s.summary_unread]
+    allowed = frozenset.intersection(*(s.allowed for s in unread)) if unread else scope.allowed
+    return replace(
+        scope,
+        unheld=unheld,
+        summary_unread=bool(unread),
+        allowed=allowed,
+        removals_unverified=scope.removals_unverified or other.removals_unverified,
+    )
+
+
 def withheld_scope(scope: LabelScope) -> LabelScope:
     """What the request's audience withheld for their label under `scope`: the rows of the
     sets its caller reads and the audience does not (`LabelScope.withhold`), under the same
@@ -2766,6 +2789,13 @@ _ADMIN_TEXT = (
     "text a namespace's writers or admins write about it (guides, schema checks, suites, "
     "corrections, reviews, learnings); no write stores a read of another namespace there"
 )
+_REVIEW_QUEUE = (
+    "candidates a namespace's admins review: what its writers' sessions propose, the "
+    "definitions a model drafts from a gap's questions or from an upstream query log, the "
+    "live operations proposed from proven query shapes, and the answers the curator drafts "
+    "from shared documents that carry no label set and no removal, each answer served "
+    "where the request reads the document it cites"
+)
 _TASKS = (
     "work items agents hand one another in a namespace, listed to its members as tasks; no "
     "search or fetch serves them as content"
@@ -3101,12 +3131,12 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_suite_drafts",
                 "loom.knowledge_suite_results",
                 "loom.knowledge_suites",
-                "loom.learnings_queue",
                 "loom.learnings_supporters",
                 "loom.namespace_guides",
             ),
             _ADMIN_TEXT,
         ),
+        "loom.learnings_queue": _REVIEW_QUEUE,
         "loom.skill_reviews": (
             "a reviewer's approval of one skill revision: its name, revision and file hash, "
             "the reviewer and the time, no text; read only for a revision the skill's own "

@@ -51,6 +51,10 @@ from server.knowledge.app import content_backups
 from server.knowledge.store import content_restores
 from server.settings import settings
 
+# The leases this module takes (the fault gate's census reads it): none. It reads the writer
+# and backup leases of C1's processes, and deletes C1's writer lease rows at removal.
+LEASE_KINDS: tuple[str, ...] = ()
+
 _WRITERS = (
     "SELECT name, holder, "
     "extract(epoch FROM now() - renewed_at - make_interval(secs => ttl_s))::float8 AS expired_s "

@@ -220,6 +220,25 @@ async def test_the_newest_version_of_an_id_is_judged_in_the_having(
         assert NAMES in grouped.split("PREWHERE", 1)[1]
 
 
+async def test_the_statuses_pick_one_entry_an_id_after_the_label_test(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the statuses read keeps an entry a name for an id the namespace and its
+    derived shadow both hold, or picks the one before the label test, where an entry the
+    scope leaves out would hide the other name's. The pick: an undeleted one, then the
+    newer, then the namespace's own."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.statuses_by_ids(ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    (statement,) = ch.calls
+    having = " ".join(statement.sql.split()).split(" HAVING ", 1)[1]
+    tested, _, picked = having.partition(" ORDER BY ")
+    assert TESTS in tested
+    assert picked == (
+        "deleted, max(version) DESC, namespace LIMIT 1 BY memory_id"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+
+
 async def test_heads_read_by_id_leave_out_what_the_scope_hides(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -438,7 +457,7 @@ async def test_a_pooled_row_is_scoped_by_its_target(
     await dedup.status_by_rows(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
     await dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
     await dedup.canonical_rows_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
-    await dedup.live_ids_in_scope(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    await dedup.read_ids_in_scope(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
     assert hiding == [(ORG, (NS,))] * 4
 
 
@@ -450,7 +469,7 @@ async def test_a_postgres_read_of_pooled_ids_is_scoped_by_their_target(
 
     monkeypatch.setattr(pg, "fetch", fetch)
     shadow = naming.shadow_of(NS)
-    await pg_memory.keys_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
+    await pg_memory.successor_heads(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
     await pg_memory.active_heads_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
     assert hiding == [(ORG, (NS,))] * 2
 

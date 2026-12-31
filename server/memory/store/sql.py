@@ -265,6 +265,14 @@ _INDEX_SET_MAX_KEYS = 10_000
 # pinned version, those a change window touches, those of the rows that name a file): past
 # the cap the keys filter it unpruned.
 INDEX_SET_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
+# The keys a subquery may hand the primary index where each key's rows are read under
+# FINAL, as `_INDEX_SET_MAX_KEYS` caps a key set, but lower. Each key's rows in `loom.memory`
+# (granularity 128) are then a range of their own: over 10,000,000 rows of a namespace, 1,000
+# keys pruned read faster than all the rows, 2,000 took more CPU and 5,000 five times the
+# CPU; over 200,000, 10,000 keys pruned took 150 ms and 47 MB where every row took 41 ms and
+# 11 MB. A set past the cap still filters, over the rows unpruned.
+# not a setting: follows the cost of ClickHouse's ranges under FINAL, not a deployment's load
+FINAL_INDEX_MAX_KEYS = 1_000
 
 
 def read_your_writes_enabled() -> bool:
