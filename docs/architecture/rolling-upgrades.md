@@ -33007,6 +33007,53 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_copy_of_deleted_row_sql.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1255. **A source's upload under the person rules whose run lost reads is refused as its
+      document** (no migration, no setting, no stored form, no wire field;
+      `labels._read_label`). On N, `knowledge.source.worker.put` and each entry of
+      `knowledge.source.worker.put_batch` under the person rules, into a target that labels
+      people's writes, whose run, a run it continues or the run it cites lost reads, answer
+      422 `derivation_required` with `cause: run_incomplete` and `labels.COPY_RUN_LOST_TEXT`,
+      which a source worker counts as that document failed while its turn goes on. N-1
+      answers the put 503 `derivation_pending`, not retryable, which ends the worker's turn,
+      and the batch entry `failed` `BACKEND_UNAVAILABLE` in the dependency class, retryable
+      after 30 seconds, which the worker waits out once before it ends its turn as a rate
+      limit; each later turn sends the document again. While both serve, the same upload
+      can end the turn or be counted failed by the replica that answers it, and neither
+      stores its copy; this refusal adds no read. An upload whose run lost item reads is
+      refused 422 `derived_from_mirror` on N with `next_step`
+      `labels.UPLOAD_RUN_LOST_NEXT_STEP`, where an N-1 that already refuses such an upload
+      sends the reason's own step; against an N-1 that does not, the rule **A source's
+      upload that per-item reads attribute is refused** governs that upload and the reads it
+      adds. No operator step is needed and a rollback needs none.
+      `tests/unit/test_per_item_write.py` and
+      `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1256. **A `knowledge.bulk_add` entry stored over a document its caller is not served that
+      stores its row counts, but for the confirm reads the Postgres authority sends for a
+      head in its state, the statements an entry at an empty address counts, and places
+      none of that document's held values again** (no migration, no setting, no wire
+      field; `writes._over_unserved`, `writes._rows_in`,
+      `source_claims.heads_under_claim`, `screening.held_rows`,
+      `screening.retire_unserved`). N removes the live documents that the caller is not
+      served and that a batch's entries store or hold a draft over, and reads those
+      addresses again, as private work, and reads such a document whole under the claims
+      as private work when it names a person, as rule 1148 has a single write do; so the
+      removal rule 1205 describes under a bulk draft runs as private work too. It places
+      none of such a document's held rows again when an entry's text keeps their
+      placeholders, and once the rows are in, it retires such a document's held rows but
+      those of the values the entry's own screen held, a row of a placeholder the entry's
+      text only kept included, in one statement, as private work; a released or purged row
+      stays. N-1 runs that removal, the read after it, the whole-row read and the
+      retirement as the request's counted work, places such a document's held row of a
+      placeholder the entry's text keeps again in the entry's document, its sealed value
+      and who held it included, and retires only the rows of placeholders the entry's text
+      drops. Neither build writes a column the other lacks, and each reads the rows the
+      other writes, so a rollback needs no step.
+      `tests/unit/test_hidden_head_write_work.py` and
+      `tests/unit/test_hidden_head_draft_work.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

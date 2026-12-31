@@ -465,10 +465,13 @@ class ValidationError(LoomServerError):
     per-item decision, only for reads of an item other than the one it is read through,
     with `items` naming those items, at most `write_label_max_items`, and `items_total`
     counting them, to a caller every one of their lists admits.
-    `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
-    for an upload its derived source needs a declaration for, `derived_from_mirror` for a
-    mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
-    `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
+    `knowledge.source.worker.put` answers `derivation_required` with cause `derived_source`
+    for an upload its derived source needs a declaration for, and with cause
+    `run_incomplete` for one under the person rules, into a namespace that labels people's
+    writes, whose run, a run it continues or the run it cites lost reads;
+    `derived_from_mirror` for a mirror's copy whose label names or drops a namespace; and
+    `label_too_wide` (cause `source_copy`) for a namespace source's copy whose label names
+    one; the turn goes on.
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
@@ -498,8 +501,10 @@ class DerivationRequiredError(ValidationError):
     namespace that labels people's writes, names that setting in `setting`
     (`label_person_writes`). An entry of a source that carries content built from Loom
     reads that sends neither `labels` nor `derived_from_run` names `cause`
-    `derived_source`. Over MCP the message is `mcp_message`, which names only the fields
-    MCP lists."""
+    `derived_source`. A source's upload under the person rules, into a namespace that
+    labels people's writes, whose run, a run it continues or the run it cites lost reads,
+    names `cause` `run_incomplete`, with its own `next_step`: no resend of that document
+    passes. Over MCP the message is `mcp_message`, which names only the fields MCP lists."""
 
     def __init__(
         self,
@@ -509,10 +514,13 @@ class DerivationRequiredError(ValidationError):
         mcp_message: str = "",
         setting: str = "",
         cause: str = "",
+        next_step: str = "",
     ) -> None:
         extra: dict[str, Any] = {"setting": setting} if setting else {}
         if cause:
             extra["cause"] = cause
+        if next_step:
+            extra["next_step"] = next_step
         super().__init__(
             message, reason="derivation_required", namespaces=list(namespaces), **extra
         )
@@ -538,7 +546,8 @@ class DerivedFromMirrorError(ValidationError):
     documents review text of a decision stored in a mirror drew on beside the decision's
     own, named as `derived_from` names them, at most `write_label_max_items` of them, and
     the count of them all: sent as `items` and `items_total`, and given only for a caller
-    every one of their lists admits."""
+    every one of their lists admits. `next_step` replaces the reason's step for a refusal
+    whose remedy is another (a source's upload whose run lost item reads)."""
 
     def __init__(
         self,
@@ -546,11 +555,14 @@ class DerivedFromMirrorError(ValidationError):
         *,
         namespaces: Sequence[str],
         items: tuple[Sequence[str], int] | None = None,
+        next_step: str = "",
     ) -> None:
         named: dict[str, Any] = {}
         if items is not None:
             names, total = items
             named = {"items": list(names), "items_total": total}
+        if next_step:
+            named["next_step"] = next_step
         super().__init__(
             message, reason="derived_from_mirror", namespaces=list(namespaces), **named
         )
@@ -3149,13 +3161,14 @@ class DerivationPendingError(BackendUnavailableError):
     have gone unrecorded (a source's upload is refused as that one document instead, 422
     `derived_from_mirror`, so its source's sync goes on); and a person's write, into a
     namespace that labels people's writes, whose run, a run it continues or the run it cites
-    lost reads. That one passes only from a new run that neither continues nor cites such a
-    run, and from a new MCP session when the session's own run lost them (its `next_step`,
-    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed `configuration`,
-    which no SDK resends. A write, a source's upload among them, held by its writer's reads
-    within `labels_token_run_window_s` that were not all recorded passes, from any run, only
-    once they have left that window: its retry hint is how long that may take (`held_s`),
-    and its `next_step` says so."""
+    lost reads (a source's upload under the person rules is refused as that one document,
+    422 `derivation_required` with cause `run_incomplete`). That one passes only from a new
+    run that neither continues nor cites such a run, and from a new MCP session when the
+    session's own run lost them (its `next_step`, `RUN_INCOMPLETE_NEXT_STEP`), so it carries
+    no retry hint and is classed `configuration`, which no SDK resends. A write, a source's
+    upload among them, held by its writer's reads within `labels_token_run_window_s` that
+    were not all recorded passes, from any run, only once they have left that window: its
+    retry hint is how long that may take (`held_s`), and its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
