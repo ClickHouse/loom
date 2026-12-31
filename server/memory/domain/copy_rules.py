@@ -19,6 +19,7 @@ from server.core.datetimes import to_naive_utc_second
 from server.core.input_bounds import ClosedModel
 from server.core.principals import HUMAN_PREFIX
 from server.memory.domain import trust
+from server.memory.domain.decision_filters import names_people
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # A rule's id names it in the audit subject and on a command line.
@@ -357,6 +358,13 @@ def served_reviewed(row: Any) -> bool:
     return row.tombstoned_at is None and row.status in SERVED_STATUSES and verified_by_another(row)
 
 
+def holds_people_tag(conditions: CopyRuleConditions) -> bool:
+    """Whether the conditions' tags hold a people tag (`decision_filters.names_people`).
+    Such conditions select no `high` memory: a people tag names a decision's owner or
+    decision maker, and a rule copies no `high` value, so it selects none by its people."""
+    return names_people((*conditions.tags_all, *conditions.tags_any))
+
+
 def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
     """Whether `row` meets every condition stated on the row itself, as
     `server.memory.store.copy_rules.conditions_where` selects it in ClickHouse. `now`
@@ -370,6 +378,7 @@ def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
         and (c.key_prefix is None or row.memory_key.startswith(c.key_prefix))
         and set(c.tags_all) <= tags
         and (not c.tags_any or bool(tags & set(c.tags_any)))
+        and not (row.sensitivity == "high" and holds_people_tag(c))
         and (not c.pinned or bool(row.pinned))
         and (not c.verified or verified_by_another(row))
         and (since is None or to_naive_utc_second(row.updated_at) >= since)

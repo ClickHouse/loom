@@ -501,7 +501,8 @@ async def settle(
     activation and retirement. The ids are the rows' own, as stored.
 
     Returns each retired row's identity tuple, memory_key, memory_id and the version that
-    retired it, for the handler's webhook events; None when nothing was written."""
+    retired it, for the handler's webhook events, a superseded row's with the tags and the
+    sensitivity a subscription's tag filter reads; None when nothing was written."""
     import server.memory.store as memory_repo
 
     activate = list(survivors)
@@ -546,7 +547,8 @@ async def settle(
                 # retired.
                 raise ValueError(f"memory {mid} is on neither side of the write")
             version = version_over(row)
-            superseded.append(memory_change(row, version) | {"tags": row.tags})
+            stated = {"tags": row.tags, "sensitivity": row.sensitivity}
+            superseded.append(memory_change(row, version) | stated)
             return {**superseded_behind(superseded_by, when), **_note(row), "version": version}
 
         # `write_versions_by_ids` mirrors the status onto memory_embeddings, so the losing

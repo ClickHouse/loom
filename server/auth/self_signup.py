@@ -45,7 +45,7 @@ from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.jwt import mint_token
-from server.auth.login import session_refused
+from server.auth.login import SentOrg, session_refused
 from server.auth.passwords import (
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
@@ -176,7 +176,7 @@ class SelfSignupInput(BaseModel):
     namespace: Annotated[str, Field(min_length=1, max_length=128)]
     # settings.self_signup_org, the only org a sign-up without `invite` may name; with
     # `invite`, the link's org, sent with it.
-    org: str | None = None
+    org: SentOrg | None = None
     # Needed without `invite`; with it the account takes the invitation's email, and one
     # sent must be that one.
     email: Annotated[str, Field(max_length=320)] = ""
@@ -822,7 +822,7 @@ def _rate_limited(message: str) -> HTTPException:
 
 class AgentSignupInput(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=64)]
-    org: str | None = None  # defaults to settings.self_signup_org
+    org: SentOrg | None = None  # defaults to settings.self_signup_org
     purpose: Annotated[str, Field(max_length=500)] = ""
     ttl_days: Annotated[int, Field(ge=1, le=3650)] | None = 365
 
