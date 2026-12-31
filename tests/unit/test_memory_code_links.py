@@ -2813,7 +2813,7 @@ async def test_a_search_with_no_linked_hits_reads_no_memory_heads(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_live_links_are_read_by_identity_through_the_key_index() -> None:
+async def test_live_links_are_read_by_the_served_memory_ids_through_the_id_index() -> None:
     import uuid
 
     from server.memory.store import code_links as store
@@ -2832,8 +2832,11 @@ async def test_live_links_are_read_by_identity_through_the_key_index() -> None:
     (row,) = await store.live_links("o", [ident, ident], ch=ch)
     assert row["memory_id"] == str(uuid.UUID(int=1))
     ((sql, params),) = ch.sql
-    assert params["ids"] == [ident] and params["mks"] == ["k"]  # the memory_key index narrows
+    # the request's label condition of the identities' targets binds its own values
+    assert params == {"org": "o", "ids": [ident], "ls_t0": "n"}
     assert "FINAL WHERE tombstoned_at IS NULL" in sql
+    # the ids of the memories served at the identities, then the memory_id index
+    assert "memory_id IN (SELECT memory_id FROM loom.memory FINAL WHERE" in sql
 
 
 # 500 identities whose keys are 211 characters long: more than one parameter carries
@@ -2843,18 +2846,15 @@ _LONG_IDENTS = [("n", "a", "-", "-", f"{n:03d}" + "k" * 208) for n in range(500)
 @pytest.mark.asyncio
 async def test_a_long_identity_list_of_links_is_read_in_slices_that_each_fit() -> None:
     """The links of a list longer than one parameter carries are read by one statement
-    text a slice at a time, the identities and the keys of each slice inside the bound on
-    a parameter, the keys those of the slice's own identities, and every identity read
-    once."""
+    text a slice at a time, the identities of each slice inside the bound on a parameter,
+    and every identity read once."""
     recorded = _Statements()
     assert await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded) == []
     sent = [params for _, params in recorded.reads]
     assert len(sent) > 1
     assert len({sql for sql, _ in recorded.reads}) == 1
     for params in sent:
-        sizes = {name: len(format_bind_value(params[name]).encode()) for name in ("ids", "mks")}
-        assert max(sizes.values()) <= FIELD_BYTES, sizes
-        assert params["mks"] == sorted({i[4] for i in params["ids"]})
+        assert len(format_bind_value(params["ids"]).encode()) <= FIELD_BYTES
     assert [i for params in sent for i in params["ids"]] == _LONG_IDENTS
 
 

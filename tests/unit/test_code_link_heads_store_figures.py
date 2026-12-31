@@ -15,15 +15,18 @@ otherwise tell that memory from none.
 
 The link read of the hits a search annotates, a session start lists and `memory.ask`
 grounds (`code_links.live_links`) holds them the same way, by the scope of the hits'
-targets and the org: it finds links by their key in every namespace, a shadow's among them,
-and the reads after it run on links the answer leaves out (into a repository the caller may
-not read, or of another memory at the hit's identity).
+targets and the org: it finds links by the ids of the memories served at the hits'
+identities, a shadow's kept version's among them, and the reads after it run on links the
+answer leaves out (into a repository the caller may not read). In an org that holds no
+labelled row it holds nothing back, and it reads no link of another namespace's memory
+stored under a hit's key.
 
 A defect these fail on: a heads read, or a caller path to one, whose `Server-Timing` or
 ledger row differs between two worlds that differ by one memory its caller is not served,
 or by one link an annotated hit leaves out,
 under a scope that reads a label set of the shadow or under the plain filter in an org that
-may hold a labelled row; and one that holds the figures back in an org that holds none.
+may hold a labelled row; one that holds the figures back in an org that holds none; and a
+link read whose figures there grow with another namespace's link at a hit's key.
 """
 
 from __future__ import annotations
@@ -57,7 +60,7 @@ from server.memory.store import event_refs as ref_store
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, rows_read
+from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, figures_read, rows_read
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
@@ -427,17 +430,13 @@ class _LocalFigures:
     request as the client folds them."""
 
     def __init__(self, path: Path, setup: list[str]) -> None:
-        self.path, self.setup = path, setup
+        self.path = path
         rows_read("SELECT 1", path=path, setup=setup)
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        rows, read = rows_read(sql, params, path=self.path)
+        rows, read, read_bytes = figures_read(sql, params, path=self.path)
         request_work.note_ch_summary(
-            {
-                "read_rows": read,
-                "read_bytes": bytes_read(self.setup, sql, params),
-                "elapsed_ns": 1_000_000,
-            }
+            {"read_rows": read, "read_bytes": read_bytes, "elapsed_ns": 1_000_000}
         )
         return rows
 
@@ -664,10 +663,12 @@ _LINK_COLUMNS = (
     "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, namespace, "
     "memory_id, memory_key, agent, state)"
 )
-# Other memories' links in the repository, a part each, as links written over time hold them.
+# Other memories' links in the repository, a part each, as links written over time hold
+# them. The ids are fixed, so each world's skip indexes hold the same bits for these rows.
 _OTHER_LINKS = [
     f"{_LINK_COLUMNS} SELECT '{ORG}', '{CODE_NS}', concat('src/m', toString(number % 50), '.py'), "
-    f"concat('f', toString(number)), if(number % 2 = 0, '{NS}', '{SHADOW}'), generateUUIDv4(), "
+    f"concat('f', toString(number)), if(number % 2 = 0, '{NS}', '{SHADOW}'), "
+    f"reinterpretAsUUID(MD5(concat('o', toString(number * 4 + {part})))), "
     f"concat('o', toString(number * 4 + {part})), 'b', 'fresh' FROM numbers(2000)"
     for part in range(4)
 ]
@@ -676,28 +677,103 @@ _SERVED_LINK = (
     f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', '{PATH}', 'app.f', '{NS}', '{MID}', 'k', 'a', "
     "'fresh')"
 )
-# A labelled memory of the shadow stored under the same key, to code elsewhere, a part of
-# its own: no hit names its identity.
-_SHADOW_LINK = (
-    f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_UNREAD}', 'src/vault.py', 'vault.g', '{SHADOW}', "
-    f"'{OTHER_MID}', 'k', 'a', 'fresh')"
+_SERVED_MEMORY = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    f"memory_id, value, version, status) VALUES ('{ORG}', '{NS}', 'a', '-', '-', 'k', '{MID}', "
+    "'retry', 1, 'active')"
 )
+# The shadow's kept version of the served memory, which shares its memory id, and its link
+# to the same code, written together, a part each: no hit names its identity.
+_KEPT_VERSION = [
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    f"memory_id, value, version, status, label_set_id) VALUES ('{ORG}', '{SHADOW}', 'a', '-', "
+    f"'-', 'k', '{MID}', 'retry', 2, 'active', 1)",
+    f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', '{PATH}', 'app.f', '{SHADOW}', '{MID}', 'k', "
+    "'a', 'fresh')",
+]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_shadow_link_at_a_hit_key_grows_the_rows_the_link_read_reads() -> None:
+async def test_a_kept_versions_link_grows_the_rows_the_link_read_reads() -> None:
     """Why the hits' link read holds the figures back: `live_links`' statement, run on
-    clickhouse-local over the production table, answers the served memory's link either
-    way, and reads more rows with a shadow memory's link stored under the same key, a part
-    of its own, than with none: the key's index finds that link's granule, and the identity
-    drops it only after."""
+    clickhouse-local over the production tables, answers the served memory's link either
+    way, and reads more rows with the link of the shadow's kept version of that memory, a
+    part of its own, than with none: the kept version shares the memory id, the id's index
+    finds that link's granule, and the identity drops it only after."""
     ch = RecordingCH(strict=False)
     await code_links.live_links(ORG, [(NS, "a", "-", "-", "k")], ch=ch)  # type: ignore[arg-type]
     (call,) = ch.calls
     read = {}
-    for case, rows in {"no shadow link": [], "a shadow link": [_SHADOW_LINK]}.items():
+    for case, rows in {"no kept version": [], "a kept version": _KEPT_VERSION}.items():
         with tempfile.TemporaryDirectory() as path:
-            setup = [ddl("memory_code_links"), *_OTHER_LINKS, _SERVED_LINK, *rows]
+            setup = [ddl("memory"), ddl("memory_code_links"), "SYSTEM STOP MERGES"]
+            setup += [*_OTHER_LINKS, _SERVED_MEMORY, _SERVED_LINK, *rows]
             answer, read[case] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
         assert [(r["namespace"], r["memory_id"]) for r in answer] == [(NS, MID)], case
-    assert read["a shadow link"] > read["no shadow link"], read
+    assert read["a kept version"] > read["no kept version"], read
+
+
+# A namespace no hit is read from, which the caller may not read.
+NS_UNREAD = "vault"
+_MEMORY_COLUMNS = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    "memory_id, value, version, status, actor)"
+)
+# An org that holds no labelled row: memories of the namespaces searched and their links,
+# the served memory of NS at the hits' identity and its link, the two tables merged as
+# links written over time are. The ids are fixed, so each world's skip indexes hold the
+# same bits for the rows both hold.
+_SEARCHED = [
+    f"{_MEMORY_COLUMNS} SELECT '{ORG}', if(number % 2 = 0, '{NS}', '{NS_OTHER}'), 'b', '-', "
+    "'-', concat('o', toString(number)), reinterpretAsUUID(MD5(concat('o', toString(number)))), "
+    "repeat('x', 300), 1, 'active', 'human:bo' FROM numbers(4000)",
+    f"{_LINK_COLUMNS} SELECT org, '{CODE_NS}', "
+    "concat('src/m', toString(cityHash64(memory_key) % 50), '.py'), concat('f', memory_key), "
+    "namespace, memory_id, memory_key, agent, 'fresh' FROM loom.memory",
+    _SERVED_MEMORY,
+    _SERVED_LINK,
+    "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES "
+    + ", ".join(f"('{ORG}', '{ns}', 'ana@example.com')" for ns in (NS, NS_OTHER, NS_UNREAD)),
+]
+# The world beside it: a memory of NS_UNREAD stored under the hits' key, linked to code in
+# a file of its own, which sorts after every other link and memory, so no granule a read
+# takes for the served memory holds it.
+_UNREAD_AT_THE_KEY = [
+    f"{_MEMORY_COLUMNS} VALUES ('{ORG}', '{NS_UNREAD}', 'a', '-', '-', 'k', '{OTHER_MID}', "
+    "'vault', 1, 'active', 'human:vi')",
+    f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', 'src/zz.py', 'zz.g', '{NS_UNREAD}', "
+    f"'{OTHER_MID}', 'k', 'a', 'fresh')",
+]
+_PARTS_MERGED = ["OPTIMIZE TABLE loom.memory FINAL", "OPTIMIZE TABLE loom.memory_code_links FINAL"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("name", sorted(HIT_READERS))
+async def test_another_namespaces_link_at_a_hit_key_leaves_the_figures_as_none(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[..., None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """In an org that holds no labelled row the request holds nothing back, so the link
+    read must not read the link of another namespace's memory stored under a hit's key:
+    each statement run on clickhouse-local over the production tables, its real rows and
+    bytes read folded into the request, both worlds answer the same body with the same
+    statement count, `Server-Timing` and ledger row, and those carry the figures."""
+    from server.code.app import memory_links
+
+    make, statements, targets = HIT_READERS[name]
+    scope_of(PLAIN, targets)
+    org_labels(False)
+    monkeypatch.setattr(memory_links, "code_namespaces", lambda: [CODE_NS, CODE_UNREAD])
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", _readable_code)
+    figures = {}
+    for case, rows in {"none": [], "another namespace's": _UNREAD_AT_THE_KEY}.items():
+        with tempfile.TemporaryDirectory() as path:
+            setup = [ddl("memory"), ddl("memory_code_links"), ddl("namespaces")]
+            ch = _LocalFigures(Path(path), [*setup, *_SEARCHED, *rows, *_PARTS_MERGED])
+            monkeypatch.setattr(code_links, "_default_client", lambda ch=ch: ch)
+            figures[case] = await _figures(make())
+    _, timing, ledger = figures["none"]
+    assert "ch;" in timing and ledger["out_ch_statements"] == str(statements)
+    assert figures["another namespace's"] == figures["none"]

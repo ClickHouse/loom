@@ -1218,21 +1218,21 @@ after it tells nothing either. Those are a symbol's lessons and a code answer's 
 and the out-of-date memories that `namespace.validate`, `memory.health`, a session start's
 slot and an instructions plan list (`event_ref_reads.marked_memories`). The link read of a
 search hit's annotation, of the hits a session start lists and of `memory.ask`'s code
-grounding (`code_links.live_links`, through `code_link_reads._hit_links`) decides the same
-way, by the scope of the hits' targets and the org, before it reads. The link table carries
-no label column, and the read finds the links at the hits' keys through the key's index in
-every namespace and repository before the hits' identities narrow them: the rows and bytes
-it reads grow with the links at those keys of other namespaces' memories, a derived shadow's
-among them. The links it keeps that the answer leaves out, those into repositories the
-caller may not read and those of another memory id at the same identity, decide whether
+grounding (`code_links.live_links`, through `code_link_reads._hit_links`) reads the ids of
+the memories served at the hits' identities from `loom.memory` by its sort key, under the
+request's scope of the hits' targets, and then their links through the `memory_id` index, so
+it takes no link of another namespace's memory stored under a hit's key. It decides the same
+way, by that scope and the org, before it reads. The link table carries no label column, a
+derived shadow's kept version shares its shared row's memory id, and the index finds that
+version's links before the hits' identities narrow them. The links it keeps that the answer
+leaves out, a hit memory's links into repositories the caller may not read, decide whether
 `served_heads`, `readable_namespaces` and `code_change_policies` run after it. Reading links
-only into repositories the caller may read would leave the shadow's links at the key in the
-read, so the read keeps every repository and holds instead. In an org that holds no labelled
-row the request holds nothing back: there the rows and bytes the read takes still grow with
-the links at the hits' keys of namespaces the caller does not read, and whether
-`served_heads`, `readable_namespaces` and `code_change_policies` run still tells a served
-memory's link into a repository the caller may not read, or another memory id's link at its
-identity, from none. The namespaces a decision part's bare key is hinted in are found by an
+only into repositories the caller may read would leave the kept version's links in the read,
+so the read keeps every repository and holds instead. In an org that holds no labelled row
+the request holds nothing back: there whether those reads run still tells a served memory's
+link into a repository the caller may not read from none, and the link table sorts by
+repository and path before the memory's namespace, so a granule the read takes for a hit's
+link holds the links of every namespace to code beside it. The namespaces a decision part's bare key is hinted in are found by an
 org-wide lookup (`records.namespaces_holding`) that holds nothing back: its statement
 counts, and the rows and bytes it reads grow with the active decision records at the key
 that the caller's labels admit in namespaces the caller does not read. By the same sort as

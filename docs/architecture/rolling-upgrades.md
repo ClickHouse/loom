@@ -30772,6 +30772,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1160. **The link read of the hits a search annotates, a session start lists and
+      `memory.ask` grounds reads the links of the memories served at the hits' identities
+      by their ids** (no migration, no setting, no stored form, no wire field;
+      `code_links.live_links` reads the ids from `loom.memory` under the request's label
+      scope and the links through the `memory_id` index, in place of the `memory_key`
+      index). Both builds read N's schema, answer the same body and write the same rows.
+      In an org that holds no labelled row, N-1's statement still reads the links stored
+      under a hit's key of other namespaces' memories, so the rows and bytes it reports in
+      `Server-Timing` and in the ledger row (`out_ch_read_rows`, `out_ch_read_bytes`) can
+      grow with them, and its `served_heads`, `readable_namespaces` and
+      `code_change_policies` reads, with their statements, still run for the link of
+      another memory id at a hit's identity; N's do neither. A rollback needs no step.
+      `tests/unit/test_code_link_heads_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
