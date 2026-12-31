@@ -83,14 +83,20 @@ def _suffix_length(parts: tuple[str, ...], symbol: str) -> int:
     return size
 
 
-def primary_covers_names(question: str, seeds: list[CodeUnit], candidates: set[str]) -> bool:
+def primary_covers_names(
+    question: str,
+    seeds: list[CodeUnit],
+    candidates: set[str],
+    declarations: list[dict[str, object]],
+) -> bool:
     """The question names this complete definition and it names no proposed helper."""
     from server.code.app.search.priors import asks_for_implementation
 
     # A definition alone cannot establish where it is used.
     if re.search(
-        r"\b(?:callers?|callees?|call ?(?:sites?|paths?|chains?)|"
-        r"calls|called|invokes?|invoked|usages?|used by|references)\b",
+        r"\b(?:who|where|callers?|callees?|call ?(?:sites?|paths?|chains?)|"
+        r"calls|called|calling|invok(?:es?|ed|ing)|usages?|uses?|used|using|"
+        r"referenc(?:es?|ed|ing))\b",
         question,
         re.IGNORECASE,
     ):
@@ -108,6 +114,19 @@ def primary_covers_names(question: str, seeds: list[CodeUnit], candidates: set[s
         return False
     name = _leaf(first)
     if not name.isidentifier() or any(_leaf(u) == name for u in seeds[1:]):
+        return False
+    # A short first chunk can omit calls from the rest of the function.
+    # Only an unambiguous declaration with the same extent can rule that out.
+    matches = [
+        (s["path"], s["qualified_name"], s["start_line"], s.get("end_line"))
+        for s in declarations
+        if re.split(r"::|\.", str(s["name"]))[-1] == name
+    ]
+    if (
+        first.start_line < 1
+        or first.end_line <= first.start_line
+        or matches != [(first.path, first.symbol, first.start_line, first.end_line)]
+    ):
         return False
     parts, pasted = spelled_names(question, _MAX_CONTEXT_UNITS + 1)
     written = [p for p in parts if p[-1] == name]

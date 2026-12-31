@@ -463,7 +463,7 @@ async def _expand_mechanism(
         # named dependencies even when the first result looks decisive.
         if primary_agreement and ranked and int(scored[0][0]) == _MIN_EXPANSION_TERMS:
             names = {re.split(r"::|\.", str(s["name"]))[-1] for s in ranked}
-            if primary_covers_names(question, units, names):
+            if primary_covers_names(question, units, names, syms):
                 return []
         matches: dict[int, dict[str, Any] | None] = {}
         for index, s in enumerate(ranked):

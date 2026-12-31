@@ -136,7 +136,18 @@ async def _expand_primary(
     fill_cards: bool = True,
     constrained: bool = False,
     partial: bool = False,
+    declaration_end: int = 2,
 ) -> list[CodeUnit]:
+    unit = units[0]
+    files.symbols.append(
+        dict(
+            path=unit.path,
+            name="load_data",
+            qualified_name=unit.symbol,
+            start_line=1,
+            end_line=declaration_end,
+        )
+    )
     ctx: Any = SimpleNamespace(
         repo=files, org="org", ns="code-one", model="local", question=question
     )
@@ -160,11 +171,11 @@ async def test_one_distinct_term_cannot_match_any_implementation() -> None:
 
 
 async def test_skip_weak_expansions_for_a_named_definition_both_searches_rank_first() -> None:
-    files = _Files(["a.py"])
     for target in ("load_data()", "module.load_data", "api.load_data with read()"):
+        files = _Files(["a.py"])
         q = f"How does {target} parse the payload?"
         assert await _expand_primary(files, q, _first()) == []
-    assert not files.reads
+        assert not files.reads
 
 
 @pytest.mark.parametrize(
@@ -234,3 +245,40 @@ async def test_keep_expansion_for_overloads_and_stronger_matches() -> None:
     files = _Files(["a.py"])
     files.symbols[0]["name"] = "parse_data_payload"
     assert await _expand_primary(files, q, _first())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is load_data() used to parse the payload?",
+        "Which functions use load_data() to parse the payload?",
+        "Does invoking load_data() parse the payload?",
+        "How does calling load_data() parse the payload?",
+    ],
+)
+async def test_keep_the_caller_when_the_question_asks_about_uses(query: str) -> None:
+    files = _Files(["a.py"])
+    files.rows["a.py"][0]["content"] = "return parse(load_data())"
+    extra = await _expand_primary(files, query, _first())
+    assert [u.body for u in extra] == ["return parse(load_data())"]
+
+
+async def test_a_short_first_piece_cannot_rule_out_a_later_call() -> None:
+    first = _first()
+    files = _Files(["a.py"])
+    q = "How does load_data() parse the payload?"
+    assert await _expand_primary(files, q, first, declaration_end=7)
+
+
+async def test_an_unseen_overload_keeps_expansion() -> None:
+    files = _Files(["a.py"])
+    files.symbols.append(
+        dict(
+            path="a.py",
+            name="load_data",
+            qualified_name="module::load_data",
+            start_line=20,
+            end_line=30,
+        )
+    )
+    assert await _expand_primary(files, "How does load_data() parse the payload?", _first())
