@@ -84138,12 +84138,6 @@ pub struct SourceExtractor {
     pub read_in_part: Integer,
     #[serde(default = "default_source_extractor_serving")]
     pub serving: Option<SourceExtractorServing>,
-    #[serde(default = "default_source_extractor_labels")]
-    pub labels: Option<Integer>,
-    #[serde(default = "default_source_extractor_lower_bound")]
-    pub lower_bound: Option<f64>,
-    #[serde(default = "default_source_extractor_labels_to_promote")]
-    pub labels_to_promote: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1276,6 +1276,21 @@ async def test_a_namespace_with_more_free_waits_than_its_share_runs_marks_the_pa
     assert (result.waits, result.left) == (len(done), True)
 
 
+async def test_a_shard_whose_walk_ends_early_passes_its_time_on_to_the_shards_after_it(
+    waits: _Waits, slow: ManualClock
+) -> None:
+    """Fails when the time a shard's walk did not use is lost: the lab's wait on shard 0
+    takes two of that shard's four page reads, so the team on shard 1 has the six left of
+    the pass's eight, and the pass is behind for the free waits its share did not reach."""
+    waits.rows = {11: [_wait(2, k) for k in _LONG], 21: [_wait(2, b"Z")]}
+    waits.shards = {11: 1}
+    waits.draw = lambda n: 0  # the key order: shard 0, the lab's, first
+    result = content_holds.Released()
+    await ce.finish_waits(result, slow.t + 8)
+    assert [ns_id for ns_id, _ in waits.done] == [21] + [11] * 6
+    assert (result.waits, result.left) == (7, True)
+
+
 @pytest.mark.parametrize(
     ("named", "ran", "behind"),
     [((1, 2, 3, 4), 0, False), ((1, 2, 3), 1, True), ((4,), 3, False)],
