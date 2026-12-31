@@ -34790,6 +34790,58 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1320. **The checks of a read's named namespaces and of its field classes keep the label
+      step's mark through a mirror read's private work** (no migration, no setting, no
+      stored form, no wire field; `fail_closed.keeping_unverified` in `readable._gated`,
+      `facet_reads.counts`, `facet_reads.query`, `field_masking.refuse_hidden`,
+      `field_masking._items`, `field_masking.mask_live_results` and
+      `link_graph._markdown`). Rule 1304 keeps the gate's label step's mark at the checks
+      it names; N keeps it at these too: the checks of the namespaces a read names or
+      covers (`readable`) and the role checks that decide which field classes a read shows
+      of the namespaces the caller names, is served or may read (`field_access.held`,
+      through `field_masking.masking_for`). When one of them could not read the caller's
+      reach on a label's namespace inside the private work a request with a mirror runs
+      its page reads in, N marks the request, so such a search, pack, stack, synthesis or
+      fresh read counts as the server's failure in its ledger row's `status_class` (the
+      deployment's event views). N-1 drops that mark inside the private work and counts
+      the request as answered. While both builds serve, the same request counts as the
+      server's failure on an N replica and as answered on an N-1 replica, so the share of
+      such mirrored reads counted as server failures grows as N replicas take over; it
+      stays where it was in an org whose label reach is always read. Both builds answer
+      the same body and write the same data rows; only the ledger row's `status_class`
+      differs. A rollback needs no step. `tests/unit/test_gate_label_marks_kept.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
+1321. **`curator.status` serves the figures of the newest pass only to a caller whose
+      labels hide no row of the namespace, and those of the newest request only to such
+      a caller in an org that may hold no labelled row** (no migration, no setting, no
+      stored form; one wire field added, `counts_withheld` on `last_pass` and on
+      `opinions.request`; `curator_status._figures_served`, `curator_status._pass_shown`,
+      `curator_status._request_shown`). N decides from the request's label scope, before
+      any read, whether it keeps every row of the namespace and of its derived shadow
+      (`label_scope.keeps_every_row`), and for the request's figures also whether the org
+      may hold a labelled row (`label_scope.may_hold_labelled_rows`). A request with no
+      caller is served both. To any other caller N's rule does not serve, one whose label
+      state cannot be read included, N answers `last_pass` with its `run_id`,
+      `started_at`, `status` and `mode`, or `opinions.request` with its `request_id`,
+      `state` and `filed_at`, each with `counts_withheld: true` and every other field
+      empty or 0, `usd` null. N-1 serves every figure of the two rows to every admin of
+      the namespace. While both builds serve, such a caller reads the figures from an N-1
+      replica and not from an N one, so the window serves nothing N-1 did not serve
+      before the upgrade. N's dashboard and `loom curator status` read a missing
+      `counts_withheld` as false and show N-1's figures as counted. N-1's dashboard and
+      command, answered by N, ignore the field: the **Scheduled reviews** card shows the
+      last run's start and status with no outcome, duration or model line, and the
+      request's line reads "The model is reading 0 proposals." or "0 of 0 proposals got
+      an opinion.", which `loom curator status` prints as
+      `0 of 0 answered, cost unknown`. Both builds write the same pass and request rows,
+      so a rollback leaves nothing behind and no operator step is needed. `run.get` and
+      `run.list` serve a pass row as before on both builds.
+      `tests/unit/test_curator_status.py`,
+      `tests/unit/test_cli_curator.py`, `frontend/src/views/admin/Curator.test.tsx` and
+      `frontend/src/views/admin/ProposalOpinionsState.test.tsx` check N's side; the
+      mixed-version gate does not check this rule.
+
 1320. **A write is judged beside no row that carries a lapsed removal entry** (no
       migration, setting, stored form or wire field; `label_scope.beside_write`, with
       `LabelScope.lapsed_held` from `namespace_labels._scope`, `pg_admission.absorb` and
