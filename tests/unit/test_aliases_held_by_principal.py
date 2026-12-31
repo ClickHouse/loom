@@ -285,7 +285,7 @@ def pg_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     def read_back(text: str, lowered: str) -> bool:
         return text.translate(ascii_lower) == lowered or not text.isascii()
 
-    async def fetch_rows(sql: str, org: str, lowered: str) -> list[dict[str, Any]]:
+    async def fetch_rows(sql: str, org: str, lowered: str, *_: Any) -> list[dict[str, Any]]:
         sent.append(sql)
         if "loom.namespace_grants" in sql:
             return [{"subject": s} for o, s in _HEAD if o == org and read_back(s, lowered)]
@@ -381,6 +381,26 @@ async def test_postgres_holds_an_address_a_head_name_folds_onto_with_lowerutf8(
     assert await aliases.held_by_loom_principal(ORG, email, ch=LocalCH(*SETUP)) is held
 
 
+@pytest.mark.parametrize(
+    "email,held",
+    [
+        (f"{NEWER_CAPITAL}MILE@Example.com", True),
+        (f"{NEWER_CAPITAL}sso@example.com", True),
+        (f"{NEWER_CAPITAL}victim@example.com", False),
+    ],
+    ids=["handle", "verified email", "unverified email"],
+)
+async def test_postgres_an_administrators_check_folds_the_account_names_read_back(
+    pg_head: list[str], email: str, held: bool
+) -> None:
+    """An administrator's check reads the accounts as for the whole org: an account the
+    heads store with U+019B holds an address spelled with U+A7DC. Fails when the names
+    `_account_candidates` reads back are compared by `str.lower()` alone."""
+    assert_folds_apart()
+    check = aliases.held_by_loom_principal(ORG, email, namespaces=["n"], ch=LocalCH(*SETUP))
+    assert await check is held
+
+
 async def test_postgres_refuses_before_the_links_copy_has_passed(
     pg_head: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -437,3 +457,135 @@ async def test_postgres_an_unreadable_head_raises(
     monkeypatch.setattr(mode_steps, "_passed", {pg_grants.STEP, pg_sso_links.STEP})
     with pytest.raises(RuntimeError, match="head down"):
         await aliases.held_by_loom_principal(ORG, "p1@example.com", ch=ch)
+
+
+# An administrator of `n` asks of it alone: the ledger row and the grant of `team`
+# hold nothing for it, and an account holds as for the whole org.
+@pytest.mark.parametrize(
+    ("email", "namespaces", "held"),
+    [
+        ("token@example.com", ["n"], True),
+        ("token@example.com", ["team"], False),
+        ("marked@example.com", ["n", "team"], True),
+        ("grantee@example.com", ["team"], True),
+        ("grantee@example.com", ["n"], False),
+        ("ög@example.com", ["team"], True),
+        ("p1@example.com", ["team"], True),
+        ("sso@example.com", ["n"], True),
+        ("victim@example.com", ["n", "team"], False),
+        ("named@example.com", ["n"], False),
+        ("token@example.com", [], False),
+    ],
+)
+async def test_an_administrators_check_reads_its_namespaces_and_the_accounts(
+    ch: LocalCH, email: str, namespaces: list[str], held: bool
+) -> None:
+    assert await aliases.held_by_loom_principal(ORG, email, namespaces=namespaces, ch=ch) is held
+
+
+async def test_an_administrators_check_binds_its_counted_read_to_its_namespaces(
+    ch: LocalCH,
+) -> None:
+    """The grants and the ledger are read in one statement bound to the namespaces, and the
+    accounts in a second only when neither holds the address."""
+    sent: list[str] = []
+
+    class _Counting(LocalCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            sent.append(sql)
+            return await super().query_all(sql, params, **kw)
+
+    client = _Counting(*SETUP)
+    assert await aliases.held_by_loom_principal(
+        ORG, "token@example.com", namespaces=["n"], ch=client
+    )
+    assert len(sent) == 1 and sent[0].count("namespace IN {ns:Array(String)}") == 2
+    assert "loom.namespaces" not in sent[0]
+    sent.clear()
+    assert await aliases.held_by_loom_principal(ORG, "p1@example.com", namespaces=["n"], ch=client)
+    assert len(sent) == 2 and "loom.namespaces FINAL" in sent[1]
+
+
+# The grant head with each row's namespace: (org, namespace, subject).
+_HEAD_GRANTS = ((ORG, "sales", "Head@Example.com"), (ORG, "hr", "hr@example.com"))
+
+
+@pytest.fixture
+def pg_bounded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ...]]]:
+    """Postgres as the authority, its grant head holding `_HEAD_GRANTS` and its registry
+    `_ACCOUNTS`; each statement noted as the pool notes one on the request's work, and
+    sent, with its arguments, in order."""
+    from server.auth import pg_sso_links
+    from server.core import mode_steps, pg, pg_grants, request_work
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        request_work.note_pg_statement(1.0)
+        sent.append((sql, args))
+        org, lowered = args[0], args[1]
+        if "loom.namespace_grants" in sql:
+            within = args[2] if len(args) > 2 else None
+            return [
+                {"subject": s}
+                for o, ns, s in _HEAD_GRANTS
+                if o == org and s.lower() == lowered and (within is None or ns in within)
+            ]
+        return [
+            {"owner_email": handle, "contact_email": contact, "verified": verified}
+            for o, handle, contact, verified in _ACCOUNTS
+            if o == org and lowered in (handle.lower(), contact.lower())
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_grants.STEP, pg_sso_links.STEP})
+    return sent
+
+
+async def _in_request(read: Any) -> tuple[Any, int]:
+    """`read` in an HTTP request, and the Postgres statements the request counts."""
+    from server.core import request_work
+
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag):
+        answer = await read()
+    return answer, bag.pg_statements
+
+
+@pytest.mark.parametrize(
+    ("email", "held", "ledger_read"),
+    [
+        ("head@example.com", True, False),
+        ("hr@example.com", False, True),
+        ("p1@example.com", True, True),
+        ("nobody@example.com", False, True),
+    ],
+)
+async def test_postgres_an_administrators_check_reads_its_grants_and_the_accounts_apart(
+    ch: LocalCH,
+    pg_bounded: list[tuple[str, tuple[Any, ...]]],
+    email: str,
+    held: bool,
+    ledger_read: bool,
+) -> None:
+    """Fails when the check of an administrator of `sales` reads another namespace's grants,
+    or when the accounts' head read counts on its request: the request counts the grant
+    head's statement of `sales` alone, whatever the address and whoever holds an account."""
+    sent: list[str] = []
+
+    class _Counting(LocalCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            sent.append(sql)
+            return await super().query_all(sql, params, **kw)
+
+    answer, counted = await _in_request(
+        lambda: aliases.held_by_loom_principal(
+            ORG, email, namespaces=["sales"], ch=_Counting(*SETUP)
+        )
+    )
+    assert answer is held and counted == 1
+    grants = pg_bounded[0]
+    assert "namespace = ANY($3::text[])" in grants[0] and grants[1][2] == ["sales"]
+    assert bool(sent) is ledger_read
+    assert all("loom.namespaces" not in sql and "namespace_grants" not in sql for sql in sent)

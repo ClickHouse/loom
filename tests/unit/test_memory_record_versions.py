@@ -50,6 +50,9 @@ def _row(
         "schema_name": schema_name,
         "memory_key": "k",
         "memory_id": None,
+        "identity_agent": "agent-a",
+        "user_id": "-",
+        "session_id": "-",
         "record_json": record_json,
         "status": status,
         "valid_at": None,
@@ -103,13 +106,21 @@ class _MergingCH:
                 "valid_at": r["valid_at"],
                 "valid_to": r["valid_to"],
                 "source_class": r.get("source_class", ""),
+                "identity_agent": r["identity_agent"],
+                "user_id": r["user_id"],
+                "session_id": r["session_id"],
             }
             for r in rows
         ]
 
 
+async def _no_erasure(*_: Any) -> past_time.Fence:
+    return past_time.Fence()
+
+
 def _history(ch: _MergingCH, monkeypatch) -> list:
     monkeypatch.setattr(h, "get_client", lambda: ch)
+    monkeypatch.setattr(past_time, "_fence", _no_erasure)
     out = asyncio.run(
         h.handle_memory_record_history(
             MemoryRecordHistoryInput(org="o", namespace="n", record_id=RID)
@@ -214,11 +225,8 @@ def test_a_conflict_read_leaves_out_the_extractor_as_maker(monkeypatch) -> None:
         async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
             return rows
 
-    async def no_erasure(*_: Any) -> past_time.Fence:
-        return past_time.Fence()
-
     monkeypatch.setattr(h, "get_client", _Conflicts)
-    monkeypatch.setattr(past_time, "_fence", no_erasure)
+    monkeypatch.setattr(past_time, "_fence", _no_erasure)
     out = asyncio.run(
         h.handle_memory_record_conflicts(MemoryRecordConflictsInput(org="o", namespace="n"))
     )

@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -205,6 +206,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_events_private
     `tool_call_id` String DEFAULT '',
     `operation` LowCardinality(String),
     `request_id` String,
+    `call_tag` UUID,
     `trace_id` String DEFAULT '',
     `latency_ms` UInt32,
     `input_tokens` UInt32 DEFAULT 0,
@@ -504,7 +506,8 @@ CREATE TABLE IF NOT EXISTS loom.audit_log
     `instance_label` LowCardinality(String) DEFAULT '',
     `consumer` LowCardinality(String) DEFAULT '',
     `token_id` String DEFAULT '',
-    INDEX request_id_bloom_idx request_id TYPE bloom_filter(0.01) GRANULARITY 1
+    INDEX request_id_bloom_idx request_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -945,7 +948,8 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX keys_bloom keys TYPE bloom_filter() GRANULARITY 1,
-    INDEX embed_input_bloom embed_input_sha256 TYPE bloom_filter() GRANULARITY 1
+    INDEX embed_input_bloom embed_input_sha256 TYPE bloom_filter() GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
@@ -2259,6 +2263,7 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 (
     `org_id` UInt64,
     `ns_id` UInt64,
+    `org` LowCardinality(String) DEFAULT '',
     `writer_bucket` UInt16,
     `head_version` UInt64,
     `kind` Enum8('batch' = 1, 'closing' = 2),
@@ -2483,7 +2488,8 @@ CREATE TABLE IF NOT EXISTS loom.conversations
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
-    INDEX content_text lowerUTF8(content) TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
+    INDEX content_text lowerUTF8(content) TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -3030,7 +3036,8 @@ CREATE TABLE IF NOT EXISTS loom.derived_facts
     `occurred_at` Nullable(DateTime) DEFAULT NULL,
     `session_id` String DEFAULT '',
     `confidence` Float32 DEFAULT 1.,
-    `created_at` DateTime DEFAULT now()
+    `created_at` DateTime DEFAULT now(),
+    `content_sha256` String DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(created_at)
@@ -3080,7 +3087,8 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
     `version` UInt64,
     `person_keys` Array(String) DEFAULT [],
     INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, revision)
@@ -3220,6 +3228,8 @@ CREATE TABLE IF NOT EXISTS loom.document_drafts
     `version` UInt64,
     `author_kind` LowCardinality(String) DEFAULT '',
     `evidence_class` LowCardinality(String) DEFAULT '',
+    `unserved_version` UInt64 DEFAULT 0,
+    `beside_version` UInt64 DEFAULT 0,
     INDEX idx_doc_drafts_actor actor TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -3644,6 +3654,7 @@ CREATE TABLE IF NOT EXISTS loom.documents
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX source_link_bloom source_link TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
     CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
 )
 ENGINE = ReplacingMergeTree(version)
@@ -4672,7 +4683,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_held_items
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `removed` UInt8 DEFAULT 0,
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `label_carried` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, match_hmac)
@@ -5858,7 +5872,9 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX updated_at_minmax updated_at TYPE minmax GRANULARITY 1
+    INDEX updated_at_minmax updated_at TYPE minmax GRANULARITY 1,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
+    INDEX memory_key_bloom memory_key TYPE bloom_filter(0.001) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -6622,7 +6638,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_records
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
-    INDEX record_memory_bloom memory_key TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX record_memory_bloom memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, schema_name, memory_key, record_id)
@@ -6907,6 +6924,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
     `harm_count` Int64,
     `last_recalled_at` SimpleAggregateFunction(max, DateTime),
     `bumped_at` SimpleAggregateFunction(max, DateTime),
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
     PROJECTION by_bumped
     (
         SELECT
@@ -9146,6 +9164,21 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
             org,
             namespace,
             email
+    ),
+    PROJECTION by_org
+    (
+        SELECT
+            org,
+            namespace,
+            email,
+            linked,
+            version,
+            hosted_domain,
+            issuer
+        ORDER BY
+            org,
+            namespace,
+            email
     )
 )
 ENGINE = ReplacingMergeTree(version)
@@ -9550,7 +9583,8 @@ CREATE TABLE IF NOT EXISTS loom.worker_status
     `resume_cursor` String DEFAULT '',
     `partial_failures` UInt32 DEFAULT 0,
     `detail` String DEFAULT '',
-    `version` UInt64
+    `version` UInt64,
+    `next_wait_s` Float32 DEFAULT if((status = 'cancelled') AND (trigger != 'rerun'), 0, interval_s)
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (worker, instance_label, pass_started)
@@ -10102,7 +10136,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10207,7 +10241,7 @@ SELECT
     status,
     confidence,
     pinned,
-    tags,
+    if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags) AS tags,
     sensitivity,
     source_class,
     actor,

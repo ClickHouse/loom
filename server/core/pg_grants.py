@@ -188,20 +188,27 @@ async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     return [str(r["namespace"]) for r in found]
 
 
-async def subject_candidates(org: str, lowered: str) -> list[str]:
+async def subject_candidates(
+    org: str, lowered: str, *, namespaces: Sequence[str] | None = None
+) -> list[str]:
     """The subjects of `org`'s rows, of any status, each once, that may be `lowered` (a
     lower-cased spelling) in some case: each whose ASCII letters lowered are `lowered`, and
-    each wider than ASCII (`folded_or_wide`), for the caller to fold. Refuses until the
-    head's copy has passed: a command run beside a booting server would miss a grant not
-    copied yet."""
+    each wider than ASCII (`folded_or_wide`), for the caller to fold; with `namespaces`,
+    those of rows of one of them, read by the primary key's `(org, namespace)` prefix.
+    Refuses until the head's copy has passed: a command run beside a booting server would
+    miss a grant not copied yet."""
     from server.core.pg_registry import folded_or_wide
 
     await mode_steps.ready(STEP)
+    args: list[Any] = [org, lowered]
+    within = ""
+    if namespaces is not None:
+        args.append(list(namespaces))
+        within = " AND namespace = ANY($3::text[])"
     found = await pg.fetch_rows(
-        "SELECT DISTINCT subject FROM loom.namespace_grants WHERE org = $1"
+        f"SELECT DISTINCT subject FROM loom.namespace_grants WHERE org = $1{within}"
         f" AND {folded_or_wide('subject', '$2')}",
-        org,
-        lowered,
+        *args,
     )
     return [str(r["subject"]) for r in found]
 

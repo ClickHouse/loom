@@ -697,7 +697,9 @@ async def _restate_after_a_rewrite(org: str, monkeypatch: pytest.MonkeyPatch, **
         canonical="",
         value="Alice lives in Berlin.",
     )
-    merge = ConflictResult(verdict="merge", peers=[peer], existing_memory_id=target_id)
+    merge = ConflictResult(
+        verdict="merge", peers=[peer], existing_memory_id=target_id, existing_namespace=NS
+    )
 
     async def alias_merges(
         _input: Any, rows: list[dict[str, Any]], *a: Any, cap: int | None = None, **_kw: Any
