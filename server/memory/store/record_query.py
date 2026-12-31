@@ -29,7 +29,7 @@ from server.memory.domain.temporal_sql import record_holds_sql
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
 from server.memory.store.rows import as_uuid, identity_key
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.sql import _SEQUENTIAL, unfenced_user_sql
 
 
 def _live_record(alias: str = "") -> str:
@@ -547,19 +547,14 @@ def _unfenced(
     """The term that leaves out of a read of records, or of their versions, the rows an
     erasure's fence holds, as `memory.record.query` at a past time drops a record of
     theirs (`past_time.Fence.drops_writer`): those of `fenced_users`, the users the fence
-    holds, lowercased, and with `extractor` those the decision extractor wrote, under its
-    agent with no user and no session, which a person erasure's fence holds. Its values
-    are bound in `params`; empty for no user and no extractor, which binds nothing. The
-    fence lowercases a name in Python, so the term folds both the names and the stored id
-    with `lowerUTF8`: an id and the name Python lowered it to then fold alike wherever
-    ClickHouse lowers what Python lowers, past ASCII and for a capital that Python keeps
-    and ClickHouse lowers."""
+    holds, lowercased (`sql.unfenced_user_sql`), and with `extractor` those the decision
+    extractor wrote, under its agent with no user and no session, which a person
+    erasure's fence holds. Its values are bound in `params`; empty for no user and no
+    extractor, which binds nothing."""
     term = ""
     if fenced_users:
         params["users"] = list(fenced_users)
-        term += (
-            " AND NOT has(arrayMap(u -> lowerUTF8(u), {users:Array(String)}), lowerUTF8(user_id))"
-        )
+        term += f" AND {unfenced_user_sql('users')}"
     if extractor:
         params["fenced_agent"] = EXTRACTOR_AGENT
         term += (
