@@ -1752,6 +1752,24 @@ figures back where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`). In an org that holds no labelled row each keeps
 its figures. A queued extraction's replay runs in no request, so nothing of it is counted.
 
+The reads of a document's marks at its address decide by the same rule, before their
+statement, whatever it finds: a page's open marks (`document_marks.open_reads`, which
+`knowledge.get`, `knowledge.outline`, a `knowledge.search` or `knowledge.list` page,
+`knowledge.covering`, `knowledge.synthesize`, `memory.for_file`, `context.pack`,
+`knowledge.inspect`'s listed documents and its report's sources, and a confirm read, among
+them) and a history's episodes (`document_marks.history_reads`, which `knowledge.inspect`
+reads). At a derived shadow's
+address the read takes the request's label condition: one shadow address holds in turn
+the documents of label sets a caller may not read, and each statement prunes by the
+address alone and judges an episode after the merge, so the rows and bytes it reads grow
+with the episodes and open rows a hidden document left there
+([reading a shadow](#reading-a-shadow)). A read of target addresses alone takes the plain
+filter, or the target's own condition for a history, and both mark tables sort by
+namespace name, so a granule at the edge of a target's rows can hold rows of the derived
+shadow sorted beside it: it holds the figures back where the org may hold a labelled row.
+The report's sources read the open marks of every document listed, whatever edges the
+read found, since an edge row carries no label (`links_read.derived_from`).
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
@@ -2913,9 +2931,11 @@ it, so the write stores only what such a record can carry:
   them (`labels.label_for_copy`). It is judged by the source row the caller is served and
   the label the copy computes, before the destination is read, so the refusal says nothing
   of what the destination holds; a copy rule's run reports the row `refused` with
-  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A correction
-  plan's item and a disclosure write under their row's type and tags: the plan's check
-  refuses the plan, and its accept records the item `refused`
+  `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A
+  `namespace.restore` leaves out each kind's row of its payload whose planned label stores
+  it apart, counts it in `skipped_kind_row_apart` (`labels.kind_row_apart`), and restores
+  the rest. A correction plan's item and a disclosure write under their row's type and
+  tags: the plan's check refuses the plan, and its accept records the item `refused`
   ([corrections](corrections.md#checks-at-submission)); the disclosure's preview and confirm
   are refused, a kept row's copy and a labelled row rewritten in place alike, and so is a
   request for a kept row's publication ([disclosure](#disclosure)). Which applies turns on
@@ -2928,10 +2948,9 @@ it, so the write stores only what such a record can carry:
   its caller the type of a row it may not read. A curator draft's promotion and rewrite
   write a `semantic` row only where the reviewer is served no live row, so they store no
   kind's row. `memory.consolidate` stores a summary under its last member's type and its
-  members' tags, in the shadow when a member is labelled, and `namespace.restore` writes a
-  snapshot's rows under the names they were stored under: neither judges a kind's row, so
-  each can store one there, as a previous build's `memory.move` did, under the source's
-  type or the one the call named. Such a row pairs with no record, and the key's records
+  members' tags, in the shadow when a member is labelled: it judges no kind's row, so it
+  can store one there, as a previous build's `memory.move` did, under the source's type or
+  the one the call named. Such a row pairs with no record, and the key's records
   stay paired with its versions under the target, so a redaction of the target version a
   record was written with purges the record even while the row in the shadow states its
   text.
@@ -3641,6 +3660,16 @@ label before its first write (`snapshot_rows.restore_plan`):
    would be stored in that person's scope. A kept or labelled row is tagged
    `restored:<snapshot_id>`.
 
+A decision's or another kind's row whose label from any of the three is stored apart is
+not written and is counted in `skipped_kind_row_apart` (`labels.kind_row_apart`): it would
+lie in the target's derived shadow, beside no typed record. The count is of the payload's
+own rows, judged by each row's type and tags. Such a row that matches a stored version
+the caller is not served (`labels.served_by`, under the caller's label scope of the
+version's namespace) is left out and counted whatever that version's label, so the count
+says nothing of where such a version lies, in the shadow or in the namespace behind a
+removal entry, only what a read of it already answers. Such a row matched to a version
+the caller is served, and every other such row, is judged by the label the plan gave it.
+
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
 stored with and nothing of the caller's reads. What it reports is a read for its caller,
@@ -4169,8 +4198,10 @@ read only where the row's episode is one the caller's condition admits on its ne
 version and not withheld, in each statement that reads them
 (`document_marks.served_open_rows`): a page's, the report's sources' and a confirm's
 (`open_reads`), and a stale list's page, with each document's `since` and count, and its
-`stale` filter (`stale_page`, `open_documents_term`). A write plans over every open mark
-at its document's address, and its answer names only those the condition admits: the read
+`stale` filter (`stale_page`, `open_documents_term`). A page's read and a history read
+hold the request's store figures back ([reading labelled rows](#reading-labelled-rows)). A
+write plans over every open mark at its document's address, and its answer names only
+those the condition admits: the read
 its plans take selects the same condition as a column, in its one statement
 (`document_marks.held_marks`), and the answer's `marks_cleared` and `marks_open`, and the
 decision mark its `decisions` warnings are worded from, leave out the others

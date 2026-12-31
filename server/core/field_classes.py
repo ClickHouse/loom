@@ -21,7 +21,7 @@ from operator import itemgetter
 from typing import Final
 
 from server.core.errors import ValidationError
-from server.core.word_edges import INSIDE_A_WORD, UNSPACED
+from server.core.word_edges import INSIDE_A_WORD, UNSPACED, inside_a_written_word
 
 # What a value reads as to a caller who may not see its class.
 MASKED: Final = "masked"
@@ -35,7 +35,7 @@ MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
 MIN_TERM_CHARS: Final = 3
 # not a setting: the longest value a stored record holds (an attribute of an entity
 # record; a facet value is shorter), so a text of a stored item reads whole by it only
-# where it holds a value's compared form that NFKC made longer than this
+# where it holds a form of a value that a normal form made longer than this
 SCANNED_SPELLING_CHARS_MAX: Final = 1_024
 # schemas/migrations/393_grant_field_classes.sql: no class is written until every live
 # replica runs it, so no older build drops or serves one.
@@ -296,12 +296,16 @@ class Terms:
         a word. A whole value (a title, a tag, a cell) has no cut side, so a short word
         that happens to start or end a value is left in it. `cleaned` for a text that
         spells headings as they are cleaned, where a letter can stand beside a value: no
-        word edge is required of a spelling or of a fragment, and each word it stands in
-        is replaced with it (`_in_words`, `_edges`). Occurrences and fragments that share
-        a character are replaced as one range (`_merged`). A text that holds a spelling
-        longer than SCANNED_SPELLING_CHARS_MAX, or one that is not `cleaned` and holds a
-        spelling and more characters of scripts written without spaces between words than
-        can be set aside, is replaced whole (`_occurrences`)."""
+        word edge is required of a spelling or of a fragment. Each range replaced is
+        widened on each side while that end is inside a word as written (`_in_words`,
+        `_edges`): in a `cleaned` text over each word a spelling or a fragment stands in,
+        and in any text, where a combining mark stands on one side of the end and a word
+        character or another such mark on the other, over the letters, digits, underscores
+        and marks of that word. Occurrences and fragments that share a character are
+        replaced as one range (`_merged`). A text that holds a spelling longer than
+        SCANNED_SPELLING_CHARS_MAX, or one that is not `cleaned` and holds a spelling and
+        more characters of scripts written without spaces between words than can be set
+        aside, is replaced whole (`_occurrences`)."""
         if not text:
             return MaskedText(text)
         if self.whole:
@@ -329,22 +333,22 @@ class Terms:
     def _occurrences(
         self, text: str, lowered: str, *, cleaned: bool = False
     ) -> list[tuple[int, int, str]]:
-        """The whole-word occurrences of the spellings in `text`, in any case, as (start,
-        stop, class) in text order: at each start the longest, also at a start inside
-        another occurrence. The spellings the text holds go in one alternation, longest
-        first, inside a lookahead: a lookahead takes no character, so the scan tries every
-        start. Neither end of an occurrence is inside a word (`server.core.word_edges`):
-        the pattern refuses an end with a word character on both sides of it, so an end of
-        a spelling that is no word character needs no word edge. The characters of scripts
-        written without spaces between words that the text holds are set aside, in the
-        text and in the spellings (`_set_aside`), so the pattern reads each as no word
-        character. A `cleaned` text is scanned as it stands by the alternation alone, and
-        each occurrence is widened over the words it stands in (`_in_words`). A text that
-        holds a spelling longer than SCANNED_SPELLING_CHARS_MAX, or one that is not
-        `cleaned` and holds a spelling and more such characters than can be set aside, is
-        answered as one range, the whole text under the class of the longest spelling it
-        holds, and no pattern is compiled. Neither pattern holds a repeat, so a start
-        costs at most the summed length of the spellings scanned, each at most
+        """The whole-word occurrences of the spellings in `text`, in any case, each
+        widened over the word as written (`_in_words`), as (start, stop, class) in text
+        order. The spellings the text holds go in one alternation, longest first, inside a
+        lookahead: a lookahead takes no character, so the scan tries every start and finds
+        at each the longest. Neither end of an occurrence is inside a word
+        (`server.core.word_edges`): the pattern refuses an end with a word character on
+        both sides of it, so an end of a spelling that is no word character needs no word
+        edge. The characters of scripts written without spaces between words that the text
+        holds are set aside, in the text and in the spellings (`_set_aside`), so the
+        pattern reads each as no word character. A `cleaned` text is scanned as it stands
+        by the alternation alone, so an occurrence is found wherever its characters stand.
+        A text that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX, or one that
+        is not `cleaned` and holds a spelling and more such characters than can be set
+        aside, is answered as one range, the whole text under the class of the longest
+        spelling it holds, and no pattern is compiled. Neither pattern holds a repeat, so
+        a start costs at most the summed length of the spellings scanned, each at most
         SCANNED_SPELLING_CHARS_MAX, and the scan at most the text's length times that sum.
         A pattern is compiled through `re.compile`, so it stays, spellings included, with
         each character set aside as the character it was set aside to, in the
@@ -357,7 +361,8 @@ class Terms:
         if len(present[0]) > SCANNED_SPELLING_CHARS_MAX:
             return whole
         if cleaned:
-            return self._in_words(text, lowered, present)
+            pattern = re.compile(f"(?=((?:{'|'.join(map(re.escape, present))})))", re.IGNORECASE)
+            return self._in_words(text, lowered, present, pattern.finditer(text))
         aside = _set_aside(text, present)
         if aside is None:
             return whole
@@ -368,35 +373,34 @@ class Terms:
             f"{_WORD_EDGE}(?=((?:{'|'.join(map(re.escape, sought))}){_WORD_EDGE}))",
             re.IGNORECASE,
         )
-        found = []
-        for m in pattern.finditer(scanned):
-            start, stop = m.span(1)
-            cls = self.spellings.get(lowered[start:stop], self.spellings[present[0]])
-            found.append((start, stop, cls))
-        return found
+        return self._in_words(text, lowered, present, pattern.finditer(scanned))
 
     def _in_words(
-        self, text: str, lowered: str, present: Sequence[str]
+        self, text: str, lowered: str, present: Sequence[str], matches: Iterable[re.Match[str]]
     ) -> list[tuple[int, int, str]]:
-        """The occurrences of `present`, the spellings `text` holds, longest first, in a
-        text that spells headings as they are cleaned: each wherever its characters
-        stand, in any case, widened on each side while that end is inside a word
-        (`server.core.word_edges`), as (start, stop, class) in text order, the class
-        read from the occurrence's own characters. An occurrence that ends inside the
-        range widened last adds none, and one that starts inside it is widened at its
-        stop alone, as the two are replaced as one range (`_merged`): no character is
-        widened over twice, so the widening costs time linear in the text."""
-        pattern = re.compile(f"(?=((?:{'|'.join(map(re.escape, present))})))", re.IGNORECASE)
+        """The occurrences `matches` found, in text order, of `present`, the spellings
+        `text` holds, longest first, each in any case and widened on each side while
+        that end is inside a word as written (`_written`), as (start, stop, class) in
+        text order, the class read from the occurrence's own characters. An occurrence
+        found by whole words ends at a word edge, so it is widened only where a
+        combining mark stands on one side of that end and a word character or another
+        such mark on the other, and then over the letters, digits, underscores and marks
+        of that word; one found in a text that spells headings as they are cleaned is
+        widened over each word it stands in. An occurrence that ends inside the range
+        widened last adds none, and one that starts inside it is widened at its stop
+        alone, as the two are replaced as one range (`_merged`): no character is widened
+        over twice, so the widening costs time linear in the text."""
+        inside = _written(text)
         found: list[tuple[int, int, str]] = []
         reached = 0
-        for m in pattern.finditer(text):
+        for m in matches:
             start, stop = m.span(1)
             if stop <= reached:
                 continue
             cls = self.spellings.get(lowered[start:stop], self.spellings[present[0]])
-            while start >= reached and INSIDE_A_WORD.match(text, start):
+            while start >= reached and inside.match(text, start):
                 start -= 1
-            while INSIDE_A_WORD.match(text, stop):
+            while inside.match(text, stop):
                 stop += 1
             found.append((start, stop, cls))
             reached = stop
@@ -407,9 +411,13 @@ class Terms:
     ) -> list[tuple[int, int, str]]:
         """On each side `cut` names, the longest fragment of a spelling the text begins or
         ends with there, as (start, stop, class), at most one a side; on a tie, the first
-        spelling's class. In a `cleaned` text a fragment may meet the text inside a word,
-        and its range is widened over that word. Each spelling is scanned once a side, so
-        a window costs time linear in the item's spellings, and a whole value none."""
+        spelling's class. In a `cleaned` text a fragment may meet the text inside a word.
+        In every text the range of a fragment is widened while the end it meets the text
+        at is inside a word as written (`_written`): in a `cleaned` text over the word the
+        fragment stands in, and in any text, where a combining mark stands on one side of
+        that end and a word character or another such mark on the other, over the letters,
+        digits, underscores and marks of that word. Each spelling is scanned once a side,
+        so a window costs time linear in the item's spellings, and a whole value none."""
         n = len(text)
         found = []
         if cut & Cut.START:
@@ -421,7 +429,8 @@ class Terms:
                 key=itemgetter(0),
             )
             if q:
-                while cleaned and INSIDE_A_WORD.match(text, q):
+                inside = _written(text)
+                while inside.match(text, q):
                     q += 1
                 found.append((0, q, c))
         if cut & Cut.END:
@@ -433,10 +442,19 @@ class Terms:
                 key=itemgetter(0),
             )
             if p < n:
-                while cleaned and INSIDE_A_WORD.match(text, p):
+                inside = _written(text)
+                while inside.match(text, p):
                     p -= 1
                 found.append((p, n, c))
         return found
+
+
+def _written(text: str) -> re.Pattern[str]:
+    """The test of a place inside a word as written (`server.core.word_edges`), for
+    widening a range of `text`: a combining mark counts with the letters beside it. An
+    ASCII text holds no mark and is read by the word edge itself, so the wider pattern is
+    built only by a process that serves a text past ASCII."""
+    return INSIDE_A_WORD if text.isascii() else inside_a_written_word()
 
 
 # A place that is not inside a word, as the text of a pattern for a text whose characters

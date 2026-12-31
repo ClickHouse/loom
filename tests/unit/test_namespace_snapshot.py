@@ -419,10 +419,20 @@ def test_the_audit_tail_answers_a_runs_counts_by_the_callers_label_scope_of_the_
         assert tail == [notes, projected], leaves_out
 
 
-def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], Any]:
-    """A restore of a payload holding `grants` alone: the grant rows it writes, the counts
-    its audit row records, and its answer."""
+def _restore(
+    monkeypatch,
+    grants: list[dict],
+    *,
+    counts: Any = None,
+    first: dict | None = None,
+    snapshot_id: str = "",
+) -> tuple[list[dict], list[dict], Any]:
+    """A restore of a payload holding `grants` alone, whose memory rows count `counts` (a
+    `RestoreCounts`), of snapshot `snapshot_id`: the grant rows it writes, the counts its
+    audit row records, and its answer. `first`: the counts an earlier restore of the
+    snapshot recorded, so this one is its replay."""
     import asyncio
+    import json
     from contextlib import asynccontextmanager
     from datetime import datetime
 
@@ -437,7 +447,9 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
 
     class _CH:
         async def query_one(self, sql, params=None):
-            return None  # no earlier restore of this snapshot
+            if first is None:
+                return None  # no earlier restore of this snapshot
+            return {"subject": json.dumps({"counts": first})}
 
     @asynccontextmanager
     async def held(*_a):
@@ -447,7 +459,7 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
         return None
 
     async def no_memories(*_a, **_k):
-        return ns_handlers._Restored([], [], 0, 0, snapshot_rows.RestoreCounts())
+        return ns_handlers._Restored([], [], 0, 0, counts or snapshot_rows.RestoreCounts())
 
     async def insert(rows, **_k):
         inserted.extend(rows)
@@ -467,7 +479,7 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
     monkeypatch.setattr(registry, "insert_admin_grant", nothing)
     monkeypatch.setattr(audit, "emit_strict", emit_strict)
     payload = NamespaceSnapshotOutput(
-        snapshot_id=str(uuid.uuid4()),
+        snapshot_id=snapshot_id or str(uuid.uuid4()),
         org="o",
         source_namespace="n",
         created_at=datetime(2026, 1, 1),
@@ -486,8 +498,24 @@ def _restore(monkeypatch, grants: list[dict]) -> tuple[list[dict], list[dict], A
             NamespaceRestoreInput(org="o", target_namespace="t", payload=payload)
         )
     )
-    assert recorded == [out.counts]
+    assert recorded == ([] if first is not None else [out.counts])
     return inserted, recorded, out
+
+
+def test_a_restore_answers_records_and_replays_the_kind_rows_it_left_out(monkeypatch) -> None:
+    """Fails when the count of the kinds' rows a restore left out because their label is
+    stored apart (`skipped_kind_row_apart`) is missing from its answer, from the counts
+    its audit row records, or from a replay of the snapshot, which answers those counts."""
+    from server.memory.app import snapshot_rows
+
+    sid = str(uuid.uuid4())
+    left_out = snapshot_rows.RestoreCounts(skipped_kind_row_apart=2)
+    _, recorded, out = _restore(monkeypatch, [], counts=left_out, snapshot_id=sid)
+    assert out.restored and out.counts["skipped_kind_row_apart"] == 2
+    assert recorded == [out.counts]
+    _, again, replay = _restore(monkeypatch, [], first=recorded[0], snapshot_id=sid)
+    assert not replay.restored and again == []
+    assert replay.counts == out.counts
 
 
 def test_a_restore_leaves_out_a_grant_to_public_or_to_an_operator(monkeypatch) -> None:

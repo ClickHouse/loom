@@ -29346,23 +29346,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refused on N, by the replica that answers; a client that reads the refusal saves the
       text under a type of no kind, or from a call that reads none of the label. A row N-1
       stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
-      or restore it. A `memory.consolidate` summary and `namespace.restore` store one there
-      on both builds, and `memory.move` does on N-1, while N refuses the move as it refuses
-      any such write. N's `memory.redact` reads a kind's records under the target, whichever
-      name holds the redacted version, and pairs them with the target's versions alone. A
-      record N-1 wrote beside a shadow row whose text no target version holds is paired with
-      no version, and N purges it only when that shadow version is redacted, which names its
-      text; one that restates a target version's text goes with that version. N-1 reads
-      records under the redacted version's own name and purges none for a shadow version. N
-      counts in `records_deleted` the purged records the caller's labels admit, judged by
-      their own removal entries and, under ClickHouse, by their writer's newest memory row
-      at the key, and N-1 every purged record. A redaction on N also purges the records of
-      the versions an earlier redaction scrubbed on either build, once they are not of the
-      live head's run. After a rollback N-1 stores such rows again and leaves the records of
-      the redactions it serves; a rollback needs no step.
-      `tests/unit/test_label_one_version.py`, `tests/unit/test_restore_labelled_key.py` and
-      `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version gate
-      does not check this rule.
+      or restore it. A `memory.consolidate` summary stores one there on both builds, and
+      `memory.move` and `namespace.restore` do on N-1, while N refuses the move as it
+      refuses any such write and leaves such a row out of a restore. N's `memory.redact`
+      reads a kind's records under the target, whichever name holds the redacted version,
+      and pairs them with the target's versions alone. A record N-1 wrote beside a shadow
+      row whose text no target version holds is paired with no version, and N purges it only
+      when that shadow version is redacted, which names its text; one that restates a target
+      version's text goes with that version. N-1 reads records under the redacted version's
+      own name and purges none for a shadow version. N counts in `records_deleted` the
+      purged records the caller's labels admit, judged by their own removal entries and,
+      under ClickHouse, by their writer's newest memory row at the key, and N-1 every purged
+      record. A redaction on N also purges the records of the versions an earlier redaction
+      scrubbed on either build, once they are not of the live head's run. After a rollback
+      N-1 stores such rows again and leaves the records of the redactions it serves; a
+      rollback needs no step. `tests/unit/test_label_one_version.py`,
+      `tests/unit/test_restore_labelled_key.py` and `tests/unit/test_redact_kind_records.py`
+      check N's side, and the mixed-version gate does not check this rule.
 
 1131. **`memory.delete_version` finds the check a retry owes under either name the key is
       held under, and reads the head its recovery judges under the name the version is
@@ -32608,6 +32608,67 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_curator_status.py`, `tests/unit/test_curator_worker.py` and
       `tests/unit/test_live_revisions.py` check N's side; the mixed-version gate does not
       check this rule.
+
+1240. **`namespace.restore` leaves out a decision's or another kind's row whose label is
+      stored apart, and counts it** (no migration; no wire field removed). N's restore plans
+      each payload row's label as N-1 does, then leaves out a decision's, requirement's,
+      hypothesis's or experiment's row, or a row tagged a decision, whose label names a
+      namespace, a person or items, or that matches a stored version the caller is not
+      served, wherever that version lies, and restores the rest. Its answer's `counts`, and
+      the `counts` its audit row records, gain `skipped_kind_row_apart` when there are any.
+      N-1 restores such a row into the target's derived shadow, beside no typed record, and
+      one matched to a version the caller is not served where that version's label puts it.
+      So during the upgrade the same file restores such a row on N-1 and leaves it out on
+      N, by the replica that answers, and a replay of the snapshot on either build answers
+      the counts of the first restore, with `skipped_kind_row_apart` only when N served
+      that one. `counts` is a map of numbers on the wire: the N-1 dashboard does not
+      subtract the new key from the memories it says it restored, and an earlier SDK
+      returns it as any other count. A row N-1 restored into the shadow stays: N serves,
+      deletes and redacts it and refuses to revise or restore it (rule 1130). After a
+      rollback N-1 restores such rows again; a rollback needs no step.
+      `tests/unit/test_snapshot_per_item.py` checks N's plan and
+      `tests/unit/test_namespace_snapshot.py` its answer, audit row and replay; the
+      mixed-version gate does not check this rule.
+
+1241. **An erasure step that sends a statement again waits on the command it sent before
+      it is recorded as completed** (no migration, no wire field, no setting; the tag of a
+      saga's command in `system.mutations`; `mutations._submit_and_wait`): on N a
+      statement a saga sends through `run_mutation` or `run_lightweight_delete` carries
+      its tag followed by 32 hexadecimal digits drawn for that send, and N's wait after
+      such a send reads the command that carries them; N-1 sends the tag alone and waits
+      by it. Either build looks for a pending command of a statement by the tag without
+      the digits, so a step N-1 began and N runs again finds N-1's pending command and
+      waits on it, and the reverse. The rebuild tool of either build
+      (`scripts/ops/table_rebuild.py`) reads the hex after the saga as one run, so it keys
+      a command of either build by its saga. No operator step is needed. A rollback leaves
+      commands in `system.mutations` whose tag carries the digits, which N-1 finds by the
+      statement's tag, and nothing else. `tests/unit/test_erasure_mutation_wait.py` and
+      `tests/unit/test_erasure_namespace_list.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1242. **A read of a document's marks at its address holds the request's store figures back
+      under a scope whose condition reads a label column, and under the plain filter where
+      the org may hold a labelled row** (no migration, no setting, no stored form, no wire
+      field; `document_marks.open_reads` and `history_reads` call
+      `request_work.withhold_store_parts_under` or `withhold_store_parts_in`, and
+      `links_read.derived_from` reads the open marks of every document it lists). N holds
+      back the statement count, rows and bytes read of a request that reads a page's open
+      marks or a history's episodes, at a shadow's address under a scope that reads a label
+      column, and at any address in an org that may hold a labelled row: `knowledge.get`,
+      `knowledge.outline`, `knowledge.search`, `knowledge.list`, `knowledge.covering`,
+      `knowledge.synthesize`, `knowledge.inspect` and `memory.for_file` among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them. It
+      reads no episode at a shadow's address and serves every open row there, as the rule
+      that serves a shadow document's mark episodes to the readers of its version says,
+      which also says where the two builds' answers differ. So while both builds serve, the
+      figures N-1 reports for such a request still grow with the open rows a document of a
+      set the caller does not read left in the shadow, at the shadow's address or at a
+      target's beside it. N's `knowledge.inspect` reads the open marks of the listed
+      documents for a report none of whose listed documents has an edge, a statement N-1
+      does not send. Both builds write the same rows. A rollback needs no step.
+      `tests/unit/test_shadow_mark_reads_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1240. **`namespace.rollback` reads a batch again when a head of its keys moved between
       the batch's read and its write** (no migration, no setting, no wire field; no
