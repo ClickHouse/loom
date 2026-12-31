@@ -31461,7 +31461,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `amend_stored_apart`). Under Postgres a revision commits its key with no fleet
       gate, in place or through `memory.set` (rule 517). A move that overrides `tags` or
       `entities` without a `value` takes the mover's label and refusals as one with a
-      `value` does (rule 1159), and a move's dry run answers the label and redirect
+      `value` does (rule 1157), and a move's dry run answers the label and redirect
       refusals its move would give. N-1 stores no label of the writer's reads for these:
       beside N, a revision or such a move that N-1 serves stores the writer's text under
       the row's label in place, and N-1's dry run previews a move N refuses, as before
