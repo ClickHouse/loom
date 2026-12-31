@@ -554,8 +554,12 @@ async def count_sections(
         found["unpin"] = unpin
     # No write is offered: neither the write targets of an id nor a hash is read.
     shown = sorted({f.memory_id for s in found.values() for f in s.listed})
-    revisions = await revisions_for(
-        org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
+    revisions = (
+        await revisions_for(
+            org, ns, [{"memory_id": i} for i in shown], scope=request_scope(), hashes=False
+        )
+        if shown
+        else {}
     )
     for name, section in found.items():
         out[name] = (len(_shown(ns, section, revisions)), section.unavailable)
@@ -864,15 +868,17 @@ async def _counted_rows(
 ) -> dict[str, tuple[int, int, KeyInNamespace]] | None:
     """The readers and sessions of each served row whose key `broad` counts, by memory
     id. A receipt names a key, and every identity that holds the key holds a fact under
-    it: only a key one live row holds is that row's. None when more than `cap` rows sit
-    under the keys."""
+    it: only a key one fact holds is that fact's. A person's kept version holds the
+    shared row's identity and id under the shadow, so the two rows are one fact. None
+    when more than `cap` rows sit under the keys."""
     rows = await store.rows_by_key(org, ns, list(broad), statuses=SERVED_STATUSES, limit=cap + 1)
     if len(rows) > cap:
         return None
-    holders = Counter(str(r["memory_key"]) for r in rows)
+    facts = {(str(r["id"]), key_in_namespace(r)): r for r in rows}
+    holders = Counter(str(r["memory_key"]) for r in facts.values())
     return {
         str(r["id"]): (*broad[str(r["memory_key"])], key_in_namespace(r))
-        for r in rows
+        for r in facts.values()
         if holders[str(r["memory_key"])] == 1
     }
 
@@ -989,9 +995,9 @@ def _shown(
     pass counts. A fact with no live revision is left out: it changed after the section
     read it. So is a fact the revision names at another key, version or namespace than
     the section found it at, and a fact whose count is kept by its id (harm reports,
-    days served) where the report reads the id at several keys. Only rows the report
-    reads decide it: a copy only a write reaches takes the write away (`_apply`) and
-    leaves the fact listed."""
+    days served) where the report reads the id at several keys. The revision read, over
+    the rows the report reads, decides it: the count of an id's write targets takes only
+    the write away (`_apply`) and leaves the fact listed."""
     shown: list[tuple[_Listed, Mapping[str, Any]]] = []
     cited: set[str] = set()
     for f in section.listed:
@@ -1109,7 +1115,7 @@ def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApp
 
     # An ID edit can address another key. Even a key-based unpin may reach
     # a different copy under the writer's own labels.
-    if revision.get("ambiguous_id") or revision.get("several_targets"):
+    if revision.get("ambiguous_id") or revision.get("not_one_target"):
         return None
     # '' for a fact whose hash a report does not cite (high sensitivity, a value over
     # the report's hash bound): an empty `if_match_sha256` guards nothing, so such a

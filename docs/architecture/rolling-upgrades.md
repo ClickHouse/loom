@@ -30533,9 +30533,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1165. **The curator's pass counts the findings `curator.status` lists, and only rows the
-      report reads leave a finding out** (no migration, no setting, no wire field; no
-      stored row changes shape; `curator_status._shown`, `curator_status.count_sections`,
+1165. **The curator's pass counts the findings `curator.status` lists, and a write
+      target the report does not read leaves no finding out** (no migration, no setting,
+      no wire field; no stored row changes shape; `curator_status._shown`,
+      `curator_status.count_sections`, `curator_status._counted_rows`,
       `finding_evidence.revisions_for`, `reads.live_revisions`). N leaves a
       `harm_reported` or `served_often` finding out where the report reads the fact's id
       at several keys, and reads a person's kept version in the namespace's shadow as the
@@ -30544,10 +30545,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the finding's `apply` away and keeps the finding listed. N-1 left such a finding
       out, and the finding of a fact whose kept version the caller reads. N lists the fact
       at a key a failed run names once for each identity that holds it; N-1 listed a fact
-      and its kept version twice. N's pass reads the revisions of the facts each step's
-      sections list, one read a step, and counts the findings the answer shows. N-1
-      counted the facts the sections found, those the answer leaves out included, so its
-      pass row can hold a higher count than the list. While both serve, two calls can
+      and its kept version twice. N's `pin` section counts the readers of a key that a
+      shared row and its kept version hold for that fact, and lists it when they reach the
+      breadth rule; N-1 counted them for no row and gave the fact null `readers`. N's
+      pass reads the revisions of the facts a step's sections list, one read for a step
+      whose sections list any, and counts the findings the answer shows. N-1 counted the
+      facts the sections found, those the answer leaves out included, so its pass row can
+      hold a higher count than the list. While both serve, two calls can
       differ by those findings and two passes by those counts. A rollback needs no step.
       `tests/unit/test_curator_status.py`, `tests/unit/test_curator_worker.py` and
       `tests/unit/test_live_revisions.py` check N's side; the mixed-version gate does not

@@ -3593,6 +3593,24 @@ def _failed_kept_version(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _tagged_older_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fact tagged as having a changed source at a version since revised."""
+    row = _row(1, "a")
+    _store(monkeypatch, rows=[row | {"version": 2}], tagged=[row])
+
+
+def _read_by_many_kept_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fact read by many readers, served on one day, whose key the reader reads under
+    the namespace and, as a person's kept version, under its shadow: one fact."""
+    row = _row(1, "a")
+    _store(
+        monkeypatch,
+        rows=[row, row | {"namespace": naming.shadow_of(NS)}],
+        served=[(1, 1)],
+        broad=[("a", 4, 3)],
+    )
+
+
 @pytest.mark.parametrize(
     ("world", "section", "keys"),
     [
@@ -3602,6 +3620,8 @@ def _failed_kept_version(monkeypatch: pytest.MonkeyPatch) -> None:
         (_failed_restored_copy, "flagged", []),
         (_pinned_restored_copy, "unpin", ["b"]),
         (_failed_kept_version, "flagged", ["refund-window"]),
+        (_tagged_older_version, "stale", []),
+        (_read_by_many_kept_version, "pin", ["a"]),
     ],
 )
 async def test_the_pass_counts_the_findings_the_status_lists(
@@ -3615,6 +3635,31 @@ async def test_the_pass_counts_the_findings_the_status_lists(
     assert listed is not None and [i.memory_key for i in listed.items] == keys
     counted = await curator_status.count_sections(ORG, NS, [section], 20)
     assert counted == {section: (len(keys), "")}
+
+
+async def test_a_step_whose_sections_list_nothing_reads_no_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass reads revisions for a step whose sections list no fact: the
+    read names no row, and a pass over an empty namespace sends no statement for it."""
+    _store(monkeypatch, pinned=[(1, 40)], used={1: 1}, labelled=True)
+    asked: list[list[str]] = []
+
+    async def revisions_for(org: str, ns: str, samples: Any, **_: Any) -> dict[str, Any]:
+        asked.append([s["memory_id"] for s in samples])
+        return {}
+
+    monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    counted: dict[str, tuple[int, str]] = {}
+    for sections in codes.PASS_STEPS:
+        counted |= await curator_status.count_sections(ORG, NS, sections, 20)
+    assert {name: counted[name] for name in ("flagged", "stale", "pin", "unpin")} == {
+        "flagged": (0, ""),
+        "stale": (0, ""),
+        "pin": (0, ""),
+        "unpin": (0, ""),
+    }
+    assert asked == []
 
 
 async def test_a_copy_the_report_does_not_read_neither_hides_nor_counts_a_fact(
