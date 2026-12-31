@@ -1238,6 +1238,16 @@ the namespace, a decision row at the key lies in its read scope, and the identit
 wrote the record served lies in that scope too: a key's one active record may be another
 identity's than the row the reader holds, and no older text is served in its place.
 
+Each decision a caller is served goes to the run's record beside the reply's own rows
+(`request_work.note_served_aside`): the rows in its read scope that make the key readable
+and name its last writer, and the record whose text is served, each under the name it is
+stored in and with its label columns. So a `knowledge.get` whose Rests on list or decision
+marks name a decision of another namespace records that namespace, and a decision stored
+in a derived shadow records its label set, whatever rows of its own the get notes. A
+decision the caller is not served notes nothing. Under the Postgres authority an active
+record is a head read without its writer row's label columns, so the record takes its
+namespace's removal summary in their place, which over-records and never under-records.
+
 Two reads find what changed in a namespace at the cost of its change rate, whatever number
 of its keys a caller follows:
 

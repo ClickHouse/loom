@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
+from server.core import request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -294,7 +295,12 @@ async def reader_view(
     active record, else its last record, and only when the identity that wrote it is in
     the read scope too: a key's one active record may be another identity's than the row
     the reader holds, and no older text is served in its place. One read round per
-    namespace, the namespaces concurrently."""
+    namespace, the namespaces concurrently.
+
+    Each readable view goes to the run's record beside the reply's own rows (`_note`):
+    a reply that serves a decision of another namespace, or one stored in a derived
+    shadow, takes that namespace and the label of what it serves, whatever rows of its
+    own it noted. A view the reader is not served notes nothing."""
     wanted = list(dict.fromkeys(refs))
     reader = _caller_scope(scope)
     if reader is None:
@@ -315,17 +321,20 @@ async def _namespace_view(
     rows, active, history = cast(
         tuple[dict[str, list[ScopedRow]], list[DecisionRecord], dict[str, RecordHistory]],
         await gather_or_cancel(
-            records.decision_rows_in_scope(org, namespace, keys, scope=scope),
+            records.decision_rows_in_scope(org, namespace, keys, scope=scope, labelled=True),
             records.active_decision_records(org, namespace, keys),
             records.decision_record_history(org, namespace, keys),
         ),
     )
     current = _current(active)
-    return {
-        (namespace, k): _view(rows[k], current.get(k), history.get(k), scope)
-        for k in keys
-        if k in rows
-    }
+    found: dict[Ref, ReaderView] = {}
+    for k in keys:
+        if k not in rows:
+            continue
+        found[(namespace, k)] = view = _view(rows[k], current.get(k), history.get(k), scope)
+        if view.readable:
+            _note(rows[k], current.get(k) or history.get(k))
+    return found
 
 
 def _view(
@@ -359,6 +368,21 @@ def _view(
         stage=svc.stage_of(current.proposed, rec) if current is not None else "",
         writer=writer,
     )
+
+
+def _note(rows: Sequence[ScopedRow], record: DecisionRecord | RecordHistory | None) -> None:
+    """Note on the run's record what a readable view rests on, beside the rows the reply
+    notes (`request_work.note_served_aside`), each with its label columns: the rows in the
+    reader's scope that make the key readable and name its last writer, and the record
+    whose text it serves (`_view`), if any."""
+    for r in rows:
+        request_work.note_served_aside(
+            r.namespace, label_set_id=r.label_set_id, reach_removed=r.reach_removed
+        )
+    if record is not None:
+        request_work.note_served_aside(
+            record.namespace, label_set_id=record.label_set_id, reach_removed=record.reach_removed
+        )
 
 
 async def resolve_refs(
