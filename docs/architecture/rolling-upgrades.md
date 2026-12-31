@@ -32514,7 +32514,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_deep_evidence_replaced_links.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1234. **`namespace.restore` leaves out a decision's or another kind's row whose label is
+1236. **`namespace.restore` leaves out a decision's or another kind's row whose label is
       stored apart, and counts it** (no migration; no wire field removed). N's restore plans
       each payload row's label as N-1 does, then leaves out a decision's, requirement's,
       hypothesis's or experiment's row, or a row tagged a decision, whose label names a
