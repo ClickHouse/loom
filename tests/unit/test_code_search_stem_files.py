@@ -106,21 +106,36 @@ async def test_one_defining_chunk_keeps_its_fan_in_and_retrieval_legs(
 
 
 @pytest.mark.parametrize(
-    "fault",
-    ["test", "docs", "ci", "generated", "suffix", "no id", "unrelated chunk", "missing symbol"],
+    "path",
+    [
+        "tests/parse.ts",
+        "e2e/parse.ts",
+        "cypress/parse.ts",
+        "Tests/ParserTests/Parse.swift",
+        "fixtures/parse.ts",
+        "testdata/parse.go",
+        "generated/parse.ts",
+        "docs/parse.ts",
+        ".github/actions/parse.ts",
+    ],
 )
+async def test_only_source_files_reach_the_outline_lookup(
+    monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    monkeypatch.setattr(settings, "code_fusion_signals", True)
+    repo = _Source(path)
+    result = await _results(repo)
+    assert result.units
+    assert all(u.path != path for u in result.units)
+    assert repo.reads == 1
+
+
+@pytest.mark.parametrize("fault", ["suffix", "no id", "unrelated chunk", "missing symbol"])
 async def test_a_filename_alone_cannot_promote_a_chunk(
     monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     monkeypatch.setattr(settings, "code_fusion_signals", True)
-    repo = _Source(
-        {
-            "test": "tests/parse.ts",
-            "generated": "generated/parse.ts",
-            "docs": "docs/parse.ts",
-            "ci": ".github/actions/parse.ts",
-        }.get(fault, "src/parse.ts")
-    )
+    repo = _Source()
     if fault == "suffix":
         repo.name = "safeParse"
     if fault == "missing symbol":
