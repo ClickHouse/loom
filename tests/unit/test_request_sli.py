@@ -1722,6 +1722,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A namespace's label settings are served either way; this picks which namespaces
         # of its default label are named and which only counted.
         ("server/identity/app/label_settings.py", "settings_out_of", never),
+        # A consent to the org's embedding route is its namespace's own admin's to give: a
+        # role that cannot be read refuses the write with a 503 (BACKEND_UNAVAILABLE), which
+        # the request's row already counts as the server's.
+        ("server/identity/app/embedding_route_opt_in.py", "admit", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer
