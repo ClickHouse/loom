@@ -977,14 +977,18 @@ thread's stack ([a pass holds the workers' event
 loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
 stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
 
-A stop with the renewals current (a shutdown, a hand-over) is not a lapse, and its cut
-passes run again at once after a restart, reruns included. A workers child reads no lapse
-either: its passes run in a process of their own and cannot hold the loop or the GIL its
-parent renews on. When a lapse cuts a pass:
+A hand-over stops the workers with the renewals current and is not a lapse. A shutdown ends
+the lease loop's renewals first and stops the workers only after the listeners and the
+instance row's stop write, so a lapse is judged as the renewals stood when the loop ended:
+the time the shutdown then takes does not count. The passes a hand-over cuts, or a shutdown
+whose renewals were current when the loop ended, run again at once after a restart, reruns
+included. A workers child reads no lapse either: its passes run in a process of their own
+and cannot hold the loop or the GIL its parent renews on. When a lapse cuts a pass:
 
-- a pass whose own hold ended within T/2 before the cut is recorded `failed` with `LoopHeld`
-  and waits at least its interval, so it lapses the lease once a run while the passes cut
-  with it run again at once;
+- a pass whose own hold ended within T/2 before the lapse was judged (the cut, or on a
+  shutdown the end of the lease loop) is recorded `failed` with `LoopHeld` and waits at
+  least its interval, so it lapses the lease once a run while the passes cut with it run
+  again at once;
 - a rerun records its interval when any hold came within T/2, or under ClickHouse-only,
   where nothing watches the loop and a step that keeps the GIL starves the Keeper renewal
   thread unseen. So a holder that no cut pass is named for (a request, a sharded worker,
@@ -1224,6 +1228,9 @@ These are such reads and tasks, each named by its query tag:
 - the review brief's conventions call (`code.review_brief.conventions`);
 - a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
 - the coverage sources read (`knowledge.coverage_sources`);
+- the read of an org's extractor serving index (`knowledge.extractor_serving`);
+- a namespace's health audit for its context packs (`memory.namespace_health`);
+- the key axis probe of a namespace's key reuse (`memory.key_axis_probe`);
 - the copy stamps read (`knowledge.copy_stamps`) and the withhold read
   (`copy_withheld_sources`), which decide the source copies a read leaves out;
 - a bot's spend read for its daily cost bound (`budget.bot_spend`);
@@ -1687,9 +1694,10 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 must never bring back what an erasure reached. An erasure leaves its own marks: it stamps
 every chunk of its scope, a deleted document's too, and supersedes a live row in place.
 Restore also reads the erasure ledger for an erasure that may reach the document and had
-not finished when the document was written: of its namespace, of a namespace list naming
-it, or of the user who wrote the restored revision (of any user, for the live leftovers of
-a cut-off restore, which no signature ties to a writer).
+not finished when the document was written: of its namespace (the target's, for a
+document a labelled write stored in the target's derived shadow), of a namespace list
+naming it, or of the user who wrote the restored revision (of any user, for the live
+leftovers of a cut-off restore, which no signature ties to a writer).
 
 It reads the ledger before writing the row and again after: when the second read finds an
 erasure, it takes back what it wrote, and it does the same when anything fails once it

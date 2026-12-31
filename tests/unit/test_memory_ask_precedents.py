@@ -799,14 +799,15 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     assert await _shape(_input(), base) == await _shape(_input(), at_default)
     assert await _shape(_input(), base) != await _shape(_input(), allow)
     # At every default the digest is the request's, its label scope's, the mark of the
-    # probation hold and the mark that its ask read no raw turn alone, with no settings
-    # key: a release that adds a setting keeps the stored precedents.
+    # probation hold and the marks that are always set alone, with no settings key: a
+    # release that adds a setting keeps the stored precedents.
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     request = _input().model_dump(exclude=excluded, exclude_defaults=True)
     request["label_scope"] = {"beside": []}
     request["held_turns"] = True
     request["read_no_turn"] = True
     request["side_reads_in_bounds"] = True
+    request["ranked_rows_in_scope"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
     assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -833,12 +834,42 @@ async def test_ask_shape_marks_the_probation_hold() -> None:
     unmarked["label_scope"] = {"beside": []}
     unmarked["read_no_turn"] = True
     unmarked["side_reads_in_bounds"] = True
+    unmarked["ranked_rows_in_scope"] = True
     marked = digest({**unmarked, "held_turns": True})
     off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
     assert marked != digest(unmarked) != off
     for live in (hold_on, hold_off):
         assert await ask_shape_sha256(_input(), live, held_out=True) == marked
         assert await ask_shape_sha256(_input(), live, held_out=False) == off
+
+
+async def test_a_precedent_is_keyed_apart_from_one_stored_by_the_rows_of_its_window_alone() -> None:
+    """Every shape a precedent is keyed by carries the mark that the scopes of its key
+    read every ranked row of its ask, the rows its window leaves out among them. A build
+    that reads the rows of the window alone against those scopes hashes the same shape
+    without the mark, so its precedents are matched by no ask of this build, and this
+    build's by none of its asks. Fails when the shape of an ask is the one such a build
+    hashes for it."""
+    from server.core.label_scope import LabelScope
+    from server.memory.app.ask.handler import ask_shape_sha256
+    from server.settings import Settings
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    asked = MemoryAskInput(org="o", namespace="ns", agent="a", query="what did we decide?")
+    scopes = {"ns": LabelScope(targets=("ns",))}
+    live = Settings(_env_file=None)  # type: ignore[call-arg]
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = asked.model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    unmarked["held_turns"] = True
+    unmarked["read_no_turn"] = True
+    unmarked["side_reads_in_bounds"] = True
+    hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
+    assert hashed == digest({**unmarked, "ranked_rows_in_scope": True})
+    assert hashed != digest(unmarked)
 
 
 @pytest.mark.asyncio
@@ -1200,14 +1231,14 @@ async def test_an_unmoved_namespace_serves_the_precedent_without_retrieving(fast
 
 @pytest.mark.asyncio
 async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_alone(
-    fast_env, settings_override
+    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Four ranked rows and a window of two, the fourth row stored in `b`: the precedent
-    lists the third and the fourth under `named`, and the same ask, sent again, is served
-    before retrieval. Both reads of the rows, the store's and the one before retrieval,
-    ask for the keys `m1` and `m2` alone, and the read of the last writes for `ns` and its
-    shadow. Fails when the read before retrieval reads a row listed under `named` again,
-    or reads the write marks of `b`."""
+    """Four ranked rows and a window of two, the fourth row stored in `b`, for an ask that
+    reads `ns` and `b`: the precedent lists the third and the fourth under `named`, and
+    the same ask, sent again, is served before retrieval. Both reads of the rows, the
+    store's and the one before retrieval, ask for the keys `m1` and `m2` alone, and the
+    read of the last writes for the namespaces the key reads and their shadows. Fails
+    when the read before retrieval reads a row listed under `named` again."""
     from tests.unit.test_memory_ask import _hit
 
     fast_env.hits += [
@@ -1215,7 +1246,8 @@ async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_al
         _stored_in(_hit("m4", excerpt="repainted the door"), "b"),
     ]
     settings_override(memory_ask_context_memories=2, memory_ask_recency_weight=0.0)
-    first = await _ask()
+    _fan_out(monkeypatch, "ns", "b")
+    first = await _ask(namespace_scope="all_mine")
     assert first.source == "synthesized" and fast_env.searches == 1
     stored = fast_env.inserts[0]
     assert (stored["window_namespaces"], stored["window_keys"], stored["window_sha256"]) == (
@@ -1223,11 +1255,11 @@ async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_al
         ["m4", "m1", "m2", "m3"],
         [pure.NAMED, H1, H2, pure.NAMED],
     )
-    second = await _ask()
+    second = await _ask(namespace_scope="all_mine")
     assert second.route_reason == "precedent:unmoved:reused=1"
     assert fast_env.searches == 1 and len(fast_env.llm.calls) == 1
     assert fast_env.evidence_reads == [["m1", "m2"], ["m1", "m2"]]
-    assert fast_env.mark_reads == [["ns", "ns~derived"]]
+    assert fast_env.mark_reads == [["b", "b~derived", "ns", "ns~derived"]]
     reused = fast_env.inserts[-1]
     assert reused["reuse_count"] == 1
     for column in ("window_namespaces", "window_keys", "window_sha256"):
@@ -1788,6 +1820,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     shape["held_turns"] = True
     shape["read_no_turn"] = True
     shape["side_reads_in_bounds"] = True
+    shape["ranked_rows_in_scope"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)
@@ -1844,6 +1877,16 @@ def two_readers(fast_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def _stored_in(hit: Any, namespace: str) -> Any:
     hit._row_namespace = namespace
     return hit
+
+
+def _fan_out(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> None:
+    """The caller's fan-out, which an `all_mine` ask reads, is `namespaces`."""
+    from server.auth import fanout
+
+    async def resolve(org: str, *_a: Any, **_k: Any) -> fanout.Fanout:
+        return fanout.Fanout(org=org, namespaces=namespaces, cap=10)
+
+    monkeypatch.setattr(fanout, "resolve_fanout", resolve)
 
 
 @pytest.mark.asyncio

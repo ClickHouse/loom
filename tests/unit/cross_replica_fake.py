@@ -144,9 +144,13 @@ class FakeReplica:
         rows = await self.query_all(sql, params)
         return rows[0] if rows else None
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, settings: Any = None
+    ) -> Any:
         p = params or {}
         self.cluster.statements.append((self.name, sql))
+        if "FROM loom.move_partitions" in sql:  # `absorbs_here.unlanded`: no absorb here
+            return []
         if "FROM system.tables" in sql:
             return [{"engine": "KeeperMap"}] if p.get("table") == "_migration_lock" else []
         if "FROM loom._migration_lock" in sql:

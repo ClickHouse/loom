@@ -128,6 +128,61 @@ def test_an_unread_summary_hides_every_row_that_carries_an_entry() -> None:
     assert params["ls_a"] == ["r#0"]
 
 
+@pytest.mark.parametrize(
+    ("request_holds", "owner_holds", "unverified", "admitted"),
+    [
+        ({"r#0"}, None, (True, False), {"r"}),
+        ({"r#0", "s#0"}, {"r#0"}, (True, True), {"r"}),
+        (None, {"s#0"}, (False, True), {"s"}),
+        (None, None, (False, False), {"r", "s"}),
+    ],
+    ids=["request_unread", "both_unread", "owner_unread", "both_read"],
+)
+def test_a_scope_narrowed_by_anothers_removals_keeps_only_what_both_hold(
+    request_holds: set[str] | None,
+    owner_holds: set[str] | None,
+    unverified: tuple[bool, bool],
+    admitted: set[str],
+) -> None:
+    """`with_removals_of`: a run with nobody present reads its source in the request's
+    label scope narrowed by the owner's. Where a scope's removals are unread it keeps only
+    the entries it holds (`allowed`), so the narrowed scope keeps an entry every unread one
+    holds, and is unverified where either is. Fails when the narrowed scope keeps an entry
+    one of them leaves out, or drops the request's `allowed` when only it is unread."""
+
+    def scope(holds: set[str] | None, unread_removals: bool) -> LabelScope:
+        if holds is None:
+            return LabelScope(targets=("t",))
+        return LabelScope(
+            targets=("t",),
+            summary_unread=True,
+            allowed=frozenset(holds),
+            removals_unverified=unread_removals,
+        )
+
+    merged = label_scope.with_removals_of(
+        scope(request_holds, unverified[0]), scope(owner_holds, unverified[1])
+    )
+    rows = {h: {"namespace": "t", "reach_removed": [f"{h}#0:default_label"]} for h in "rs"}
+    assert {h for h, row in rows.items() if label_scope.admits(row, merged)} == admitted
+    assert label_scope.admits({"namespace": "t", "reach_removed": []}, merged)
+    assert merged.summary_unread is (request_holds is not None or owner_holds is not None)
+    assert merged.removals_unverified is any(unverified)
+
+
+def test_a_scope_narrowed_by_anothers_removals_leaves_out_what_either_leaves_out() -> None:
+    """An entry either scope leaves out is left out, per target. Fails when the narrowed
+    scope keeps a row the owner's scope leaves out."""
+    request = LabelScope(targets=("t",), unheld={"t": ("r#0:default_label",)})
+    owner = LabelScope(targets=("t",), unheld={"t": ("s#0:default_label",)})
+    merged = label_scope.with_removals_of(request, owner)
+    assert dict(merged.unheld) == {"t": ("r#0:default_label", "s#0:default_label")}
+    for h in "rs":
+        assert not label_scope.admits(
+            {"namespace": "t", "reach_removed": [f"{h}#0:default_label"]}, merged
+        )
+
+
 def test_an_org_wide_read_leaves_out_the_reserved_names_and_never_serves_a_shadow() -> None:
     """Fails when an org-wide condition keeps a reserved name, reads no removal term for a
     target with unheld entries, or renders a shadow term; or when `admits` keeps a shadow
