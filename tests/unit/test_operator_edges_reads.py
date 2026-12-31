@@ -411,8 +411,8 @@ async def test_where_no_row_can_be_hidden_the_edges_alone_are_read() -> None:
     assert "loom.memory" not in sent["plain"]
     assert "FROM loom.memory FINAL" in sent["narrowed"]
     assert "user_id = {scope_uid:String}" in sent["narrowed"]
-    # Only an empty set of keys is handed the index: it prunes no granule of the
-    # namespace, and analysing it costs more than the scan.
+    # Only a set of at most one key is handed the index: a larger one prunes no granule of
+    # the namespace, and analysing it costs more than the scan.
     assert "use_index_for_in_with_subqueries_max_values = 1)" in sent["labelled"]
 
 

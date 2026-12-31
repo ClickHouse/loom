@@ -285,7 +285,7 @@ _SERVED: Final = "/*served*/"
 # key, so a set of keys spread over the namespace prunes no granule, nor does the
 # `memory_key_bloom` skip index under FINAL, and analysing the set costs more than the
 # scan: in practice this is a scan of the namespace's rows, whatever the number of edges.
-# Only an empty set, which prunes every granule, is handed the index.
+# Only a set of at most one key is handed the index, so an empty one prunes every granule.
 _SERVED_KEYS = """
             SELECT memory_key FROM loom.memory FINAL
             WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL/*scope*/

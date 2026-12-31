@@ -2258,11 +2258,13 @@ The other labelled tables follow the same placement:
   of a row the caller may not read answers as no edge. The walk's edge reads take the same
   condition (`operator_edges._served_only`): a window's edges, where a window ends, and the
   edges into a key it is asked about, so such an edge neither fills the prefilter nor dates
-  an upstream's change. The condition reads the namespace's rows under FINAL, about one
-  scan of them a statement. In an org that holds no labelled row, a request not bound below
-  the namespace reads the edges alone. Under the Postgres authority the condition judges
-  ClickHouse's copy, so a row whose head there took a removal or moved into the shadow
-  still counts until its revision is published. `memory.chain`, which
+  an upstream's change. The condition applies in every namespace of an org that has
+  stored a label set or holds a removal entry (`label_scope.may_hold_labelled_rows`
+  answers per org), and to a request bound below the namespace; it reads the namespace's
+  rows under FINAL, about one scan of them a statement. Elsewhere the reads take the edges
+  alone. Under the Postgres authority the condition judges ClickHouse's copy, so a row
+  whose head there took a removal or moved into the shadow still counts until its revision
+  is published. `memory.chain`, which
   shows one row, reads the same lists (`ladder_versions_by_name`) and selects the label
   columns whatever the condition reads, since it notes each version, but each list is cut
   alone, at a hidden head too: the chain times and judges a row by its own name's versions,

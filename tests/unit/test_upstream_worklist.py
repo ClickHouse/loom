@@ -17,6 +17,7 @@ when `upstream_key` is taken beside another kind.
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -32,6 +33,7 @@ from server.memory.app import upstream, upstream_worklist
 from server.memory.domain.upstream import Edge, Version, counted
 from server.memory.domain.worklist import Caller
 from server.memory.store import operator_edges, upstream_reads
+from tests.unit.clock_fake import ManualClock
 
 pytestmark = pytest.mark.upstream_edges
 
@@ -362,6 +364,47 @@ async def test_health_answers_a_floor_when_cut_and_null_when_unread(
     count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
     assert (count, store.reads) == ((None, False, None), [])
     assert degraded == [("memory.health", "upstream_unavailable")] * 3
+
+
+@pytest.mark.parametrize(
+    ("took", "left", "walks"),
+    [
+        (upstream_worklist.HEALTH_SLICE_S, 1.0, False),
+        (0.1, 1.0, True),
+        # What is left of the budget less the margin is the slice: about 0.05 seconds.
+        (0.06, 0.07, False),
+        (0.04, 0.07, True),
+    ],
+)
+async def test_health_starts_no_walk_after_a_check_that_took_its_slice(
+    store: Store, monkeypatch: pytest.MonkeyPatch, took: float, left: float, walks: bool
+) -> None:
+    """Fails when `memory.health` starts the walk after a counted-edge check that took the
+    whole slice: each window of the walk reads at least what the check read, so the walk
+    is cut before its first window answers, and the count answers the floor the cut walk
+    would, with no read sent."""
+    store.rests("dep/0", "up/0", 1)
+    clock = ManualClock()
+    slices: list[float] = []
+
+    async def any_counted_edge(*_: Any, **__: Any) -> bool:
+        clock.advance(took)
+        return True
+
+    async def evaluate(*_: Any, slice_s: float, **__: Any) -> upstream_worklist.Evaluation:
+        slices.append(slice_s)
+        return upstream_worklist.Evaluation([], False)
+
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(operator_edges, "any_counted_edge", any_counted_edge)
+    monkeypatch.setattr(upstream_worklist, "evaluate", evaluate)
+    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: left)
+    count = await upstream_worklist.count_upstream_flagged("o", "n", scope=WHOLE_NAMESPACE)
+    slice_s = min(upstream_worklist.HEALTH_SLICE_S, left - upstream_worklist.HEALTH_MARGIN_S)
+    if walks:
+        assert (count, slices) == ((0, False, True), [pytest.approx(slice_s)])
+    else:
+        assert (count, slices) == ((0, True, True), [])
 
 
 async def test_the_edge_check_runs_inside_what_is_left_of_the_op_budget(

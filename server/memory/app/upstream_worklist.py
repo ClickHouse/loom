@@ -21,12 +21,14 @@ whose history cannot be read whole is neither listed nor counted, and the answer
 the edges out of a key that holds a live row the reader reads inside its scope
 (`operator_edges._served_only`), and a window ends past `SCAN_ROWS` of those: a row hidden
 from the reader neither makes the walk run, nor fills a window's prefilter, nor dates an
-upstream's change, nor turns `memory.health`'s `upstream_edges` true. Elsewhere (an org
-that holds no labelled row, read by a request not bound below the namespace) every
-counted edge counts, one out of a key no live row holds too. A namespace with no edge the
-walk takes answers after one statement (`any_counted_edge`), sent within what is left of
-the op's budget less the margin the reads after it keep (`_check_bound`); the walk's slice
-is taken from what that statement leaves.
+upstream's change, nor turns `memory.health`'s `upstream_edges` true. That is every
+namespace of an org that has stored a label set or holds a removal entry
+(`label_scope.may_hold_labelled_rows` answers per org), and any request bound below the
+namespace. Elsewhere every counted edge counts, one out of a key no live row holds too.
+A namespace with no edge the walk takes answers after one statement (`any_counted_edge`),
+sent within what is left of the op's budget less the margin the reads after it keep
+(`_check_bound`); the walk's slice is taken from what that statement leaves, and
+`memory.health` starts no walk after one that took the whole slice.
 
 The lister reads with sequential consistency, so a list read after a settle answered shows
 it settled on any replica. Its count reads plainly, unless the caller already reads with
@@ -42,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -369,7 +372,9 @@ async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters
     statement where the namespace holds no edge the walk takes (`any_counted_edge`), else
     a count bounded by what is left of `memory.health`'s budget, at most `HEALTH_SLICE_S`,
     and a floor when cut. That statement runs within what is left of the budget less
-    `HEALTH_MARGIN_S`, and one cut answers as one that failed."""
+    `HEALTH_MARGIN_S`, and one cut answers as one that failed. A check that took the whole
+    slice answers the floor without starting the walk."""
+    started = time.monotonic()
     try:
         with plain_reads(), _check_bound("memory.health", HEALTH_MARGIN_S):
             edges = await operator_edges.any_counted_edge(org, namespace, scope=scope)
@@ -379,7 +384,10 @@ async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters
     if not edges:
         return UpstreamCount(0, False, False)
     slice_s = min(HEALTH_SLICE_S, request_time_left_s("memory.health") - HEALTH_MARGIN_S)
-    if slice_s <= 0:
+    # Each window of the walk reads at least what the check read: where a row may be hidden,
+    # the same scan of the namespace's rows for the served keys; elsewhere more edge rows.
+    # A check that took the slice leaves a walk cut before its first window answers.
+    if time.monotonic() - started >= slice_s:
         return UpstreamCount(0, True, True)
     try:
         found = await evaluate(
