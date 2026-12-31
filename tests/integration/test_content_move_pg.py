@@ -1280,6 +1280,15 @@ def _one_a_bucket(count: int, name: str = "spread") -> list[str]:
     return [found[b] for b in range(count)]
 
 
+def _near_first(monkeypatch: pytest.MonkeyPatch, entry: content_directory.Entry) -> None:
+    """Every search's query vector: in the first document's cluster."""
+
+    async def near(_text: str, _model: str, *, reads: Any) -> list[float]:
+        return [float(x) for x in _query(entry, 0, 1)]
+
+    monkeypatch.setattr(content_embedding, "documents_vector", near)
+
+
 async def _with_vectors(entry: content_directory.Entry, uris: list[str], first: int = 0) -> None:
     vectors = []
     for i, uri in enumerate(uris, first):
@@ -1378,10 +1387,7 @@ async def test_a_namespace_larger_than_a_shard_spreads_over_three_shards_by_buck
     assert await cw.submit(entry, writes) == [None] * len(writes)
     await _with_vectors(entry, uris)
 
-    async def near(_text: str, _model: str) -> list[float]:
-        return [float(x) for x in _query(entry, 0, 1)]
-
-    monkeypatch.setattr(content_embedding, "documents_vector", near)
+    _near_first(monkeypatch, entry)
     # Every bucket of a namespace on one shard moves by default; a split names its buckets,
     # by default to the org's dedicated shard.
     with pytest.raises(ShardRefused, match="start or end"):
@@ -1543,10 +1549,7 @@ async def test_a_split_cut_short_goes_on_and_is_not_set_back_once_its_drop_is_cl
     shas = sorted({_sha(t) for t in texts.values()})
     await on_a.insert("document_blobs", [{**names, **blob, "sha256": s} for s in shas])
 
-    async def near(_text: str, _model: str) -> list[float]:
-        return [float(x) for x in _query(entry, 0, 1)]
-
-    monkeypatch.setattr(content_embedding, "documents_vector", near)
+    _near_first(monkeypatch, entry)
 
     async def finds(caller: frozenset[bytes]) -> set[str]:
         answer = await content_search.search(org, ["docs"], "spread", caller, limit=50)
@@ -1668,10 +1671,7 @@ async def test_each_shard_a_split_spans_comes_back_from_its_backup_with_its_buck
     originals = [{**names, **blob, "sha256": _sha(t)} for t in texts.values()]
     await on_a.insert("document_blobs", originals)
 
-    async def near(_text: str, _model: str) -> list[float]:
-        return [float(x) for x in _query(entry, 0, 1)]
-
-    monkeypatch.setattr(content_embedding, "documents_vector", near)
+    _near_first(monkeypatch, entry)
     drop = content_move._drop_source
 
     async def backed_up_first(run: Any, backup: str) -> None:
@@ -1726,16 +1726,13 @@ async def test_a_restore_of_one_org_on_a_splits_source_waits_for_the_drops_claim
     texts = {uri: f"spread notes {i}" for i, uri in enumerate(_one_a_bucket(4))}
     entry = await _spread_four(org, a, texts)
 
-    async def near(_text: str, _model: str) -> list[float]:
-        return [float(x) for x in _query(entry, 0, 1)]
-
     async def waits(_run: Any, _backup: str) -> str:
         return "a backup"
 
     async def backup_of(_shard: Any, _backup: str) -> tuple[str, datetime]:
         return "a backup", datetime.now(UTC)
 
-    monkeypatch.setattr(content_embedding, "documents_vector", near)
+    _near_first(monkeypatch, entry)
     monkeypatch.setattr(content_move, "_backed_up", waits)
     monkeypatch.setattr(content_restore, "_backup_of", backup_of)
     run = await restore_store.start_run(a, org, "a backup", datetime.now(UTC))
@@ -1798,13 +1795,10 @@ async def test_a_claimed_split_drops_its_source_copy_after_a_whole_restore_of_it
     texts = {uri: f"spread notes {i}" for i, uri in enumerate(_one_a_bucket(4))}
     entry = await _spread_four(org, a, texts)
 
-    async def near(_text: str, _model: str) -> list[float]:
-        return [float(x) for x in _query(entry, 0, 1)]
-
     async def cut_drop(*_a: Any, **_kw: Any) -> None:
         raise ConnectionError("the source shard went away mid-drop")
 
-    monkeypatch.setattr(content_embedding, "documents_vector", near)
+    _near_first(monkeypatch, entry)
     drop_buckets = content_moves.drop_buckets
     monkeypatch.setattr(content_moves, "drop_buckets", cut_drop)
     with pytest.raises(ConnectionError):
