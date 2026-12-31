@@ -1263,10 +1263,11 @@ async def test_the_owners_next_write_after_a_write_that_stored_nothing_keys_as_i
     delete's effects never ran, is live. A write whose row is known not to have landed
     (never sent, or found absent when read back) puts back the record the end stored as
     one no parse carries on from, a tombstone once the end ran the delete's effects
-    (`EndedLineage.take_back`), and an end cut before that record leaves it live, so the owner's write carries its section keys. A row that
-    may have landed, or an end whose record insert may have landed, leaves it as one no
-    parse carries on from (`document_parses.left_behind`), so the owner's write keys its
-    text as a first write does. Its record is current, at its version."""
+    (`EndedLineage.take_back`), and an end cut before that record leaves it live, so the
+    owner's write carries its section keys. A row that may have landed, or an end whose
+    record insert may have landed, leaves it as one no parse carries on from
+    (`document_parses.left_behind`), so the owner's write keys its text as a first write
+    does. Its record is current, at its version."""
     docs, seam = _world(monkeypatch)
     await _counting(docs, seam, monkeypatch)
     first = await _first_keys(docs, seam)

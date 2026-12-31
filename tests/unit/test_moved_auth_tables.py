@@ -417,15 +417,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/sso_links.py:reached_by_sso": "pg:server.auth.pg_sso_links.reached",
         "server/auth/sso_links.py:reaching": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/sso_links.py:linked": "pg:server.auth.pg_sso_links.linked",
-        "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
         "server/auth/sso_links.py:_write": "pg:server.auth.pg_sso_links.write",
         "server/auth/sso_links.py:copy_step": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
-        # The readers' ClickHouse-only statements (`_READER_SQL`, `_READERS_SQL`), and their
-        # Postgres forms (`reader_rows`, `reader_rows_many`), which `resolve_reader` and
-        # `resolve_readers` send instead.
-        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim_people.py:_Decision.linked_since": (
@@ -438,7 +433,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/consolidate_people.py:_contacts": "ch_only",
         "server/cli/instance_import.py:_links": "pg:server.auth.pg_sso_links.insert_new",
         # The org's links, which VERIFIED_EMAIL_SQL and ClickHouse's own reads of the links
-        # take; the Postgres ones read pg_grants.VERIFIED_EMAIL and pg_sso_links.
+        # take (`reader_identity`'s two statements, `sso_links.forget_account`). Under
+        # Postgres they read pg_grants.VERIFIED_EMAIL and pg_sso_links (`reader_rows`,
+        # `reader_rows_many`, `forget`).
         "server/core/grant_sql.py:org_links_sql": "ch_only",
         "server/core/backup_groups.py:<module>": "classification",
         "server/core/governance_replay.py:<module>": "classification",

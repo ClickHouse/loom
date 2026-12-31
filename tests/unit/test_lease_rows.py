@@ -452,7 +452,8 @@ _DIRECT_USERS = {
     "server/boot.py": "the boot's check that the KeeperMap table exists, and the `keeper` "
     "readiness check's read of a key no lease takes",
     "server/cli/cell_move_content.py": "an org's move reads the writer leases the source cell's "
-    "processes hold, and deletes their rows once the org has left it",
+    "processes hold, and deletes their rows once the org has left it, and reads the backup "
+    "lease of a shard",
     "server/cli/cell_prepare.py": "the cell probe's nonce, written by the prepare",
     "server/cli/cell_restore_stores.py": "the restore's read of the cell probe's nonce",
     "server/cli/doctor.py": "the doctor's check that the KeeperMap table exists",

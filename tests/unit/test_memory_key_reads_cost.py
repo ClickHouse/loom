@@ -59,8 +59,8 @@ KEY = f"k_{4321 % 97}_{4321 % 89}"
 
 class Measured:
     """A client over the database kept under `path` that keeps the rows each statement
-    read, on one thread: a FINAL read split between threads reads the granules at each
-    split twice."""
+    read, on one thread: a FINAL read on several threads can read more rows for the same
+    key."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
