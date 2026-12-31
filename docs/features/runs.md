@@ -3129,7 +3129,10 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   passages, or a key with more versions, lists `cut` under its kind in `coverage` and
   leaves `truncated` false: the list holds the item, and `keys` reaches no more of it. A
   revision that names a version older than those 512 answers `match: "none"` unless a
-  version the caller may read holds its content hash. The 32 passages are those
+  version the caller may read holds its content hash. The versions it lists of the
+  `keys`, of every writer and hidden ones included, are at most 525,312 a call; past
+  that it is refused with 422 and asks for fewer `keys` or to leave out a key that too
+  many writers hold. The 32 passages are those
   of the newest ingestions the run read, and a revision whose passages all fall past
   them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item,

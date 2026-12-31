@@ -1610,6 +1610,38 @@ async def test_a_run_s_receipts_read_as_without_the_hidden_versions_of_their_key
     assert with_hidden == without
 
 
+@pytest.mark.parametrize("shape", ["another_identity", "between", "named"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_receipt_a_hidden_version_may_stand_for_answers_none_beside_today_s_version(
+    receipts: Any, way: str, shape: str
+) -> None:
+    """A receipt the run may have been served a hidden version for answers `match:
+    "none"` where the namespace without that version answers with the nearest readable
+    version, and the item's `now` is today's readable version, as in that namespace: a
+    receipt of a version the history does not hold above a hidden version of another
+    identity (`another_identity`) or above a hidden version of the identity of the
+    readable one, between the two (`between`), and a receipt that names the hidden
+    version (`named`). Fails when the ladder's rung answers with the hidden version: its
+    read is dropped, and with it the item's `now`, judged under its identity."""
+    served = _LONG_FROM
+    readable = ((_readable(way, version=served), ""),)
+    if shape == "another_identity":
+        hidden = ((_hidden(way, version=served - _STEP, agent="b"), ""),)
+        seen = (("", served + _STEP),)
+    else:
+        hidden = ((_hidden(way, version=served + _STEP), ""),)
+        seen = (("", served + (2 if shape == "between" else 1) * _STEP),)
+    (floors, revisions, now, gaps, nearest), _ = await receipts((*readable, *hidden), seen)
+    (_, revisions_without, now_without, _, _), _ = await receipts(readable, seen)
+    [revision], [without] = revisions, revisions_without
+    assert without["match"] == "nearest_version"
+    assert without["served"]["version"] == str(served)
+    assert revision["match"] == "none" and revision["served"] is None and not nearest
+    assert now == now_without
+    assert (now["found"], now["version"]) == (True, str(served))
+    assert floors == {} and ("memory", "cut", None) not in gaps
+
+
 @pytest.mark.parametrize("way", _HIDDEN)
 async def test_a_ladder_lists_an_identity_down_to_its_last_readable_version(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch, way: str
@@ -1657,6 +1689,15 @@ async def _ladder(clickhouse: Any, versions: tuple[tuple[str, str], ...], keys: 
     return {key: [v for _, v, _, _ in rows] for key, rows in listed.items()}, floors
 
 
+# The hint of a ladder refused as too broad: a key alone can take it past its rows.
+_LADDER_REFUSED = r"narrow it \(fewer keys, or leave out a key that too many writers hold\)"
+
+
+async def _plain(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+    """A label scope with nothing to leave out."""
+    return LabelScope(targets=targets)
+
+
 async def test_a_ladder_past_its_rows_is_refused_as_too_broad(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1668,7 +1709,7 @@ async def test_a_ladder_past_its_rows_is_refused_as_too_broad(
     listed, _ = await _ladder(clickhouse, _ladder_rows(1, 3), ["m"])
     assert len(listed["m"]) == 4
     monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
-    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
+    with pytest.raises(ValidationError, match=_LADDER_REFUSED):
         await _ladder(clickhouse, _ladder_rows(1, 3), ["m"])
 
 
@@ -1684,36 +1725,62 @@ async def test_the_statements_of_a_ladder_share_its_rows(
     listed, _ = await _ladder(clickhouse, versions, ["m1", "m2"])
     assert [len(listed[key]) for key in ("m1", "m2")] == [3, 3]
     monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 5)
-    with pytest.raises(ValidationError, match=r"narrow it \(fewer keys\)"):
+    with pytest.raises(ValidationError, match=_LADDER_REFUSED):
         await _ladder(clickhouse, versions, ["m1", "m2"])
 
 
-async def test_a_ladder_has_a_budget_that_grows_with_its_keys(
-    clickhouse: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "plain"])
+async def test_a_ladder_of_a_key_many_writers_hold_is_refused_under_every_scope(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, labelled: bool
 ) -> None:
-    """With a budget of three rows for each key, a ladder of two keys, each a readable
-    version under two hidden ones, answers: six rows, under the budget of two keys.
-    Fails when a ladder's budget does not grow with its keys: three rows refuse it."""
-    monkeypatch.setattr(past_time.store, "WALK_KEYS_MAX", 1)
+    """A key three writers hold, each with one readable version and nothing hidden,
+    answers with its three versions under a ladder of three rows and is refused under
+    one of two, under a label scope and under a scope with nothing to leave out alike:
+    the refusal does not depend on labels. Fails when a scope with nothing to leave out
+    loads every writer's rows with no bound."""
+    if not labelled:
+        monkeypatch.setattr(label_scope, "_loader", _plain)
+    versions = tuple(
+        (_values(NS, "m", _SHARED, version=_LONG_FROM + i * _STEP, agent=agent), "")
+        for i, agent in enumerate("abc")
+    )
     monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
-    versions = (*_ladder_rows(1, 2, key="m1"), *_ladder_rows(1, 2, key="m2"))
-    listed, floors = await _ladder(clickhouse, versions, ["m1", "m2"])
-    assert [len(listed[key]) for key in ("m1", "m2")] == [3, 3] and floors == {}
+    listed, floors = await _ladder(clickhouse, versions, ["m"])
+    assert sorted(listed["m"]) == [_LONG_FROM + i * _STEP for i in range(3)] and floors == {}
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 2)
+    with pytest.raises(ValidationError, match=_LADDER_REFUSED):
+        await _ladder(clickhouse, versions, ["m"])
+
+
+@pytest.mark.parametrize("labelled", [True, False], ids=["labelled", "plain"])
+async def test_the_rows_of_a_ladder_are_those_its_statements_return(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, labelled: bool
+) -> None:
+    """With two versions a ladder lists of an identity and a ladder of three rows, a key
+    of five readable versions answers with its two newest and the floor of its cut list:
+    the statement reads five rows of the history, and its subquery names the identity
+    once for each, and returns three. Fails when the bound counts the rows the statement
+    reads, or those of the subquery, before it keeps each identity's list, which the
+    label condition and the window count over."""
+    if not labelled:
+        monkeypatch.setattr(label_scope, "_loader", _plain)
+    monkeypatch.setattr(past_time.store, "LADDER_VERSIONS", 2)
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
+    stamps = [_LONG_FROM + i * _STEP for i in range(5)]
+    versions = tuple((_values(NS, "m", _SHARED, version=v), "") for v in stamps)
+    listed, floors = await _ladder(clickhouse, versions, ["m"])
+    assert listed == {"m": [stamps[4], stamps[3]]} and floors == {"m": stamps[3]}
 
 
 async def test_a_ladder_with_nothing_to_leave_out_sends_the_plain_statement(
     clickhouse: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under a scope with nothing to leave out every version is one the request may
-    read: the ladder sends the plain statement, with no window and no row budget, and
-    lists each version as readable. Fails when it counts with the window or sends a
-    budget there, which would refuse three rows under a budget of one."""
-
-    async def plain(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets)
-
-    monkeypatch.setattr(label_scope, "_loader", plain)
-    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 1)
+    read: the ladder sends the plain statement, with no window, under the ladder's row
+    budget, and lists each version as readable. Fails when it counts with the window
+    there, or sends no budget."""
+    monkeypatch.setattr(label_scope, "_loader", _plain)
+    monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
     stamps = [_LONG_FROM + i * _STEP for i in range(3)]
     versions = tuple((_values(NS, "m", _SHARED, version=v), "") for v in stamps)
     ch = clickhouse(_receipts_db(versions))
@@ -1732,7 +1799,8 @@ async def test_a_ladder_with_nothing_to_leave_out_sends_the_plain_statement(
     ]
     assert floors == {}
     [(sql, kw)] = sent
-    assert "OVER" not in sql and "settings" not in kw
+    assert "OVER" not in sql
+    assert kw["settings"] == {"max_result_rows": 3, "result_overflow_mode": "throw"}
 
 
 # ------------------------------------------------------- what a walk's hidden rows decide
@@ -1797,4 +1865,29 @@ async def test_a_hidden_version_the_rule_passes_over_changes_no_answer(
     )
     without = await _read_key(clickhouse, (readable, today), (today,), at, _HALF_DAY)
     assert without[0][:2] == ("value", record_bound_ns(_WRITTEN))
+    assert with_hidden == without
+
+
+@pytest.mark.parametrize("verdict", ["not_retained", "pending"])
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_key_whose_versions_at_the_bound_are_hidden_and_passed_over_answers_as_without_them(
+    clickhouse: Any, way: str, verdict: str
+) -> None:
+    """About a world time before a key's first write, a read by key whose one version at
+    the record time is hidden, and which the walk passes over for its start, answers every
+    field and sends the statements the request counts, with their parameters, as the
+    namespace without that version, where no version counts at that time: `not_retained`
+    after the readable first write, and `pending` at a record time a write may still land
+    at or below. Fails when the rule takes the empty history's answer only when no
+    version at all counts: the hidden one counts, the walk passes over it and falls
+    through to `no_recorded_assertion`."""
+    hidden = _hidden(way)
+    if verdict == "not_retained":
+        today, at = _readable(way, at=_LATER), _BETWEEN
+    else:
+        # A record time inside the settle window, and today's head stamped after it.
+        today, at = _readable(way, at=_NOW), _NOW - timedelta(seconds=1)
+    with_hidden = await _read_key(clickhouse, (hidden, today), (today, hidden), at, _EARLIER)
+    without = await _read_key(clickhouse, (today,), (today,), at, _EARLIER)
+    assert without[0][:2] == (verdict, None)
     assert with_hidden == without

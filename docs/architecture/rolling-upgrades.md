@@ -29107,31 +29107,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 1126. **The versions of a key a run's receipts are matched on count only those the caller
       may read toward the 512 they list of a writer** (no migration, no setting, no wire
-      field; `past_time.ladder`, `run_as_served`). Under a label scope whose condition reads
-      label columns, N's ladder lists each identity's versions of a key down to its 512th
-      readable one, with the hidden ones above it, each hidden one with an empty content
-      hash, and reports a list as cut only past 512 readable versions. N-1 lists the newest
-      512 versions of each identity whatever their labels, with their hashes. Where a key
-      holds hidden versions, `run.reliance` with `include_content` answers differently on
-      the two builds. N serves a revision that N-1 answers `match: "none"` below a list that
-      hidden versions filled, and lists no `cut` gap under memory for it. N matches a
-      receipt's hash to a readable version where N-1 can take a newer hidden version with
-      the same hash and answer `none`, and serves the readable row of a version an identity
-      holds under both names where N-1 answers `none` beside a hidden row of it. N dates
+      field; `past_time.ladder`, `run_as_served`, `reliance.resolve`). Under a label scope
+      whose condition reads label columns, N's ladder lists each identity's versions of a
+      key down to its 512th readable one, with every hidden one above it (all of them for
+      an identity with fewer), each hidden one with an empty content hash, and reports a
+      list as cut only past 512 readable versions. N-1 lists the newest 512 versions of
+      each identity whatever their labels, with their hashes. Where a key holds hidden
+      versions, `run.reliance` with `include_content` answers differently on the two
+      builds. N serves a revision that N-1 answers `match: "none"` below a list that hidden
+      versions filled, and lists no `cut` gap under memory for it. N matches a receipt's
+      hash to a readable version where N-1 can take a newer hidden version with the same
+      hash and answer `none`, and serves the readable row of a version an identity holds
+      under both names where N-1 answers `none` beside a hidden row of it. N dates
       `superseded_at` by the next readable version, where N-1 dates it by the next version.
-      For an item no revision matched, N judges `now` under the one identity that holds a
-      readable version, at its newest readable version, where N-1 counts hidden identities
-      and versions too and can show no `now`. N-1 also reads the shared copies for the
-      revisions it answers `none`, so the statements differ. N's ladder statement counts the
-      readable versions above each version with a window function: it reads the same rows as
-      N-1's and more bytes, for the label columns, and returns the hidden versions above
-      each list's last readable one (measured in the change). Its statements return at most
-      4,202,496 rows together for each 4,096 keys begun; past that, which takes more hidden
-      versions than the readable ones listed, N answers with the 422 of a request too broad,
-      where N-1 never refuses so. Under a scope with nothing to leave out both builds send
-      the same statement but for a constant column. The change stores nothing, so a rollback
-      needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      A revision a hidden version may stand for answers `none` on both builds; N never
+      reads that version and judges the item's `now` under the one identity that holds a
+      readable version, where N-1 judges it under the hidden version's identity and shows
+      no `now`. For an item no revision matched, N judges `now` at that identity's newest
+      readable version, where N-1 counts hidden identities and versions too and can show
+      no `now`. N-1 also reads the shared copies for the revisions it answers `none`, so
+      the statements differ. N's ladder statement under such a scope counts the readable
+      versions above each version with a window function: it reads the same rows as N-1's
+      and more bytes, for the label columns (measured in the change). Under every scope,
+      N's ladder statements of one call return at most 525,312 rows together, of every
+      writer of its keys, readable or hidden; past that N answers with the 422 of a request
+      too broad, which asks for fewer keys or to leave out a key that too many writers
+      hold, where N-1 loads them all and never refuses so. Under a scope with nothing to
+      leave out both builds send the same statement but for a constant column and that row
+      bound. The change stores nothing, so a rollback needs no step.
+      `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

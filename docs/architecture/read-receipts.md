@@ -1373,9 +1373,10 @@ was served nothing.
   the namespace and the key and not the writer, so two writers' rows under one key are
   not told apart by a version the history does not hold, and no text is returned for
   them. The ladder lists the newest 512 versions of a key under each writer that the
-  caller's labels let it read, with the hidden ones above them, and the newest 512 of its
-  shared copy ([labels](labels.md#reading-labelled-rows)). Below the lowest version of a
-  list that holds more, only `hash` answers:
+  caller's labels let it read, with the hidden ones above the 512th of them, every one of
+  a writer with fewer, and the newest 512 of its shared copy; no rung answers with a
+  hidden version ([labels](labels.md#reading-labelled-rows)). Below the lowest version of
+  a list that holds more, only `hash` answers:
   a version named there may be one the list left out, so it answers `none` and the
   coverage lists `cut` under memory, never the text of a lower version another list
   holds. A shared copy is read under the guards of a read of shared copies at a past

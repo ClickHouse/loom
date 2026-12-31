@@ -1396,6 +1396,9 @@ The other labelled tables follow the same placement:
   its first write, by its correction's span, or by lying below the version that decides,
   and it takes the version below each readable one, which dates a status and whose
   correction lifts a start, among the readable versions alone (`domain.past_time.decide`).
+  A key whose every version counted at the time asked is hidden and passed over answers
+  as one with no version counted there (`pending`, a `cut` list, `not_retained` or
+  `no_recorded_assertion`), as the namespace without them does.
   Of the hidden versions a walk reads, only one that would decide, a delete the walk
   reaches, a head past its expiry or end, and, while a user erasure is unfinished, one a
   consolidation wrote change an answer, as described above, beside the facts of a key's
@@ -1409,23 +1412,29 @@ The other labelled tables follow the same placement:
   The ladder of the keys a run was served (`past_time.ladder`, which `run.reliance` with
   `include_content` reads) lists each identity's versions of a key, under both of the
   namespace's names, down to its 512th version the condition admits (`LADDER_VERSIONS`),
-  with every hidden version above it and none below, and reports a key's list as cut only
-  past 512 readable versions. A hidden version thus neither takes the place of a readable
-  one nor raises the floor below which a receipt's version answers `none`. A hidden version
-  comes with no content hash, so a receipt's hash names a readable version alone, and a
-  hidden row of an identity at a version that identity also holds a readable row of, under
-  the other name, leaves the receipt of that version to the readable row. It does not date
-  a served version's `superseded_at`, which is the next readable version's, and it counts
-  toward neither the identities that hold a key nor the newest version a key's `now` is
-  judged at. It keeps its version and its identity: a receipt that names it exactly answers
-  `none`, never the version below it, and a receipt of a version at or above another
-  identity's hidden version gets no `nearest_version`, since the run may have been served
-  that version. Under a label scope whose condition reads label columns the ladder's
-  statement counts the readable versions above each one with a window function, and its
-  statements return at most 4,202,496 rows together for each 4,096 keys begun
-  (`LADDER_ROWS_MAX`), twice the rows of a full list a key. A call past that is refused
-  with the 422 of a request too broad, which takes more hidden versions than the readable
-  ones the ladder lists.
+  with every hidden version above that one, all of them for an identity with fewer, and
+  reports a key's list as cut only past 512 readable versions. A hidden version thus
+  neither takes the place of a readable one nor raises the floor below which a receipt's
+  version answers `none`. A hidden version comes with no content hash, so a receipt's hash
+  names a readable version alone, and a hidden row of an identity at a version that
+  identity also holds a readable row of, under the other name, leaves the receipt of that
+  version to the readable row. It does not date a served version's `superseded_at`, which
+  is the next readable version's, and it counts toward neither the identities that hold a
+  key nor the newest version a key's `now` is judged at. It keeps its version and its
+  identity, since the run may have been served that version, and no rung answers with it:
+  a receipt answers `none`, where the namespace without it answers with the nearest
+  readable version, when the receipt names it exactly, when it lies at or below the
+  receipt's version under another identity, and when it is the newest version at or below
+  the receipt's of the one identity that holds the key. The item's `now` is then judged
+  under the one identity that holds a version the caller may read. Under every scope the
+  statements of one call return at most 525,312 rows together (`LADDER_ROWS_MAX`, the
+  rows of 1,024 full lists), of every writer of its keys, readable or hidden: a receipt
+  names no writer, so a key many writers hold, or one with many hidden versions, can take
+  a call past it alone. A call past it is refused with the 422 of a request too broad,
+  which asks for fewer keys or to leave out a key that too many writers hold; the refusal
+  depends on hidden versions as a walk's does. Under a label scope whose condition reads
+  label columns the ladder's statement counts the readable versions above each one with a
+  window function.
   A read by key at a past time widens past the caller's own identity when that
   identity's newest version at the bound under each of the namespace's names is one the
   condition leaves out (`past_time._holds`), as `past_time.holders_at` judges every other

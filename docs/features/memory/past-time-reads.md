@@ -1184,7 +1184,7 @@ answered in part ([configuration](../../reference/configuration.md)).
 | Versions of one key the rule walks                   | the newest 256 the caller may read at or below the record time, and the hidden ones above them | fixed         |
 | Versions one read of keys returns                    | under a label scope that reads label columns, 2,097,152 for each 4,096 lists of 256            | fixed         |
 | Versions of one key a run's revisions are matched on | under each writer, the newest 512 the caller may read, and the hidden ones above them          | fixed         |
-| Versions those matches read                          | under a label scope that reads label columns, 4,202,496 for each 4,096 keys asked              | fixed         |
+| Versions those matches read                          | 525,312 a call, of every writer of the keys asked                                              | fixed         |
 | Keys one list page judges without listing them       | 1,000                                                                                          | fixed         |
 | Rows with no version in the history one read counts  | 1,000                                                                                          | fixed         |
 
@@ -1291,18 +1291,20 @@ key's text is read by key alone. `run.list` with `served_key` carries the `recei
 kind.
 
 A memory revision is matched on the versions of its key under each writer: the newest
-512 the caller may read, and the versions it may not read above the lowest of them.
-`cut` is listed under memory for a key one writer holds more than 512 readable versions
-of, and a revision named below the lowest of them answers `match: "none"` unless a
-readable version holds its content hash. A version the caller may not read takes none of
-the 512 places, holds no content hash a receipt can match, does not date a served
-version's `superseded_at`, and makes no writer hold the key whose version of today `now`
-shows. A revision that names such a version exactly answers `match: "none"`, and one
-named at or above another writer's such version gets no `nearest_version`: the run may
-have been served it. Under a label scope that reads label columns, the versions this read
-returns, hidden ones included, are at most 4,202,496 for each 4,096 keys asked, twice
-the rows of one writer's full list a key; past that the call is refused with a 422 that
-asks for fewer `keys` ([limits](#limits)).
+512 the caller may read, and the versions it may not read above the 512th of them, every
+one of a writer with fewer. `cut` is listed under memory for a key one writer holds more
+than 512 readable versions of, and a revision named below the lowest of them answers
+`match: "none"` unless a readable version holds its content hash. A version the caller
+may not read takes none of the 512 places, holds no content hash a receipt can match,
+does not date a served version's `superseded_at`, and makes no writer hold the key whose
+version of today `now` shows. The run may have been served such a version, so a revision
+answers `match: "none"` when it names that version exactly, when that version lies at or
+below it under another writer, and when it is the newest version at or below it of the
+one writer that holds the key; the item's `now` still shows the version of today of the
+one writer whose versions the caller may read. The versions this read returns, of every
+writer of the keys asked, hidden ones included, are at most 525,312 a call, the rows of
+1,024 full lists of a writer; past that the call is refused with a 422 that asks for
+fewer `keys` or to leave out a key that too many writers hold ([limits](#limits)).
 
 ## A client checks the coverage
 

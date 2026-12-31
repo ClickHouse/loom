@@ -178,7 +178,7 @@ class Held(NamedTuple):
     identity: tuple[str, str, str]
     version: int
     sha256: str
-    readable: bool = True
+    readable: bool
 
 
 class Resolved(NamedTuple):
@@ -217,9 +217,10 @@ def resolve(
 
     A version the caller may not read carries no hash, so rung 1 never names it, and a
     readable row of its identity at its version stands for that version. It still holds
-    its version and its identity: a revision that names it exactly answers `none`, and a
-    revision named at or above it is given no nearest version of another identity, since
-    the run may have been served it."""
+    its version and its identity, since the run may have been served it, and no rung
+    answers with it: a revision answers `none` when it names that version exactly, when
+    that version lies at or below it under another identity, and when it is the newest
+    version at or below the revision under the one identity that holds the key."""
     if revision.sha256:
         same = [h for h in held if h.sha256 == revision.sha256]
         if same:
@@ -233,10 +234,11 @@ def resolve(
     tied = sorted((h for h in held if h.version == version), key=lambda h: h.readable)
     exact = list({h.identity: h for h in tied}.values())
     if len(exact) == 1:
-        return Resolved("version", exact[0])
+        return Resolved("version", exact[0]) if exact[0].readable else Resolved("none")
     if not exact and version in shared:
         return Resolved("version", shared=version)
     below = [h for h in held if h.version <= version]
     if exact or not below or len({h.identity for h in below}) != 1:
         return Resolved("none")
-    return Resolved("nearest_version", max(below, key=lambda h: h.version))
+    nearest = max(below, key=lambda h: (h.version, h.readable))
+    return Resolved("nearest_version", nearest) if nearest.readable else Resolved("none")

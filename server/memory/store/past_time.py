@@ -189,9 +189,10 @@ WALK_ROWS_MAX = 2 * VERSION_ROWS_MAX
 
 @dataclass(slots=True)
 class RowBudget:
-    """The rows the reads of the versions of one walk may still return under a label
-    scope: a read by key, a list's walk, a search and a read of named versions each take
-    one (`of`), and a ladder of a run's served keys one of its own (`of_ladder`)."""
+    """The rows the reads of the versions of one walk may still return: under a label
+    scope, a read by key, a list's walk, a search and a read of named versions each take
+    one (`of`), and under every scope a ladder of a run's served keys takes
+    `LADDER_ROWS_MAX` (`ladder`)."""
 
     left: int
 
@@ -201,12 +202,6 @@ class RowBudget:
         versions the request may read: `WALK_ROWS_MAX` for each `WALK_KEYS_MAX` of them
         begun, so at least twice the readable versions the walk returns."""
         return cls(WALK_ROWS_MAX * max(1, math.ceil(lists / WALK_KEYS_MAX)))
-
-    @classmethod
-    def of_ladder(cls, keys: int) -> RowBudget:
-        """The budget of a ladder of `keys` keys (`ladder`): `LADDER_ROWS_MAX` for each
-        `WALK_KEYS_MAX` of them begun, twice the rows of a full list a key."""
-        return cls(LADDER_ROWS_MAX * max(1, math.ceil(keys / WALK_KEYS_MAX)))
 
 
 # For a read of named versions: the lowest version asked of the row's key at or above
@@ -454,6 +449,8 @@ async def scope_filled(
 
 # How a read refused for the versions it would hold says to ask for less.
 _NARROW_KEYS = "fewer keys"
+# A ladder lists every writer of a key, so a key alone can take it past its budget.
+_NARROW_LADDER = "fewer keys, or leave out a key that too many writers hold"
 
 
 async def _versions_filled(
@@ -472,11 +469,15 @@ async def _versions_filled(
 
 
 async def _read_within(
-    ch: _CHClient, sql: str, params: dict[str, Any], budget: RowBudget | None
+    ch: _CHClient,
+    sql: str,
+    params: dict[str, Any],
+    budget: RowBudget | None,
+    narrow: str = _NARROW_KEYS,
 ) -> list[dict[str, Any]]:
-    """One statement of the versions. With `budget`, under a label scope, it returns at
-    most the rows the budget has left, which it takes from it: one that would return more
-    is the request's breadth, a 422, and no row of it is held."""
+    """One statement of the versions. With `budget` it returns at most the rows the
+    budget has left, which it takes from it: one that would return more is the request's
+    breadth, a 422 whose hint is `narrow`, and no row of it is held."""
     if budget is None:
         return await ch.query_all(sql, params)
     # `max_result_rows` 0 is no bound, so a spent budget sends 1 and refuses any row.
@@ -486,9 +487,9 @@ async def _read_within(
     except Exception as e:
         if error_code(e) != TOO_MANY_ROWS_OR_BYTES_CODE:
             raise
-        raise breadth_refusal(_NARROW_KEYS) from None
+        raise breadth_refusal(narrow) from None
     if len(rows) > budget.left:
-        raise breadth_refusal(_NARROW_KEYS)
+        raise breadth_refusal(narrow)
     budget.left -= len(rows)
     return rows
 
@@ -608,12 +609,12 @@ async def version_rows(
 # not a setting: the most versions of one key under one identity a ladder names; a key
 # with more is reported as cut
 LADDER_VERSIONS = 512
-# not a setting: the most rows a ladder's statements return under a label scope, all of
-# them together, for each `WALK_KEYS_MAX` keys begun (`RowBudget.of_ladder`): twice the
-# rows of a full list a key, so only more hidden versions than the readable ones it
-# lists take it past the bound, which is refused as too broad rather than load them into
-# this process
-LADDER_ROWS_MAX = 2 * WALK_KEYS_MAX * (LADDER_VERSIONS + 1)
+# not a setting: the most rows the statements of one ladder call return together, under
+# every scope, of every writer of its keys, readable or hidden: the rows of 1,024 full
+# lists, about 450 MB in this process. A receipt names no writer, so a call whose keys
+# more writers hold, or that holds more hidden versions, is refused as too broad rather
+# than loaded into this process.
+LADDER_ROWS_MAX = 1_024 * (LADDER_VERSIONS + 1)
 
 # Every version of each key, under every identity that holds it, with no value column.
 # A receipt names a key and no identity, so the inner read names the identities that
@@ -645,13 +646,13 @@ _LADDER_SQL = f"""
         """
 
 # Under a label scope, each identity's versions of a key down to its `per`-th one the
-# label condition admits, and the hidden ones above the one before it: `readable_above`
+# label condition admits, and the hidden ones above the one before it, or every hidden
+# one of an identity with fewer readable versions: `readable_above`
 # counts the admitted rows of the identity and key above each row, newest first and, of
 # rows that share a version, an admitted one first. A hidden version thus neither takes
 # the place of a readable one nor fills a list, and the `per`-th readable one, which says
 # the list is cut, comes without the hidden ones above it. A hidden version comes with no
-# content hash, so no receipt's hash names it. The statements are sent the rows left of
-# the ladder's budget as `max_result_rows` (`_read_within`).
+# content hash, so no receipt's hash names it.
 _READABLE_LADDER_SQL = f"""
         SELECT * EXCEPT (readable_above)
         FROM (
@@ -695,26 +696,28 @@ async def ladder(
     `LADDER_VERSIONS` versions the request may read of, the lowest version its list
     names (the highest such, when several identities' lists of the key are cut): a
     version below it may be held and not listed. A key the history holds no version of
-    is absent. A version the request may not read is listed when it is above the lowest
-    readable version listed of its identity, with an empty hash: the caller reads the
-    versions it serves under the label condition. Under a label scope the statements
-    take their rows from a budget sized by the keys (`RowBudget.of_ladder`), and a
-    ladder past it is refused with the 422 of a request too broad."""
+    is absent. A version the request may not read is listed, with an empty hash, while
+    fewer than `LADDER_VERSIONS` readable versions of its identity lie above it: below
+    the lowest readable one listed of an identity with fewer, and every one of an
+    identity with none. The caller reads the versions it serves under the label
+    condition. Under every scope the statements of a call return at most
+    `LADDER_ROWS_MAX` rows together, sent as `max_result_rows` (`_read_within`), and a
+    call past it is refused with the 422 of a request too broad."""
     if not memory_keys:
         return {}, {}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1}
-    sql, labelled = await _versions_filled(
+    sql, _ = await _versions_filled(
         (_LADDER_SQL, _READABLE_LADDER_SQL), scope, params, org, namespace
     )
-    held = RowBudget.of_ladder(len(memory_keys)) if labelled else None
+    held = RowBudget(LADDER_ROWS_MAX)
     out: dict[str, list[tuple[KeyId, int, str, bool]]] = {}
     # The readable versions listed of each identity's key, and the lowest of them.
     counted: dict[KeyId, int] = {}
     lowest: dict[KeyId, int] = {}
     cut: dict[str, int] = {}
     for part in chunks(list(memory_keys)):
-        for r in await _read_within(ch, sql, params | {"keys": part}, held):
+        for r in await _read_within(ch, sql, params | {"keys": part}, held, _NARROW_LADDER):
             key_id, version, readable = _key_id(r), int(r["version"]), bool(r["readable"])
             if readable:
                 if counted.get(key_id, 0) >= LADDER_VERSIONS:
