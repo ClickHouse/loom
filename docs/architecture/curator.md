@@ -1335,6 +1335,8 @@ The reference is the draft's pointer in the shape every `cited` row stores, `{"c
 
 A rewrite writes the same row with two differences: the value is the reviewer's `value`, and `source_class` is `asserted`, because the text is a person's own statement and not one derived from the draft. The identity, the key, the trace, the cited document and the precondition are the draft's, so the fact goes [stale with its document](#a-cited-document) and a redaction of it blanks the draft, as for an accepted one. The decision row is written after the fact, with the fact's id in its reason.
 
+A promotion or a rewrite never stores a memory row of a kind's type (`decision`, `requirement`, `hypothesis`, `experiment`) or one tagged a decision. Its write sends type `semantic` and no tags, whatever the key holds, and the precondition is judged on the row the reviewer is served under the key, one stored in the namespace's derived shadow under a label included: a write over such a row there is refused (409, or 422 `label_too_wide` for an exact restatement of a protected kind's row), and nothing is stored ([typed records](labels.md#typed-records)).
+
 A `memory.bulk_set` entry sets `grounding` and `evidence` on the row it writes, so neither column proves that a review accepted a row.
 
 A refusal of the write, of a promotion or of a rewrite, leaves the draft pending and records no decision:

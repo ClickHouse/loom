@@ -36,13 +36,13 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
-import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, TypedDict, cast
 
 from server.core.paths import REPO_ROOT
+from server.core.sentence_cut import first_sentence
 from server.settings import settings
 from server.workers.first_pass import OwnedTable, Scope, due_hook
 
@@ -1689,47 +1689,20 @@ def worker_descriptions() -> dict[str, str]:
 
 @functools.cache
 def _docstring_sentence(module: str, function: str | None) -> str:
-    """The first sentence of `module`'s docstring, or of its top-level `function`'s; ""
-    when the file cannot be read or parsed, or states none."""
+    """The first sentence of `module`'s docstring, or of its top-level `function`'s, as
+    the reference pages cut it (`sentence_cut.first_sentence`); "" when the file cannot be
+    read or parsed, or states none."""
     path = REPO_ROOT / (module.replace(".", "/") + ".py")
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError, ValueError):
         return ""
     if function is None:
-        return _first_sentence(ast.get_docstring(tree))
+        return first_sentence(ast.get_docstring(tree))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function:
-            return _first_sentence(ast.get_docstring(node))
+            return first_sentence(ast.get_docstring(node))
     return ""
-
-
-def _first_sentence(text: str | None) -> str:
-    """The first sentence of a docstring's first paragraph, on one line and at most 200
-    characters. The rule is the documentation generator's
-    (`scripts/codegen/page_summary.py`, which the server cannot import);
-    tests/unit/test_worker_registry_rows.py holds the two together."""
-    if not text:
-        return ""
-    para = " ".join(text.strip().split("\n\n")[0].split())
-    # Not after "e.g." or "i.e.", which never end a sentence.
-    end = re.search(r"(?<!\.\.)(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s+(?=[A-Z`*(])", para)
-    sentence = (para[: end.start()] if end else para).replace("**", "")
-    limit = 200
-    if len(sentence) <= limit:
-        return sentence
-    head = sentence[: limit - 1]
-    if sentence[limit - 1] not in " ,;:":  # the cut falls inside a word: drop that word
-        head = head.rsplit(" ", 1)[0]
-    drop = ".,;:—-/ "
-    if head.count("`") % 2 and not sentence.count("`") % 2:
-        # The cut falls inside a code span: end before it and the bracket around it.
-        head, drop = head[: head.rfind("`")], drop + "(["
-    head = head.rstrip(drop)
-    if re.search(r"(?:^|(?<=[ (\[]))(?:[eE]\.g|[iI]\.e)$", head):
-        # An "e.g." or "i.e." that introduces nothing goes, with the bracket it opens in.
-        head = head[:-3].rstrip(drop + "([")
-    return head + "…"
 
 
 @dataclass(frozen=True)
