@@ -281,6 +281,36 @@ async def test_a_retirement_reads_each_version_once_from_its_namespaces_vectors(
     assert handed == [[100], [101, 103]]
 
 
+@needs_ch
+async def test_a_splits_read_of_versions_keeps_to_its_documents_keys(org_shard: OrgShard) -> None:
+    """A split's drop reads the versions of the documents whose first 8 key bytes, read
+    big-endian as the writer buckets cut them, run over its range: the range's ends are
+    in it, the documents past them are not."""
+
+    def vector(first: int, cv: int) -> dict[str, Any]:
+        return {
+            "org_id": ORG,
+            "ns_id": NS,
+            "doc_key": first.to_bytes(8, "big") + bytes(8),
+            "content_version": cv,
+            "chunk": 0,
+            "model": "m",
+            "vector": [1] * DIM,
+            "scale": 1.0,
+        }
+
+    lo, hi = 1 << 63, (1 << 64) - 1
+    org_shard.insert("vectors", [vector(lo - 1, 100), vector(lo, 101), vector(hi, 102)])
+    found, full = await store.namespace_versions(
+        org_shard, ORG, "m", [NS], limit=10, after=None, keys=(lo, hi)
+    )
+    assert [v.content_version for v in found] == [101, 102] and not full
+    found, _ = await store.namespace_versions(
+        org_shard, ORG, "m", [NS], limit=10, after=None, keys=(0, lo - 1)
+    )
+    assert [v.content_version for v in found] == [100]
+
+
 async def _org_leg(
     shard: OrgShard, query: np.ndarray, lists: Sequence[int], scope: Any
 ) -> list[vl.Candidate]:
@@ -821,8 +851,9 @@ async def test_the_masking_pass_takes_a_namespace_out_of_a_model_it_no_longer_se
         return state
 
     async def namespace_versions(
-        c: Any, org_id: int, model: str, ns_ids: Any, *, limit: int, after: Any
+        c: Any, org_id: int, model: str, ns_ids: Any, *, limit: int, after: Any, keys: Any
     ) -> Any:
+        assert keys is None  # the namespace's every document
         asked.append((list(ns_ids), after))
         return pages.pop(0)
 
@@ -853,6 +884,56 @@ async def test_the_masking_pass_takes_a_namespace_out_of_a_model_it_no_longer_se
     assert subtracted == [(NS, 0, "retired"), (NS, 0, "retired"), (NS + 5, 1, "retired")]
     assert dropped == [([NS, NS + 5], "m")]
     assert forgotten == [(SHARD, [NS, NS + 5], "m")]
+
+
+async def test_a_splits_drop_takes_its_documents_out_of_each_model_that_holds_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The members of the moved documents alone, under each model whose sets hold the
+    namespace on the source; its rows and records of the model stay, as its other buckets
+    still serve there."""
+    state = OrgState(
+        ORG,
+        {
+            ("m", 1): _generation(relisted={(SHARD, NS): 4}),
+            ("n", 1): _generation(model="n", relisted={(SHARD, NS): 4, (SHARD, OTHER_NS): 4}),
+            ("x", 1): _generation(model="x", relisted={(SHARD, OTHER_NS): 4}),
+        },
+        {},
+    )
+    holding = {ORG}
+    asked: list[tuple[str, list[int], Any]] = []
+    subtracted: list[tuple[int, str]] = []
+
+    async def holders(org_ids: Any) -> set[int]:
+        return holding & set(org_ids)
+
+    async def read_state(org_id: int) -> OrgState:
+        return state
+
+    async def namespace_versions(
+        c: Any, org_id: int, model: str, ns_ids: Any, *, limit: int, after: Any, keys: Any
+    ) -> Any:
+        asked.append((model, list(ns_ids), keys))
+        return [_version(1)], False
+
+    async def subtract(c: Any, shard: int, names: Any, page: Any, **kw: Any) -> int:
+        subtracted.extend((v.ns_id, kw["step"]) for v in page)
+        return len(page)
+
+    monkeypatch.setattr(store, "holders", holders)
+    monkeypatch.setattr(store, "state", read_state)
+    monkeypatch.setattr(store, "namespace_versions", namespace_versions)
+    monkeypatch.setattr(app, "subtract", subtract)
+    keys = (1 << 63, (1 << 64) - 1)
+    assert await app.take_out(CLIENT, SHARD, _entry(NS, ("m", "n")), keys) == 2
+    assert asked == [("m", [NS], keys), ("n", [NS], keys)]
+    assert subtracted == [(NS, "moved"), (NS, "moved")]
+    # An org whose namespaces no set holds has nothing to take out.
+    holding.clear()
+    asked.clear()
+    assert await app.take_out(CLIENT, SHARD, _entry(NS, ("m",)), keys) == 0
+    assert asked == []
 
 
 async def test_a_change_of_model_deletes_the_old_space_once_no_set_holds_it(

@@ -84,9 +84,11 @@ REPLACED = "replaced"
 ID_BITS = 48
 _ORG_IDS = "loom.content_org_ids"
 _NS_IDS = "loom.content_ns_ids"
-# Writer buckets: at most 16 on one shard, at most 64 for a namespace spread over shards.
+# Writer buckets: at most 16 for a namespace on one shard; for one spread over shards, a
+# multiple of its shard count with at most 64 on any one shard, which each bucket's range
+# of access-group indexes needs (`access_groups.BUCKET_RANGES`), and no cap on the total.
 ONE_SHARD_BUCKETS = 16
-SPREAD_BUCKETS = 64
+SHARD_BUCKETS = 64
 WRITER_LEASE = "content-writer"
 _DATABASE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 
@@ -156,6 +158,18 @@ class Entry:
     def buckets_on(self, shard: int) -> list[int]:
         """The writer buckets whose documents `shard` holds."""
         return [b for r in self.shards if r.shard == shard for b in range(r.first, r.last + 1)]
+
+    def owned(self, shard: int) -> tuple[int, int] | None:
+        """The first 8 bytes of the document keys whose bucket `shard` holds, as the least
+        and the greatest (`bucket_keys`), for a namespace spread over shards; None for one
+        on a single shard, which owns every key, or on none of `shard`. Between a split's
+        flip and its drop the source copy keeps the moved buckets' rows as they were at the
+        flip (only an erasure's heads and a hold's kept keys reach it after): no read of it
+        serves them, and only the shard that owns a document decides by its heads."""
+        found = [r for r in self.shards if r.shard == shard]
+        if len(self.shards) == 1 or not found:
+            return None
+        return bucket_keys(found[0].first, found[-1].last, self.writer_buckets)
 
     def lease_names(self) -> list[str]:
         return writer_leases(self.org_id, self.ns_id, self.writer_buckets)
@@ -239,13 +253,35 @@ def one_entry(shard: int, writer_buckets: int) -> tuple[ShardRange, ...]:
     return (ShardRange(0, writer_buckets - 1, shard),)
 
 
+def bucket_keys(first: int, last: int, writer_buckets: int) -> tuple[int, int]:
+    """The least and the greatest first 8 bytes, big-endian, of a document key in writer
+    buckets `first` to `last` of `writer_buckets` (`doc_bucket`)."""
+    lo = -((-first << 64) // writer_buckets)
+    hi = -((-(last + 1) << 64) // writer_buckets) - 1
+    return lo, hi
+
+
+def owned_keys(entries: Iterable[Entry], shard: int) -> dict[int, tuple[int, int]]:
+    """The key range `shard` owns of each of `entries` spread over shards, by `ns_id`
+    (`Entry.owned`): a read of the shard keeps those namespaces' rows in it."""
+    return {e.ns_id: found for e in entries if (found := e.owned(shard)) is not None}
+
+
+def merged(ranges: Iterable[ShardRange]) -> tuple[ShardRange, ...]:
+    """`ranges` with each run of neighbours on one shard joined into one entry."""
+    out: list[ShardRange] = []
+    for r in ranges:
+        if out and out[-1].shard == r.shard and out[-1].last + 1 == r.first:
+            out[-1] = ShardRange(out[-1].first, r.last, r.shard)
+        else:
+            out.append(r)
+    return tuple(out)
+
+
 def check_ranges(ranges: Sequence[ShardRange], writer_buckets: int) -> None:
     """Refuse a shard list that does not cover buckets 0 to `writer_buckets - 1` once, in
-    order, or a bucket count past its bound (16 on one shard, 64 spread)."""
-    shards = len({r.shard for r in ranges})
-    bound = ONE_SHARD_BUCKETS if shards == 1 else SPREAD_BUCKETS
-    if not 1 <= writer_buckets <= bound:
-        raise ShardRefused(f"a namespace on {shards} shard(s) takes 1 to {bound} buckets")
+    order, one contiguous entry a shard, or a bucket count it cannot take: 1 to 16 on one
+    shard; spread over shards, a multiple of their count with at most 64 on any one."""
     following = 0
     for r in ranges:
         if r.first != following or r.last < r.first:
@@ -253,6 +289,43 @@ def check_ranges(ranges: Sequence[ShardRange], writer_buckets: int) -> None:
         following = r.last + 1
     if following != writer_buckets:
         raise ShardRefused("the shard entries must cover every writer bucket")
+    shards = len({r.shard for r in ranges})
+    if shards != len(ranges):
+        raise ShardRefused("a shard holds one contiguous range of a namespace's buckets")
+    if shards == 1 and writer_buckets > ONE_SHARD_BUCKETS:
+        raise ShardRefused(f"a namespace on one shard takes 1 to {ONE_SHARD_BUCKETS} buckets")
+    if shards > 1 and writer_buckets % shards:
+        raise ShardRefused(f"a namespace on {shards} shards takes a multiple of {shards} buckets")
+    if any(r.last - r.first >= SHARD_BUCKETS for r in ranges):
+        raise ShardRefused(f"a shard holds at most {SHARD_BUCKETS} of a namespace's buckets")
+
+
+def moved_ranges(entry: Entry, first: int, last: int, target: int) -> tuple[ShardRange, ...]:
+    """`entry`'s shard entries once its writer buckets `first` to `last` move to shard
+    `target`: the buckets one entry holds, at its start or its end or all of it, so the
+    shard it leaves keeps one contiguous range. ShardRefused for other buckets, a target
+    that holds some of the namespace, or a list `check_ranges` refuses."""
+    if target in entry.shard_ids():
+        raise ShardRefused("the namespace is on that shard already")
+    held = [r for r in entry.shards if r.first <= first and last <= r.last]
+    if first > last or not held:
+        raise ShardRefused("the buckets to move must lie in one shard's entry")
+    [r] = held
+    if r.first != first and r.last != last:
+        raise ShardRefused("the buckets to move must start or end their shard's entry")
+    out: list[ShardRange] = []
+    for e in entry.shards:
+        if e != r:
+            out.append(e)
+            continue
+        if first > e.first:
+            out.append(ShardRange(e.first, first - 1, e.shard))
+        out.append(ShardRange(first, last, target))
+        if last < e.last:
+            out.append(ShardRange(last + 1, e.last, e.shard))
+    ranges = merged(out)
+    check_ranges(ranges, entry.writer_buckets)
+    return ranges
 
 
 def bucket_change(entry: Entry, count: int) -> tuple[ShardRange, ...]:
@@ -528,21 +601,23 @@ def check_shard_for(shard: Shard, org: str) -> None:
         raise ShardRefused("the shard takes no new namespace")
 
 
-async def _pick(conn: Any, org: str, named: int | None, *, other_than: int = 0) -> Shard:
+async def _pick(
+    conn: Any, org: str, named: int | None, *, other_than: Collection[int] = ()
+) -> Shard:
     """The shard a new namespace of `org` goes to: `named` when given, else of the org's
     dedicated shards, or of the pooled ones when it has none, one drawn by free capacity
     (`content_load.by_free_capacity`), by the totals the metering worker recorded on their
-    rows, never shard `other_than`. Never another org's dedicated shard."""
+    rows, never one of `other_than`. Never another org's dedicated shard."""
     if named is not None:
         shard = await _registered_shard(conn, named)
         check_shard_for(shard, org)
         return shard
     rows = await conn.fetch(
         f"SELECT {_SHARD_COLUMNS}, {_LOAD_COLUMNS} FROM loom.content_shards "
-        "WHERE state = 'active' AND (org = $1 OR kind = 'pooled') AND shard != $2 "
-        "ORDER BY shard",
+        "WHERE state = 'active' AND (org = $1 OR kind = 'pooled') "
+        "AND NOT shard = ANY($2::bigint[]) ORDER BY shard",
         org,
-        other_than,
+        sorted(other_than),
     )
     shards = [(_shard(r), _load(r)) for r in rows]
     candidates = [c for c in shards if c[0].kind == "dedicated"] or shards
@@ -562,10 +637,10 @@ async def read_shard(shard_id: int) -> Shard:
         return await _registered_shard(conn, shard_id)
 
 
-async def pick_shard(org: str, *, other_than: int) -> int:
-    """The shard a move of a namespace of `org` off shard `other_than` goes to when the
-    operator names none: the one a new namespace of `org` would go to of the others
-    (`_pick`)."""
+async def pick_shard(org: str, *, other_than: Collection[int]) -> int:
+    """The shard a move of a namespace of `org` goes to when the operator names none: the
+    one a new namespace of `org` would go to, of the shards but `other_than`, those that
+    hold the namespace (`_pick`)."""
     async with pg.connection() as conn:
         return (await _pick(conn, org, None, other_than=other_than)).shard
 
@@ -777,14 +852,15 @@ def _same_place(row: Mapping[str, Any], entry: Entry, state: str) -> bool:
     )
 
 
-async def start_move(w: Writing, entry: Entry, target: int) -> Entry:
+async def start_move(w: Writing, entry: Entry, target: int, first: int, last: int) -> Entry:
     """A namespace move's first step (docs/architecture/content-shards.md
-    #moving-a-namespace): `entry`'s row `moving`, every writer bucket of it targeted at
-    shard `target`, which may take the namespace (`check_shard_for`) and holds none of its
-    buckets. ShardRefused when the row is not `active` at `entry`'s ids, bucket count,
-    shards and generation, a change of bucket count, a restore, a drop or another move
-    having come first, or is in a namespace erasure's key step (`begin_key_step`). The row
-    as written."""
+    #moving-a-namespace): `entry`'s row `moving`, its writer buckets `first` to `last`
+    targeted at shard `target` (`moved_ranges`), which may take the namespace
+    (`check_shard_for`) and holds none of its buckets: all of them, or a split's range.
+    ShardRefused when the row is not `active` at `entry`'s ids, bucket count, shards and
+    generation, a change of bucket count, a restore, a drop or another move having come
+    first, or is in a namespace erasure's key step (`begin_key_step`). The row as
+    written."""
     row = await _row_for_update(w.conn, entry.org, entry.namespace)
     if not _same_place(row, entry, "active"):
         raise ShardRefused("the namespace changed or is not active: read it again")
@@ -794,11 +870,8 @@ async def start_move(w: Writing, entry: Entry, target: int) -> Entry:
         entry.namespace,
     ):
         raise ShardRefused("an erasure of the namespace is running: retry after it")
-    if target in entry.shard_ids():
-        raise ShardRefused("the namespace is on that shard already")
-    return await set_state(
-        w, entry.org, entry.namespace, "moving", target=one_entry(target, entry.writer_buckets)
-    )
+    target_ranges = moved_ranges(entry, first, last, target)
+    return await set_state(w, entry.org, entry.namespace, "moving", target=target_ranges)
 
 
 async def lock_shard(conn: Any, shard_id: int) -> None:
@@ -824,11 +897,7 @@ async def lock_entry(conn: Any, org: str, namespace: str) -> Entry | None:
 async def lock_namespace(conn: Any, org: str, namespace: str) -> None:
     """Lock `namespace`'s row until the transaction of `conn` ends, as `lock_entry` does,
     without reading it."""
-    await conn.execute(
-        "SELECT 1 FROM loom.content_namespaces WHERE org = $1 AND namespace = $2 FOR UPDATE",
-        org,
-        namespace,
-    )
+    await _locked_row(conn, org, namespace)
 
 
 async def restore_runs_on(conn: Any, shard_id: int, org: str) -> bool:
@@ -851,18 +920,19 @@ async def _restoring(conn: Any, shard_ids: list[int], org: str) -> bool:
 
 
 async def _check_move_target(conn: Any, entry: Entry) -> None:
-    """ShardRefused when a shard of `entry`'s move target is not `active` or has an
-    unfinished restore, whole or of `entry`'s org. The shards' rows are read under a share
-    lock, which a restore's run row is written under (`lock_shard`)."""
+    """ShardRefused when a shard of `entry`'s move target entries, which name a split's
+    source and the namespace's other shards too, is not `active` or has an unfinished
+    restore, whole or of `entry`'s org. The shards' rows are read under a share lock, which
+    a restore's run row is written under (`lock_shard`)."""
     targets = sorted({r.shard for r in entry.target})
     states = await conn.fetch(
         "SELECT state FROM loom.content_shards WHERE shard = ANY($1::bigint[]) FOR SHARE",
         targets,
     )
     if len(states) != len(targets) or any(r["state"] != "active" for r in states):
-        raise ShardRefused("the move's target shard is not active: run the move after its restore")
+        raise ShardRefused("a shard the move flips is not active: run the move after its restore")
     if await _restoring(conn, targets, entry.org):
-        raise ShardRefused("a restore of the move's target shard runs: run the move after it")
+        raise ShardRefused("a restore of a shard the move flips runs: run the move after it")
 
 
 async def check_set_back(conn: Any, shard_id: int) -> None:
@@ -1001,14 +1071,34 @@ async def renumber(w: Writing, org: str, namespace: str) -> tuple[Entry, Entry]:
     return old, new
 
 
+_OPEN_MOVE = (
+    "SELECT EXISTS (SELECT 1 FROM loom.content_moves "
+    "WHERE org = $1 AND namespace = $2 AND ended_at IS NULL)"
+)
+# Until a move drops its source copy, it deletes the moved buckets' rows there by the
+# document keys the count it started at gives them.
+_MOVE_OPEN = "the namespace has an unfinished move: change its buckets after it"
+
+
+async def bucket_plan(entry: Entry, count: int) -> tuple[ShardRange, ...]:
+    """`entry`'s shard entries for `count` writer buckets (`bucket_change`), refused while a
+    move of the namespace is unfinished, as `set_writer_buckets` refuses them: read before
+    a change of bucket count stops any writer, and by its dry run."""
+    if await pg.fetchval(_OPEN_MOVE, entry.org, entry.namespace):
+        raise ShardRefused(_MOVE_OPEN)
+    return bucket_change(entry, count)
+
+
 async def set_writer_buckets(w: Writing, entry: Entry, count: int) -> Entry:
     """A change of `entry`'s writer-bucket count to `count`, made while its writers are
     stopped (`content_writer.change_buckets`): the shard entries for the new count
     (`bucket_change`), and a released lease row for each bucket that has none, in the same
     transaction. ShardRefused when the row no longer has the `ns_id` and the count `entry`
-    read. The row as written."""
+    read, or while a move of the namespace is unfinished. The row as written."""
     row = await _row_for_update(w.conn, entry.org, entry.namespace)
     _check_unchanged(row, entry)
+    if await w.conn.fetchval(_OPEN_MOVE, entry.org, entry.namespace):
+        raise ShardRefused(_MOVE_OPEN)
     now = await _entry_of(w.conn, entry.org, row)
     ranges = bucket_change(now, count)
     row = await w.conn.fetchrow(
@@ -1092,7 +1182,7 @@ async def end_restore(
         raise ShardRefused("the namespace changed while it was being restored")
     if generation <= entry.generation:
         raise ShardRefused("a restored namespace serves at a later generation")
-    ranges = tuple(
+    ranges = merged(
         ShardRange(r.first, r.last, into if into and r.shard == lost else r.shard)
         for r in _ranges(row["shard"])
     )
