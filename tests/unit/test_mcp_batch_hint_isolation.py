@@ -161,7 +161,7 @@ def test_a_connection_row_names_its_own_token_and_no_earlier_entrys_state(
         row.run_id,
         row.user_id,
     ) == (operation, "alice@example.com", "sa:gateway", "user", None, "", "", "-")
-    own = (f"{operation} {row.request_id}", row.request_id)
+    own = (f"{operation} {row.request_id} {row.call_tag}", row.request_id)
     assert read_under == [("", None) if entry == "initialize" else own]
 
 
@@ -408,8 +408,12 @@ def test_a_batch_entrys_screen_behind_mcp_takes_no_earlier_entrys_tag_or_request
     entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": call} for i in (1, 2)]
     answers = wired.http.post("/mcp", json=entries).json()
     assert [a["result"]["isError"] for a in answers] == [False, False], answers
-    (first_tag, first_id), _ = served
-    assert first_tag == f"{op.name} {first_id}"
+    (first_tag, first_id), (second_tag, second_id) = served
+    # Each entry's statements carry its own request id and call tag.
+    first_words, second_words = first_tag.split(" "), second_tag.split(" ")
+    assert first_words[:2] == [op.name, first_id] and second_words[:2] == [op.name, second_id]
+    assert len(first_words[2]) == len(second_words[2]) == 32
+    assert first_words[2] != second_words[2]
     assert screened == [("", None), ("", None)]
 
 

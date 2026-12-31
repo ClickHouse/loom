@@ -266,7 +266,8 @@ async def get(
     `revision`, or the one live at `known_as_of`, with access decided by its newest head.
     `include_hidden` is refused before any read unless a person asks over HTTP; a mirrored
     copy is served only when the mirror leg's plan `mirror` admits it. One statement on the
-    document's shard and one Postgres statement for its source key."""
+    document's shard; its document key opens with its source key or, once that is gone,
+    through `shard_holds.held_document_keys`."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     note_budget_shape(GET_SHAPE)
@@ -693,8 +694,9 @@ async def _page(
 
 async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
     """The page's documents' served text: one Postgres statement reads their source keys,
-    and each is opened and cut as a get cuts it. A document whose key is gone or whose
-    rows are not all there is passed over and not counted."""
+    a version whose source key is gone opens through `shard_holds.held_document_keys`, and
+    each is opened and cut as a get cuts it. A document that neither opens, or whose rows
+    are not all there, is passed over and not counted."""
     refs = {_key_ref(d.entry.namespace, d.head) for d in docs if d.head["wrapped_key"]}
     keys = await _source_keys(g.org, refs)
     by_ns: dict[str, list[_Doc]] = {}

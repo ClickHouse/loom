@@ -12,12 +12,35 @@ import {
   recordingCachePath,
   recordingFromAppends,
   recordingFromNamespace,
+  recordingHead,
   recordingPrimerLine,
   recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-rec-"));
+
+test("a recording with a possible card number in an inline payload withholds the whole turn", () => {
+  assert.equal(recordingHead("note data:text/plain;base64,4111111111111111 end", 8000, ""), "[redacted]");
+});
+
+test("a Markdown underscore that closes around an inline payload keeps the prose", () => {
+  const uri = "data:text/plain;base64,YWJj";
+  const kept = "data:text/plain;base64,[elided]";
+  for (const [before, after] of [
+    ["See _", "_ for context"],
+    ["__", "__"],
+    ["(_an image: ", "_), then"],
+    ["_first_ and _", "_."],
+    ["**_", "_**: a dot"],
+  ]) {
+    assert.equal(recordingHead(before + uri + after, 8000, ""), before + kept + after);
+  }
+  // Without an opening delimiter, or before more text, it can continue the payload.
+  for (const text of [`See ${uri}_ now`, `_${uri}_x`, `_${uri}__ now`, `snake_${uri}_ now`, `_closed_ ${uri}_ now`]) {
+    assert.equal(recordingHead(text, 8000, ""), "[redacted]");
+  }
+});
 
 test("an append reply that kept nothing because recording is off reads as off", () => {
   assert.equal(recordingFromAppends([{ msg_id: "a", stored: false, reason: "logging_disabled" }]), false);

@@ -185,7 +185,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `misled_applied` | `int` | memories_misled keys with a live memory row that the run had not reported so before (each got `misled`). |
 | `likely_used_applied` | `int` | memories_likely_used keys with a live memory row that the run had not reported before (each got `likely_used`). |
 | `memories_written` | `list[str]` | memory_keys written under this run_id (derived from loom.memory). |
-| `recalled` | `int` | distinct memory_keys memory.search returned under this run_id — needs LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off. |
+| `recalled` | `int` | Distinct keys searches returned under the run that your labels read; -1 when the trace log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), under the Postgres memory authority when ClickHouse lags past the wait, or when the server closed the run. |
 | `observations` | `int` | episodic observations (observe.record) tagged with this run_id. |
 | `procedure_runs_recorded` | `int` | procedural memories in memories_used that got a procedure.record_run row (path empty, ok = the run's outcome) — the ledger procedure.evolve reads. 0 on a `none` outcome. |
 | `reflection_key` | `str` | memory_key of the reflection written from `reflection`; "" when none. |
@@ -219,8 +219,8 @@ Replay one run: goal, status, final response, the memories it used, the memory_k
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False when no run with this id exists in the namespace; every other field is then empty. |
 | `run` | `RunRow \| None` | The run row, its `memories_written` read live; `None` when not found. |
-| `recalled` | `int` | Live derivations (not stored on the row): what the run recalled, observed and cost. |
-| `recalled_keys` | `list[str]` | Keys memory.search returned under the run plus keys the hooks reported as served; empty when neither is known. |
+| `recalled` | `int` | How many `recalled_keys` there are; -1 when the trace log is off and none of the keys the hooks reported is served to you. |
+| `recalled_keys` | `list[str]` | Keys memory.search returned under the run, from searches logged from a minute before its start, plus keys the hooks reported as served, each only while your labels read its rows now; empty when none is known or served. |
 | `observations` | `int` | Episodic observations (`observe.record`) tagged with this run's id. |
 | `turns` | `int` | The session's turns in loom.agent_turn_usage (the plugin's Stop hook writes them) made while the run was open; 0 when the run has no session or the hook is not installed. |
 | `unpriced_turns` | `int` | Those turns whose model the price table does not know: each costs 0, so `cost_usd` and a cost budget leave them out. |

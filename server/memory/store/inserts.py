@@ -50,6 +50,7 @@ async def insert_memory_versions(
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
     before_write: Callable[[], Awaitable[None]] | None = None,
+    heads_first: bool = False,
 ) -> int:
     """The one loom.memory write: every row is checked against
     MEMORY_PERSISTED_COLS before the insert (see `check_memory_rows`), and
@@ -68,7 +69,9 @@ async def insert_memory_versions(
     `on_send` marks a direct ClickHouse insert that passed admission and may land.
     `on_inserted` marks its successful answer before holder cleanup can be cancelled.
     `before_write`, on ClickHouse alone: awaited inside the fences once their checks
-    passed, before anything is sent (`write_fence.checked_write`).
+    passed, before anything is sent (`write_fence.checked_write`). `heads_first`, on
+    ClickHouse alone: `expected_heads` are compared before the admission
+    (`write_fence.checked_write`).
     Returns the row count; an empty batch writes nothing."""
     if not rows:
         return 0
@@ -114,6 +117,7 @@ async def insert_memory_versions(
             ch=ch,
             refuse_values=refuse_values,
             before_write=before_write,
+            heads_first=heads_first,
         )
     )
     async with guard:

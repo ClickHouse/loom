@@ -370,14 +370,15 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
     mined from its per-item items, are candidates beside its own while the caller may be
     admitted to one (`_draw_admission`). A decision stored in the mirror that the current
     list of the item it governs from does not admit the caller to (`Admission.admit`,
-    checked as private work), or a decision whose active record the caller's read does
-    not return, is left out, and its origin reads short: a draw records what a record
-    states only for a record its caller reads. The namespace that stores a decision
-    decides, not its first item's: one moved from the mirror into the namespace is the
-    namespace's, though its first item is a mirror's, and one held in both while it moves
-    is drawn once, as the namespace's. Its reply reads the sampled row by id where it is
-    stored (`admitted`). A draw of no precision share, or with no source to draw from,
-    reads nothing here, so its lists are never asked."""
+    checked as private work), one whose sampled row the caller's read does not serve
+    (`_served`), or one whose active record it does not return, is left out, and its
+    origin reads short: a draw samples only what a listing would show its caller, and
+    records what a record states only for a record its caller reads. The namespace that
+    stores a decision decides, not its first item's: one moved from the mirror into the
+    namespace is the namespace's, though its first item is a mirror's, and one held in
+    both while it moves is drawn once, as the namespace's. Its reply reads the sampled row
+    by id where it is stored (`admitted`). A draw of no precision share, or with no source
+    to draw from, reads nothing here, so its lists are never asked."""
     rule = out.rule
     if not rule.origins or not mining or rule.precision_per_origin <= 0:
         return
@@ -405,6 +406,7 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
             )
         await _require_decided(admission)
         found = [r for r in found if r["namespace"] != mirror or r["memory_key"] in admitted]
+    found = await _served(out, found, mirror)
     stated = await decision_sample.people_stated(
         out.org, [(r["namespace"], r["memory_key"]) for r in found]
     )
@@ -426,6 +428,31 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
             memory_key=r["memory_key"],
             body=json.dumps(people),
         )
+
+
+async def _served(out: _Draw, found: Sequence[dict[str, Any]], mirror: str) -> list[dict[str, Any]]:
+    """The candidates of `found` whose sampled row the caller's read serves where it is
+    stored, the check a listing makes of a drawn item (`admitted`,
+    `decision_sample.served_decisions`). The active record of a key does not answer it:
+    another writer may hold the key with a record the caller reads, while the extractor's
+    row carries a removal the caller does not hold or is past its retention. The rows
+    `mirror` stores, each admitted already, are read as private work, as that check was."""
+
+    def refs(*, mirrored: bool) -> set[tuple[str, str]]:
+        return {
+            (r["memory_key"], r["memory_id"])
+            for r in found
+            if (r["namespace"] == mirror) is mirrored
+        }
+
+    own = await decision_sample.served_decisions(out.org, out.namespace, refs(mirrored=False))
+    with private_work():
+        held = await decision_sample.served_decisions(out.org, mirror, refs(mirrored=True))
+    return [
+        r
+        for r in found
+        if (r["memory_key"], r["memory_id"]) in (held if r["namespace"] == mirror else own)
+    ]
 
 
 async def _draw_admission(org: str, namespace: str) -> decision_mirror.Admission | None:

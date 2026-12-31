@@ -11,14 +11,13 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import mark_writes
+from server.knowledge.app import link_targets, mark_writes
 from server.knowledge.app.anchor_subject import DocumentAnchors, Edit
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import anchor_row
 from server.knowledge.store import (
     document_anchors,
-    document_links,
     document_marks,
     document_parses,
 )
@@ -69,7 +68,8 @@ def written(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def none(org: str, docs: Any) -> dict[Any, Any]:
         return {}
 
-    async def replaced(org: str, docs: Any) -> set[Any]:
+    async def replaced(org: str, docs: Any, *, judged: bool) -> set[Any]:
+        assert not judged  # the follow leg writes for no one
         return set(docs) & state["replaced"]
 
     async def for_each_claimed_wave(org: str, docs: Any, plan: Any) -> list[Any]:
@@ -79,7 +79,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(document_anchors, "for_documents_many", for_documents_many)
     monkeypatch.setattr(document_parses, "sections_of_many", none)
     monkeypatch.setattr(document_marks, "open_of_documents", none)
-    monkeypatch.setattr(document_links, "replaced", replaced)
+    monkeypatch.setattr(link_targets, "replaced", replaced)
     monkeypatch.setattr(mark_writes, "for_each_claimed_wave", for_each_claimed_wave)
     return state
 

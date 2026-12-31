@@ -28,7 +28,7 @@ from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
 from server.clients.connected_oauth import GRANT_REFUSED, Kind, OAuthClient, OAuthError, Tokens
 from server.core import governance_journal, leases, pg, shielded
-from server.core.ch import get_client, own_write_reads, set_query_tag
+from server.core.ch import get_client, own_write_reads, query_step_tag, uncounted_in_request
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import require_sealable, seal, unseal
 from server.knowledge.app import mirror_readiness
@@ -66,6 +66,24 @@ pending_store = ClickHouseStore()
 _T = TypeVar("_T")
 # KeeperMap's UInt32 epoch ceiling; a registration's fence never expires while it lives.
 _FENCE_EXPIRY = 2**32 - 1
+
+
+def _step[**P, R](
+    name: str,
+) -> Callable[[Callable[P, Awaitable[R]]], Callable[P, Awaitable[R]]]:
+    """Run the coroutine's statements under `name` after the caller's query tag
+    (`ch.query_step_tag`), so a request's statements keep its id, and give the caller its
+    own tag back once it ends."""
+
+    def tagged(work: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+        @functools.wraps(work)
+        async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+            with query_step_tag(name):
+                return await work(*args, **kwargs)
+
+        return run
+
+    return tagged
 
 
 def unavailable() -> ValidationError:
@@ -491,6 +509,7 @@ async def _callback(
     )
 
 
+@_step("knowledge.connected_accounts.stop")
 async def _stop_locked(
     account: ConnectedAccount, *, strict: bool = False, revoked: bool
 ) -> ConnectedAccount:
@@ -501,7 +520,6 @@ async def _stop_locked(
     from server.knowledge.app import revocation_purge, source_push
     from server.knowledge.app import sources as source_ops
 
-    set_query_tag("knowledge.connected_accounts.stop")
     ended = stopped(
         account,
         connection_id=_next_connection(account.connection_id, inactive=True),
@@ -644,10 +662,10 @@ async def _revoke(
         return  # Local inactivation and cleared credentials are already durable.
 
 
+@_step("knowledge.connected_accounts.disconnect")
 async def disconnect(org: str, subject: str, kind: str) -> None:
     if kind not in KINDS:
         raise unavailable()
-    set_query_tag("knowledge.connected_accounts.disconnect")
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         async with account_lease(org, subject, kind):
             account = await store.get(org, subject, kind)
@@ -694,8 +712,31 @@ async def stop_subjects(
     With `erase_owner`, after the accounts are stopped and their provider revocations
     have run, it deletes by the cutoff rule the source worker accounts, enrollment
     challenges, reader links and worker source rows of every owner the spellings reach
-    (`_erase_worker_owners`), then erases the stopped owners."""
-    set_query_tag("knowledge.connected_accounts.stop_subjects")
+    (`_erase_worker_owners`), then erases the stopped owners. With no `org` it reads every
+    org's accounts, so in a request it runs as the request's private work: what the
+    request counts follows no org's rows. Its statements carry its step after the caller's
+    query tag, which the caller has back once it ends."""
+    with (
+        query_step_tag("knowledge.connected_accounts.stop_subjects"),
+        uncounted_in_request(org is None),
+    ):
+        await _stop_subjects(
+            subjects,
+            org=org,
+            revoke=revoke,
+            erase_owner=erase_owner,
+            respect_cutoff=respect_cutoff,
+        )
+
+
+async def _stop_subjects(
+    subjects: list[str],
+    *,
+    org: str | None,
+    revoke: bool,
+    erase_owner: bool,
+    respect_cutoff: bool,
+) -> None:
     ended = []
     spellings: dict[tuple[str, str], list[str]] = {}
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):

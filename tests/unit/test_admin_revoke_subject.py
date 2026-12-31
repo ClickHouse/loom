@@ -123,11 +123,13 @@ class _Store:
                 newest[r["name"]] = r
         return newest
 
-    def _made_by(self, subs: list[str]) -> list[dict[str, Any]]:
+    def _made_by(self, subs: list[str], org: str | None = None) -> list[dict[str, Any]]:
+        """The tokens `subs` made, directly or below, of `org` when given."""
         return [
             r
             for r in self.heads().values()
-            if r["created_by"] in subs or set(r["lineage"]) & set(subs)
+            if (r["created_by"] in subs or set(r["lineage"]) & set(subs))
+            and (org is None or r["org"] == org)
         ]
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -149,23 +151,28 @@ class _Store:
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         p = params or {}
+        # A revocation in one org reads that org's connected accounts, one of every org
+        # (an `sa:` name's) every org's.
+        in_org = "org = {org:String} AND " if "org" in p and "subjects" in p else ""
         if sql == (
             "SELECT org, subject, kind, connection_id, account_id, workspace_id, "
             "account_email_enc, credential_enc, scopes, active, refresh_id, connected_at, "
-            "disconnected_at, version FROM loom.connected_accounts FINAL "
-            "WHERE subject IN {subjects:Array(String)} "
+            f"disconnected_at, version FROM loom.connected_accounts FINAL WHERE {in_org}"
+            "subject IN {subjects:Array(String)} "
             "ORDER BY org, subject, kind LIMIT {limit:UInt64}"
         ):
-            assert set(p) == {"subjects", "limit"}
+            assert set(p) == {"subjects", "limit"} | ({"org"} if in_org else set())
             assert isinstance(p["subjects"], list) and p["subjects"]
             assert all(isinstance(subject, str) for subject in p["subjects"])
             assert p["limit"] == settings.knowledge_connected_registry_scan_limit + 1
             return []
         if sql == (
             "SELECT DISTINCT org, subject FROM loom.connected_accounts FINAL "
+            f"{'WHERE org = {org:String} ' if p.get('org') else ''}"
             "ORDER BY org, subject LIMIT {limit:UInt64}"
         ):
-            assert p == {"org": "", "limit": settings.knowledge_connected_registry_scan_limit + 1}
+            assert set(p) == {"org", "limit"}
+            assert p["limit"] == settings.knowledge_connected_registry_scan_limit + 1
             return []
         if "loom.revoked_tokens" in sql and "SELECT DISTINCT" in sql:
             return []  # the orgs the rows name: none, so the list below answers every row
@@ -180,7 +187,8 @@ class _Store:
                 rows = [r for r in rows if r["revoked_at"] >= since.replace(tzinfo=None)]
             return rows[: p["lim"]] if "lim" in p else rows
         if "loom.service_accounts" in sql:
-            return [{**r, "live": r["revoked_at"] is None} for r in self._made_by(p["subs"])]
+            org = p["org"] if "org = {org:String}" in sql else None
+            return [{**r, "live": r["revoked_at"] is None} for r in self._made_by(p["subs"], org)]
         if "loom.oauth_state" in sql:  # each live session, by when its newest token was written
             assert p["t"] == "session_refresh"
             now, newest = int(time.time()), {}

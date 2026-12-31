@@ -131,7 +131,7 @@ from itertools import batched, islice
 from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
-from server.auth.context import current_auth, current_caller
+from server.auth.context import caller_in, current_auth
 from server.core import ch_params, instances, leases, naming, request_work, source_context
 from server.core.background import create_deferred_task
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
@@ -3485,7 +3485,10 @@ async def upload_label(
     derived shadow, so a label that names a namespace is refused: on a mirror, whose copies
     are read through their own access lists and drop no namespace either, 422
     `derived_from_mirror`; on a namespace source 422 `label_too_wide` with cause
-    `source_copy` and limit 0. `op`: the op that uploads it."""
+    `source_copy` and limit 0. A copy carries no item either: an upload that per-item
+    reads attribute is refused, 422 `derived_from_mirror` on every source
+    (`labels.COPY_FROM_ITEMS_TEXT`), and no label here carries items. `op`: the op that
+    uploads it."""
     ctx = write_labels.WriteContext.current(org, home, op)
     label = await write_labels.label_for_write(ctx, declared)
     if naming.is_mirror_name(home):
@@ -4315,7 +4318,7 @@ def worker_commit_audit_subject(
         "namespace": input.namespace,
         "name": domain.normalize_name(input.name),
         "source_id": response["source_id"],
-        "worker_subject": current_caller()[0],
+        "worker_subject": caller_in(input.org),
         "done": input.done,
         "listing": input.listing,
         "error": input.error,

@@ -1,7 +1,7 @@
 """Repository groups: `code.repo_group.list`, `code.repo_group.set` and
 `code.repo_group.delete`.
 
-A repository group is a named set of 2 to 16 code namespaces of one org. A maintainer
+A repository group is a named set of 2 to 64 code namespaces of one org. A maintainer
 (admin) of every member creates, edits and deletes it; anyone who reads a member sees
 it, with the members they cannot read named only when the directory lists them as
 request-only, and the ones they cannot see counted. `CrossRepoBlock` is the
@@ -30,7 +30,7 @@ from server.operations.reply_shape import ReplyResume
 
 class CodeRepoGroupSetInput(PerItemInput, AudienceInput):
     """A maintainer (admin) of every member, old and new, creates or replaces a repository
-    group: a named set of 2 to 16 code namespaces of one org."""
+    group: a named set of 2 to 64 code namespaces of one org."""
 
     org: str = ""
     # The group's name: lowercase letters, digits and `-`, starting with a letter or a
@@ -161,5 +161,7 @@ class CrossRepoBlock(BaseModel):
     # or published package for the targets, so nothing could match; the index does not see
     # a route it skipped.
     keys: int = 0
+    # Other members not read when the lookup ran past its 1.5 s deadline, in group order.
+    unread_members: list[str] = Field(default_factory=list)
     # What the block means in words, and the next call when one would show more.
     note: str = ""

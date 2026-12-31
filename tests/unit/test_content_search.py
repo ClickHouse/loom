@@ -50,6 +50,7 @@ from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.single_flight import SingleFlight
 from server.insights.domain.analysis import LOG_TEXT_CUT
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import access_scope, content_bm25, recall_check, vector_leg
 from server.knowledge.app import content_search as app
 from server.knowledge.domain import content_postings as postings
@@ -90,6 +91,8 @@ from tests.unit.test_vector_leg import (
 needs_ch = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse")
 
 G_ANA, G_BOB = b"A" * 16, b"B" * 16
+# The lexical weight `knowledge.search` serves when its caller names none.
+LEXICAL = KnowledgeSearchInput.model_fields["lexical_weight"].default
 
 
 class SearchShard(Shard):
@@ -1142,7 +1145,9 @@ async def test_a_search_times_each_stage_whole_under_its_class(
     monkeypatch.setattr(settings, "content_page_margin", 0)
     monkeypatch.setattr(settings, "content_refill_heads", 1)
     fakes.delays.update(rescore=0.05, page=0.05)
-    await app.search("acme", ["docs", "more"], "alpha beta", frozenset({ANA}), limit=1)
+    await app.search(
+        "acme", ["docs", "more"], "alpha beta", frozenset({ANA}), limit=1, lexical_weight=LEXICAL
+    )
     assert fakes.done.count(("rescore", 1)) == 2 and fakes.done.count(("page", 1)) == 2
     assert (_stage_p(app.SOME, app.Stage.RESCORING) or 0) >= 0.1
     assert (_stage_p(app.SOME, app.Stage.PAGE) or 0) >= 0.1
@@ -1362,11 +1367,20 @@ class _Search:
         self, names: Sequence[str] | None = None, *, limit: int = 20, **kw: Any
     ) -> app.ContentAnswer:
         names = names if names is not None else [e.namespace for e in self.entries]
-        return await app.search("acme", names, "alpha beta", frozenset({ANA}), limit=limit, **kw)
+        return await app.search(
+            "acme", names, "alpha beta", frozenset({ANA}), limit=limit, lexical_weight=LEXICAL, **kw
+        )
 
 
 def _reasons(answer: app.ContentAnswer) -> list[tuple[str | None, str]]:
     return [(c.reason, c.state) for c in answer.coverage]
+
+
+def test_a_search_takes_its_lexical_weight_from_its_caller() -> None:
+    """No default of its own: a caller that leaves the weight out is refused, so no caller
+    fuses the lexical leg at another weight than the one it means."""
+    with pytest.raises(TypeError, match="lexical_weight"):
+        app.search("acme", ["docs"], "alpha beta", frozenset({ANA}), limit=20)
 
 
 async def test_a_search_sends_one_statement_a_shard_and_its_class_of_c(
@@ -1966,7 +1980,9 @@ async def test_a_query_of_no_terms_reads_no_term_statistics(
     else:
         fakes.delays["stats"] = 5.0
     assert content_bm25.query_terms("go") == []
-    answer = await app.search("acme", ["docs"], "go", frozenset({ANA}), limit=20)
+    answer = await app.search(
+        "acme", ["docs"], "go", frozenset({ANA}), limit=20, lexical_weight=LEXICAL
+    )
     [(_, params)] = fakes.sent
     assert "x_terms" not in params
     assert answer.answered == 1 and answer.coverage == []

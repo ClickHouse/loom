@@ -66,7 +66,11 @@ _SOURCE = (
     "wrote, which it keeps or deletes whatever a reader may see"
 )
 _MIRROR = "a read of a source copy at an identity the source's own permission check admitted"
-_HOLD = "a legal hold covers every row of its scope, whatever a reader may see"
+_HOLD = (
+    "a legal hold covers every row of its scope, whatever a reader may see: a count over "
+    "every row goes only to a caller whose labels hide none (`label_scope.keeps_every_row`), "
+    "and a listed document or a per-source count takes the caller's removal condition"
+)
 _SCHEMA = "a schema check, a view definition or a census count"
 _WITHHOLD = (
     "a withhold's decision of the addresses a read leaves out: a row it reads past the "
@@ -192,12 +196,27 @@ _JUDGED_VERSIONS = (
     "rule after it judges by each version's or head's label columns: a past change read's "
     "heads, the upstream ladder (`upstream_reads.ladder_versions`)"
 )
+_OWN_ROWS_REMOVALS = (
+    "reads a namespace's own rows by its name alone, never its shadow's, for a pass an "
+    "admin asks of that namespace (`memory.sweep_expired`, `memory.reindex`): under the "
+    "caller's scope it takes the removal term (`removals_and`), which leaves out of those "
+    "rows what `namespaces_sql` leaves out; the expiry worker passes no scope and reads "
+    "every row"
+)
 _SPELLINGS = (
     "the entity spellings a search's filter adds: a spelling only a row the request may not "
     "read holds matches no row the search serves"
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "server.memory.store.sweeps:_escaped_documents",
+            "server.memory.store.sweeps:_memories_to_reindex",
+            "server.memory.store.sweeps:find_expired_candidates",
+        ),
+        _OWN_ROWS_REMOVALS,
+    ),
     **dict.fromkeys(
         (
             "server.identity.store.skills:held_namespace_acts",
@@ -278,10 +297,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:_mark_session_ready",
-            "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
-            "server.memory.app.pipeline:_existing_keys_named",
             "server.memory.app.profile_search:reembed_after_write",
             "server.memory.app.records:_carry_folded_fields",
             "server.memory.app.restore:_restore_embedding_mirror",
@@ -377,8 +394,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.session_briefs:held_current",
             "server.memory.store.shared:newest_shared_vector_version",
             "server.memory.store.shared:reindex_copies",
-            "server.memory.store.sweeps:_escaped_documents",
-            "server.memory.store.sweeps:_memories_to_reindex",
             "server.memory.store.sweeps:_with_versions",
         ),
         _WRITE,
@@ -501,6 +516,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
+            "server.memory.app.search.evidence_support:_key_support_sql",
+            "server.memory.app.search.evidence_support:_served_sql",
             "server.memory.app.search.evidence_support:_support_sql",
             "server.memory.app.search.named_memories:links_of",
             "server.memory.app.search.named_memories:memories_sql",
@@ -723,7 +740,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
-            "server.memory.store.sweeps:find_expired_candidates",
             "server.memory.store.sweeps:find_memories_without_embedding_rows",
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
@@ -793,6 +809,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
             "server.knowledge.store.sources:summaries_moved",
+            "server.knowledge.store.sources:summaries_unlinked",
             "server.knowledge.store.sources:summary_orphans",
             "server.knowledge.store.sources:sync_copies",
             "server.knowledge.store.sources:uploaded_threads",
@@ -814,6 +831,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "every reader of its namespace reads that an offered grant opens, in a collection "
         "at or under the survivor's that the caller reads (`authz.readable_among`): it "
         "serves no row, and it answers an org admin who administers each collection named"
+    ),
+    "server.knowledge.store.documents:_judged_sql": (
+        "the deleted list's term that judges an address across its target and shadow "
+        "whatever label each row carries, as `label_split` does, less another person's kept "
+        "version the request does not read (`unkept_and`): it serves no row, and the list "
+        "applies the request's label condition to the judged row"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -905,6 +928,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.reextract:_fact_classes",
             "server.memory.app.sensitivity_sweep:high_with_embedding_count",
             "server.memory.store.embeddings:divergent_namespaces",
+            "server.memory.store.integrity:dangling_links",
             "server.memory.store.integrity:dim0_with_vector_rows",
             "server.memory.store.integrity:drift_sample",
             "server.memory.store.pg_memory:held_in",
@@ -1106,6 +1130,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
+    "server.memory.store.curator:_read_rows": _BUILDER,
     "server.memory.app.evidence_transfer:read_admitted": (
         "reads the hashes of the chunks at a page's positions under the label condition "
         "the export took from label_scope for its page (`where`); it serves no row, the "
@@ -1235,6 +1260,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "locates the addresses at the hashes its caller names and serves none of them: "
         "`document_state.stored_at` reads each one's head again under the condition "
         "(`documents.admitted_heads`), so a hidden document answers as one not stored"
+    ),
+    "server.knowledge.store.documents:live_versions_on_replicas": (
+        "a failed store's settle (`writes.RowSent.unlanded`: a text write's, an edit's, a "
+        "retag's or a move's copy), under the write's source claim: it reads each replica's "
+        "live version at the write's own addresses and serves none of them; the settle "
+        "compares each with the version the write itself sent, so it learns only whether that "
+        "row landed, which decides whether the write takes back what it wrote (its own chunks "
+        "and held rows, an edit's carried tables, a move's copy), and whether it gives back "
+        "the derived_from edges it ended (`_hidden_lineage_ended`), and the write answers its "
+        "own error whatever the read finds"
     ),
     **dict.fromkeys(
         (

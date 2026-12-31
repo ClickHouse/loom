@@ -424,7 +424,9 @@ async def test_a_restated_merge_lands_once_its_target_was_rewritten_in_between(
         canonical="",
         value="Alice lives in Berlin.",
     )
-    merge = ConflictResult(verdict="merge", peers=[peer], existing_memory_id=target_id)
+    merge = ConflictResult(
+        verdict="merge", peers=[peer], existing_memory_id=target_id, existing_namespace=NS
+    )
 
     async def alias_merges(*args: Any, **kw: Any) -> dict[int, Any]:
         return {0: merge}  # rows: alias, target; the second alias builds none

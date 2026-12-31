@@ -50,7 +50,8 @@ export interface CopyRuleLastRun {
   outcome: string;
   reason: string | null;
   /** Proposals the run wrote that every reader of the namespace reads, and memories whose
-   *  write failed. */
+   *  write failed that every reader of the source reads, 0 for a caller who does not read
+   *  the source. */
   applied: number;
   failed: number;
   /** The rule's undecided proposals that every reader of the namespace reads, those the

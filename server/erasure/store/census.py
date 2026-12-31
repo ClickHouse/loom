@@ -1671,7 +1671,10 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
-#                                       rows, as it keeps the events.
+#                                       rows, as it keeps the events. A row's
+#                                       `call_tag`, a random id the server
+#                                       mints for the call, names no one and
+#                                       stays, as the request id does.
 #   subject_last_seen.delete         — the newest-call rows of the subjects
 #                                       that name the user: an identifier and a
 #                                       time, no memory content.

@@ -186,7 +186,7 @@ _labels_derivation_skipped: Any = None
 _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
 _labels_items_gone: Any = None
-_labels_supersede_left_live: Any = None
+_labels_supersede_on_request: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _write_derived_from_mirror: Any = None
@@ -1368,7 +1368,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
-    global _write_derived_from_mirror, _labels_items_gone, _labels_supersede_left_live
+    global _write_derived_from_mirror, _labels_items_gone, _labels_supersede_on_request
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1543,14 +1543,14 @@ def _init_run_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # Versions under the other name that a write's caller is not served, left live because
-    # the process already ran its bound of their tombstones (`labels.supersede_hidden`), by
-    # op: each stays live until the key's next keyed write or delete.
-    _labels_supersede_left_live = meter.create_counter(
-        name="loom.labels.supersede_left_live",
+    # Versions under the other name that a write's caller is not served, tombstoned on the
+    # request because the process already ran its bound of such tombstones after the answer
+    # (`labels.supersede_hidden`), by op.
+    _labels_supersede_on_request = meter.create_counter(
+        name="loom.labels.supersede_on_request",
         description=(
-            "Hidden versions under the other name left live past the process's bound of "
-            "their tombstones, by op"
+            "Hidden versions under the other name tombstoned on the request past the "
+            "process's bound of their tombstones after the answer, by op"
         ),
         unit="1",
     )
@@ -4901,13 +4901,13 @@ def count_write_token_run_excluded(op: str) -> None:
 
 
 @public_only
-def count_labels_supersede_left_live(op: str, versions: int) -> None:
-    """Count the hidden versions under the other name one write left live past the bound of
-    their tombstones."""
-    if _labels_supersede_left_live is None or versions <= 0:
+def count_labels_supersede_on_request(op: str, versions: int) -> None:
+    """Count the hidden versions under the other name one write tombstoned on its request
+    past the bound of their tombstones after the answer."""
+    if _labels_supersede_on_request is None or versions <= 0:
         return
     try:
-        _labels_supersede_left_live.add(versions, attributes={"op": op})
+        _labels_supersede_on_request.add(versions, attributes={"op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5310,9 +5310,9 @@ def _init_org_delete_instruments(meter: Any) -> None:
     _org_delete_waiting = meter.create_gauge(
         name="loom.org_delete.waiting_orgs",
         description="Orgs left for the org_delete job's next pass: due for its ClickHouse delete "
-        "past the 1,000 a pass names, whose content key step ran out of its time, whose content "
-        "shard step waits, or that a partition drop or the batch logs held at the ClickHouse "
-        "delete with no round counted",
+        "past the 1,000 a pass names, whose content key or content shard step ran out of its "
+        "time, whose content shard step waits, or that a partition drop or the batch logs held "
+        "at the ClickHouse delete with no round counted",
         unit="1",
     )
     _org_delete_stuck = meter.create_gauge(
