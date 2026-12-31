@@ -169,14 +169,20 @@ class ProvisioningContracts(unittest.TestCase):
         identity = ["-c", "user.name=agent", "-c", "user.email=agent@example.com"]
         git(*identity, "commit", "-q", "--allow-empty", "-m", "base")
 
+        commands = []
+
         def foreign(command, **kwargs):
             # Git's own test switch makes the checkout look owned by another user.
+            commands.append(command)
             kwargs["env"] = {**os.environ, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
             return subprocess.run(command, **kwargs)
 
         self.provision.run = foreign
         commit = self.provision._source_git("rev-parse", "HEAD").stdout.strip()
         self.assertRegex(commit, "^[0-9a-f]{40}$")
+        # Only this checkout is trusted, never a wildcard.
+        safe = [arg for arg in commands[0] if arg.startswith("safe.directory=")]
+        self.assertEqual(safe, [f"safe.directory={self.source.resolve()}"])
 
     def test_runtime_build_uses_the_local_model_stage_in_the_same_recipe(self):
         owner = self.provision.owner
