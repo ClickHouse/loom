@@ -30709,12 +30709,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       scope takes N's request to the namespace's delivery barrier for memory rows before
       the page statement on every path and before the count, and N-1's only at a past
       time, before it reads where the record history starts. The deliveries the
-      namespace owes and its unconfirmed replica markers decide whether the request waits
-      there: with nothing owed and no unconfirmed marker it reads at once, and it answers
-      503 `PROJECTION_BEHIND` while a delivery is parked, or when a delivery is still
-      unpublished or a marker unconfirmed after `LOOM_PG_PROJECTION_WAIT_MS`. So on a
-      path where N-1 reads at once, N can wait or answer that 503. Both builds write the
-      same rows, and a rollback needs no step.
+      namespace owes and, on self-managed replicas, its unconfirmed markers decide
+      whether the request waits there: with nothing owed and no unconfirmed marker it
+      reads at once, and it answers 503 `PROJECTION_BEHIND` while a delivery is parked,
+      or when a delivery is still unpublished or a marker unconfirmed after
+      `LOOM_PG_PROJECTION_WAIT_MS`. So on a path where N-1 reads at once, N can wait or
+      answer that 503. Both builds write the same rows, and a rollback needs no step.
       `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
       does not check this rule.
 

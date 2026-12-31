@@ -23,11 +23,12 @@ async def records_scope(org: str, namespace: str) -> label_scope.LabelScope:
     then reaches the namespace's delivery barrier for memory rows
     (`pg_validation.admit_review_rows`): a writer's row whose removal ClickHouse lacks
     would leave its record served or counted. The scope decides whether the request
-    reaches the barrier, and the deliveries the namespace owes and its unconfirmed replica
-    markers decide whether it waits there (`pg_validation.admit_seen`): with nothing owed
-    and no unconfirmed marker it reads at once, and it answers 503 PROJECTION_BEHIND while
-    a delivery is parked, or when a delivery is still unpublished or a marker unconfirmed
-    after `LOOM_PG_PROJECTION_WAIT_MS`."""
+    reaches the barrier, and the deliveries the namespace owes and, on self-managed
+    replicas, its unconfirmed markers decide whether it waits there
+    (`pg_validation.admit_seen`): with nothing owed and no unconfirmed marker it reads at
+    once, and it answers 503 PROJECTION_BEHIND while a delivery is parked, or when a
+    delivery is still unpublished or a marker unconfirmed after
+    `LOOM_PG_PROJECTION_WAIT_MS`."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     if pg.enabled() and judges_writers(label, namespace):
