@@ -695,10 +695,11 @@ async def set_decision_row(
     (`set_kind_row`, so under Postgres its authority first) and answered as it stores it
     (None while its publication is pending):
     its statement, its sensitivity and attribute labels, and the people tags of `payload`
-    in place of any `tags` holds under their prefixes, written as their one writer.
-    `carried_pin`, `entities` and `label` are `_write_decision`'s. `before` runs once the
-    text is checked, right before the write. A reserved prefix the caller's own
-    `state_writer` owns is written as `tags` holds it too."""
+    in place of any `tags` holds under their prefixes, written as their one writer. Its
+    confidence is the record's as a decision read serves it (`_confidence`) when that is
+    above zero, else 1.0. `carried_pin`, `entities` and `label` are `_write_decision`'s.
+    `before` runs once the text is checked, right before the write. A reserved prefix
+    the caller's own `state_writer` owns is written as `tags` holds it too."""
     people = people_tags(read_people(dict(payload), writer_agent=agent))
     tags = [*without_people_tags(tags), *people]
     # The stage rides the row's tag, not the record.
@@ -714,7 +715,7 @@ async def set_decision_row(
     )
     if before is not None:
         await before()
-    conf = payload.get("confidence")
+    conf = _confidence(payload.get("confidence"))
     row = MemorySetInput(
         org=org,
         namespace=namespace,
@@ -726,7 +727,7 @@ async def set_decision_row(
         memory_type="decision",
         value=statement,
         tags=[*tags, *added],
-        confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
+        confidence=conf if conf is not None and conf > 0 else 1.0,
         source_trace=f"run:{run_id}" if named(run_id) else "decision",
         valid_at=valid_at,
         files=files,

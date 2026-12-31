@@ -40,6 +40,8 @@ ME = (EXTRACTOR_AGENT, "-", "-")
 MID = "00000000-0000-0000-0000-0000000000a1"
 # The row move itself, which `_Reads` stands in for.
 _MOVE_ROW = decision_current._move_row
+# The row write itself, which `_row_writes` stands in for.
+_SET_ROW = decision.set_decision_row
 # The closed record write itself, which `_Reads` stands in for.
 _WRITE_CLOSED = records_app.write_closed_record
 
@@ -783,6 +785,64 @@ async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
     assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
     (w,) = writes
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
+
+
+def _rows_stored(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[Any]:
+    """The real row move and the real row write over `row`, read as the decision's row:
+    each memory row the write hands the store."""
+    _row_writes(monkeypatch, row)
+    stored: list[Any] = []
+
+    async def checked(*a: Any, **kw: Any) -> tuple[str, list[str]]:
+        return "low", []
+
+    async def set_row(inp: Any) -> None:
+        stored.append(inp)
+
+    monkeypatch.setattr(decision, "set_decision_row", _SET_ROW)
+    monkeypatch.setattr(decision, "checked_text", checked)
+    monkeypatch.setattr(decision, "set_kind_row", set_row)
+    return stored
+
+
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        pytest.param(0.4, 0.4, id="number"),
+        pytest.param(1, 1.0, id="integer"),
+        pytest.param(0, 1.0, id="zero"),
+        pytest.param(-0.5, 1.0, id="negative"),
+        pytest.param(None, 1.0, id="none"),
+        pytest.param("0.4", 1.0, id="text"),
+        pytest.param(True, 1.0, id="boolean"),
+        pytest.param(10**400, 1.0, id="integer-past-a-float"),
+        pytest.param(float("inf"), 1.0, id="infinity"),
+        pytest.param(float("-inf"), 1.0, id="negative-infinity"),
+        pytest.param(float("nan"), 1.0, id="nan"),
+    ],
+)
+async def test_a_moved_row_stores_the_confidence_a_read_serves_of_its_record(
+    monkeypatch: pytest.MonkeyPatch, stored: Any, written: float
+) -> None:
+    """A settle that makes another version current writes the row through the row write,
+    which reads the confidence of that version's stored record as a decision read serves
+    it (`decision._confidence`): the row stores the number the read serves when it is
+    above zero, and 1.0 otherwise, as for a record with no confidence. Fails when the row
+    write reads the stored confidence by another rule than the read's."""
+    from server.memory.domain.decision_statement import memory_value
+
+    v1 = _held("v1", 1, to=2)
+    record = {**json.loads(v1.record_json), "confidence": stored}
+    held = [v1._replace(record_json=json.dumps(record)), _held("v2", 2, "active")]
+    _Reads(monkeypatch, held, ordinal=2)
+    v2 = memory_value(json.loads(reads_record("v2")))
+    rows = _rows_stored(monkeypatch, _row(v2, ["acme"]))
+    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"]) == "v1"
+    (row,) = rows
+    assert row.memory_key == KEY and row.value == memory_value(json.loads(reads_record("v1")))
+    assert row.confidence == written
+    served = decision._confidence(json.loads(held[0].record_json)["confidence"])
+    assert written == (served if served is not None and served > 0 else 1.0)
 
 
 async def test_a_stripped_current_version_takes_an_empty_row_never_a_statement(
