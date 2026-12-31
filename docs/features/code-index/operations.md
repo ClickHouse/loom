@@ -840,6 +840,14 @@ the method inside the class. This applies to Python `__init__` and JavaScript
 or TypeScript `constructor`. The file order stays the same. An ambiguous match,
 a question about the class itself or a file preview keeps the usual order.
 
+For a question about one Go method, the first result can be a method that
+only returns a call on its receiver. When both searches find it, the default
+ranking can bring the method it calls onto the page. The helper must be a
+unique match from the same file and receiver type in the ranked pool. It
+can take another method's place from that type. The first result and the
+file order stay the same. The displaced method moves to the helper's old
+position in the pool.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
@@ -1156,6 +1164,10 @@ It normally shows up to two matching `lines` of at most 120 characters each.
 - When a short Python method takes its result from another method on `self`,
   MCP can include that method's body too. It must already appear later in the
   results under the same class and in the same file. Both bodies must fit.
+- For a Go method whose only statement returns a call on its receiver, MCP
+  can show the other method's body in its own place. Both must have the same
+  receiver type and path. When there is room, the helper's `reason` also gives
+  the caller and line of the call.
 - For a Python spelling such as `client.message`, Loom can follow explicit
   imports through up to two package initializers to a function already on the
   page. It checks the package files and definition against the indexed commit
