@@ -155,8 +155,10 @@ from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces
 from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import audit_pages, export_receipts
-from server.knowledge.app import removal_requests
+from server.knowledge.app import legal_holds, removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
+from server.knowledge.domain.legal_holds import AUDIT_EVENTS as HOLD_EVENTS
+from server.knowledge.domain.legal_holds import NO_COUNTS
 from server.memory.app.copy_rule_audit import (
     counted_sources,
     readable_names,
@@ -912,15 +914,17 @@ async def _as_answered(
     """The ledger rows and the audit rows the caller is served as it reads them: an
     erasure failure an older build wrote with the driver's text is cut, a copy's source is
     named only to a caller who reads it, with one check per source of the rows given (each
-    call passes the rows of one page of one section), the namespaces of a changed default
-    label, the namespace at the other end of a document move, the namespaces a
-    declassification dropped, the namespace a restored snapshot was taken from and the
-    namespace of a forked procedure's original only to one who reads them, the namespaces
-    an account's, a token's or a consent's row lists as held only as the caller's read of
-    the whole org shows them, beside the namespace the row is filed under, and a
-    repository group edit's members, or a trunk access change's branches, only to one
-    `code.repos` lists them to. With `notes` false, for rows the call only decides about,
-    a restricted namespace a check passes leaves no access row (`readable_names`)."""
+    call passes the rows of one page of one section), a legal hold op's counts are served
+    only where the caller's labels hide no row they count
+    (`legal_holds.audit_counts_shown`), the namespaces of a changed default label, the
+    namespace at the other end of a document move, the namespaces a declassification
+    dropped, the namespace a restored snapshot was taken from and the namespace of a
+    forked procedure's original only to one who reads them, the namespaces an account's, a
+    token's or a consent's row lists as held only as the caller's read of the whole org
+    shows them, beside the namespace the row is filed under, and a repository group
+    edit's members, or a trunk access change's branches, only to one `code.repos` lists
+    them to. With `notes` false, for rows the call only decides about, a restricted
+    namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
         org,
@@ -944,6 +948,17 @@ async def _as_answered(
     counted = await counted_sources(org, events, readable, op="erasure.export")
     # An erasure's counts, to a caller from whom no row is hidden (auth off) alone.
     reads_counts = auth_context.current_auth() is None
+    # A hold op's counts, by the caller's label scope of the namespace the row is filed
+    # under.
+    holds = await legal_holds.audit_counts_shown(
+        org,
+        (
+            str(r.get("namespace"))
+            for r, (event, _) in zip(aud_rows, events, strict=True)
+            if event in HOLD_EVENTS
+        ),
+        op="erasure.export",
+    )
     audited = [
         {
             **r,
@@ -957,6 +972,7 @@ async def _as_answered(
                 names_admins=str(r.get("namespace")) in admin_of,
                 counted_sources=counted,
                 reads_counts=reads_counts,
+                hold_counts=holds.get(str(r.get("namespace")), NO_COUNTS),
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)
