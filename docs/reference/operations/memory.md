@@ -706,7 +706,7 @@ Bulk-tombstone memories in one scope.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `cleared_at` | `datetime` | UTC time the clear ran. |
-| `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned}; `{}` in an org that may hold a row not every reader of its namespace reads, where a count could tell of one the caller is not served. |
+| `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's label scope leaves out a row of the namespace, so a count could tell of a row the caller is not served. |
 | `total` | `int` | Sum across all tables; 0 where `rows_affected` is `{}`. |
 | `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone; 0 where `rows_affected` is `{}`. |
 | `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one; 0 where `rows_affected` is `{}`. |

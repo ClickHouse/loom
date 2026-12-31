@@ -401,14 +401,14 @@ async def test_verdict_abstains_when_guidance_drops_the_last_hit(
 async def test_verdict_keeps_belief_support_for_a_retained_hit(search_env, monkeypatch) -> None:
     from server.memory.app.search import evidence_support, guidance
 
-    retained = _svc_hit("retained", sim=0.75)
+    retained = replace(_svc_hit("retained", sim=0.75), identity=("a", "-", "-"))
     removed = replace(_svc_hit("removed", sim=0.95), identity=("a", "-", "-"), version=42)
 
     async def heads(keys):
         return {keys[0]: {"version": 42, "tombstoned_at": "now"}}
 
     async def support(sql, params):
-        return [{"n": int(("ns", "retained") in params["keys"])}]
+        return [{"n": int(["ns", "a", "-", "-", "retained"] in params["names"])}]
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
@@ -486,25 +486,36 @@ async def test_a_packs_verdict_rests_on_the_hits_it_prints(
     assert not explicit.abstain
 
 
-async def test_belief_support_binds_exact_namespace_and_key_pairs(monkeypatch) -> None:
+async def test_belief_support_binds_the_memory_each_hit_names(monkeypatch) -> None:
+    """The count binds each memory a hit names (`named_memories.memory_name`), its
+    namespace first, and each name its links can be stored under: a labelled row's derived
+    shadow and its target. A hit that names no memory, such as a computed row, sends no
+    statement."""
     from server.memory.app.search import evidence_support
 
     queries = []
 
     async def support(sql, params):
-        queries.append((" ".join(sql.split()), params))
+        queries.append(params)
         return [{"n": 0}]
 
     monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
+    computed = SimpleNamespace(namespace="a", memory_key="x")
+    assert await evidence_support._evidence_support_count(_input(), [computed]) == 0
+    assert queries == []
     hits = [
-        SimpleNamespace(namespace="a", memory_key="x"),
-        SimpleNamespace(namespace="b", memory_key="y"),
+        SimpleNamespace(namespace="a", memory_key="x", _row_identity=("a1", "u", "-")),
+        SimpleNamespace(
+            namespace="b",
+            memory_key="y",
+            _row_identity=("a2", "-", "s"),
+            _row_namespace="b~derived",
+        ),
     ]
-    assert await evidence_support._evidence_support_count(_input(), hits) == 0
-    [(sql, params)] = queries
-    assert "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}" in sql
-    assert "GROUP BY namespace, memory_key, evidence_id" in sql
-    assert params == {"org": "o", "keys": [("a", "x"), ("b", "y")]}
+    assert await evidence_support._evidence_support_count(_input(), [computed, *hits]) == 0
+    [params] = queries
+    assert params["names"] == [["a", "a1", "u", "-", "x"], ["b~derived", "a2", "-", "s", "y"]]
+    assert params["linked"] == ["a", "b", "b~derived"]
 
 
 @pytest.mark.parametrize("governed", [False, True])

@@ -69,21 +69,13 @@ def _copies(params: dict[str, Any], label_sets: Collection[int] | None) -> dict[
     return {**params, "every": label_sets is None, "sets": sorted(label_sets or ())}
 
 
-async def _terms(params: dict[str, Any], org: str, namespace: str) -> tuple[str, str]:
-    """The whole condition and the names alone of the request's label scope over
-    `namespace` (`label_scope.terms`), for a read that serves a caller its turns. It takes
-    the rows under the scope's names, its derived shadow's when the scope reads one, and
-    applies the condition to them after, so the rows and bytes it reads grow with a turn the
-    caller is not served: the request's store figures are decided by the scope first,
-    whatever the read finds (`request_work.decided_scope`)."""
-    scope = await request_work.decided_scope(org, [namespace])
-    return label_scope.namespaces_sql(scope, params), label_scope.key_sql(scope, params)
-
-
 # A read that serves a caller takes the messages' namespace condition from the request's
-# label scope (`_terms`): the whole condition on `loom.conversations` rows, and the names
-# alone on the projection's, which hold no label column. Each bound below is its constant
-# above with the namespace so named.
+# label scope (`request_work.decided_terms`): the whole condition on `loom.conversations`
+# rows, and the names alone on the projection's, which hold no label column. It takes the
+# rows under the scope's names, its derived shadow's when the scope reads one, and applies
+# the condition to them after, so the rows and bytes it reads grow with a turn the caller
+# is not served: the request's store figures are decided by the scope first, whatever the
+# read finds. Each bound below is its constant above with the namespace so named.
 def _thread_bound(key: str) -> str:
     return f"org = {{org:String}} AND {key} AND thread_id = {{tid:String}}"
 
@@ -1099,7 +1091,7 @@ async def list_saved_messages(
         "lim": int(limit),
         "listed": int(listed),
     }
-    names, key = await _terms(params, org, namespace)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = ["org = {org:String}", names, reach_sql(reach, params)]
     saved_at, joined = "c.saved_at", ""
     if pg.enabled():
@@ -1182,7 +1174,7 @@ async def saved_message_ids(
         "mids": list(msg_ids),
         "uid": user_id,
     }
-    names, key = await _terms(params, org, namespace)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
@@ -1492,7 +1484,7 @@ async def list_thread(
         "tid": thread_id,
         "limit": int(limit),
     }
-    names, key = await _terms(params, org, namespace)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     where = [
         "org = {org:String}",
         names,
@@ -1580,7 +1572,7 @@ async def count_thread_msgs(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tid": thread_id}
-    names, key = await _terms(params, org, namespace)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     agent_clause = ""
     if agent is not None:
@@ -1632,7 +1624,7 @@ async def recent_threads(
         "lim": limit,
         "off": offset,
     }
-    names, key = await _terms(params, org, namespace)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     # Both statements: a thread with no turn in reach is not listed, and the count and the
     # last turn of a listed one are read from the turns in reach.
     reach_clause = reach_sql(reach, params)
@@ -1831,7 +1823,7 @@ async def live_threads(
         return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "tids": thread_ids, "n": len(thread_ids)}
-    names, key = await _terms(params, org, namespace)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""
@@ -1867,7 +1859,7 @@ async def live_turns(
         "mids": msg_ids,
         "n": len(thread_ids),
     }
-    names, key = await _terms(params, org, namespace)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
         f"""

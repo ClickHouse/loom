@@ -4219,15 +4219,30 @@ capture no per-item read attributes that restates a key whose live version is la
 stores the fact and its link in the shadow and its turns in the target. A link of the
 target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. Every other
-read that serves a session's turns reads the target alone, the session read that tells
-whether a session holds evidence turns among them (`session_lexical.session_source`), so
-such a turn never shows. Who may delete a session
-counts such a turn only for its writer and an admin of the namespace (`session_writers`,
-`session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
-confirms the session, a session of the caller's turns there alone stays theirs to delete,
-and the session's erasure deletes them. The raw-turn chunks are stored in the shadow
-beside the evidence rows, under the same user, carrying the label
+its reader is served, never through a fact of the namespace that links it. The evidence
+support count that `memory.search` weighs in its confidence (`evidence_support` in
+`calibration_explanation`) reads the same memories and links, in one statement: the live
+links of the memories the hits name, each counted once, and none of another row of a hit's
+key, such as another writer's row, another person's kept version, a labelled row under a
+set the caller does not read or a row that carries a removal the caller does not hold
+(`evidence_support._evidence_support_count`). A shared hit names the row its copy's first
+`promoted_from` entry names in the copy's namespace and counts the memory of that row's
+newest version, read under the same condition and the search's own filters, as a cited
+memory is, while that version in the namespace is live: nothing once a delete or a
+revision under a label leaves a tombstone there, a restored memory's own links, and after
+the key is set again the new memory's alone (`named_memories.copy_source_term`). A link is
+judged by the latest row of its key and turn, the one a merge keeps, or by its tombstone
+where a live row and a tombstone share the whole second of `created_at`: a turn two
+memories of one key link counts for the memory of that row alone, and a link written again
+in a later second than its tombstone counts, merged or not. It reads no turn, so where a
+capture stored a link's turn changes no count. Every other read that serves a session's
+turns reads the target alone, the session read that tells whether a session holds evidence
+turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
+delete a session counts such a turn only for its writer and an admin of the namespace
+(`session_writers`, `session_reach.delete_verdict`): another reader's turn neither refuses
+a delete nor confirms the session, a session of the caller's turns there alone stays
+theirs to delete, and the session's erasure deletes them. The raw-turn chunks are stored
+in the shadow beside the evidence rows, under the same user, carrying the label
 (`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under the label scope, and
 name the first fact stored apart as their parent, so the redaction of that fact purges
 them (`redaction.key_derivative_scrubs`). A chunk is keyed by its session, its place in
@@ -4704,7 +4719,7 @@ The reads of threads and sessions take the rows under the names of the request's
 scope, the shadow's among them when the scope reads one, and apply the condition to the
 rows those names prune to, so the rows and bytes they read grow with a turn the caller is
 not served. Each decides the request's store figures by its scope before its statement,
-whatever it finds (`request_work.decided_scope`):
+whatever it finds (`request_work.decided_scope`, `decided_terms`):
 
 - in `conversations`, a thread's turns and their count (`list_thread`,
   `count_thread_msgs`), the recent threads, the saved messages and their ids, the live
@@ -4740,12 +4755,16 @@ admin alone. The session erasure's own receipt counts nothing in any org
 (`receipts.uncounted`): `erasure.status`, `erasure.list` and `erasure.request` answer its
 state, steps and reason codes with no residue, census, store reached or step rows, and a
 residue failure without its counts, and its audit rows keep none, since its census counts
-the shadow's turns and the org's transfer rows too. `memory.clear` answers its counts the
-same way as the delete: it tombstones every live head of its filter, and leaves the locked
-and protected ones, whatever its caller is served. `conversation.undo_import` reads, counts and
-tombstones a batch under both names, a page of whole turns a call, which holds at most
-`UNDO_PAGE_KEYS_PER_CALL` threads under a name and label set, each reconciling its vector
-rows apart. The removed turns a transcript's extraction leaves out are read under both
+the shadow's turns and the org's transfer rows too. `memory.clear` tombstones
+every live head of its filter, and leaves the locked and protected ones, whatever its caller
+is served, but reads only rows under the namespace's own name: a head it counts is kept from
+its caller only by a removal they do not hold. It answers its counts only where the caller's
+scope leaves out no row of the namespace (`LabelScope.leaves_out`, decided before the clear,
+which also holds where the removals could not be read), and elsewhere `{}` and 0.
+`conversation.undo_import` reads, counts and tombstones a batch under both names, a page of
+whole turns a call, which holds at most `UNDO_PAGE_KEYS_PER_CALL` threads under a name and
+label set, each reconciling its vector rows apart. The removed turns a transcript's
+extraction leaves out are read under both
 names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.
 
 That erasure is an exception to the rule that Loom deletes only what its writer asked to

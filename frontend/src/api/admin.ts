@@ -1566,7 +1566,9 @@ export async function getErasureStatus(erasureId: string, opts: RequestOpts = {}
 
 /** Mirrors `server/memory/api/models_crud.py::MemoryClearOutput`. */
 export interface MemoryClearResult {
-  /** Rows tombstoned per table; `loom.memory` is the memories. */
+  /** Rows tombstoned per table; `loom.memory` is the memories. A counted clear names every
+   *  table, 0 rows too; `{}` says the counts are withheld, since the caller's label scope
+   *  leaves out a row of the namespace, and `total` and `locked_skipped` are then 0. */
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped: number;

@@ -651,8 +651,7 @@ async def conversation_turn_numbers(
         # The turns of `keys` under either name of their thread's namespace.
         "held": naming.under_every_key_name(keys),
     }
-    label = await request_work.decided_scope(org, {ns for ns, _ in pairs})
-    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
+    names, key = await request_work.decided_terms(params, org=org, targets={ns for ns, _ in pairs})
     turns = _conversation_turns(
         f"{key} AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
         "(namespace, thread_id, msg_id) IN {held:Array(Tuple(String, String, String))}",
@@ -766,8 +765,7 @@ async def conversation_window(
     text: the turns are picked by number after the numbering, and only those are sent."""
     ch = ch or _default_client()
     params = _window_params(org, session_id, numbers, writers)
-    label = await request_work.decided_scope(org, [namespace])
-    names, key = label_scope.namespaces_sql(label, params), label_scope.key_sql(label, params)
+    names, key = await request_work.decided_terms(params, org=org, targets=[namespace])
     turns = _conversation_turns(f"{key} AND thread_id = {{sid:String}}", "true", names)
     mine = "" if writers is None else "AND hasAny(writers, {writer_list:Array(String)})"
     return await ch.query_all(

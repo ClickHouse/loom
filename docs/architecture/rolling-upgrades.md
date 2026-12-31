@@ -29759,6 +29759,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of the id that the caller is not served. A rollback needs no step.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version gate
       does not check this rule.
+
 1141. **A links read asks no reach for a row its label scope drops and keeps a check's
       notes only for a row it keeps, and an issue's keys take the aliases of the item at
       its address only where the caller may read it** (no migration, no setting, no wire
@@ -29839,31 +29840,63 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1143. **The conversation reads hold the request's store figures back, and a session delete
-      and a clear answer no counts, where a row the caller is not served can count** (no
-      migration, no setting, no stored form, no wire field; `request_work.decided_scope`,
-      `request_work.withhold_store_parts_in`, `label_scope.may_hold_labelled_rows`). N
-      holds back the statement count, rows and bytes read of a request that reads turns or
-      threads under a scope whose condition reads a label column, and, in an org that may
-      hold a labelled row, under any scope or at a thread's or a turn's key:
-      `conversation.get`, `conversation.list`, `conversation.threads`,
-      `conversation.search`, `conversation.search_saved_messages`,
-      `conversation.list_saved_messages`, `conversation.saved_status`,
-      `conversation.compact`, `conversation.update`, the writes that look a turn up by its
-      msg_id (`conversation.append`, `conversation.import`, `conversation.save_message`,
-      `conversation.unsave_message`) and the reads of turns other ops make, such as a
-      search's conversation leg, among them. Its `Server-Timing` carries no `ch` or `pg`
-      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. In an org that may hold a labelled row, N answers
-      `conversation.delete` with `rows_affected` `{}` and `total` 0, and `memory.clear`
-      with `rows_affected` `{}` and `total`, `locked_skipped` and `skipped_protected` 0.
-      While both builds serve, what N-1 reports and answers for such a request still counts
-      a turn or a row the caller is not served. A rollback needs no step.
+1143. **`memory.search`'s evidence support counts the links of the memories its hits name**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `evidence_support._evidence_support_count`). N counts the live links of each memory
+      a hit names whose newest version the caller's label condition and read scope admit,
+      stored under the name the hit's row is stored in and, for a derived shadow, the
+      target; a shared hit names the row its copy was promoted from and counts the memory
+      of that row's newest version while that version in the namespace is live, which
+      after the key is set again is the new memory alone; and a link is judged by the
+      latest row of its key and turn, a tombstone there or not, or by its tombstone where
+      a live row and a tombstone share a second. N-1 counts every live link stored at a
+      hit's namespace and key: those of another writer's row of the key, of another
+      person's kept version, of a labelled row under a set the caller does not read and of
+      a row that carries a removal the caller does not hold, and for a shared hit those
+      stored at the copy's own key, a deleted source's included. While both serve, a
+      search whose hits share a key with such a row reads a larger `evidence_support` in
+      `calibration_explanation` from N-1, and can read a higher `retrieval_confidence` and
+      `route_agreement`, a lower `retrieval_risk` or no abstain where N abstains. N-1 also
+      counts no link of a labelled revision's earlier versions in the target, which N
+      counts for a reader of the revision, nor of a shared hit's source stored under
+      another key than the copy's, which N counts where the caller reads the source, and
+      counts a link written again in a later second than its tombstone only once a merge
+      drops the tombstone, which N counts before. Both count nothing for a conversation
+      chunk or an observation. The count writes nothing, so a rollback needs no step, and
+      no operator step is needed.
+      `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1144. **The conversation reads hold the request's store figures back, a session delete
+      answers no counts where a row the caller is not served can count, and a clear none
+      where the caller's label scope leaves out a row of its namespace** (no migration, no
+      setting, no stored form, no wire field; `request_work.decided_scope`,
+      `request_work.decided_terms`, `request_work.withhold_store_parts_in`,
+      `label_scope.may_hold_labelled_rows`, `LabelScope.leaves_out`). N holds back the
+      statement count, rows and bytes read of a request that reads turns or threads under a
+      scope whose condition reads a label column, and, in an org that may hold a labelled
+      row, under any scope or at a thread's or a turn's key: `conversation.get`,
+      `conversation.list`, `conversation.threads`, `conversation.search`,
+      `conversation.search_saved_messages`, `conversation.list_saved_messages`,
+      `conversation.saved_status`, `conversation.compact`, `conversation.update` under
+      ClickHouse, the writes that look a turn up by its msg_id (`conversation.append`,
+      `conversation.import`, `conversation.save_message`, `conversation.unsave_message`) and
+      the reads of turns other ops make, such as a search's or a context pack's conversation
+      leg, among them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row
+      no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. In an org
+      that may hold a labelled row, N answers `conversation.delete` with `rows_affected`
+      `{}` and with `total` 0. Where the caller's label scope leaves out a row of the
+      namespace (a removal the caller does not hold, or removals that could not be read), N
+      answers `memory.clear` with `rows_affected` `{}` and `total`, `locked_skipped` and
+      `skipped_protected` 0; the dashboard then says the memories were forgotten without a
+      count. While both builds serve, what N-1 reports and answers for such a request still
+      counts a turn or a row the caller is not served, and a dashboard N-1 served toasts 0
+      memories forgotten for such an answer of N. A rollback needs no step.
       `tests/unit/test_conversation_reads_store_figures.py`,
       `tests/unit/test_conversation_delete.py` and `tests/unit/test_memory_clear.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1144. **A session erasure's receipt and audit rows hold no count, and a session delete
+1145. **A session erasure's receipt and audit rows hold no count, and a session delete
       never counts the org's transfer bundles** (no migration, no setting, no wire field;
       `receipts.uncounted`, `failure_reason.uncounted_reason`). N answers a session
       erasure in `erasure.status`, `erasure.list` and `erasure.request` with
