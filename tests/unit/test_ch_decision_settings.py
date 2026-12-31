@@ -340,6 +340,7 @@ from server.memory.store import (
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
+from server.memory.store.records import KindRecord
 from server.observability import invocation
 from server.tasks.store import repo as task_repo
 from server.tracker.app import github_feed as tracker_feed
@@ -2641,7 +2642,8 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     # Nor at the mirror's key a copy waits on, where a pending send would.
     assert await n._stated_unlanded(change, n._Target("k", [], _HEAD, {})) == set()
     # Nor any version at a mirror key whose records a mining may have written.
-    assert await n._cited(change, n._Target("k", [], _HEAD, {}), []) == ()
+    copy = KindRecord("k", EXTRACTOR_WRITER, "c1", json.dumps({"outcome": "x"}), naive_utc_now())
+    assert await n._cited(change, n._Target("k", [copy], _HEAD, {}), [copy]) == ()
     own = n._Own({"00000000-0000-4000-8000-00000000000a"}, {"00000000-0000-4000-8000-00000000000b"})
     assert await n._keys_moved_to(change, own) == set()
     assert await n._served_head("acme", ("team-items", *EXTRACTOR_WRITER, "k")) is None

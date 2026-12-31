@@ -2324,7 +2324,10 @@ reader still reads, so it is split by version rather than moved whole.
   form, and is taken before a row no record states, and such a row at the form the mark
   names before one at the other. Records past those copies (a mining's revision of the
   copy, or a version the part no longer holds), which no run removes, leave the decision
-  `refused`, nothing written over them. A key, in either form, may serve a row whose text
+  `refused`, nothing written over them, unless the copy is at the other key form and the
+  key the run derives holds a copy too, as an earlier build that passed such a copy over
+  made there: the run goes on from that one. A key, in either form, may serve a row
+  whose text
   no record ClickHouse holds there states: a mining and a copy each write a row before
   its record (`_write_decision`, for every version), and under Postgres a record whose
   send to ClickHouse failed lands later, with the publish loop. Under ClickHouse alone a

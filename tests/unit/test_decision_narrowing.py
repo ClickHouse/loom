@@ -4213,6 +4213,43 @@ async def test_a_retired_mined_decision_with_no_row_leaves_the_keeper_to_move_wh
     assert (calls.steps, calls.edit_reads, mirror.cited_reads) == (["move drive/a"], 0, [under])
 
 
+@pytest.mark.parametrize("whole", [False, True], ids=["cut off", "whole"])
+async def test_a_copy_an_older_build_made_at_the_runs_key_beside_a_partial_one_is_gone_on_from(
+    mirror: _Mirror, whole: bool
+) -> None:
+    """A split begun at the other key form left a copy of the part there holding its
+    first version and then one the part no longer holds; an older build, which passes
+    such a copy over, copied the part again at the key the run derives, cut off after its
+    first version or whole, and left the decision owed. Fails when the run refuses at the
+    other form's copy, which no run removes, so a split the older build would finish is
+    left for a person. The run goes on from the copy at its own key, and nothing is
+    written at the other form."""
+    read, part, under, after = _scoped_part()
+    mirror.fail_at = None if whole else 1
+    with contextlib.nullcontext() if whole else pytest.raises(RuntimeError):
+        await _fork_part(read, part)
+    mirror.fail_at = None
+    gone = _record("o2", after, 1.5, "We retry six times.")
+    mirror.records.update(o1=HELD["r1"]._replace(memory_key=after, record_id="o1"), o2=gone)
+    mirror.heads[after] = SimpleNamespace(
+        memory_id="m-earlier",
+        value="served:o2",
+        content_sha256=_states(gone),
+        source_resource_id="",
+    )
+    there = {r: rec for r, rec in mirror.records.items() if rec.memory_key == after}
+    assert await _fork_part(read, part) == ("", under)
+    at = [
+        json.loads(r.record_json)["outcome"]
+        for r in mirror.records.values()
+        if r.memory_key == under
+    ]
+    assert at == ["We retry three times.", "We retry five times."]
+    assert {r: rec for r, rec in mirror.records.items() if rec.memory_key == after} == there
+    assert mirror.heads[after].memory_id == "m-earlier"
+    assert any(e.key == extractor_key(MIRROR, under) for e in mirror.edges)
+
+
 async def test_a_partial_copy_at_the_other_key_form_past_the_part_is_never_copied_again(
     mirror: _Mirror,
 ) -> None:
@@ -4446,10 +4483,11 @@ async def test_a_copys_two_records_wait_on_any_version_older_than_the_later_ones
 ) -> None:
     """Under Postgres, a part of three versions whose copy holds the first two, and a
     mining's row over it with no record. ClickHouse holds the versions that first stated
-    the two records, and the authority's journal one more. Between them, it may be the row
-    that first stated the second record: fails when only the first record's version
-    bounds the check, and the fork answers `busy`. After both, it changes no judgment, and
-    the copy waits on the mining's row (`unrecorded`)."""
+    the two records, and the authority's journal one more, between them or after both.
+    Fails when only the first record's version bounds the check. Between them the fork
+    answers `busy`, since that version may be the row that first stated the second
+    record; after both, it changes no judgment, and the copy waits on the mining's row
+    (`unrecorded`)."""
     held = {**HELD, "r3": _record("r3", KEY, 2.5, "We retry seven times.")}
     read, part = _forked("r1", "r2", "r3")
     under = under_origin(KEY, f"drive/a#{SOURCE_ID}")

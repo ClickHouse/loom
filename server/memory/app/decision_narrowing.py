@@ -663,7 +663,10 @@ async def _target(
     whose record has not landed (`_maybe_copy`): the copy goes on from it there, or waits
     on its record (`_copy_part`); at the other key form only while the key the run
     derives holds neither a copy nor such a row, since before the mark the other form is
-    the key a mining of the item's copy derives."""
+    the key a mining of the item's copy derives. A copy at the other key form that holds
+    a record past the part's (`_goes_on`) gives way to a copy at the key the run derives,
+    which an older build that passed it over made there, so the split goes on from that
+    one rather than refusing at the other form."""
     # The copy of the part's item in the mirror is its own list origin.
     copy_address = change.copy_address(part.origin)
     scope = item_scope(change.collection, change.mirror, copy_address, copy_address)
@@ -673,11 +676,14 @@ async def _target(
     # A split begun under the other key form goes on from its copy there, never from a
     # mined decision.
     there = await _read_target(change, read, part, wanted, other)
-    if _copy_of(change, read, part, wanted, there):
+    copied_there = _copy_of(change, read, part, wanted, there)
+    if copied_there and _goes_on(part, wanted, there, change.mirror):
         return there
     target = await _target_at(change, read, part, wanted, key, scope)
     if _copy_of(change, read, part, wanted, target):
         return target
+    if copied_there:
+        return there
     if _maybe_copy(change, read, part, target, own_ids):
         return target
     return there if _maybe_copy(change, read, part, there, own_ids) else target
@@ -759,7 +765,7 @@ async def _cited(
     firsts = [_first_stating(r, versions) for r in records]
     stating = [v for v in firsts if v is not None]
     # With a version stating each record, only an older one can change who wrote it.
-    before = max(v.version for v in stating) if stating and len(stating) == len(records) else None
+    before = max(v.version for v in stating) if len(stating) == len(records) else None
     ids = {v.memory_id for v in versions}
     if target.head is not None:
         ids.add(str(target.head.memory_id))
@@ -919,6 +925,13 @@ def _copy_of(
     if not target.copies or _mined(change, read, part, wanted, target):
         return False
     return _whole(part, wanted, target) or _leading(wanted, target.copies) > 0
+
+
+def _goes_on(part: Part, wanted: Sequence[KindRecord], target: _Target, mirror: str) -> bool:
+    """Whether a copy of `part` at `target` can be gone on from: whole (`_whole`), which
+    the copy takes as it is, or holding the part's first versions and nothing past them
+    (`_copied`)."""
+    return _whole(part, wanted, target) or _copied(wanted, target, mirror) is not None
 
 
 def _maybe_copy(

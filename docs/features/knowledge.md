@@ -1842,8 +1842,9 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
   names no decision whose copy's key in the mirror holds another decision or a record
   past its earlier copy, nor one left waiting on a record at that key, which a rerun
-  splits once the copy's own record lands and stops trying once another writer's record
-  lands there, nor one a widening moved into the namespace whose edit would be lost
+  splits once the copy's own record lands and leaves for a person (`refused`) once
+  another writer's record lands there, nor one a widening moved into the namespace
+  whose edit would be lost
   while only texts and times tell its earlier copy in the mirror from a decision mined
   there, and neither does any later answer: which decisions those are turns on rows of
   the mirror the admin may not read, so the note reads for them as for a decision the
