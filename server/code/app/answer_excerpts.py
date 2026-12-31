@@ -178,7 +178,7 @@ def primary_covers_names(
     return candidates.isdisjoint(words)
 
 
-_RECEIVERLESS_CALL = re.compile(r"(?<!\S)\.([A-Za-z_]\w*)\s*\(")
+_RECEIVERLESS_CALL = re.compile(r"(?<!\w)\.\s*([A-Za-z_]\w*)\s*\(")
 
 
 def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
@@ -196,8 +196,9 @@ def _targets(question: str, seeds: list[CodeUnit]) -> dict[str, set[str]]:
         if best > 1:
             names.update(name for name, size in sizes.items() if size == best)
     # A leading dot in a method example has no written receiver.
-    for name in _RECEIVERLESS_CALL.findall(question):
-        targets.setdefault(name, set())
+    for match in _RECEIVERLESS_CALL.finditer(question):
+        if not match.start() or question[match.start() - 1].isspace():
+            targets.setdefault(match.group(1), set())
     return targets
 
 
