@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 from server.core.event_source import ARGS_WITHHELD
 from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.core.request_ids import call_tag_for
 from server.observability import write_trace
 from server.observability.event_args import is_count, namespace_is_restricted, redact_args
 from server.observability.events import AgentEvent, for_this_cell, get_emitter
@@ -586,7 +587,6 @@ def emit_agent_event(
     if attribution["consumer_source"]:
         args["consumer_source"] = attribution["consumer_source"]
 
-    from server.core.request_ids import call_tag_for
     from server.core.request_work import mirror_marked
 
     event = AgentEvent(
