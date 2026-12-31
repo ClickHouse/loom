@@ -722,6 +722,32 @@ def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits
     assert whole == [0, 1, 2, 0, 1, 2, 1]
 
 
+def test_an_update_narrowed_to_an_audience_answers_a_tracker_s_items_as_a_reader_no_copy_admits_is_shown_them() -> (
+    None
+):
+    """An update answers a tracker source's items whole to the admin who sent it, and to
+    an audience that names the person read as. Narrowed to an audience it answers them as
+    a list shows them to a reader of the namespace whom no copy admits, with no team
+    listed: no team item of a source of member access, its workspace and project items
+    whole, and every item of a source the namespace reads."""
+    teams = [{"type": "team", "id": t, "include": ["issues"]} for t in ("T-SEC", "T-OPS")]
+    workspace = [{"type": "workspace", "include": ["issues"]}]
+    project = {"type": "project", "id": "p1"}
+    items = [*teams, *workspace, project]
+    reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
+    group = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    shared = dataclasses.replace(TRACKER, access="namespace", kind_options={})
+    for src, shown in ((TRACKER, [*workspace, project]), (shared, items)):
+        assert source_items_view.update_team_items(src, items) == items
+        with reach.bound(group):
+            narrowed = source_items_view.update_team_items(src, items)
+        assert narrowed == shown
+        assert narrowed == source_items_view.apply_team_items(items, reader.team_view(src, []))
+        with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+            assert source_items_view.update_team_items(src, items) == items
+
+
 async def test_the_mirrored_trackers_own_states_are_read_in_one_statement(world) -> None:
     other = dataclasses.replace(TRACKER, name="tracker-2", source_id="sid-2")
     world["states"] = {SID: {"detail": "{}"}}
