@@ -103,10 +103,13 @@ async def _source(repo: CodeRepo, org: str, ns: str, model: str, paths: list[str
     directory = await present_dir(repo_for_namespace(org, ns))
     if directory:
         files = await repo.file_rows_for_paths(org, ns, paths)
+        # A short go.mod can have an indexed blob without a retained chunk.
         ids = {
             p: row["blob_sha"]
             for p in paths
-            if (row := files.get(p)) and row["chunk_count"] and not row["index_error"]
+            if (row := files.get(p))
+            and not row["index_error"]
+            and (row["chunk_count"] or (p.rpartition("/")[2] == "go.mod" and row.get("blob_sha")))
         }
         try:
             blobs = await gitrepo.read_blobs(

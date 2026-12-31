@@ -272,3 +272,61 @@ async def test_go_direct_use_after_a_nested_use_needs_its_own_edge(counted: bool
     assert "TestDelivery" not in await repo.render()
     repo.sites.append({**repo.sites[1], "line": 4})
     assert "TestDelivery` calls `Send` at `4 Send()" in await repo.render()
+
+
+@pytest.mark.parametrize("counted", [False, True])
+@pytest.mark.parametrize("index_error", ["", "skipped"])
+async def test_tiny_module_uses_only_its_live_indexed_blob(
+    monkeypatch: pytest.MonkeyPatch, counted: bool, index_error: str
+) -> None:
+    from server.code.app import orientation
+
+    class Tiny(_Go):
+        async def file_rows_for_paths(
+            self, org: str, ns: str, paths: list[str]
+        ) -> dict[str, dict[str, Any]]:
+            return {
+                "proj/go.mod": {"chunk_count": 0, "index_error": index_error, "blob_sha": "a" * 40}
+            }
+
+    async def present(*args: Any) -> str:
+        return "/mirror"
+
+    async def read(path: str, ids: list[str], **kw: Any) -> dict[str, bytes]:
+        assert path == "/mirror"
+        assert not ids or (not index_error and ids == ["a" * 40])
+        return {i: b"module example.org/tiny\n" for i in ids}
+
+    monkeypatch.setattr(orientation, "present_dir", present)
+    monkeypatch.setattr(orientation.gitrepo, "read_blobs", read)
+    repo = Tiny(counted=counted)
+    del repo.files["proj/go.mod"]
+
+    async def manifests(*args: Any, **kwargs: Any) -> list[str]:
+        return ["proj/go.mod"] if args[2] == "go.mod" else []
+
+    monkeypatch.setattr(repo, "live_paths_named", manifests)
+    assert ("TestDelivery" in await repo.render()) == (not index_error)
+
+
+@pytest.mark.parametrize("counted", [False, True])
+@pytest.mark.parametrize(
+    ("name", "argument", "test"),
+    [
+        ("TestMain", "m *testing.M", False),
+        ("TestMain", "t *testing.T", True),
+        ("TestÉtiquette", "t *alias.T", True),
+        ("Testétiquette", "t *testing.T", False),
+        ("TestSend", "", False),
+        ("TestSend", "first, second *testing.T", False),
+    ],
+)
+async def test_go_requires_a_test_function_instead_of_a_suite_or_helper(
+    counted: bool, name: str, argument: str, test: bool
+) -> None:
+    repo = _Go(counted=counted)
+    repo.symbols[2].update(name=name, qualified_name=f"proj.dispatch::{name}")
+    repo.files[repo.go_test] = (
+        'package dispatch\nimport "testing"\n' + f"func {name}({argument}) {{ Send() }}"
+    )
+    assert (repo.go_test in await repo.render()) == test

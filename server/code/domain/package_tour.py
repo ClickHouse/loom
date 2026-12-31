@@ -7,7 +7,7 @@ import re
 import tokenize
 import tomllib
 from collections import Counter
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from server.code.domain.draft_doc import code
 from server.code.domain.extract import bounded_parse, lang_go, lang_python, py_layouts
@@ -102,7 +102,8 @@ def _test_function(row: Row) -> bool:
     if row["path"].endswith("_test.go"):
         return bool(
             not _go_ignored(row["path"])
-            and re.fullmatch(r"Test(?:[^a-z].*)?", row["name"])
+            and row["name"].startswith("Test")
+            and not row["name"][4:5].islower()
             and row["qualified_name"].count("::") == 1
         )
     return bool(row["path"].endswith(".py") and row["name"].startswith("test"))
@@ -393,6 +394,22 @@ def _quote(source: Excerpts, path: str, number: int) -> str:
     return f"{number} {line}"
 
 
+def _go_test_signature(decl: Any) -> bool:
+    """A TestMain that receives *testing.M is suite setup, not a test."""
+    if decl.type != "function_declaration" or decl.child_by_field_name("result") is not None:
+        return False
+    params = decl.child_by_field_name("parameters")
+    if params is None or len(params.named_children) != 1:
+        return False
+    arg = params.named_children[0]
+    typ = arg.child_by_field_name("type")
+    return bool(
+        typ is not None
+        and len(arg.children_by_field_name("name")) <= 1
+        and re.fullmatch(r"\*\s*(?:\w+\s*\.\s*)?T", typ.text.decode())
+    )
+
+
 def _go_body(
     symbol: Row, source: Excerpts, *, sites: tuple[Row, ...] = (), callee: str = ""
 ) -> Row | None:
@@ -424,6 +441,8 @@ def _go_body(
         name = decl.child_by_field_name("name")
         body = decl.child_by_field_name("body")
         if body is None or name is None or name.text != symbol["name"].encode():
+            continue
+        if symbol["path"].endswith("_test.go") and not _go_test_signature(decl):
             continue
         if not sites:
             return symbol
