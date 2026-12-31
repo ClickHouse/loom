@@ -5446,8 +5446,8 @@ async def _update(
     boards_added, boards_removed = _boards_change(src, updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        added=change.added,
-        removed=change.removed,
+        added=source_items_view.update_team_items(updated, change.added),
+        removed=source_items_view.update_team_items(updated, change.removed),
         probe=config.probe if config is not None else covered,
         notice=config.notice if config is not None else "",
         **_registration_answer(updated, links.value),
@@ -6410,9 +6410,10 @@ async def _set_worker_rate_budget(src: KnowledgeSource, budget: dict[str, Any]) 
 
 
 def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
-    """What an update answers of the registration it leaves `src` with."""
+    """What an update answers of the registration it leaves `src` with, a tracker source's
+    team items as `source_items_view.update_team_items` answers them."""
     return {
-        "items": src.items,
+        "items": source_items_view.update_team_items(src, src.items),
         "include": _answered_include(src),
         "config": domain.answered_config(src),
         "repo": src.repo,
@@ -6425,8 +6426,10 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
     """What a card update answers of the registration it leaves as it was: all of it for a
     shared source, whose details are the namespace's (`_source_access`), a chat source's
     channel items as list and inspect show them to the admin who sent it
-    (`source_items_view.update_view`); and only the repository of a connected, crawl or
-    worker source, whose details are its owner's, operator's or worker's."""
+    (`source_items_view.update_view`) and a tracker source's team items as
+    `source_items_view.update_team_items` answers them; and only the repository of a
+    connected, crawl or worker source, whose details are its owner's, operator's or
+    worker's."""
     if src.credential_mode != "shared" or domain.is_worker_source(src):
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))

@@ -1539,8 +1539,11 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   reference](../reference/configuration.md).
 - **Scope ceiling.** Past `LOOM_SEARCH_SCOPE_CEILING_ROWS` vector rows (default 1,000,000;
   0 = off), a `memory.search` or `memory.search_trace` that reads the whole namespace
-  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope`, before its slot or any model
-  call. A search reads the whole namespace when it has scope `private`, no agent (or `*`,
+  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`, before its slot
+  or any model call. The count takes every vector row of the namespace, those a removal
+  hides from the caller included, so the refusal stays a cost bound, and its `vector_rows`
+  goes only to a caller whose labels hide no row of the namespace
+  ([labels](labels.md#reading-labelled-rows)). A search reads the whole namespace when it has scope `private`, no agent (or `*`,
   `-`), and no `user_id`, `session_id` or `session_ids`; a read scope narrower than the
   namespace sets them. The bound judges the request's shape, not the rows it reads: a
   narrowed search serves whatever it matches, so naming an agent that is the namespace's
@@ -1771,12 +1774,13 @@ own version), then the tables, then the row, and deletes the source over the ver
 read. A copy left by an earlier move that stopped before its delete (the same text, title,
 description, tags, metadata, author and ingest time where it goes) is not written again when
 it serves as many live chunks as the source and the same tables: only the source is deleted.
-One with fewer chunks, or with no tables where the source has some (a cancelled row insert
-can land after its take-back, which leaves the row alone), is written over, as a deleted
-document is, before the source is deleted. One with more is whole: a delete cut off between
-retiring the source's chunks and writing its tombstone (it retires them first) leaves the
-source row live with none, and only the delete is left; a copy is never written over one
-that serves more chunks than the source: one that also lacks its tables answers `exists`.
+One with fewer chunks, or with no tables where the source has some (a row insert that
+landed after a take-back that did not wait for it leaves the row alone), is written over,
+as a deleted document is, before the source is deleted. One with more is whole: a delete
+cut off between retiring the source's chunks and writing its tombstone (it retires them
+first) leaves the source row live with none, and only the delete is left; a copy is never
+written over one that serves more chunks than the source: one that also lacks its tables
+answers `exists`.
 Tables there that differ otherwise were changed on one side since (an approval, a
 clarification), which cannot be told from a change on the other: that copy, like one whose
 text or metadata was edited, is another document and answers `exists`.
@@ -1790,14 +1794,29 @@ a map already written; when that write fails the source stays live, and a retry 
 the map, then deletes the source. A take-back deletes the copy's map with its row.
 
 Anything that does not land whole, or a write that took either place before the delete,
-takes back what the move wrote where it goes, and that source answers `busy`. The take-back
+takes back what the move wrote where it goes, and that source answers `busy`. A copy whose
+row's insert ended in an error is settled first, as a text write's row is
+([concurrent edits](../features/knowledge.md#concurrent-edits)): a row known not to have
+landed, or one read absent once the insert's unanswered sends can no longer run, is taken
+back; one the read finds stays whole where it goes, the source live too, and a retry only
+deletes the source; one whose verdict cannot come within the claims keeps what the move
+wrote. A copy kept so, or one whose row is in with its older chunks unretired, or committed
+with its answer lost under the Postgres authority, never reaches the ledger read before the
+delete: the ledger is read for it right after the settle, in the same task, so a cancel
+during the settle skips no read, and one an erasure may reach is taken back and the index
+where it went reset. So is one whose read fails, the index reset only for waiting erasures
+that could not be read. The call answers the insert's error, or that read's. The take-back
 runs to its end before the claims are given up, however often the request is cancelled
 meanwhile (the cancel is raised once it is done). Its first statement retires the copy's
-chunks under every embedding model at once; a take-back starts by its claims' cut-off, or
+chunks under every embedding model at once. A take-back starts by its claims' cut-off, or
 right after a delete begun before it that the Postgres authority refuses, whose commit
 answers within `pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s and 5 s by
-default). With the statement's own bound (15% of the TTL, 9 s), that retirement ends by
-about 40 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move that then
+default). After a settle it starts by the latest a send under the claims can start (10 s
+after the cut-off): the settle's verdict is due two statements' bounds before that, room for
+the read of the row and then for the ledger's three reads, which run at once, and a settle
+that starts past that time, as any after the cut-off does, keeps the copy at once with
+nothing read. With the statement's own bound (15% of the TTL, 9 s), that retirement ends by
+about 43 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move that then
 takes the claims reads the copy short: under the claims it checks again that an earlier
 move's copy is whole, answers `busy` when it is not, and on a later call writes the copy
 again; the other sources of the call still move. After the retirement the take-back drops
@@ -1993,6 +2012,23 @@ The gate passes on zero violations of these checks:
   shard's filesystem cache log, joined to `system.remote_data_paths` for their table and
   file (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window
   records it, and a cold read inside it is reported, not gated.
+- **Every content shard is backed up** (`content` only). Each shard has a complete backup at
+  the run's S3 store, and no backup to that store failed since the shard started. A
+  deployment whose keys to the store stopped working serves on: the worker logs the failure
+  and notes it on its pass, whose outcome and metric show it, and `loom doctor` fails once a
+  shard has had no complete backup for two intervals ([backups](content-shards.md#backups)).
+  The gate runs a look of the `content_backups` worker, which starts the backup a shard is
+  due, then reads each shard until a backup is complete, one failed or the time of the
+  check, 300 s with the look, is over. The second oracle makes every shard due and counts
+  only a backup newer than the one the first oracle found. The gate lists the store with the
+  servers' settings and reads the failures from the shard's `system.backups`. A store the
+  gate cannot list and a shard that stops answering while the gate reads it fail the check
+  too, and so does a look that raised on a shard or did not end in its share of that time,
+  unless a backup that counts is complete there: the gate waits for one the shard still
+  takes (`scripts/gates/testsupport/fault_gate/shard_backups.py`). A look that raises as a
+  whole ends the run as a harness error (exit code 2), as a shard that is already down does
+  before this check looks; the report keeps the violations found until then. The gate runs
+  the look itself, so this check does not show that the workers run theirs.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.
@@ -2086,8 +2122,8 @@ The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
 pull request that changes the gate runs `--self-check` on each profile, which plants a
 violation of each invariant and of the store comparison the profile checks, a cold
-search included on content shards, and passes only when the gate names each of them and
-nothing else.
+search and a failed backup included on content shards, and passes only when the gate names
+each of them and nothing else.
 
 ### Hosted rungs
 

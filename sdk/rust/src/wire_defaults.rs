@@ -24103,6 +24103,9 @@ fn default_org_embedding_endpoint_output_admitted_private() -> bool {
 fn default_org_embedding_endpoint_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_org_embedding_endpoint_output_generation() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_org_embedding_endpoint_output_updated_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }

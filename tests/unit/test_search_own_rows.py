@@ -321,8 +321,8 @@ def _pg_reads() -> list[Any]:
             id="active_heads_by_ids",
         ),
         pytest.param(
-            lambda: pg_memory.keys_by_ids(ORG, [NS], [NAMED_ID], scope=WHOLE_NAMESPACE),
-            id="keys_by_ids",
+            lambda: pg_memory.successor_heads(ORG, [NS], [NAMED_ID], scope=WHOLE_NAMESPACE),
+            id="successor_heads",
         ),
     ]
 
@@ -377,8 +377,8 @@ def _dedup_reads() -> list[Any]:
             id="superseded_successors",
         ),
         pytest.param(
-            lambda ch: dedup.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch),
-            id="live_ids_in_scope",
+            lambda ch: dedup.read_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch),
+            id="read_ids_in_scope",
         ),
     ]
 

@@ -125,6 +125,7 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
             hit._row_namespace = row_namespace(r)
             hit._row_label = row_label(r)  # what the window's note records it with
             stamp_row_tags(hit, r.get("tags"))  # so the hard tag belt judges this row
+            hit._unmeasured = True  # read by key, identifier or words: no cosine
             out.append(hit)
         return out
     except Exception as e:  # noqa: BLE001 — additive, never fatal
@@ -439,6 +440,7 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
         hit._row_identity = row_identity(r)  # the row read, for the pool and the authority
         hit._row_namespace = row_namespace(r)
         hit._row_label = row_label(r)  # what the window's note records it with
+        hit._unmeasured = True  # read by key, identifier or words: no cosine
         out.append(hit)
     return out
 
