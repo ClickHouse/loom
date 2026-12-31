@@ -6,11 +6,11 @@ while it serves (`server.knowledge.app.content_move`,
 docs/architecture/content-shards.md#moving-a-namespace); `shard add` registers a shard,
 pooled or dedicated to one org, and its warehouse when new
 (`server.knowledge.app.content_shard_add`); `status` prints each shard's load, the orgs past
-a tenth of a shard's chunks, the sets with no shard under its target, the shards placement
-leaves out and the shards that did not answer (`server.knowledge.app.content_capacity`,
-docs/architecture/content-directory.md). Postgres mode with content shards only: a
-ClickHouse-only or Loom Lite deployment has none, and each command refuses there before it
-connects."""
+a tenth of a shard's chunks, the sets where no shard placement draws from is under its
+target, the shards placement leaves out as stale and the shards that did not answer
+(`server.knowledge.app.content_capacity`, docs/architecture/content-directory.md). Postgres
+mode with content shards only: a ClickHouse-only or Loom Lite deployment has none, and each
+command refuses there before it connects."""
 
 from __future__ import annotations
 

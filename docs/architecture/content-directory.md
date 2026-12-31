@@ -149,7 +149,7 @@ no restore replaced with its kind, org, state, target size and recorded totals, 
 whose chunks over every shard that answered pass a tenth of a shard's while they hold chunks
 on pooled shards, the most first, each with the active dedicated shards it has.
 `loom doctor` warns of each such org with no dedicated shard in its `content_capacity` line,
-and of a shard that did not answer, whose chunks it does not count; the status lists those
+and of a shard that did not answer, whose chunks it does not count; the status lists such
 shards in `unread`. An org that has dedicated shards needs no more for its namespaces on
 pooled shards, so the doctor leaves it out. Both also name the pooled shards, or an org's
 dedicated ones, when none of the active ones step 2 draws from is under its target size:
