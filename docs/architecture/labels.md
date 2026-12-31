@@ -1835,11 +1835,14 @@ at the address is the one it serves. Until then it keeps four things off the req
 decision read, a platform grant's admission (`request_work.platform_access_held`) and an
 audience cut (`reach.withheld_held`). They are noted once the answer serves the row at
 the address. They are dropped when it serves a shadow's document or a mirror's copy,
-which a marks read of its own judges, or no document. So the ledger row's status, the
-answer's `degraded` and coverage, the `namespace.platform_access` audit rows and the
-`loom.read.audience` tick are the same with and without a hidden document at the address.
-The read's statements still count in the request, whose figures are held back as above,
-it still records its spans, and a grant read that fails inside it still logs its warning.
+which a marks read of its own judges, or no document. The read builds its label scopes,
+gate checks and item loads in memos of its own (`context.request_memos_apart`), since a
+build notes an unverified check or an audience cut only once: a later read of the request
+builds again what it takes, and notes it. So the ledger row's status, the answer's
+`degraded`, the `namespace.platform_access` audit rows and the `loom.read.audience` tick
+are the same with and without a hidden document at the address. The read's statements
+still count in the request, whose figures are held back as above, it still records its
+spans, and a grant read that fails inside it still logs its warning.
 
 Under a native withhold, the check of an address against it (`copy_freshness.kept`, which
 `served`, `hidden` and `kept_at` call) first reads the tags of every row at its addresses

@@ -20,6 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.auth import fail_closed, reach
+from server.auth.context import request_memos_apart
 from server.code.domain import units
 from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg, request_work
 from server.core.background import gather_pair_or_cancel
@@ -2024,8 +2025,8 @@ async def _review_rules(
 
 @dataclass(frozen=True, eq=False)
 class _MarksApart:
-    """The page a marks read `_marks_apart` starts read (None: the read failed), and what
-    it kept off the request."""
+    """What the marks read `_marks_apart` ran left: its page (None: the read failed) and
+    what it kept off the request."""
 
     page: PageMarks | None
     unverified: bool  # a check it ran could not verify
@@ -2037,8 +2038,8 @@ class _MarksApart:
         """Give the request what the read kept off it: its `degraded` entries, the mark of
         a check that could not verify (`fail_closed.note_answered_unverified`), the platform
         grants' admissions for the `namespace.platform_access` audit rows
-        (`request_work.note_platform_access`) and the audience's cuts, which mark the
-        reply's coverage (`reach.note_withheld`)."""
+        (`request_work.note_platform_access`) and the audience's cuts, which decide the
+        request's `loom.read.audience` tick (`reach.note_withheld`)."""
         degradations.restore(self.notes)
         if self.unverified:
             fail_closed.note_answered_unverified()
@@ -2055,11 +2056,15 @@ async def _marks_apart(org: str, stored: tuple[str, str]) -> _MarksApart:
     of those decisions follow a row the caller may not be served. What it would note on
     the request is kept for `_page_marks`, which notes it once the answer serves that row,
     and an answer that serves another row, or none, drops it: a check that could not verify
-    (`fail_closed.noting_unverified` apart), a `degraded` entry, its failure's included
+    (`fail_closed.noting_unverified` apart), a `degraded` entry, `marks_unread` included
     (`degradations.scoped`), a platform grant's admission
-    (`request_work.platform_access_held`) and an audience cut (`reach.withheld_held`). Its
-    statements count in the request, as the answer's own reads do."""
+    (`request_work.platform_access_held`) and an audience cut (`reach.withheld_held`). It
+    builds its label scopes, gate checks and item loads in memos of its own
+    (`context.request_memos_apart`): a build notes those once, so a later read of the
+    request that took one it built would note nothing. Its statements count in the
+    request, as the answer's own reads do."""
     with (
+        request_memos_apart(),
         degradations.scoped() as notes,
         request_work.platform_access_held() as admissions,
         reach.withheld_held() as cuts,
