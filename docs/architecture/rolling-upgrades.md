@@ -35039,7 +35039,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_summary_served.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1328. **`knowledge.source.inspect` and a source worker registration's owner check count a
+1330. **`knowledge.source.inspect` and a source worker registration's owner check count a
       grant they could not verify as the server's failure** (no migration, no setting, no
       stored form, no wire field; `sources._WorkerViewer`, whose `list_admin` is now
       `_WorkerViewer.admin_in`). On a request not narrowed to an audience, N checks the
