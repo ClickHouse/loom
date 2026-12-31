@@ -1038,7 +1038,7 @@ def test_the_primers_drop_the_collections_clause_when_search_does_not_span_them(
 
 def test_memory_scoped_primers_set_the_task_pack_order() -> None:
     """The primer owns session order, and both discovery surfaces describe the task pack."""
-    from scripts.codegen.page_summary import first_sentence  # the docs generator, kept lazy
+    from server.core.sentence_cut import first_sentence
 
     coding = mcp_primer._coding_instructions("coding", {"namespace": "project"})
     assert "First step of each task: call `loom_context_pack` with the task as `query`" in coding

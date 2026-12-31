@@ -280,6 +280,74 @@ def test_a_refusal_writes_the_key_and_the_rows_type_as_quoted_names(world: _Worl
     assert world.written == []
 
 
+# Keys within the 1,024 characters `memory.set_aside` and `memory.chain` take that no
+# answer lists: the first is past the bound on a listed name (nine bytes a character
+# percent-encoded), the second fits it and is past the bound as its quoted form (four bytes
+# a quote mark).
+_UNLISTED_KEYS = [
+    pytest.param("\u952e" * 256, id="listed-form"),
+    pytest.param("'" * 512, id="quoted-form"),
+]
+
+
+@pytest.mark.parametrize("key", _UNLISTED_KEYS)
+def test_a_refusal_shows_no_key_and_no_type_that_cannot_be_listed(world: _World, key: str) -> None:
+    """Fails when a refusal of `memory.set_aside` cuts or repeats a key, or the type of
+    the row the key holds, that no answer lists: the message reads `(name not shown)` for
+    each, a key past the bound on a listed name or as its quoted form and an empty type."""
+    assert _refusal(reason="scope", memory_key=key) == (
+        404,
+        "NOT_FOUND",
+        "no live row under (name not shown)",
+    )
+    world.add("m-2", user_id="u-2", memory_key=key)
+    assert _refusal(reason="scope", user_id="u-1", memory_key=key) == (
+        403,
+        "not_permitted",
+        "(name not shown) belongs to another person; ask them to set it aside",
+    )
+    world.heads.clear()
+    world.add("fact", memory_type="", tags=(), memory_key=key)
+    assert _refusal(reason="scope", memory_key=key) == (
+        422,
+        "not_a_kind",
+        "(name not shown) is a (name not shown) row; only a requirement, hypothesis, "
+        "experiment or decision can be set aside",
+    )
+    assert world.written == []
+
+
+@pytest.mark.parametrize(
+    ("key", "written"),
+    [
+        pytest.param("hyp:it's", r"'hyp:it\x27s'", id="quote"),
+        pytest.param("\u952e" * 256, "(name not shown)", id="listed-form"),
+        pytest.param("'" * 512, "(name not shown)", id="quoted-form"),
+    ],
+)
+def test_a_chain_from_a_key_with_no_live_row_answers_the_same_not_found(
+    monkeypatch: pytest.MonkeyPatch, key: str, written: str
+) -> None:
+    """Fails when `memory.chain` answers a seed with no live row the caller reads with a
+    text other than `memory.set_aside`'s: the key whole between single quotes, a quote
+    mark written as its escape, or `(name not shown)` for a key no answer lists."""
+    from server.memory.api.models_chain import MemoryChainInput
+    from server.memory.app import chain
+
+    async def no_heads(org: str, namespace: str, keys: list[str], **_kw: Any) -> list[KindHead]:
+        return []
+
+    monkeypatch.setattr(chain, "kind_heads", no_heads)
+    monkeypatch.setattr(chain, "request_scope", lambda: WHOLE_NAMESPACE)
+    asked = MemoryChainInput(org="o", namespace="n", memory_key=key)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(chain.handle_memory_chain(asked))
+    assert (e.value.status_code, e.value.detail) == (
+        404,
+        {"code": "NOT_FOUND", "message": f"no live row under {written}"},
+    )
+
+
 def test_a_narrowed_caller_acts_as_its_own_user(world: _World) -> None:
     world.add("m-1", user_id="u-1")
     world.scope = ReadFilters(scope="own_user", user_id="u-1", session_id=None)

@@ -1859,28 +1859,33 @@ async def _kept_pages(run: SpeakerRun) -> AsyncIterator[_KeptPage]:
 
 
 async def _keep(org: str, actor: str, kept: Kept, pkeys: frozenset[str]) -> None:
-    """One kept decision changed by `actor`: its records rewritten once (the scrubbed
-    versions emptied, the person's keys out of every record holding them), then its
-    scrubbed versions' edges and memory versions, its proposals with their edges, and its
-    row's people tags. A record rewrite that leaves a record raises before the rest, and a
-    scrub that leaves an edge or a memory version (the row's live head) raises after the
-    others: the next run builds them again from storage."""
+    """One kept decision changed by `actor`, or a purged one's people clear, under the
+    review leases of every writer's row at its memory key, which the decision cascade (the
+    extractor's) and another erasure's step take for their writes there
+    (`speaker_decisions.rewrite_lease`): its records rewritten once (the scrubbed versions
+    emptied, the person's keys out of every record holding them), then its scrubbed
+    versions' edges and memory versions, its proposals with their edges, and its row's
+    people tags. A record rewrite that leaves a record raises before the rest, and a scrub
+    that leaves an edge or a memory version (the row's live head) raises after the others:
+    the next run builds them again from storage."""
     k = kept.key
     matched = pkeys if kept.clear else frozenset()
-    if await speaker_decisions.restamp_kept(org, k, kept.scrub, person_keys=matched):
-        raise SpeakerPurgeIncomplete(
-            f"a record of decision {k[4]} in {k[0]} changed; the erasure retries"
-        )
-    if await speaker_decisions.scrub_versions(org, k, kept.scrub, redacted_by=actor):
-        raise SpeakerPurgeIncomplete(
-            f"a quote or memory version of decision {k[4]} in {k[0]} is left; the erasure retries"
-        )
-    if await speaker_decisions.delete_proposals(org, k, kept.proposals):
-        raise SpeakerPurgeIncomplete(
-            f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
-        )
-    if kept.clear:
-        await decision_purge.clear_people(org, k, pkeys)
+    async with speaker_decisions.rewrite_lease(org, k):
+        if await speaker_decisions.restamp_kept(org, k, kept.scrub, person_keys=matched):
+            raise SpeakerPurgeIncomplete(
+                f"a record of decision {k[4]} in {k[0]} changed; the erasure retries"
+            )
+        if await speaker_decisions.scrub_versions(org, k, kept.scrub, redacted_by=actor):
+            raise SpeakerPurgeIncomplete(
+                f"a quote or memory version of decision {k[4]} in {k[0]} is left;"
+                " the erasure retries"
+            )
+        if await speaker_decisions.delete_proposals(org, k, kept.proposals):
+            raise SpeakerPurgeIncomplete(
+                f"a quote of a proposal of decision {k[4]} in {k[0]} is left; the erasure retries"
+            )
+        if kept.clear:
+            await decision_purge.clear_people(org, k, pkeys)
 
 
 async def _keep_recorded(run: SpeakerRun, pkeys: frozenset[str]) -> tuple[set[str], Counter[str]]:

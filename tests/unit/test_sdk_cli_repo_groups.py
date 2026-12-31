@@ -158,6 +158,16 @@ def test_set_without_a_description_clears_it_and_sends_no_version(wired, capsys)
     assert body["description"] == "" and "if_version" not in body
 
 
+def test_set_sends_a_forty_member_group(wired, capsys) -> None:
+    members = [f"svc-{i:02d}" for i in range(40)]
+    group = PLATFORM | {"repo_group": "estate", "members": members}
+    server = wired(set={"group": group, "created": True, "added": members, "removed": []})
+    argv = ["set", "estate", "--org", "acme", *(arg for m in members for arg in ("--member", m))]
+    code, out, err = _run(capsys, *argv)
+    assert (code, out, err) == (0, "created estate: 40 members\n", "")
+    assert server.bodies("set")[0]["members"] == members
+
+
 def test_add_and_remove_change_the_group_as_read_and_send_its_version(wired, capsys) -> None:
     updated = {"group": PLATFORM | {"members": ["a", "c"]}, "created": False}
     server = wired(list={"groups": [PLATFORM]}, set=updated | {"added": ["c"], "removed": ["b"]})

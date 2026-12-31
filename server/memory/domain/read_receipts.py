@@ -233,8 +233,9 @@ def live_receipt_items(legs: Iterable[LegResult]) -> list[Item]:
     """The items of the live legs an answer served from: for each leg that answered, one
     item of its operation with the rows and bytes it returned, and one item for each
     item-shaped hit it served, all under the leg's source, credential and digest. A digest
-    names the operation and its parameters, never a value; a leg that answered nothing
-    (refused, skipped, cut off) read nothing."""
+    names the operation and its parameters, or for an ad hoc leg the statement with its
+    literals, not the values it returned; a leg that answered nothing (refused, skipped,
+    cut off) read nothing."""
     items: list[Item] = []
     for leg in legs:
         if leg.state not in SERVED_STATES:

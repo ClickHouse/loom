@@ -66,7 +66,13 @@ cell's Postgres sequence (`loom.content_org_ids`, `loom.content_ns_ids`) the low
 sequence never goes back, so a cell never issues an id twice, and no two cells issue the same
 one. An org moved to another cell keeps its ids. A cell behind a router (`LOOM_CELL` set)
 issues no id while its number is 0, the default, since two cells left at 0 would issue the
-same ids.
+same ids. A content shard's id is built the same way from `loom.content_shard_ids`, so one
+id names one shard in the fleet. A shard that two cells reach is registered at the second
+with `loom content shard add --shard <id>`, under the id the first gave it: an org moves
+between two cells only over shards both hold under one id
+([moving an org](cells.md#content-shards)). The registry refuses an id it holds, a drawn one
+included, which a rewound sequence draws again, and a given one that carries the cell's own
+number, which only its sequence draws.
 
 A shard's `placement` rows outlive the directory rows that named them: a deleted org's rows,
 and the row a namespace leaves on a shard it moved away from, stay as `dropped` rows with

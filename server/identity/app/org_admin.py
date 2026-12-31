@@ -18,15 +18,11 @@ def one_org(org: str) -> None:
 
 
 def caller(org: str) -> str:
-    """Who the caller is in `org`, as a row it writes there names it (`subject_in`): the
-    setting's `updated_by`. With auth off (development) there is no caller: "admin"."""
-    from server.auth.context import current_auth
-    from server.core.principals import subject_in
+    """Who the caller is in `org`, as a row it writes there names it (`context.caller_in`):
+    the setting's `updated_by`. With auth off (development) there is no caller: "admin"."""
+    from server.auth.context import caller_in
 
-    auth = current_auth()
-    if auth is None:
-        return "admin"
-    return subject_in(auth, org) or "admin"
+    return caller_in(org) or "admin"
 
 
 def own_authority(org: str) -> None:

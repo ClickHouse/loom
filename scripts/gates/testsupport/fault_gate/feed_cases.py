@@ -61,7 +61,7 @@ class Upstream:
     async def start(self) -> str:
         return f"{self.epoch}:{self.head}"
 
-    async def page(self, cursor: str) -> feeds.Page:
+    async def page(self, cursor: str, limit: int) -> feeds.Page:
         epoch, _, n = cursor.partition(":")
         if int(epoch) != self.epoch:
             raise feeds.FeedGap("the upstream started its sequence again")
@@ -228,11 +228,11 @@ async def feed_gap(shards: Mapping[str, int]) -> list[str]:
     problems: list[str] = []
     m = await mirror(shards["pooled-1"])
     await write_head(m, 1, BOTH)
-    await listed(m, _DriveItems("fault-gate", [""], 100))
+    await listed(m, _DriveItems("fault-gate", [""]))
     if await admitted(m, ANA) != {1}:
         problems.append("setup: the source held no evidence after its listing")
     # A shared drive item joins the source: the stored cursor holds no token of its corpus.
-    grown = _DriveItems("fault-gate", ["", "fault-gate-drive"], 100)
+    grown = _DriveItems("fault-gate", ["", "fault-gate-drive"])
     await _gap_closed_by_a_listing(m, grown, problems, what="a cursor missing a corpus")
     return problems
 

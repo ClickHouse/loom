@@ -26,9 +26,12 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from server.code.app.answer_excerpts import (
+    declares_owner,
     fit_excerpts,
+    member_bodies,
     named_bodies,
     primary_covers_names,
+    related_pair,
     rendered_code,
     restore_bodies,
     self_contained_call,
@@ -58,6 +61,7 @@ from server.code.app.answers_entry import (
 from server.code.app.common import AsOfAcross
 from server.code.app.history import holds_tracker_records
 from server.code.app.search import CodeSearchResult
+from server.code.domain.index.question_kind import QUESTION_STOPWORDS, asks_about_behavior
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.errors import ModelEndpointInsecure, error_kind
@@ -83,10 +87,6 @@ def names_pr_or_issue(question: str) -> bool:
 
 
 _MIN_EXPANSION_TERMS = 2
-_QUESTION_STOPWORDS = frozenset(
-    "how does do the a an are is where what when why in on of for to from "
-    "with and or get set old new".split()
-)
 
 
 async def ask(
@@ -325,7 +325,9 @@ async def _grounded_answer(
     # but NEVER memoized: a cached junk answer is served forever. An answer grounded in
     # a non-public memory namespace is served to this caller and never memoized for the
     # next one. A memoized one names the memory it quoted, for the erasure saga.
-    answer, coverage = _split_coverage(answer)
+    answer, coverage = _split_coverage(
+        answer, question=question, marker_in_prompt=synthesis.marker_in_prompt
+    )
     result = AskResult(
         answer=answer,
         citations=citations,
@@ -352,8 +354,20 @@ async def _grounded_answer(
         result.abstain = True
         result.abstain_reason = "synthesis_refused"
         result.source = "abstained"
+    locations_only = (
+        bool(token_budget)
+        and fill_cards
+        and not history
+        and not memory.items
+        and all(u.elided and not u.body.strip() and not u.signature.strip() for u in units)
+    )
+    if locations_only and not result.abstain:
+        _disclose_locations(result, question)
+    # A location may answer a navigation question. A similar question with
+    # the same identifiers can ask about behavior instead.
     result.memoize = (
-        not result.partial
+        not locations_only
+        and not result.partial
         and result.coverage != "none"
         # a history of numbered items is read under this caller's grant on the tracker,
         # records or none, and the cache is served to every reader of the code namespace
@@ -361,6 +375,19 @@ async def _grounded_answer(
         and await _memory_context_cacheable(org, memory)
     )
     return result
+
+
+def _disclose_locations(result: AskResult, question: str) -> None:
+    """The model can locate code by name. An explanation needs source."""
+    note = "The model saw only names and locations."
+    if asks_about_behavior(question):
+        _mark_incomplete(
+            result,
+            "only code locations fit the context budget",
+            note + " Check the source to confirm behavior.",
+        )
+    else:
+        result.note = f"{result.note} {note}".strip()
 
 
 def _synthesis_unavailable(
@@ -441,7 +468,7 @@ async def _expand_mechanism(
     try:
         from server.code.domain.extract.tokenize import code_tokens
 
-        qtok = {t for t in code_tokens(question) if len(t) > 2 and t not in _QUESTION_STOPWORDS}
+        qtok = {t for t in code_tokens(question) if len(t) > 2 and t not in QUESTION_STOPWORDS}
         if len(qtok) < _MIN_EXPANSION_TERMS:
             return []
         paths = list(dict.fromkeys(u.path for u in units))[:8]
@@ -596,6 +623,7 @@ class _SynthesisResult(NamedTuple):
     partial_reason: str
     refused: bool
     context_tokens: int
+    marker_in_prompt: bool
 
 
 @staged("code_answer")
@@ -631,7 +659,7 @@ async def _synthesize(
     stop = str(getattr(res, "stop_reason", "") or "")
     reason = "" if is_complete_stop(stop) else "synthesis limited by provider"
     refused = stop in {"content_filter", "refusal", "content_filtered", "guardrail_intervened"}
-    return _SynthesisResult(str(res.text).strip(), reason, refused, tokens)
+    return _SynthesisResult(str(res.text).strip(), reason, refused, tokens, "COVERAGE:" in prompt)
 
 
 class MemoryExcerpt(NamedTuple):
@@ -698,7 +726,16 @@ async def _answer_context(
     cost = _evidence_cost(units, history, memory)
     sparse = fill_cards and sum(u.elided for u in seeds) * 2 > len(seeds)
     can_restore = sparse and not history and not memory.items and bool(retrieval.pool)
+    complete_page = can_restore and not retrieval.partial and retrieval.epistemic != "partial"
+    if complete_page:
+        member = member_bodies(ctx.question, seeds, extra, retrieval.pool, limit)
+        if member:
+            return _Evidence(member, history, memory, cost > limit and declares_owner(member))
     if cost <= limit:
+        if complete_page and asks_about_behavior(ctx.question):
+            pair = related_pair(ctx.question, seeds, extra, retrieval.pool, limit)
+            if pair:
+                return _Evidence(pair, history, memory)
         if can_restore and not extra:
             source = source_for_pointers(ctx.question, seeds, retrieval.pool[0], limit, cost)
             if source:
@@ -733,7 +770,7 @@ def _matching_bodies(
     shown, used = fit_excerpts(seeds + concrete, question, limit, 0)
     restore_bodies(shown, pool, limit, used, question, seeds)
     hidden = {u.unit_id for u in seeds if u.elided}
-    terms = {t for t in code_tokens(question) if len(t) > 2 and t not in _QUESTION_STOPWORDS}
+    terms = {t for t in code_tokens(question) if len(t) > 2 and t not in QUESTION_STOPWORDS}
     matches: set[str] = set()
     for unit in shown:
         if unit.unit_id in hidden and unit.body:
@@ -766,10 +803,11 @@ def _asking_org(target_org: str) -> str:
     """The org a `code.ask`'s memory enrichment is charged to: the org the in-flight gate
     charges, which is the verified caller's org, else `target_org` when the token has no
     single org (a wildcard-org token or auth off)."""
-    from server.auth.context import current_caller
+    from server.auth.context import current_auth
     from server.core.naming import present
 
-    caller = present(current_caller()[1])
+    auth = current_auth()
+    caller = present(auth.org if auth is not None else None)
     return target_org if caller in (None, "*") else caller
 
 
@@ -930,15 +968,44 @@ async def _memory_context_cacheable(org: str, memory: MemoryContext) -> bool:
         return False
 
 
-def _split_coverage(answer: str) -> tuple[str, str]:
-    """Strip the trailing self-grade line; default to 'partial' when the
-    model forgot it (cache rather than lose a probably-fine answer)."""
+def _split_coverage(
+    answer: str, *, question: str = "", marker_in_prompt: bool = False
+) -> tuple[str, str]:
+    """Only the requested final line can establish full coverage."""
     lines = answer.rstrip().splitlines()
     if lines and lines[-1].strip().upper().startswith("COVERAGE:"):
         grade = lines[-1].split(":", 1)[1].strip().lower()
         body = "\n".join(lines[:-1]).rstrip()
         return body, grade if grade in ("full", "partial", "none") else "partial"
-    return answer, "partial"
+
+    # A model can put the label first or join it to the last sentence.
+    # The same text can be literal output, including a line from an excerpt.
+    if (
+        answer.count("COVERAGE:") != 1
+        or marker_in_prompt
+        or "coverage" in question.casefold()
+        or re.search(
+            r"\b(?:verbatim|literal(?:ly)?|exact(?:ly)?|stdout|stderr|outputs?|"
+            r"print(?:s|ed|ing)?|emits?|logs?|quoted?|writes?)\b",
+            question,
+            re.I,
+        )
+        or "```" in answer
+        or "~~~" in answer
+    ):
+        return answer, "partial"
+    first = re.match(r"COVERAGE: (full|partial|none)\r?\n", answer)
+    if first:
+        body = answer[first.end() :].lstrip("\r\n")
+        grade = first[1]
+    else:
+        last = re.search(r"(?<=[.?!]) COVERAGE: (full|partial|none)\Z", answer)
+        if not last:
+            return answer, "partial"
+        body = answer[: last.start()]
+        grade = last[1]
+    # A misplaced declaration of missing evidence still bars shared reuse.
+    return body, "none" if grade == "none" else "partial"
 
 
 _CITE_MARKER_RE = re.compile(r"\[([^\[\]:]+):(\d+)")

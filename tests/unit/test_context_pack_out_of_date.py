@@ -23,6 +23,7 @@ from server.code.app import memory_links
 from server.code.domain.index import repos
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RepoConfig
+from server.core import ch
 from server.core.errors import IdentityIncompleteError
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -629,6 +630,33 @@ def test_a_failing_read_keeps_the_listing(
     assert out.out_of_date is None
     assert _keys(out.sections["memories"]) == ["m1"]
     assert any(d.startswith("context.pack: out_of_date_unread") for d in world.degraded)
+
+
+def test_the_slots_reads_are_sent_read_only(
+    world: _World, marks: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a statement of the slot's read is sent without `readonly = 2`: ClickHouse
+    stops a cancelled read only when it is read-only, so a slot cut at its time would leave
+    its refs and heads reads running on to their class deadline."""
+    world.rows[HOME] = [marks.mark(_own("m1", "Auth in progress in PR #1."), 1, 5)]
+    sent: dict[str, Any] = {}
+
+    def recording(name: str, inner: Any) -> Any:
+        async def read(*args: Any, **kwargs: Any) -> Any:
+            sent[name] = ch.statement_settings("SELECT 1").get("readonly")
+            return await inner(*args, **kwargs)
+
+        return read
+
+    # the slot's read as the pack starts it, and its refs read, which only the slot sends
+    for module, name in (
+        (event_ref_reads, "out_of_date_slot"),
+        (event_refs_store, "cued_in_namespace"),
+    ):
+        monkeypatch.setattr(module, name, recording(name, getattr(module, name)))
+    out = _start(world)
+    assert out.out_of_date is not None and len(out.out_of_date.items) == 1
+    assert sent == {"out_of_date_slot": 2, "cued_in_namespace": 2}
 
 
 def test_registry_unread_keeps_listing_and_no_slot(

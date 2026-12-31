@@ -581,12 +581,18 @@ def item_write(
     the columns its input names and holds the value to the cap its input names, and a
     write that does not pin never replaces a pinned row. It replaces
     only the content the item names. An `add` writes only where the key holds no row.
-    A definition's row has no expiry: its write clears one."""
+    A definition's row has no expiry: its write clears one. A decision's or another
+    kind's row is refused 422 `label_too_wide`, cause `record`, where the version its
+    writer is served stands under a label stored apart, in the derived shadow, as
+    `memory.set` refuses one (`MemorySetInput._kind_row`): the write would store the
+    row's next version there, apart from its typed record in the namespace."""
+    from server.memory.app.labels import is_kind_row
+
     scope: dict[str, Any] = {"org": correction["org"], "namespace": correction["namespace"]}
     target = item["target"]
     scope["clear_expiry"] = rules.is_definition(target)
     if row is None:
-        return MemorySetInput(
+        write = MemorySetInput(
             **scope,
             agent=target["agent"],
             user_id=target["user_id"],
@@ -597,24 +603,27 @@ def item_write(
             if_match_sha256="absent",
             dry_run=dry_run,
         )
-    return MemorySetInput(
-        **scope,
-        agent=row.agent,
-        user_id=row.user_id,
-        session_id=row.session_id,
-        memory_key=row.memory_key,
-        memory_type=row.memory_type,
-        value=item["value"],
-        tags=list(row.tags or []),
-        entities=list(row.entities or []),
-        confidence=float(row.confidence),
-        char_limit=row.char_limit,
-        pinned=bool(row.pinned),
-        valid_at=row.valid_at,
-        valid_to=row.valid_to,
-        if_match_sha256=target["content_sha256"],
-        dry_run=dry_run,
-    )
+    else:
+        write = MemorySetInput(
+            **scope,
+            agent=row.agent,
+            user_id=row.user_id,
+            session_id=row.session_id,
+            memory_key=row.memory_key,
+            memory_type=row.memory_type,
+            value=item["value"],
+            tags=list(row.tags or []),
+            entities=list(row.entities or []),
+            confidence=float(row.confidence),
+            char_limit=row.char_limit,
+            pinned=bool(row.pinned),
+            valid_at=row.valid_at,
+            valid_to=row.valid_to,
+            if_match_sha256=target["content_sha256"],
+            dry_run=dry_run,
+        )
+    write._kind_row = is_kind_row(write.memory_type, write.tags)
+    return write
 
 
 def _revision_write(

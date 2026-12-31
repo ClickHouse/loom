@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
-from datetime import timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -173,6 +173,8 @@ async def test_the_contract_facets_backfill_fills_sweeps_and_reconciles(
                 line=1,
                 indexed_commit=first,
                 created_at=created,
+                # the sweep judges a row's age by its version
+                version=int(created.replace(tzinfo=UTC).timestamp()) * 1_000_000_000,
             )
             for path, created in (
                 (old, naive_utc_now() - grace - timedelta(minutes=5)),

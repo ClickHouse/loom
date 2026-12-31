@@ -179,8 +179,9 @@ class Expired:
     # or the last run's note says it left (`SPLIT_HELD`): decisions left for a person, which
     # stay readable to every reader of the collection, and other sources' documents left
     # unasked to be mined again; and the decisions the runs left waiting on a row of the
-    # mirror no record states (`decision_narrowing.UNRECORDED`), which a later run splits
-    # once that record lands, and which wait at every run while it never does.
+    # mirror no record states, or on a record or an edge that tells whose a copy there is
+    # (`decision_narrowing.UNRECORDED`), which a later run judges once it lands, and which
+    # wait at every run while none does.
     narrowed_for_a_person: int = 0
     narrowed_unasked: int = 0
     narrowed_unrecorded: int = 0
