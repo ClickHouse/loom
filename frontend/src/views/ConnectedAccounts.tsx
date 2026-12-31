@@ -45,8 +45,9 @@ export function ConnectedAccounts() {
   const setView = useStore((s) => s.setView);
   const person = authed && !expired && isOwnPerson(whoami) && whoami?.org === org;
   const available = person && canCallOwnConnections(whoami);
-  // Every section but the aliases is refused to a token with no sign-in session: none is read.
-  const needsSession = available && lacksSignInSession();
+  // Each section is refused or empty for a token with no sign-in session: none is read.
+  const sessionless = lacksSignInSession();
+  const needsSession = available && sessionless;
   // The person's connections as their own list last read them, which Present to decides by
   // too: one read for both sections. Null until read for this person in this org.
   const owner = JSON.stringify([org, whoami?.subject ?? ""]);
@@ -94,7 +95,7 @@ export function ConnectedAccounts() {
               : "Sign in with a personal account to manage connected accounts."}
         </p>
       )}
-      {person && whoami?.subject && (
+      {person && !sessionless && whoami?.subject && (
         <OwnAliases key={JSON.stringify(["aliases", org, whoami.subject])} org={org} subject={whoami.subject} />
       )}
     </PageContainer>

@@ -423,10 +423,12 @@ describe("Connected accounts", () => {
     useStore.setState({ whoami: { authenticated: true, subject: "reader", org: "acme", roles: ["writer"] } });
     const { container } = render(<ConnectedAccounts />);
     expect(screen.getByText(SIGN_IN_SESSION_LINES.signIn)).toHaveAttribute("role", "status");
-    await screen.findByText("You have no email aliases.");
-    expect(aliasApi.listMyAliases).toHaveBeenCalled();
+    await act(async () => {});
     expect(api.listConnections).not.toHaveBeenCalled();
     expect(delegationApi.listDelegations).not.toHaveBeenCalled();
+    // The alias list answers such a token empty, which would say the person has none.
+    expect(aliasApi.listMyAliases).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Your email aliases" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Bots that read as you" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull();
@@ -1225,10 +1227,12 @@ describe("Present to", () => {
     vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
     render(<ConnectedAccounts />);
     expect(screen.getByText(SIGN_IN_SESSION_LINES.signIn)).toHaveAttribute("role", "status");
-    await screen.findByText("You have no email aliases.");
+    await act(async () => {});
     expect(screen.queryByRole("region", { name: "Present to" })).toBeNull();
     expect(screen.queryByRole("button", { name: /team-wiki/ })).toBeNull();
     expect(presenterApi.listPresentable).not.toHaveBeenCalled();
+    expect(aliasApi.listMyAliases).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Your email aliases" })).toBeNull();
   });
 
   it("reads the person's connections once for the page", async () => {
