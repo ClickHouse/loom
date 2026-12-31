@@ -30017,8 +30017,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1148. **A single write over a document its writer is not served that stores its row
-      sends, but for the Postgres confirm reads, the statements a write at an empty
-      address sends, and `knowledge.bulk_add` answers no store part in an org that may
+      sends, but for the Postgres confirm reads (rule 1251), the statements a write at an
+      empty address sends, and `knowledge.bulk_add` answers no store part in an org that may
       hold a labelled row** (no migration, no setting, no wire field;
       `writes._head_after_removing_unserved`, `writes._prior_counts`,
       `writes._hidden_lineage_ended`, `source_claims.heads_under_claim`, `document_effects.end_left_behind`,
@@ -32855,6 +32855,115 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py`,
       `tests/unit/test_source_worker_put_batch.py` and
       `source_worker/tests/test_sync_batches.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1249. **The commit judges a version of the key its caller is not served as one of another
+      text** (no migration, setting, stored form or wire field; `admission.unserved`,
+      `copy_ops._committed_copy`). On both builds a write that repeats the text of such a
+      version is refused where any other text over it is, with the same refusal. N-1
+      refuses it before the commit, reading the namespace's rules, the required suites and
+      the key's heads once more only when such a version holds the write's text, so while
+      both builds serve, the statements a write N-1 serves sends, and its duration, still
+      tell whether such a version holds its text. N refuses it at the commit: a labelled
+      `memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
+      `memory.copy_to` or `memory.cross_promote` stores its label set and removal entries
+      first, as before any other refusal at the commit, where N-1 stores none. Under Postgres a copy on N takes the policy generations before it reads the
+      namespace's rules, where its commit reads one, and runs its pass again where they
+      moved by its commit; N-1 reads the rules again in its commit, after it takes them
+      there. Either build reads the label entries the other stores as it reads any, so a
+      rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_hidden_text_statements.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1250. **The memory heads read at their identities beside a code answer, a search hit's code
+      links and the out-of-date marks, and the link and ref reads that find their memories,
+      hold the request's store figures back where a row they read may be one its caller is
+      not served** (no migration, no setting, no stored form, no wire field;
+      `code_links.heads_by_identity`, `served_heads` and `path_hint_heads`,
+      `code_plane_reads.lesson_names`, `for_file._linked` and
+      `event_ref_reads.marked_memories` call `request_work.withhold_store_parts_under`). N
+      holds back the statement count, rows and bytes read of a request that reads one of
+      them under a scope whose condition reads a label column, or under the plain filter in
+      an org that may hold a labelled row: `code.symbol`, `code.read`, `memory.for_file`,
+      `memory.search` with a hit that holds a code link, `namespace.validate`,
+      `memory.health`, `context.pack` and `memory.instructions_plan` among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request can still grow
+      with a link, a ref or a head of a memory the caller is not served, and its statement
+      count with whether a heads read ran for one. Both builds answer the same body and write the
+      same rows. A rollback needs no step. `tests/unit/test_code_link_heads_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1251. **A document read by address counts no confirm read of a head in a request** (no
+      migration, no setting, no stored form, no wire field; `documents._confirm`,
+      `documents.document_heads`, `ch.uncounted_in_request`). Under the Postgres
+      authority, inside a request, N runs as private work every statement a read of a
+      document by address (`documents.get_many_by_uris`, `get_one`, `head_columns`,
+      `head_facts`, `label_split`, `source_claims.document_pair`) sends past its read of
+      heads and its first ClickHouse statement: the `purged` privacy removal records and
+      their Postgres reads for a head still owed, the sequential statement for a head
+      that owes nothing above ClickHouse's row, one such a record matches or a row an
+      own-write read reads again, and the text of a head newer than ClickHouse's row;
+      and so the sequential statement `document_heads` sends for a live source no head
+      backs. Those statements count in no `ch` or `pg` part of `Server-Timing`, in none
+      of the ledger row's statement figures and in no write trace, and leave no span or
+      metric, for a document the caller is served too; they carry the op alone in
+      `log_comment`, so `cost.summary`'s compute leaves them out. N-1 counts them in the
+      request, under a target, so a `knowledge.upsert`, a `knowledge.delete` or a
+      `knowledge.get` over a head its caller is not served counts more statements than
+      over an empty address where that head is owed, unbacked or headless. While both
+      serve, a request's counted statements, its compute and its spans include them or
+      not by the build that served it. Both builds send the same statements and answer
+      the same, so a rollback needs no step.
+      `tests/unit/test_shadow_document_reads_work.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1252. **A folded usage count boosts only the memory it was folded for, and no row of the
+      derived shadow; a curator count counts only the rows its reader reads** (no
+      migration, setting or wire field). The statements that change: the search's holds
+      read (`reads.fetch_holds`) also selects the memory each row holds, and is sent
+      beside the fold read, which names no shadow and is not sent for a pool stored in the
+      shadow alone, only while the pool has a free slot for each read sent and with the
+      holds read under its 0.25 s bound: a failure of either, or a holds read past the
+      bound, leaves every row its write-time base, where N-1 sent the fold read under
+      every row's stored name with no slot check and re-scored the rows without the holds
+      it did not get; `usage_counters.folded_join` joins a folded row by its namespace and
+      memory id; `include_usage` reads no folded row under a shadow's name; and the
+      curator's `flagged`, `pin` and `unpin` reads bind each total, label and served day
+      to the live rows the reader reads, under the name each is stored in
+      (`curator._read_rows`, `curator.usage_labelled`, `curator.used_since`,
+      `curator.served_days_of`). Two readers of N's search take a row of
+      `loom.memory_reinforcement`: the fact leg's rank (`reinforcement.takes_fold`) and a
+      hit's `reinforcement_count` under `include_usage`. N takes a row only for a row of
+      the namespace that holds the memory it names: in the fact leg the memory the ranked
+      row holds, and under `include_usage` a copy of the key the read serves. A row that
+      names no memory, which a build before migration 164 wrote and the refold of rule 711
+      did not reach, boosts no memory on N, and a row of the derived shadow takes none and
+      ranks and is served by its write-time base. N-1's fact leg takes a row by its own
+      name and identity, stamped or not, for a row of either name, and its `include_usage`
+      takes a row written for a served copy, a shadow hit's included. N-1's score orders
+      of `memory.list` and the stack join the namespace's folded rows to a kept version by
+      the shared row's id, and its instructions plan gives a rule of the shadow the folded
+      row stamped with its memory; N gives a row of the shadow none in either. N-1's
+      `flagged` and `unpin` sections count the harm reports and `used` labels of an id
+      under both names, the rows its reader does not read included, and its `unpin`
+      section probes the totals for a label of any such row. N-1's `pin` section counts
+      served days under the namespace's name alone, by id, a hidden row's included: it
+      counts toward the section's bound a row of the namespace its reader does not read,
+      which can make the section `too_large`, and that row's days count for a readable
+      kept version of its id. N-1's `unpin` keeps one count for two pins of one id. N
+      counts and probes only the rows the reader reads, each under the name it is stored
+      in. While both builds serve, a memory whose identity's folded row was written for
+      another copy or names no memory ranks by its write-time base on N and by that row's
+      count on N-1, a row of the shadow ranks by its base on N, and on N-1 can move with a
+      copy its reader is not served, and `curator.status` and the scheduled pass can list
+      and count a fact on either build that the other leaves out. Rows of the shadow exist
+      only with labels. Rollback: nothing is stored, and N-1 ranks and counts as before.
+      `tests/unit/test_reinforcement_own_memory.py`,
+      `tests/unit/test_personalization_arm.py`, `tests/unit/test_search_usage_copies.py`,
+      `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_instructions_plan.py` and
+      `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
 
 1249. **The checks of the pages built from a document and of the documents resting on a

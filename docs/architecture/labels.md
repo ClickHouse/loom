@@ -1172,10 +1172,33 @@ row in its shadow, and only for the hits the legs' condition admitted. So do the
 rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
 a row of the same identity under the other name) and its `entity_via`
-(`output._fill_entity_via`). A procedure's key vector comes from the newest row of its key
-that holds one and that the whole condition admits within the request's read scope, named
-by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
-leg reads a chunk's parent head in the namespace the chunk is stored in
+(`output._fill_entity_via`). `loom.memory_reinforcement` holds one row an agent, user and
+key of a namespace, with no session and no label column, the values of the memory the fold
+wrote last. So a row of the derived shadow takes no folded count: not in the fact leg's rank
+(`reinforcement.takes_fold`), the score order of `memory.list` and of the stack's recent
+section (`usage_counters.folded_join`), the instructions plan's order of a namespace's rules
+(`instructions_plan._read_helped`), nor a hit's `reinforcement_count` under `include_usage`.
+It ranks and is served by its write-time base, the same whether or not a copy its reader is
+not served was folded since. A kept version, which keeps the shared row's id, takes none of
+the shared row's either. In the fact leg a row of the namespace takes the folded row written
+for the memory it holds, which the holds read names beside its hold, so a copy in another
+session lends it no count. A hit's `reinforcement_count` under `include_usage` is its key's:
+the largest folded count written for any copy of the key the read serves, so two hits of one
+key in two sessions show the same count. A folded row that names no memory, as a build
+before the fold stamped the id wrote it, may hold any copy's use, a hidden one's too, so it
+counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md), the rule
+that a folded usage count boosts only the memory it was folded for). A known gap: the table
+is keyed by identity and not by memory, so a fold of another copy of a served row's
+identity, a hidden copy included, replaces the row's own, and the row then ranks by its
+write-time base. A served row's rank thus depends on whether a hidden copy of its identity
+was folded after it, and no read of the table can tell; closing that takes a change of the
+table's key. Under the Postgres authority the counters a page of `memory.list`'s score order
+serves come from `loom.memory_usage_counters`, one row a memory, keyed by its namespace and
+id (`pg_memory._counted`), so a row of the shadow shows its own counts there, and the page
+keeps the folded score's order. A procedure's key vector comes from the newest row of its
+key that holds one and that the whole condition admits within the request's read scope,
+named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
+the chunk leg reads a chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
 `NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage counters
 (`include_usage`) are its own copy's: a ledger credit counts for the row of its id stored
@@ -1199,10 +1222,20 @@ reject leaves it and answers that nothing was quarantined. A credit recorded und
 target's name for a row of its shadow counts for no row of the shadow. The check that a
 report sent again labels nothing twice reads a row's labels under its name, and a kept
 version's under its target's name too, where a build that recorded every label under the
-namespace's name put them. The curator's harm and use reads count a memory id's credits
-under both names, so a kept version's credit counts there for the id it shares with the
-shared row. A retraction reads the namespace's labels under both names and cancels each
-under the name it was recorded under. A `bodies="source"`
+namespace's name put them. The curator's harm, use and served-day reads (`curator.harmed`,
+`curator.usage_labelled`, `curator.served_days`) count a credit or a served day for the live
+row the request reads under the name it was recorded under: the harm and served-day reads
+through `curator._read_rows`, and the probe through its own read of `loom.memory` with
+`FINAL` (`curator._USAGE_LABELLED_SQL`). `curator.used_since` and `curator.served_days_of`
+read a pin's labels and a candidate's days under the name `curator.pinned_rows` or
+`curator.unpinned_ids` returned for it, each with no version an open publication request
+lets in and with the request's own rows of a set it reads on those alone: the credit or
+served day of a row the request's labels hide, such as another person's kept version,
+neither lists an id, counts toward the read's bound nor decides whether the namespace labels
+usage. A kept version's harm reports count for its own person, who reads it, summed with the
+shared row's on the id.
+A retraction reads the namespace's labels under both names and cancels each under the name
+it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
@@ -1306,6 +1339,23 @@ be, as a read does. The reads of a namespace's event refs decide the same way
 namespace each leaves out, before its limit, the refs of a memory whose head the condition
 leaves out, read by the refs' identities
 ([memories made stale by an event](memory-architecture.md#memories-made-stale-by-an-event)).
+The memory heads read at their stored identities beside a code answer, a search hit's code
+links and the out-of-date marks decide the same way under the request's scope
+(`code_links.heads_by_identity`, `served_heads` and `path_hint_heads`), and so do the reads
+that find those heads' memories by their code links, before the link read: it takes the
+links of memories the caller is not served, so whether the heads read runs after it tells
+nothing either. Those are a symbol's lessons and a code answer's path hints
+(`code_plane_reads.lesson_names`) and the links `memory.for_file` reads (`for_file._linked`,
+below). The out-of-date memories that `namespace.validate`, `memory.health`, a session
+start's slot and an instructions plan list (`event_ref_reads.marked_memories`) are found by
+the refs read above, which holds before it reads. The link read of a search hit's
+annotation, of the hits a session start lists and of `memory.ask`'s code grounding
+(`code_links.live_links`, through `code_link_reads._hit_links`) runs before any hold. It
+reads at the identities of served hits, so it takes no row a label hides, but the links it
+finds into repositories the caller may not read, and those of another memory id at the same
+identity, which the answer leaves out, decide whether `served_heads` runs after it: where
+`served_heads` holds the request's figures back, the answer's `Server-Timing` and ledger row
+tell such a link from none.
 The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows
@@ -1427,7 +1477,9 @@ labelled row, and under a scope whose condition reads a label column, a `memory.
 of a file only a hidden row names carries no `ch` or `pg` part in `Server-Timing` and no
 statement figures in its ledger row, as one of a file no row names does; in an org with no
 labelled row both keep them. The read of the file's links to code beside them
-(`for_file._linked`) holds the figures back in an org that may hold a labelled row. The
+(`for_file._linked`) holds the figures back by the scope of the namespaces it reads and the
+org, before it reads (`request_work.withhold_store_parts_under`): under a scope whose
+condition reads a label column, and in an org that may hold a labelled row. The
 link table carries no label column and sorts by code path before memory namespace, so
 `code_links.for_paths` reads the links of every memory namespace linked to the file, a
 shadow's and those of namespaces the caller cannot reach among them: its namespace term
@@ -4473,10 +4525,11 @@ target row, and a follow-up call that names the target reads the same row.
 
 A read beside a served row reads under the namespace that row is stored in, or under its
 target for what only the target holds. A search's reinforcement, `include_usage` and the
-instructions' order read the use counts the usage fold wrote under each row's own namespace
-(`reinforcement.fetch_reinforcement`), so a shadow row and a target row of one key and
-writer each keep their own count, and `include_usage` takes a fold only when it was written
-for a memory the rows read serves, so another label set's writer of the key raises no hit.
+instructions' order key each folded row by the namespace the usage fold wrote it under
+(`reinforcement.fetch_reinforcement`) and read none under a shadow's name: a row of the
+derived shadow takes no folded count (`reinforcement.takes_fold`, above), and a row of the
+target takes only a count written under the target for a memory the read serves, never a
+shadow row's, so another label set's writer of the key raises no hit.
 `with_entity_types` types a shadow row from the target's vote under the request's scope
 (`handlers._read_entity_types`): the shadow registers no type.
 
@@ -6174,6 +6227,21 @@ tombstoned one included.
   against the protected version of its key under either name, hidden or served, since it
   would serve in its place: an agent's is refused 423 `memory_protected`, which names
   nothing of a hidden one ([memory protection](security.md#memory-protection)).
+  `memory.copy_to` and `memory.cross_promote` read the namespace's rules for such a version
+  before they store a labelled copy's label state, and their commit judges the copy by that
+  read (`review_policy.known`), so a protected version, hidden or served, costs no read of
+  its own.
+- **Another text.** The commit lets a row through that keeps the text of the head it lands
+  over, under the row's name or the other one, whoever may read that head. So the commit of
+  `memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.copy_to` and
+  `memory.cross_promote` judges each version of the key the request is not served as one of
+  another text than a row that repeats it (`admission.unserved`), as does the protection
+  check a labelled write makes before its label state. A write that repeats such a
+  version's text is answered as any other text is, and it reads nothing more than the
+  commit reads for any write: the statements it sends, the figures it counts and the time
+  it takes do not tell whether a hidden version holds its text. A head that is not the
+  version the request was not served, the request's own row written since among them, is
+  judged as it is.
 - **Union.** A keyed write stores its own label with the served version's entries and
   removals added (`labels.stored_label`), so a revision reaches no reader the text it
   replaces did not; a write that computes no label (a server-internal one) stores the
@@ -6529,7 +6597,14 @@ tombstoned one included.
   `label_split`, `readable_heads`, `head_rows` and the other reads that judge a target's
   heads after the read hold the request's store figures back by the scope and the org, or
   by the org alone where no scope is taken before the read
-  ([reading labelled rows](#reading-labelled-rows)).
+  ([reading labelled rows](#reading-labelled-rows)). Under the Postgres authority it
+  counts its read of heads and its first statement alone: every statement past them,
+  which confirms a head owed, unbacked or headless, runs uncounted in a request whatever
+  the head is (`documents._confirm`, and the read again of `document_heads`), so a
+  target's head the caller is not served adds no counted statement either
+  ([storage authority](storage-authority.md#knowledge-documents)). Those statements leave
+  no span or metric for a served head too, such as the text read of the caller's own head
+  still owed right after its write.
   A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
@@ -6648,10 +6723,10 @@ tombstoned one included.
   newest privacy record filed under the target, which holds no label; the shadow's records
   are not read for it. Nothing is restored, and a newer tombstone there over an older one
   the caller reads answers so too. The audit row of a call that names a labelled row carries
-  its label. The target's read's bytes, and under the Postgres authority the statements its
-  head takes, would tell such a row from none, so the request holds its store figures back
-  where the org may hold a labelled row (`request_work.withhold_store_parts_in`), decided
-  before the read; the shadow's read runs uncounted. A head that a writer taking no claim
+  its label. The target's read's bytes would tell such a row from none, so the request
+  holds its store figures back where the org may hold a labelled row
+  (`request_work.withhold_store_parts_in`), decided before the read; the shadow's read runs
+  uncounted. A head that a writer taking no claim
   stored at the address since the call read it is answered as none, as a deleted one is,
   when the caller is not served it: in the conflict of a guarded
   `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's
@@ -6756,12 +6831,11 @@ tombstoned one included.
   a draft's memory citation or memory.get_by_id a correction plan's target, and a reply
   that notes no row of its own, as the structured check and `memory.proposals`, still
   records every set its label scopes admit. A head the request is not served there answers
-  as an address that holds nothing and costs, as in `knowledge.get`, the statements such an
-  address costs under the ClickHouse authority, and under the Postgres authority the
-  confirm and purge reads sent for a head in its state. A document write's prior and
-  compare read the head under the name the write lands in, under the claim: that head also
-  carries the document's sticky columns, original, marks and reusable chunks, which a write
-  under the other name does not inherit. A head there the caller is not served is written
+  as an address that holds nothing and counts, as in `knowledge.get`, the statements such
+  an address counts. A document write's prior and compare read the head under the name
+  the write lands in, under the claim: that head also carries the document's sticky
+  columns, original, marks and reusable chunks, which a write under the other name does
+  not inherit. A head there the caller is not served is written
   over as none: the write settles, is judged, inherits and answers as over no document.
   Under the claim, a head it read that names a person is read whole again as private work
   (`source_claims.heads_under_claim`), and the head is removed unserved before the row is
@@ -6947,8 +7021,7 @@ tombstoned one included.
   read the record as none and key every section anew. The count of the chunks the write
   supersedes is read as at any address and answered as none. So, for a write that stores
   its row, the statements the request counts are those of a write at an address that
-  holds nothing, but for the confirm reads the Postgres authority sends for a head in its
-  state. In an org that may hold a labelled row, the `Server-Timing` of every
+  holds nothing. In an org that may hold a labelled row, the `Server-Timing` of every
   `knowledge.add`, `knowledge.upsert` and `knowledge.bulk_add` carries no store part,
   decided by the org alone (`request_work.withhold_store_parts_in`): the bytes their
   reads read follow the documents at the address, read before any refusal. Their ledger
@@ -7011,7 +7084,7 @@ tombstoned one included.
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
   other text is when the caller is not served that version, and so is a correction's
-  ([required suites](regression-suites.md#every-write-of-a-memory-row)).
+  (**Another text**; [required suites](regression-suites.md#every-write-of-a-memory-row)).
 - **Promote.** `memory.promote` refuses a labelled source row with 422
   `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
   so the copy would reach readers the label excludes.

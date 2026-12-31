@@ -93,7 +93,14 @@ from server.memory.app.write import (
     revised_label,
     revision_label,
 )
-from server.memory.domain import fact_scope, memory_stage, protection, review_policy, suite_gate
+from server.memory.domain import (
+    admission,
+    fact_scope,
+    memory_stage,
+    protection,
+    review_policy,
+    suite_gate,
+)
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import carried_trace, copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
@@ -107,7 +114,7 @@ from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import early_admission, key_write_lock, pg_memory, protection_gate
+from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
@@ -1459,26 +1466,25 @@ def _apart_answer(out: MemorySetOutput) -> MemoryUpdateByIdOutput:
     return answer
 
 
-async def refuse_hidden_text(
-    existing: MemoryRow, row: dict[str, Any], *beside: dict[str, Any], ch: Any
-) -> None:
-    """Refuse `row`, a caller's version over `existing`, as its commit refuses any other text
-    where it repeats a version the caller is not served. `beside`: the rows of the key the
-    commit writes with it. Only the commit of a row of the derived shadow compares a text with
-    a version the caller did not name, the target's, and it lets the text its head serves
-    through, so only another text there costs the read. A head that serves nothing (a
+async def unserved_over(existing: MemoryRow, row: dict[str, Any]) -> tuple[MemoryRow, ...]:
+    """The versions of the key the caller is not served that the commit of `row`, a caller's
+    version over `existing`, judges as ones of another text (`admission.unserved`), so that
+    it refuses `row` where it repeats one as it refuses any other text. Only the commit of a
+    row of the derived shadow compares a text with a version the caller did not name, the
+    target's, and it lets the text its head serves through, so only another text there costs
+    the read of the key's versions, whatever they hold. A head that serves nothing (a
     duplicate, a superseded one) lets none through, its own included."""
     if not is_shadow(existing.namespace):
-        return
+        return ()
     if suite_gate.served(existing) and served_sha256(row) == served_sha256(existing):
-        return
+        return ()
     pair = await labels.key_pair(
         identity_of(existing),
         existing.memory_key,
         scope=WHOLE_NAMESPACE,
         own_actor=app_provenance.writer_actor() or "",
     )
-    await early_admission.refuse_hidden_text(row, pair, beside=beside, ch=ch)
+    return pair.hidden
 
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
@@ -1982,8 +1988,7 @@ async def _write_revision(
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
-    if not pipeline:
-        await refuse_hidden_text(existing, memory_row, ch=ch)
+    unserved = () if pipeline else await unserved_over(existing, memory_row)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,
@@ -2010,26 +2015,27 @@ async def _write_revision(
         if embedder is not None
         else []
     )
-    pending = await _land_revision(
-        existing,
-        memory_row,
-        emb_rows,
-        policy,
-        ch,
-        searchable=searchable,
-        high=sensitivity == "high",
-        record=functools.partial(
-            _record_revision,
+    with admission.unserved(unserved):
+        pending = await _land_revision(
+            existing,
             memory_row,
+            emb_rows,
+            policy,
+            ch,
+            searchable=searchable,
+            high=sensitivity == "high",
+            record=functools.partial(
+                _record_revision,
+                memory_row,
+                op=op,
+                conflict_result=conflict_result,
+                duplicate_of_id=duplicate_of_id,
+                label=input._label,
+            ),
             op=op,
-            conflict_result=conflict_result,
-            duplicate_of_id=duplicate_of_id,
-            label=input._label,
-        ),
-        op=op,
-        own=not pipeline,
-        label=stored,
-    )
+            own=not pipeline,
+            label=stored,
+        )
     follows: list[Follow] = []
 
     def follow() -> None:

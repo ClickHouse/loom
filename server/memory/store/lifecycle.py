@@ -853,8 +853,9 @@ async def insert_documented_versions(
     rechecking no head. Whether the rows reached ClickHouse: False when their publication
     is pending, which is done. Under Postgres the commit owes the documents and stages
     their vectors, and the lanes publish them with the rows; a refused document leaves
-    the publication pending, so False, though the rows may be in. On ClickHouse the rows,
-    then their documents; a failed document is logged, not raised."""
+    the publication pending, so False, though the rows may be in; a generation of `policy`
+    that moved since the writer took it refuses the commit (`AdmissionContendedError`). On
+    ClickHouse the rows, then their documents; a failed document is logged, not raised."""
     if len(documents) != len(rows):
         raise ValueError("one search document per row")
     if not pg.enabled():
@@ -867,9 +868,14 @@ async def insert_documented_versions(
     check_memory_rows(rows)
     owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
     admission = pg_memory.Admission(generations=dict(policy)) if policy else None
-    committed = await pg_publish.commit(
-        rows, targets=owed, admission=admission, documents=documents
-    )
+    try:
+        committed = await pg_publish.commit(
+            rows, targets=owed, admission=admission, documents=documents
+        )
+    except pg_memory.AdmissionMoved:
+        raise pg_memory.AdmissionContendedError(
+            "the write policy changed while it was checked"
+        ) from None
     try:
         await pg_publish.publish(committed)
     except pg_lease.PublicationPending:
