@@ -30143,8 +30143,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-
-1143. **The state of a decision that left is read over the rows its reader reads** (no
+1153. **The state of a decision that left is read over the rows its reader reads** (no
       migration, no setting, no stored form, no wire field;
       `decision_targets.reader_states`, `decision_targets.resolve_refs`). N reads how a
       decision a document's Rests on list or a write's `decisions` warnings name left, and
@@ -30169,7 +30168,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_targets.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1144. **A narrowed caller's decision reads hold the request's store figures back** (no
+1154. **A narrowed caller's decision reads hold the request's store figures back** (no
       migration, no setting, no stored form, no wire field; `decision_targets.resolve_refs`,
       `decision_targets.reader_view`, `decision_targets.reader_states`). N holds back the
       statement count, rows and bytes read of a request whose read scope is narrowed to a

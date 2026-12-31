@@ -107,7 +107,10 @@ class Store:
         return {k: h for k, h in self.history.get(namespace, {}).items() if k in keys}
 
     async def active_records(self, org: str, namespace: str, keys: list[str], **_: Any):
-        return [r for r in self.active.get(namespace, []) if r.memory_key in keys]
+        found = [r for r in self.active.get(namespace, []) if r.memory_key in keys]
+        # Read whoever wrote them: the rows grow with every record at the keys.
+        counted(len(found))
+        return found
 
     async def keys_of_ids(
         self, org: str, namespace: str, ids: list[str], *, scope: ReadFilters, **_: Any
@@ -133,8 +136,6 @@ class Store:
         return out
 
     async def namespaces_holding(self, org: str, key: str, *, limit: int, **_: Any) -> list[str]:
-        # Read across the org: its rows grow with every namespace holding the key.
-        counted(len(self.holders.get(key, [])))
         return self.holders.get(key, [])[:limit]
 
     async def row_in_scope(self, org: str, namespace: str, *_: Any, **__: Any) -> bool:
@@ -580,32 +581,88 @@ async def test_a_narrowed_writers_store_figures_are_the_same_whatever_rows_outsi
     assert alone[0] == {(NS, D): ("not_live", "retired"), (NS, D2): ("linkable", None)}
     assert "out_ch_statements" not in alone[1] and "ch;" not in alone[2]
     whole = await written(own, WHOLE_NAMESPACE)
-    assert whole[1]["out_ch_statements"] == "1" and "ch;" in whole[2]
+    assert whole[1]["out_ch_statements"] == "2" and "ch;" in whole[2]
 
 
-async def test_a_hints_store_figures_are_the_same_whatever_namespaces_hold_the_key(
-    store: Store,
+async def test_a_narrowed_readers_store_figures_are_the_same_whatever_records_outside_its_scope_hold(
+    store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The holders of a bare key are read across the org, in namespaces the caller does not
-    read too: the second world adds one it holds no grant on. The hint, the ledger row's
-    store figures and `Server-Timing` must be the same in both, for a writer that reads
-    the whole namespace too."""
-    store.rows = {"n1": {D: [ScopedRow("A", "-", "human:ann", 1, True)]}}
+    """A's own rows at D and D2, and A's records there; D's row was withdrawn. The second
+    world adds B's rows at both keys and B's older records there, which A cannot read. The
+    views and states read the key's records whoever wrote them, so their rows and bytes
+    follow B's records: A's answer, its ledger row's store figures and `Server-Timing`
+    must be the same in both worlds. A reader of the whole namespace keeps its figures."""
+    gone = T0 + timedelta(minutes=10)
+    own_versions = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 10, user="A", tombstoned_at=gone),
+        ver(D2, "mA2", 0, user="A"),
+    ]
+    own_rows = {
+        D: [ScopedRow("A", "-", "human:a", 2, False)],
+        D2: [ScopedRow("A", "-", "human:a", 1, True)],
+    }
+    own_records = [
+        record(D, PAYLOAD, user="A", record_id="rA"),
+        record(D2, PAYLOAD, user="A", record_id="rA2"),
+    ]
+    earlier = T0.replace(tzinfo=None) - timedelta(days=1)
+    other_records = [
+        record(D, PAYLOAD | {"outcome": "Canary"}, user="B", record_id="rB", created_at=earlier),
+        record(D2, PAYLOAD, user="B", record_id="rB2", created_at=earlier),
+    ]
+    other_versions = [ver(D, "mB", 0, user="B"), ver(D2, "mB2", 5, user="B")]
+    other_rows = {k: [ScopedRow("B", "-", "human:b", 1, True)] for k in (D, D2)}
 
-    async def reads(ns: str) -> bool:
-        return ns in (NS, "n1")
-
-    async def hinted(holders: list[str], scope: ReadFilters) -> tuple[Any, ...]:
-        store.holders = {D: holders}
+    async def read(scope: ReadFilters, *, others: bool) -> tuple[Any, ...]:
+        store.versions[NS] = own_versions + (other_versions if others else [])
+        store.rows[NS] = {k: own_rows[k] + (other_rows[k] if others else []) for k in own_rows}
+        store.active[NS] = own_records + (other_records if others else [])
+        monkeypatch.setattr(dt, "request_scope", lambda: scope)
         bag = request_work.RequestWork()
         with request_work.bind(bag):
-            found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads, scope=scope)
-        return (found, *store_figures(bag))
+            views = await dt.reader_view("o", [(NS, D), (NS, D2)])
+            states = await dt.reader_states("o", [(NS, D)])
+        left = {r: (s.live, s.departure, s.claims) for r, s in states.items()}
+        return (views, left, *store_figures(bag))
 
-    for scope in (WHOLE_NAMESPACE, OWN_A):
-        alone, beside = await hinted(["n1"], scope), await hinted(["n0", "n1"], scope)
-        assert alone == beside and alone[0] == {D: ("n1",)}
-        assert "out_ch_statements" not in alone[1] and "ch;" not in alone[2]
+    alone, beside = await read(OWN_A, others=False), await read(OWN_A, others=True)
+    assert alone == beside
+    assert alone[0][(NS, D2)].readable and alone[1] == {
+        (NS, D): (False, "retired", claims_digest(PAYLOAD))
+    }
+    assert "out_ch_statements" not in alone[2] and "ch;" not in alone[3]
+    whole = await read(WHOLE_NAMESPACE, others=False)
+    assert whole[2]["out_ch_statements"] == "3" and "ch;" in whole[3]
+
+
+@pytest.mark.parametrize("read", ["write", "view", "state"])
+async def test_a_narrowed_callers_figures_are_held_before_the_first_read(
+    store: Store, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The hold comes before the namespace's reads, not after them: a read that counts and
+    then fails leaves the request's store figures held back."""
+    monkeypatch.setattr(dt, "request_scope", lambda: OWN_A)
+
+    async def fails(*_: Any, **__: Any) -> Any:
+        counted(1)
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(upstream, "read_keys", fails)
+    monkeypatch.setattr(records, "decision_rows_in_scope", fails)
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), pytest.raises(RuntimeError):
+        if read == "write":
+            await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads)
+        elif read == "view":
+            await dt.reader_view("o", [(NS, D)])
+        else:
+            await dt.reader_states("o", [(NS, D)])
+    assert bag.ch_statements >= 1 and bag.store_parts_withheld
 
 
 async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) -> None:
