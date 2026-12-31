@@ -982,6 +982,7 @@ async def test_a_later_field_owner_needs_first_place_in_both_searches(
         "def take(self):\n    return self.next_item()",
         "def take(self):\n    return self.next_item_count",
         "def take(self):\n    return other.next_item",
+        "def take(self):\n    return other.self.next_item",
         "def take(self):\n    return 'self.next_item'",
         "def take(self):\n    return 3 # self.next_item",
         "self.next_item\ndef take(self):\n    return 4",
@@ -1102,3 +1103,115 @@ async def test_a_field_cannot_replace_explicit_or_background_context(
             monkeypatch, cards, pool=[method], extra=[other], question=_FIELD_REQUEST, **kw
         )
         assert method.body not in prompt and other.body in prompt
+
+
+@pytest.mark.parametrize("member", ["self.next_item()", "next_item()", "self.next_item"])
+async def test_a_callback_or_property_keeps_its_own_implementation(
+    monkeypatch: pytest.MonkeyPatch, member: str
+) -> None:
+    take = _ranked_method("Queue::take", "def take(self):\n return map(self.next_item, self.jobs)")
+    callback = _ranked_method("Queue::next_item", "def next_item(self, job):\n return job.run()")
+    pool = [take, callback]
+    cards, _ = budget_units(pool, 0, bodies="none")
+    question = f"How do Queue.take() and {member} transform jobs?"
+    _, prompt = await _run(monkeypatch, cards, budget=200, pool=pool, question=question)
+    assert prompt.endswith(_text(take) + "\n\n" + _text(callback))
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("queue.py", "def take[T](self, x: T):\n return self.backend.take(self.next_item, x)"),
+        ("queue.rs", "fn take<'a>(&self, x: &'a Item) {\n self.backend.take(self.next_item, x) }"),
+    ],
+)
+async def test_a_generic_method_keeps_a_visible_delegate_with_the_same_name(
+    monkeypatch: pytest.MonkeyPatch, path: str, body: str
+) -> None:
+    method = _ranked_method("Queue::take", body, path)
+    delegate = _ranked_method("Backend::take", "return 10", path)
+    cards, _ = budget_units([method], 0, bodies="none")
+    _, prompt = await _run(
+        monkeypatch, cards, budget=200, pool=[method], extra=[delegate], question=_FIELD_REQUEST
+    )
+    assert prompt.endswith(_text(method) + "\n\n" + _text(delegate))
+
+
+@pytest.mark.parametrize(
+    ("receiver", "path"), [("q", "reset.go"), ("s", "queue.go"), ("s", "reset.go")]
+)
+async def test_a_field_initializer_can_use_another_receiver_or_file(
+    monkeypatch: pytest.MonkeyPatch, receiver: str, path: str
+) -> None:
+    method = _ranked_method(
+        "Queue::Take", "func (q *Queue) Take() Item {\n return q.nextItem }", "queue.go"
+    )
+    init = _ranked_method(
+        "Queue::Reset",
+        f"func ({receiver} *Queue) Reset() {{\n {receiver}.nextItem = fallback }}",
+        path,
+    )
+    cards, _ = budget_units([method], 0, bodies="none")
+    question = "How does Queue.Take() read q.nextItem and how is it initialized?"
+    _, prompt = await _run(
+        monkeypatch, cards, budget=200, pool=[method], extra=[init], question=question
+    )
+    assert prompt.endswith(_text(cards[0]) + "\n\n" + _text(init))
+
+
+async def test_a_docstring_cannot_supply_the_only_field_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = 'def take(self):\n    """Previously read:\n    self.next_item\n    """\n    return 0'
+    method = _take_method().model_copy(update={"body": source, "end_line": 5})
+    cards, _ = budget_units([method], 0, bodies="none")
+    visible = _unit("load", "return 7")
+    _, prompt = await _run(
+        monkeypatch, cards, budget=200, pool=[method], extra=[visible], question=_FIELD_REQUEST
+    )
+    assert visible.body in prompt and source not in prompt
+
+
+@pytest.mark.parametrize(
+    "header,path", [("take(): Item {", "queue.ts"), ("public Item take() {", "Queue.java")]
+)
+async def test_a_method_declaration_does_not_call_another_owners_method(
+    monkeypatch: pytest.MonkeyPatch, header: str, path: str
+) -> None:
+    target = _ranked_method("jobs::Queue::take", header + "\n return this.nextItem; }", path)
+    unrelated = _ranked_method(
+        "jobs::Worker::take", header + "\n return this.nextItem; }", "other/" + path
+    )
+    outline = _ranked_method("jobs::Contract::take", "take(): Item;", path).model_copy(
+        update={"kind": "class_skeleton"}
+    )
+    cards, _ = budget_units([target], 0, bodies="none")
+    result, prompt = await _run(
+        monkeypatch,
+        cards,
+        extra=[unrelated, outline],
+        pool=[target],
+        budget=200,
+        question="What does Queue.take() do to this.nextItem?",
+    )
+    assert prompt.endswith(_text(target))
+    assert [c["unit_id"] for c in result.citations] == [target.unit_id]
+
+
+async def test_a_method_keeps_calls_inside_its_parameter_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    method = _ranked_method(
+        "Queue::take", "take(i = fallback()) {\n return this.nextItem ?? i; }", "queue.ts"
+    )
+    helper = _ranked_method("fallback", "function fallback() {\n return 3; }", "utils.ts")
+    cards, _ = budget_units([method], 0, bodies="none")
+    _, prompt = await _run(
+        monkeypatch,
+        cards,
+        extra=[helper],
+        pool=[method],
+        budget=200,
+        question="How does Queue.take() handle this.nextItem?",
+    )
+    assert prompt.endswith(_text(method) + "\n\n" + _text(helper))
