@@ -195,11 +195,12 @@ def test_one_module_builds_the_client_of_another_clickhouse() -> None:
 
 def test_no_other_http_client_library_is_imported() -> None:
     """Fails when a module takes a name from a client library whose senders these
-    scans do not read, or one of the seven modules that do takes another name or uses
+    scans do not read, or one of the eight modules that do takes another name or uses
     its name once more. The cloud credential refresh opens the one session its
     credential library sends with. The builder of a client for another ClickHouse names
     the session and response classes its driver sends with, where it wraps the session's
-    request method, and its classifier of such a client's failures names one error class.
+    request method, and its classifier of such a client's failures names one error class,
+    as the classifier of the server's own ClickHouse client does.
     The three command modules name error and message classes of the standard library's
     client and open no connection with it; the local model download names its error
     class, which a response cut short raises through the opener the scan above holds.
@@ -227,6 +228,7 @@ def test_no_other_http_client_library_is_imported() -> None:
             "http.client.HTTPException",
             "http.client.HTTPException",
         ],
+        "server/core/ch_errors.py": ["aiohttp", "aiohttp.ClientConnectorError"],
         "server/core/remote_ch.py": [
             "aiohttp",
             "aiohttp.ClientConnectionError",
