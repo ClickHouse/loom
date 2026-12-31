@@ -84,6 +84,7 @@ STABLE = SimpleNamespace(
     input_model=MemorySetInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 EXPERIMENTAL = SimpleNamespace(
     name="knowledge.upsert",
@@ -91,6 +92,7 @@ EXPERIMENTAL = SimpleNamespace(
     input_model=KnowledgeUpsertInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 WM_APPEND = SimpleNamespace(
     name="working_memory.append",
@@ -98,6 +100,7 @@ WM_APPEND = SimpleNamespace(
     input_model=WorkingMemoryAppendInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 INGEST = SimpleNamespace(
     name="knowledge.source.worker.put",
@@ -105,6 +108,7 @@ INGEST = SimpleNamespace(
     input_model=KnowledgeSourceWorkerPutInput,
     stores_content=False,
     per_item_only=False,
+    ingest=True,
 )
 MIRROR = "acl-0123456789abcdef01234567"
 # The real reads of the grant facts and of a cited document's head, kept before the fixture
@@ -1981,6 +1985,7 @@ async def test_a_content_write_in_no_run_of_its_own_reads_its_keys_without_a_cha
         input_model=MemorySetInput,
         stores_content=True,
         per_item_only=False,
+        ingest=False,
     )
     auth = AuthInfo(PERSON.subject, ORG, ("c",), (Role.WRITER,), False, token_id=PERSON.token_id)
     ctx = labels.WriteContext(ORG, "c", content, auth, PERSON, "")

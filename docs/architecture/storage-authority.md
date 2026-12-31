@@ -3618,8 +3618,12 @@ A text write answers either before it stores the original's bytes, embeds or ins
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read; a single delete of an older
-live row is refused at the commit of its tombstone and answers the same 409 with the
+a moved head where a write committed while the delete read. `knowledge.bulk_delete`
+answers neither over a head of the target its caller is not served, judged by the removals
+the head read returns, at an address where the caller is served no live document: it
+answers that address as it does without that head, but neither answers nor retires a chunk
+there ([labels](labels.md#one-current-version-per-key)). A single delete of an older live
+row is refused at the commit of its tombstone and answers the same 409 with the
 reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`
 at an address that holds a served document under each name
 ([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
