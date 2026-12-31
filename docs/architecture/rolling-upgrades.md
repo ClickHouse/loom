@@ -34728,24 +34728,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_sources.py` and `tests/unit/test_worker_source_listing.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1318. **`knowledge.source.inspect` and a source worker registration's owner check count
-      a grant they could not verify as the server's failure** (no migration, no setting,
-      no stored form, no wire field; `sources._WorkerViewer`). On a request not narrowed
-      to an audience, N checks the caller's admin grant on the namespace once inspect
-      finds the source, before any of its fields asks for it, whatever the source holds;
-      a narrowed request reads no admin grant on either build. List and inspect read the
-      caller's writer grant only for a registration the caller owns, on both builds.
-      Where a read either check needed failed, N answers as to a caller who holds neither
-      role and counts the request as the server's failure in its ledger row's
-      `status_class` (the deployment's event views), as `knowledge.source.list` counts
-      its own admin check. N-1 reads both grants inside private work, which drops the
-      mark, and counts such a request as answered, except a list whose own admin check
-      failed. Neither build shows a field the grant gates on a grant it could not
-      verify, so both answer the same body and write the same data rows, and only the
-      ledger row's `status_class` differs by the replica while both serve. A rollback
-      needs no step. `tests/unit/test_knowledge_sources.py`,
-      `tests/unit/test_worker_source_listing.py` and
-      `tests/unit/test_mirror_checked_source_inspect.py` check N's side; the
+1318. **`knowledge.source.inspect` and a source worker registration's owner check count a
+      grant they could not verify as the server's failure** (no migration, no setting, no
+      stored form, no wire field; `sources._WorkerViewer`, whose `list_admin` is now
+      `_WorkerViewer.admin_in`). On a request not narrowed to an audience, N checks the
+      caller's admin grant on the namespace once inspect finds the source, before any of
+      its fields asks for it, whatever the source holds; a narrowed request reads no admin
+      grant on either build. List and inspect read the caller's writer grant only for a
+      registration the caller owns, on both builds. Where a read either check needed
+      failed, N answers as to a caller who does not hold the role that check asks for and
+      counts the request as the server's failure in its ledger row's `status_class` (the
+      deployment's event views), as `knowledge.source.list` counts its own admin check.
+      N-1 reads both grants inside private work, which drops the mark, and counts such a
+      request as answered, except a list whose own admin check failed. Neither build shows
+      a field the grant gates on a grant it could not verify, so both answer the same body
+      and write the same data rows, and only the ledger row's `status_class` differs by
+      the replica while both serve. A rollback needs no step.
+      `tests/unit/test_knowledge_sources.py`, `tests/unit/test_worker_source_listing.py`
+      and `tests/unit/test_mirror_checked_source_inspect.py` check N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

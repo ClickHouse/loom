@@ -713,7 +713,7 @@ operation.
   namespace once it finds the source, whatever the source holds, and counts a grant that
   cannot be verified as the list does: the caller is shown none of what only a namespace
   admin is shown, and the request counts as the server's failure in its ledger row. A
-  missing source answers 404 before any grant is read.
+  missing source answers 404 before the admin grant is read.
 - A Slack source's channels as `knowledge.source.list`, `inspect` and `update` show them to
   each caller ([channels per viewer](#channels-per-viewer)): in the dashboard, a source's
   details → Coverage, the source's access list state in words, then each channel with the
