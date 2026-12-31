@@ -3440,6 +3440,9 @@ jobs:
           if [[ "$COLLECT_RUST_COVERAGE" == true ]]; then
             cargo llvm-cov --locked --all-targets $RUST_SDK_FEATURES --no-report
           else
+            # Each contract test links the SDK. Bound concurrent links and omit the
+            # incremental cache and debug symbols on this single-use runner.
+            export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
             cargo test --locked --all-targets $RUST_SDK_FEATURES
           fi
           cargo test --locked --doc $RUST_SDK_FEATURES
