@@ -389,7 +389,7 @@ async def handle_memory_cross_promote(
     """Copy a source memory into the target namespace with cross_promoted_from_*
     lineage set. Requires admin on both source and target, and enforces the
     target's blacklist. The copy is stored with its search document, embedded in the
-    call under this deployment's embedder (`_write_copy`).
+    call under this deployment's embedder (`_stored_copy`).
     """
     import uuid as _uuid
 
@@ -691,10 +691,13 @@ async def _committed_copy(
     the commit reads a rule (`_policy`). A generation that moved by the commit, the label
     state's own where it is new to the namespace (`grant_cache.changed`) or a rule or
     access change, refuses the commit, and the pass runs again over the generations as
-    they are, as memory.set's does, at most LOOM_PG_ADMISSION_ROUNDS times. Past them, or
-    where no generation moved, the copy answers 503 `ADMISSION_CONTENDED`."""
+    they are, as memory.set's does, at most LOOM_PG_ADMISSION_ROUNDS passes in all. A
+    commit refused on the last pass, or where no generation moved, answers 503
+    `ADMISSION_CONTENDED`."""
     policy = await _policy(shared.row)
-    for left in reversed(range(settings.pg_admission_rounds)):
+    left = settings.pg_admission_rounds
+    while True:
+        left -= 1
         try:
             with review_policy.known(), admission.unserved(shared.pair.hidden):
                 await _store_label_state(
@@ -706,7 +709,6 @@ async def _committed_copy(
             if moved is None or moved == policy:
                 raise
             policy = moved
-    raise pg_memory.AdmissionContendedError("the write policy kept changing during this copy")
 
 
 async def _policy(row: Mapping[str, Any]) -> dict[tuple[str, str], int] | None:

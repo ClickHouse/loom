@@ -28,7 +28,9 @@ from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store import MemoryRow, protection_gate
 from server.memory.store import suite_gate as suite_reads
+from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import build_memory_version_row, identity_key
+from server.settings import settings
 from tests.unit import test_copy_embeds_in_the_call as embeds
 from tests.unit import test_set_over_hidden_head as over_hidden
 from tests.unit.test_copy_embeds_in_the_call import writes  # noqa: F401 — fixture reuse
@@ -239,16 +241,20 @@ async def test_a_copy_over_a_protected_hidden_version_sends_what_one_at_a_new_ke
 class _Authority:
     """The Postgres authority's policy generations, and the commits of the copies it took:
     a commit whose generations moved since they were taken is refused (`AdmissionMoved`),
-    and one handed none takes them itself, as `pg_publish.commit` does. With
-    `new_entries`, the first label state stored is new to the namespace, which moves the
-    organisation's generation (`grant_cache.changed`)."""
+    and one handed none takes them itself, as `pg_publish.commit` does. The first
+    `moving_records` label states stored are new to the namespace, which moves the
+    organisation's generation (`grant_cache.changed`). With `contended`, every commit is
+    refused with no generation moved, as one where commits kept landing in the namespace
+    is. `taken`: how many times the generations were read."""
 
     def __init__(self, seen: Any) -> None:
         self.writes = seen
         self.generations = {("", "*"): 3, ("o", "*"): 7}
         self.committed: list[dict[tuple[str, str], int]] = []
         self.recorded: list[str] = []
-        self.new_entries = False
+        self.moving_records = 0
+        self.contended = False
+        self.taken = 0
 
     def move(self) -> None:
         """A policy change: the organisation's generation moves."""
@@ -266,12 +272,15 @@ def _authority(
     state = _Authority(request.getfixturevalue("writes"))
 
     async def taken(org: str) -> dict[tuple[str, str], int]:
+        state.taken += 1
         return dict(state.generations)
 
     async def commit(rows: Any, *, admission: Any = None, **_: Any) -> Any:
         held = admission.generations if admission is not None else state.generations
         if held != state.generations:
             raise pg_memory.AdmissionMoved({("o", "*"): state.generations[("o", "*")]})
+        if state.contended:
+            raise pg_memory.AdmissionContendedError("commits kept landing")
         state.committed.append(dict(held))
         return SimpleNamespace(rows=rows)
 
@@ -279,7 +288,7 @@ def _authority(
         return None
 
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
-        if state.new_entries and not state.recorded:
+        if len(state.recorded) < state.moving_records:
             state.move()
         state.recorded.append(target)
 
@@ -310,13 +319,44 @@ async def test_under_postgres_a_labelled_copy_whose_label_state_moves_the_policy
     organisation's policy generation after the copy took it, before its commit. The copy
     judges again over the moved generation, as memory.set does, and lands once."""
     state = _authority(monkeypatch, request, Pair(None, (), ()))
-    state.new_entries = True
+    state.moving_records = 1
     await copy()
     assert state.committed == [{("", "*"): 3, ("o", "*"): 8}]
     assert state.recorded[0] == "b"
     assert state.writes.audited == [
         "memory.copy_to" if copy is _copy_to else "memory.cross_promote"
     ]
+
+
+@pytest.mark.parametrize("copy", [_copy_to, _cross_promote], ids=["copy_to", "cross_promote"])
+async def test_under_postgres_a_copy_whose_policy_keeps_moving_stops_after_its_passes(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, copy: Any
+) -> None:
+    """Fails when a labelled copy under the Postgres authority whose policy generation moves
+    by every commit runs more than LOOM_PG_ADMISSION_ROUNDS passes in all, or answers
+    otherwise than 503 `ADMISSION_CONTENDED` past them, or commits."""
+    state = _authority(monkeypatch, request, Pair(None, (), ()))
+    state.moving_records = settings.pg_admission_rounds + 1
+    with pytest.raises(AdmissionContendedError):
+        await copy()
+    assert len(state.recorded) == settings.pg_admission_rounds
+    assert state.committed == [] and state.writes.audited == []
+
+
+@pytest.mark.parametrize("copy", [_copy_to, _cross_promote], ids=["copy_to", "cross_promote"])
+async def test_under_postgres_a_copy_contended_with_its_policy_unmoved_runs_one_pass(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, copy: Any
+) -> None:
+    """Fails when a labelled copy under the Postgres authority whose commit is refused 503
+    `ADMISSION_CONTENDED` with no policy generation moved, commits that kept landing in its
+    namespace, runs its pass again rather than answering that refusal: a second pass would
+    judge nothing new."""
+    state = _authority(monkeypatch, request, Pair(None, (), ()))
+    state.contended = True
+    with pytest.raises(AdmissionContendedError, match="commits kept landing"):
+        await copy()
+    assert len(state.recorded) == 1 and state.taken == 2
+    assert state.committed == [] and state.writes.audited == []
 
 
 @pytest.mark.parametrize("copy", [_copy_to, _cross_promote], ids=["copy_to", "cross_promote"])
