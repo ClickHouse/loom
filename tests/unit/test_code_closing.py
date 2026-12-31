@@ -795,7 +795,7 @@ async def test_one_link_scopes_reads_the_callers_scope_once_for_a_requests_reads
     async def relations(org: str, ns: str) -> Any:
         return SimpleNamespace(derived_names=())
 
-    async def none_keyed(org: str, refs: Sequence[Any]) -> list[Any]:
+    async def none_keyed(scope: LinkScope, refs: Sequence[Any]) -> list[Any]:
         return []
 
     async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
@@ -807,7 +807,7 @@ async def test_one_link_scopes_reads_the_callers_scope_once_for_a_requests_reads
     )
     monkeypatch.setattr(closing, "load_relations", relations)
     monkeypatch.setattr(item_links_read, "scope_for", scope_for)
-    monkeypatch.setattr(item_links_read, "with_keys", none_keyed)
+    monkeypatch.setattr(item_links_read, "address_keys", none_keyed)
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
     set_current_auth(_reader())
     try:
@@ -847,7 +847,7 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
     async def relations(org: str, ns: str) -> Any:
         return SimpleNamespace(derived_names=())
 
-    async def with_keys(org: str, refs: Sequence[Any]) -> list[Any]:
+    async def address_keys(scope: LinkScope, refs: Sequence[Any]) -> list[Any]:
         return [dataclasses.replace(r, keys=(i + 1,)) for i, r in enumerate(refs)]
 
     async def node_links(
@@ -876,7 +876,7 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
     )
     monkeypatch.setattr(closing, "load_relations", relations)
     monkeypatch.setattr(item_links_read, "scope_for", scope_for)
-    monkeypatch.setattr(item_links_read, "with_keys", with_keys)
+    monkeypatch.setattr(item_links_read, "address_keys", address_keys)
     monkeypatch.setattr(item_links_read, "node_links", node_links)
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
     monkeypatch.setattr(closing.settings, "knowledge_links_traverse_max_seeds", 2)
@@ -929,6 +929,49 @@ async def test_a_closure_notes_the_rows_of_the_source_links_that_add_to_it(
         set_current_auth(None)
     assert got == {12: [7, 9]}
     assert served.label_sets == {(shadow, adds)}
+
+
+async def test_an_item_at_the_issue_s_address_the_reader_may_not_read_adds_no_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keys of an issue a closure reads take the aliases of an item stored
+    at its address that the reader may not read: its self-alias adds a key to the read,
+    so a readable `fixes` link toward that alias adds change 9 to the issue's closure only
+    while that item asserts it. The same item, readable, adds it."""
+    moved = f"{issue(12)}-moved"
+    source = LinkWorld(reach={"pub", NS})
+    source.doc("docs/x.md")
+    source.link("docs/x.md", pr_links.change_address(REPO, 9), moved, relation="fixes")
+    source.install(monkeypatch)
+
+    async def gate(migration: int) -> bool:
+        return True
+
+    async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
+        return {a: [] for a in at}
+
+    monkeypatch.setattr(closing, "fleet_at_cached", gate)
+    monkeypatch.setattr(closing, "load_relations", source.load_relations)
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
+    monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
+
+    async def closed() -> dict[int, list[int]]:
+        set_current_auth(_reader())
+        try:
+            return await closing.closing_changes(ORG, NS, [12])
+        finally:
+            set_current_auth(None)
+
+    missing = await closed()
+    source.doc(issue(12), ns=NS)
+    source.withheld.add((NS, issue(12)))
+    source.alias(moved, issue(12), ns=NS, reason="moved")
+
+    assert await closed() == missing == {12: []}
+    source.withheld.clear()
+    assert await closed() == {12: [9]}
 
 
 class _CountedRepo(_SearchRepo):
@@ -987,9 +1030,14 @@ async def test_a_history_search_counts_its_own_reads_and_none_of_its_closing_rea
     source.install(monkeypatch)
     monkeypatch.setattr(item_links_read.store, "end_rows", _noted(source.end_rows))
     monkeypatch.setattr(item_links_read.documents, "head_columns", _noted(source.head_columns))
-    monkeypatch.setattr(
-        item_links_read.store, "owned_alias_addresses", _noted(source.owned_alias_addresses)
-    )
+    noted_aliases = _noted(source.owned_alias_addresses)
+
+    async def aliases(org: str, owners: Any, **kw: Any) -> Any:
+        # The store sends no statement for no item.
+        read = noted_aliases if owners else source.owned_alias_addresses
+        return await read(org, owners, **kw)
+
+    monkeypatch.setattr(item_links_read.store, "owned_alias_addresses", aliases)
 
     async def gate(migration: int) -> bool:
         return True

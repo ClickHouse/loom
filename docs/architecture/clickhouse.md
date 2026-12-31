@@ -1295,12 +1295,18 @@ A process reads an org's state rows with one `FINAL` statement and keeps them 30
 is `hnsw` computed at that read, so a write to a namespace with no method costs a
 dictionary lookup and the unchanged chunk insert. An org that has such a namespace also
 reads the declared index's width then, and keeps it as long. The state is rows in
-ClickHouse; a process that loses its cache reads them again. A state that cannot be
-read means no index: the writer writes no index row. The process that took a
-`knowledge.vector_search_set` drops its copy of the org's state, so its next write and
-search read the rows. Two processes whose caches differ
-in age disagree about a changed method for at most 30 s, and a write that started under
-the older cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
+ClickHouse; a process that loses its cache reads them again. The read covers every
+namespace of the org, so the request that finds the cache empty or expired runs it as
+private work ([query attribution](#query-attribution)): it counts in none of that
+request's `Server-Timing` or ledger figures, which are then the same whatever other
+namespaces hold and whichever request read first. A write or an erasure step that reads
+the state fresh, for what it writes next (`state.fresh_slot_values`, `state.state_rows`
+with `fresh`), reads every namespace of the org too, so that read is private work on every
+call. A state that cannot be read means no index: the writer writes no index row. The
+process that took a `knowledge.vector_search_set` drops its copy of the org's state, so
+its next write and search read the rows. Two processes whose caches differ in age
+disagree about a changed method for at most 30 s, and a write that started under the older
+cache ends within the write time limit (`LOOM_CH_TIMEOUT_WRITE_S`, 60 s by
 default). A chunk written in the 90 s after a method row changes can therefore lack its
 index row under the defaults, and so can one written in the 90 s after an embedding
 rebuild declares the index for another width. So can a chunk written while its process
@@ -2065,7 +2071,8 @@ namespace's ages computed by ClickHouse's clock, and the age of the newest beat 
 process below the state table's migration. A process reads the beat once for every org
 and each org's rows once beside it, and keeps them 30 s
 (`state.verified_states`): the rows are dropped with the beat, so no
-search decides on a state older than that. The rows are read with sequential
+search decides on a state older than that. Both reads are private work of the request
+that makes them, as a write's read of the state is. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
 in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres
 authority the rows and their ages are Postgres's, and a read sees every write committed
@@ -4568,6 +4575,12 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   every 30 seconds, adds the refusals in between to the next write, and writes what is
   left at shutdown (`flush_hits`), so a client retrying a refused write does not queue a
   mutation per refusal. A write that fails is dropped: counting never fails the refusal.
+  Whether a refusal writes the count, and whose refusals the write carries, depends on what
+  the process refused for other callers, so the refusal does not wait for it: the write
+  runs in a deferred task once the refusal answered, as the refusing request's private
+  work ([query attribution](#query-attribution)), and the refused request's figures and
+  time are the same whether another caller was refused first. The shutdown flush waits up
+  to 5 seconds for the writes still running before it writes what is left.
 - **A table moved to Postgres** is emptied once, by the first boot under the Postgres
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
@@ -4749,14 +4762,43 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address, and the lookup of the namespaces that hold an id an op is addressed by, with each
-holder's reach check: `reads.live_heads` with no namespace, `id_namespace._holders_verdicts`,
-and `past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for
-a links read's pages and the reads that find its starting items, `knowledge.links.read`,
+address, the read that fills one of the process caches below, and the lookup of the
+namespaces that hold an id an op is addressed by, with each holder's reach check:
+`reads.live_heads` with no namespace, `id_namespace._holders_verdicts`, and
+`past_time.namespaces_of_id` for a read at a past time; `ch.uncounted_in_request`; for a
+links read's pages and the reads that find its starting items, `knowledge.links.read`,
 `knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
 `code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
 code plane's closing read), it sends no `query_id` of Loom's (ClickHouse assigns one), and
-it records no span.
+it records no span. A refusal's write of its pattern's hit count, which runs after the
+refusal answered (`blacklist_guard.note_hit`), is private work of the refusing request too,
+under `ch.op_named` (`<op>`). Private work's statements are left out of the statement
+capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment` carries no shape digest
+(`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
+(`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches
+empty or expired fills it as private work, and one that joins a fill under way counts none
+of it. Each holds state past the caller's scope that every caller of the process reads, so
+what a request counts does not depend on other namespaces' rows or on whether another
+request read first:
+
+- the fleet's processes and replicas: the cached rollout gates
+  (`instances.fleet_at_cached`), the egress and decision review gates, the newest beat of
+  a process that records no run reads (`run_reads.unrecorded_until`), the replicas' starts
+  a graph read checks (`vector.replicas`), the relink worker's cursor and the code
+  workers' passes;
+- the deployment's content shards and warehouses (`content_directory.registry`) and the
+  patch parts of the memory copy's table (`patch_parts.patch_free`);
+- an org's rows past the caller's namespaces: its vector index state, the shadows a search
+  reads through their copy, the serving state of its extractors (whose read carries
+  `knowledge.extractor_serving`), the key kinds its source profiles declare (whose read
+  carries `knowledge.source.key_kinds`), the namespaces of its entity kinds and person
+  kinds, its namespace kinds (under the Postgres authority every per-org registry
+  snapshot, `registry_snapshots.OrgSnapshots`), the people who left its directory and
+  their person keys (`decision_owners.inactive_keys`), and its code repository groups;
+- every org's rows: the blacklist's patterns, with the watermark or the generations that
+  say they changed, and the registries of tracker sources, tracker bindings and code
+  repositories.
+
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.

@@ -1178,12 +1178,25 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
-document bucket and the auth check slots the org of its tenant slot, and `-` for a request
-that holds none and outside a request, where the evidence pack and the read of one org's
-namespace classifications count against their org. A code index status counts against the
-org of its namespace, whichever call started it; a `curator.status` call against the org of
-its tenant slot; and the auth check of a token exchange against the org of its trust, once
-its bot or workload is proved.
+document bucket and the auth check slots the org of its tenant slot. For those, a request
+that holds none, and work outside a request, count against `-`. Two kinds of work are the
+exception and count against their org: the evidence pack route, and these shared reads of
+one org's data, each named by its query tag:
+
+- the read of one org's namespace classifications (`namespace_classification.refresh`);
+- a `memory.clean_up` group (`memory.clean_up`);
+- a namespace's list of replaced decisions (`memory.names_replaced`);
+- the mentor's read of an agent (`insights.mentor_read`);
+- the history policy's live-row count (`policy.namespace_rows`);
+- the review brief's conventions call (`code.review_brief.conventions`);
+- a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
+- the coverage sources read (`knowledge.coverage_sources`);
+- the copy stamps read (`knowledge.copy_stamps`) and the withhold read
+  (`copy_withheld_sources`), which decide the source copies a read leaves out.
+
+A code index status counts against the org of its namespace, whichever call started it; a
+`curator.status` call against the org of its tenant slot; and the auth check of a token
+exchange against the org of its trust, once its bot or workload is proved.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres

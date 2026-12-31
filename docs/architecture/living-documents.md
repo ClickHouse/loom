@@ -2365,7 +2365,14 @@ view (`mark_notes.source_clause`). `use_guidance.document_guidance(built_from=..
 `derived_from` and `derived_into`, the readable live pages naming the document: one
 reverse read takes the first 101 edges of each document, and a document left short of
 101 pages with edges left (a deleted page keeps its edges live) reads twice as many
-again, while a read takes at most 10,000 edges.
+again, while a read takes at most 10,000 edges. The pages it reads are rows the reverse
+read found, so their checks and withheld-copies reads count in no part of the request
+(`item_links_read.uncounted`), and a check keeps what it notes only for a namespace with
+a page kept (`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility)
+describes): a page the reader may not read changes none of those checks' figures, no
+audit row and no recorded check of the request. The reverse read and its re-read
+(`document_links.naming`) are counted work over the edges of every page, one the reader
+may not read too, and whether a document reads again follows how many edges it has.
 
 **Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
 `seen_source` before any part is looked up (a grant it could not read answers 503, not
@@ -2444,10 +2451,12 @@ edges, the live replaces edges naming its documents (S2), only for the marks rea
 serve a replacer (`marks_for(replaced_by=True)`: a get, a search page, a mark's history),
 and `links_read.serve` picks each document's replacer: of the live ones
 (`page_documents`), one the reader reads first, then the newest edge version. One the
-reader cannot read is served as `readable: false` alone. A hit with a replacer ranks
-below its peers as a demoting mark does, its note leads with the replaced line
-(`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced` with
-`next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
+reader cannot read is served as `readable: false` alone. The replacers are rows the
+reverse read found, so their checks and withheld-copies reads count in no part of the
+request (`link_targets.readable_rows`, `item_links_read.uncounted`). A hit with a
+replacer ranks below its peers as a demoting mark does, its note leads with the replaced
+line (`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced`
+with `next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
 `found: false`, and `replaces`; a list row answers `replaced_by`
 (`links_read.replacers`), and a list whose links read fails serves its rows without it
 and notes `links_unread`. A mark's history (`knowledge.inspect`) names the document whose
