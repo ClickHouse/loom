@@ -29903,7 +29903,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1145. **A list of memory at a past time names no key whose deciding version the caller's
+1146. **A list of memory at a past time names no key whose deciding version the caller's
       labels hide, in the common shapes** (no migration, no setting, no wire field;
       `past_time.scope_reduction`, `past_time.heads_behind`). N's statement that names the
       keys of `memory.list` with `known_as_of` or `as_of` tests the caller's label
