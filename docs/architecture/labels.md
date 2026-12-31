@@ -3557,21 +3557,21 @@ kept row filed under its person) reads the links of the heads at the others. A d
 serves no reader, and one an older build stored may read the links wider than their turns'
 label ([rolling upgrades](rolling-upgrades.md), the rule on a link of a fact stored apart),
 so a row over a deleted head, or beside deleted heads alone, retires them: a restore or a
-rollback that puts a deleted version back takes the turns it linked out of its evidence. A
-restore reads the heads of every id it writes there once, in one read per namespace
-(`snapshot_rows.ShadowHeads`), and keeps them as each batch lands, its rows replacing the
-heads at their identities. It judges each batch on the heads it holds, and reads them again
-for a row with no head at its identity that they keep, except in the batch right after the
-first read: a capture may have revised a head at another identity since and linked a turn,
-which its recheck judged before the row was there. Retiring on stale heads takes evidence,
-not readers, so a row they retire reads nothing again. It retires the links of an id the
-shadow holds no version of under the key: the memory retention window removes a key's
-versions and leaves its links and turns, which no window reaches, and a write that gave the
-key another id left them too, so those links have no label to be judged by. In a shadow that
-holds none of the ids, as one the restore creates, the retirements read no link and write
-nothing. Retirements, and the reads and judgements of heads behind them, depend on versions
-the request may not be served, so they run as private work under the op's name. A copy
-rule's copy holds its head on both authorities, and so does a rollback: a rollback of a
+rollback that puts a deleted version back takes the turns its capture linked out of its
+evidence. A restore reads the heads of every id it writes there once, in one read per
+namespace (`snapshot_rows.ShadowHeads`), and keeps them as each batch lands, its rows
+replacing the heads at their identities. It judges each batch on the heads it holds, and
+reads them again for a row with no head at its identity that they keep, except in the batch
+right after the first read: a capture may have revised a head at another identity since and
+linked a turn, which its recheck judged before the row was there. Retiring on stale heads
+takes evidence, not readers, so a row they retire reads nothing again. It retires the links
+of an id the shadow holds no version of under the key: the memory retention window removes a
+key's versions and leaves its links and turns, which no window reaches, and a write that
+gave the key another id left them too, so those links have no label to be judged by. In a
+shadow that holds none of the ids, as one the restore creates, the retirements read no link
+and write nothing. Retirements, and the reads and judgements of heads behind them, depend on
+versions the request may not be served, so they run as private work under the op's name. A
+copy rule's copy holds its head on both authorities, and so does a rollback: a rollback of a
 derived shadow always writes exactly (`namespace_rollback.leaves_out`), and a head written
 since its read refuses its batch. A restore holds no key to the head it reads at a row's
 identity: a capture's labelled revision whose version is below the restore's row's, and
