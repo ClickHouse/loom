@@ -31245,6 +31245,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_label_checked_reads_held.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1188. **An `insights.query` report reads under its caller's labels, and the analyst holds
+      the label column** (no migration, no setting, no wire field; `Table.labels` in
+      `server/insights/domain/analysis.py`): N's grants for `insights.query` add
+      `reach_removed` of `loom.memory` and of `loom.documents`, and the analyst entity
+      version is 16. N reads a report over either under the caller's label scope over the
+      namespace's own rows, so a row a removal hides from the caller counts and names
+      nothing and a key whose newest version it hides is absent; N refuses a report over
+      `memory_usage_totals` or `memory_record_conflicts` to a caller whose scope leaves rows
+      of the namespace out, with 422 `VALIDATION_FAILED`, before any statement; and N
+      decides the store figures of a report over any of the four under that scope and the
+      org before its statement, so such a request carries no `ch` part in `Server-Timing`
+      and no `out_ch_*` in its ledger row where they could follow a hidden row. N-1 counts
+      and names such a row, reads both tables for every caller and reports the figures.
+      While both builds serve, a report N-1 answers can still count or name a row the
+      caller is not served. N builds the caller's scope before the statement, so while the
+      label state cannot be read N answers 503 `BACKEND_UNAVAILABLE` with reason
+      `label_state_unavailable`, which a client retries, where N-1 answers the report. A build writes the entities only when its
+      version is at least the stored one, so N-1 (version 15) never puts its narrower
+      grants back over N's (rule 108). The first N process writes the entities at its
+      start, and N's probe requires the two grants: where the server's ClickHouse user
+      cannot manage access, N answers `insights.query` with 503 `ANALYSIS_UNAVAILABLE`, its
+      probe naming the table that lacks its grants, until
+      `loom ch-setup --apply-analyst-sql` runs from N's build. N-1 sends no statement that
+      reads the column, so it serves on N's entities. After a rollback the entities stay at version
+      16: N-1's probe checks its key canary and leaves the grants to the newer version, and
+      `loom ch-setup` from N-1 refuses to write over them.
+      `tests/unit/test_analysis_label_scope.py` checks N's answers and figures,
+      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the grants
+      and `tests/unit/test_analysis_app.py` checks that N's probe finds a missing label
+      column; the mixed-version gate checks that the stored entities are at N's version
+      while both builds answer `insights.query`.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -1292,6 +1292,24 @@ a caller who is served it. `governance.declassify` selects the rows of the targe
 shadow that carry a dropped entry whatever the caller is served, and passes over the rest,
 so it takes the org check (`withhold_store_parts_in`) before it reads.
 
+An `insights.query` report reads one catalog table of one namespace, never its derived
+shadow: the signed scope names the namespace alone. A report over `memory` or `documents`,
+whose own rows carry the label columns, takes its whole namespace condition from the
+caller's scope over the namespace's own rows (`label_scope.without_shadows`, rendered by
+`namespaces_sql` in `server/insights/store/report.py`). The analyst profile forces `FINAL`,
+so the condition reads each key's newest version: a row a removal hides from the caller
+counts and names nothing, and a key whose newest version it hides is absent, as on every
+read of the heads. The analyst holds a grant on `reach_removed` for this, which no report
+can select. The rows of `memory_usage_totals` and `memory_record_conflicts` carry no label
+column: a usage row is judged by the memory of its id, and a conflict row names a record
+key whose newest record can carry a removal written after the conflict. A report cannot
+test either, so it refuses those two tables to a caller whose scope leaves rows of the
+namespace out, by the scope alone and before any statement, with 422 `VALIDATION_FAILED`
+naming the table. A report over any of the four decides its store figures under that scope
+before its statement (`request_work.withhold_store_parts_under`). A report over the request
+ledger's views loads no scope: the ledger keeps no payload of a request that touched a
+labelled row ([the request ledger](#the-request-ledger-of-labelled-rows)).
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op

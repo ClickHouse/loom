@@ -1931,10 +1931,18 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Catalog reads on physical tables. The event views require a provisioned analyst."""
+    """Catalog reads on physical tables, a table whose rows carry labels under the plain
+    filter, a lapsed removal the caller does not hold and unread removals. The event views
+    require a provisioned analyst."""
+    from server.core.label_scope import LabelScope
     from server.insights.domain import analysis, report
     from server.insights.store.report import statement
 
+    scopes = (
+        LabelScope(targets=(NS,)),
+        LabelScope(targets=(NS,), unheld={NS: ("other#1:everyone",)}),
+        LabelScope(targets=(NS,), summary_unread=True, allowed=frozenset({"other#1"})),
+    )
     for text in (
         "SELECT actor, count() AS n FROM memory WHERE confidence > 0.25 "
         "GROUP BY actor ORDER BY n DESC LIMIT 10",
@@ -1943,8 +1951,9 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
         "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
         "SELECT sum(used_count) FROM memory_usage_totals",
     ):
-        sql, params = statement(report.parse(text), "loom", ORG, NS)
-        await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
+        for label in scopes:
+            sql, params = statement(report.parse(text), "loom", ORG, NS, label)
+            await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
 
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
