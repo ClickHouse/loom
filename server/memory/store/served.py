@@ -155,6 +155,12 @@ def by_key_sql(
 """
 
 
+async def sum_scope(org: str, namespace: str) -> LabelScope:
+    """The label condition `read_sum` reads `namespace` under: the request's, with no
+    version an open publication request lets in. A plain one sums the ledger alone."""
+    return label_scope.without_requested(await label_scope.scope(org, [namespace]))
+
+
 async def read_sum(org: str, namespace: str, since: date, *, ch: _CHClient | None = None) -> int:
     """The served rows recorded on the days after `since` of the rows of `namespace` and
     its derived shadow that the request may read, deleted ones included: one for each
@@ -171,7 +177,7 @@ async def read_sum(org: str, namespace: str, since: date, *, ch: _CHClient | Non
     from server.core.repo_base import _default_client
 
     params: dict[str, Any] = {"org": org, "since": since}
-    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    label = await sum_scope(org, namespace)
     keys = label_scope.key_sql(label, params, table="loom.memory")
     ledger = (
         "FROM loom.memory_served_daily "

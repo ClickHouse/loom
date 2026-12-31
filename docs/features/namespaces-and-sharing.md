@@ -2855,7 +2855,8 @@ when it cannot be read it is null, the response's `degraded` list names
 read is recorded is not known; each item's count is still its own. For a caller who may
 read every row of the namespace and none of its derived shadow, `served_total` also counts
 the reads of rows since erased or purged; for any other caller, only those of rows still
-stored.
+stored, which the sum reads, so that call is held to the larger latency budget of the
+`matched_served_total` shape.
 `used_count` and `harm_count` are the row's own all-time totals.
 
 ```bash

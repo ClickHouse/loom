@@ -347,8 +347,9 @@ def test_a_kept_version_beside_a_shared_row_the_caller_may_not_read_takes_no_lin
     The caller is served the kept version and not the shared row. The kept version takes
     none of the shared row's lineage, and the call answers and sends what it does when no
     shared row is stored: the same items, statements and parameters. Fails when a kept
-    version reads its target's lineage whatever the shared row's reach, which serves the
-    meeting origin of a row the caller may not read and reads its edges."""
+    version takes its target's lineage whatever the shared row's reach, which serves the
+    meeting origin of a row the caller may not read and sends the reads that follow from
+    its edges."""
     kept = (
         _row("d1", 1, namespace=_SHADOW, label=7, agent=EXTRACTOR_AGENT, kept="ann"),
         _edge(1, "d1"),

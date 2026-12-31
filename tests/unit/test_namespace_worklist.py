@@ -4246,6 +4246,47 @@ def test_a_failed_served_sum_answers_no_total(
     assert [n.split(" (")[0] for n in noted] == ["namespace.worklist: served_total_unread"]
 
 
+@pytest.mark.parametrize(
+    ("shadows", "shape"),
+    [({}, ""), ({"n~derived": (7,)}, worklist_app.MATCHED_TOTAL_SHAPE)],
+    ids=["plain", "labelled"],
+)
+def test_a_served_total_matched_to_the_readable_rows_is_priced_as_its_shape(
+    monkeypatch: pytest.MonkeyPatch, shadows: dict[str, tuple[int, ...]], shape: str
+) -> None:
+    """A call whose label scope is not plain sums the served rows matched to the rows the
+    caller may read, a read of `loom.memory` the plain scope's ledger sum does not make, and
+    is priced as the costlier shape that names it; a plain scope's call keeps the op's own
+    budget. The shape is noted in the request's own context, where the transport reads it.
+    Fails when the shape is noted inside a task, or for a plain scope's call."""
+    from server.core import label_scope
+    from server.observability.budget_shape import current_budget_shape
+    from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+
+    ch = RecordingCH()
+    ch.on(RANKING, [_row("conflict", 1, served=1)])
+    ch.on(USAGE, [])
+    ch.on(RUNS, [])
+    ch.on(SERVED_SUM, [{"served": 3}])
+    ch.install(monkeypatch)
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def call() -> tuple[NamespaceWorklistOutput, str]:
+        out = await namespace_worklist.handle_namespace_worklist(
+            NamespaceWorklistInput(org="o", namespace="n")
+        )
+        return out, current_budget_shape()
+
+    out, noted = asyncio.run(call())
+    assert (out.served_total, noted) == (3, shape)
+    priced = OP_SHAPE_BUDGETS_P99_MS["namespace.worklist"][worklist_app.MATCHED_TOTAL_SHAPE]
+    assert priced > OP_BUDGETS_P99_MS["namespace.worklist"]
+
+
 def test_a_row_the_authority_no_longer_serves_is_dropped_and_stays_in_total(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

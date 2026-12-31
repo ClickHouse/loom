@@ -53,7 +53,7 @@ import logging
 from collections.abc import Awaitable, Callable, Hashable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Final
 
 from server.assistant.app.feedback import answer_reports_waiting
 from server.auth import namespace_labels, reach
@@ -174,10 +174,16 @@ from server.memory.store.lifecycle import served_rows
 from server.memory.store.reads import kind_state_heads
 from server.memory.store.rows import key_in_namespace, version_time
 from server.observability import degradations
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.settings import settings
 from server.tasks.app.questions import open_questions_for
 
 log = logging.getLogger(__name__)
+
+# The budget shape of a call whose served total is matched to the rows the caller may read
+# (`served.read_sum` under a label scope that is not plain), which reads `loom.memory` and
+# the window's ledger twice after the ranking (`OP_SHAPE_BUDGETS_P99_MS`).
+MATCHED_TOTAL_SHAPE: Final = "matched_served_total"
 
 # What a lister answers for `(org, namespace, limit, caller)`: the kind's whole count,
 # whether its read stopped at a scan cap, and at most `limit` entries in the kind's own
@@ -888,8 +894,13 @@ async def _served_total(org: str, namespace: str, since: date) -> int | None:
     (`served.read_sum`): what a row's served count is a share of, and what tells an
     unserved list from a namespace that records nothing. It is read apart from the
     ranking, after it, within its own 2 s; a read that fails answers None and names
-    `namespace.worklist: served_total_unread` in `degraded`."""
+    `namespace.worklist: served_total_unread` in `degraded`. A call whose sum is matched to
+    the rows the caller may read, under a label scope that is not plain, is priced as
+    `MATCHED_TOTAL_SHAPE`, noted in the request's own context: the handler awaits this
+    read."""
     try:
+        if not (await served.sum_scope(org, namespace)).plain:
+            note_costlier_budget_shape("namespace.worklist", MATCHED_TOTAL_SHAPE)
         return await served.read_sum(org, namespace, since)
     except Exception as e:  # noqa: BLE001 — the served total never fails the worklist
         log.warning("worklist served total could not be read: %s", type(e).__name__)

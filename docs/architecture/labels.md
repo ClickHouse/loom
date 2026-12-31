@@ -3591,9 +3591,10 @@ evidence's removals, which the kept version does not carry, so a kept version be
 shared row the request may not read takes none of its lineage, as one beside no shared row.
 Its edges and re-derivations are read beside that head read, whatever it finds, and dropped
 when it does not take them, before any read that follows from an edge
-(`decision_trust._lineage_round`), so the statements sent are the same whether the shared
-row is served, hidden or absent. A row that carries no label entries, as a listed row does,
-is told a kept version by its own head in the same read.
+(`decision_trust._lineage_round`): that round sends the same statements whether the shared
+row is served, hidden or absent, and the call sends the same statements for a hidden shared
+row as for an absent one. A row that carries no label entries, as a listed row does, is
+told a kept version by its own head in the same read.
 Its review records are kept by the name the row is stored under and its id, in a table that
 holds no label, while a row key in a shadow holds the versions of one label set after
 another (a person's kept version, then their labelled revision of it, which a share or a

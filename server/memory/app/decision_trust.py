@@ -683,9 +683,10 @@ def _waits_for_shared(row: Row) -> bool:
 
 
 class _Lineage(NamedTuple):
-    """What the reads of the mined decisions' lineage found: the rows whose lineage was
-    read, their edges, the documents the rows cite and the ids of those re-derived (None:
-    unread)."""
+    """What the reads of the mined decisions' lineage found: the rows that keep their
+    lineage (every mined row but a waiting one `_lineage_served` does not take), the edges
+    of the keys those rows hold, the documents the rows cite and the ids of those kept rows
+    re-derived (None: unread)."""
 
     rows: dict[str, Row]
     edges: dict[MemoryKey, list[LineageEdge]]
@@ -752,8 +753,8 @@ async def _lineage_round(
     wait for their shared row keep theirs (`_lineage_served`), each within `timeout_s`. A
     waiting row that read does not take drops its row, its key's edges unless another row
     holds that key, and its re-derivation, so no read after this one depends on its shared
-    row's edges. Its edges and re-derivations are read whatever the head read finds: the
-    statements sent are the same whether its shared row is served, hidden or absent."""
+    row's edges. Its edges and re-derivations are read whatever the head read finds: this
+    round sends the same statements whether its shared row is served, hidden or absent."""
     waiting = {m: r for m, r in mined.items() if _waits_for_shared(r)}
     (edges, docs), stated, served = await asyncio.gather(
         _read_round(

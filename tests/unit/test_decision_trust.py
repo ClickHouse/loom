@@ -1841,6 +1841,30 @@ async def test_a_kept_version_beside_no_served_shared_row_takes_none_of_its_line
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_a_shared_row_of_another_id_on_the_page_keeps_the_lineage_its_kept_version_drops(
+    reads, labelled: bool
+):
+    """One call reads a person's kept version of `beta-date` and the shared row served at
+    its key, which holds another id, as a search that finds both answers them: the kept
+    version takes none of that key's lineage, and the shared row keeps its origin, quote
+    and check flags, read under the key both share. Fails when a dropped kept version takes
+    its key's edges from the rows that still hold that key."""
+    row = _row(cite=None)
+    kept = _kept(reads, row, served=False, labelled=labelled)
+    other = {**row, "memory_id": "id-other"}
+    reads.shared[(ORG, *_key(row))] = LiveHead("id-other", ())
+    _with_edge(reads, other, _edge(other, check_flags=(_flag(),)))
+    got = await trust_fields(ORG, [other, kept])
+    assert list(got) == ["id-other"]
+    t = got["id-other"]
+    assert t.quote is not None
+    assert (t.origin, t.quote.turn_id) == ("meeting", QUOTE.turn_id)
+    assert [f.field for f in t.check_flags] == ["quote"]
+    assert reads.edge_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_under_postgres_the_head_read_names_each_live_heads_id_and_label_entries(
     monkeypatch: pytest.MonkeyPatch,
 ):
