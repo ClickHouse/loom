@@ -2887,15 +2887,18 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 `--contract-facets` is repair mode over every file at the commit that can state a
 contract fact (TypeScript, JavaScript, Vue, Svelte, Astro, Angular template, Python, Go,
 Java, protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
-then retires the contract facts of the files the index no longer holds, and prints how
-many. Those are rows left at a path that no longer exists by a build that does not
-maintain the table, which deletes or renames a file without them. The step skips a path
-whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a file the
-worker is ingesting meanwhile writes its contract facts before its file row. A read or
-write of this step that fails is printed on stderr and counted among the run's errors,
-and the run still records its pass; run it again to retire the rest. The run
-leaves the watermark and the cursor alone, and refuses `--paths-file`, `--limit` and
-`--languages` (exit 2). After a rollback, run it again once the newer build serves.
+then retires the test facets and contract facts of the files the index no longer holds, and
+prints how many. Those are rows left at a path that no longer exists by a build that does
+not maintain them, which deletes or renames a file without them. The worker's retirement
+scan retires them too, within `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`
+([reconciliation](../architecture/code-index-architecture.md#reconciliation)). The step
+skips a path whose newest row is younger than twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a
+file the worker is ingesting meanwhile writes them before its file row. A read or write of
+this step that fails is printed on stderr and counted among the run's errors, and the run
+still records its pass; run it again to retire the rest. The run leaves the watermark and
+the cursor alone, and refuses `--paths-file`, `--limit` and `--languages` (exit 2). After a
+rollback, run it again once the newer build serves: the previous build leaves the contract
+facts of the files it re-indexes as they were.
 
 **Registration facts.** The [registration facts](../architecture/code-index-architecture.md#registration-facts)
 of C, C++, JavaScript, TypeScript and Python files, which say where a function is put in a

@@ -4617,16 +4617,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      it deletes the file, the old path of a rename included, before the file row. After
      a rollback, N-1's ingest leaves the rows of the files it re-indexes as N wrote them,
      and N-1's file delete leaves the rows of the files it deletes or renames live at a
-     path that no longer exists: such a row names a call that is gone. Run
-     `loom code backfill --contract-facets` once N serves again: it re-ingests the
-     contract files at the tip and retires the live rows whose path has no live
-     `code_files` row ([rollback note](../operations/upgrades.md#rollback)). A namespace
+     path that no longer exists: such a row names a call that is gone. Once N serves
+     again, its retirement scan retires the live rows whose path has no live `code_files`
+     row within `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`
+     ([reconciliation](code-index-architecture.md#reconciliation)), and
+     `loom code backfill --contract-facets` re-ingests the contract files at the tip
+     ([rollback note](../operations/upgrades.md#rollback)). A namespace
      erasure or repository retire that N-1 runs purges the table too: `code_index.purge`
      reads the code tables from `system.columns` at run time.
      `tests/unit/test_contract_facets_table.py` checks that no contract kind is a
      `code.tests_for` kind or a closest-test weight, `tests/unit/test_code_tombstone_file.py`
      the delete step and `tests/unit/test_contract_facets_ingest.py` the re-index tombstone
-     and the orphan sweep; the mixed-version gate does not check this rule.
+     and the orphan sweep, and `tests/unit/test_code_retire_scan.py` the scan's step; the
+     mixed-version gate does not check this rule.
 
 215. **Coverage text languages** (no migration): N publishes the namespace's text rows per
      extension as `cov.text_exts` in the shared `coverage` state row. N-1 accepts N's row

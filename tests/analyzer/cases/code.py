@@ -405,8 +405,12 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.facets_present(ORG, NS)
     # A file's live contract facts: the key-diff's read and a deleted file's tombstones
     await repo.live_contracts_for_path(ORG, NS, "src/orders.ts")
-    # The `--contract-facets` orphan sweep's read of the paths the index no longer holds
-    await repo.orphan_contract_paths(ORG, NS, 1800)
+    # The retirement scan's orphan step: the paths whose facet rows outlived their file, the
+    # file rows that record the size cap, and which of those still hold a chunk or symbol
+    await repo.orphan_facet_paths(ORG, NS, "code_test_facets", 1800, 200)
+    await repo.orphan_facet_paths(ORG, NS, "code_contract_facets", 1800, 200)
+    await repo.oversize_error_files(ORG, NS, "skipped: ", "", 1800, 200)
+    await repo.paths_with_live_rows(ORG, NS, MODEL, ["big.json", "gen.pb.go"])
     # Registration facts: the key-diff's read, the fill step's files and its orphan paths
     await repo.live_registrations_for_path(ORG, NS, "src/a.c")
     await repo.registrations_of(ORG, NS, ["get_command"], ("table", "on"), ["src/a.c"])

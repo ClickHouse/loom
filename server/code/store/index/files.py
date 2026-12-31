@@ -603,6 +603,58 @@ class FilesMixin(CodeRepoBase):
         )
         return [str(r["path"]) for r in rows]
 
+    async def oversize_error_files(
+        self, org: str, ns: str, prefix: str, after: str, grace_s: int, limit: int
+    ) -> list[str]:
+        """The next `limit` paths past `after`, in path order, whose live file row records no
+        chunk and an `index_error` that starts with `prefix` (the size cap's stage), written
+        more than `grace_s` seconds ago. One key range of the namespace."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND path > {after:String}
+              AND chunk_count = 0 AND startsWith(index_error, {prefix:String})
+              AND version < toUnixTimestamp64Nano(now64(9)) - {grace_s:UInt32} * 1000000000
+            ORDER BY path LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "prefix": prefix,
+                "after": after,
+                "grace_s": grace_s,
+                "limit": limit,
+            },
+        )
+        return [str(r["path"]) for r in rows]
+
+    async def paths_with_live_rows(
+        self, org: str, ns: str, model: str, paths: list[str]
+    ) -> set[str]:
+        """Which of `paths` hold a live chunk row of `model` or a live treesitter symbol row,
+        one statement per 100 paths. The chunks are read by key; the symbols through their
+        `path` skip index, in exact mode, since `path` is not in their sort key and a key's
+        newest version can live at another path."""
+        out: set[str] = set()
+        for batch in _batched(sorted(set(paths)), 100):
+            rows = await self._ch.query_all(
+                f"""
+                SELECT DISTINCT path FROM {_chunk_table(model)} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
+                UNION ALL
+                SELECT DISTINCT path FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = 'treesitter'
+                  AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, "model": model, "paths": batch},
+            )
+            out.update(str(r["path"]) for r in rows)
+        return out
+
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         """(path, indexed_commit, blob_sha) for every live indexed path — the
         reconcile's input. `indexed_commit` is the commit the file was last

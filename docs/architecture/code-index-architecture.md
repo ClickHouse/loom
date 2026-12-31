@@ -1146,16 +1146,15 @@ is a sort-key column, so every version of a key carries it and a granule the fil
 skips holds no version of a key the read returns. `code_index.purge` deletes the rows
 with the namespace.
 
+The retirement scan retires the contract and test facet rows of paths with no live
+`code_files` row ([reconciliation](#reconciliation)): the rows of files that a build which
+does not maintain the table deleted or renamed ([rolling upgrades](rolling-upgrades.md),
+rule 214). Each table's read is one `GROUP BY path` statement with a `NOT IN` set of live
+paths (`orphan_facet_paths`), and the rows go 100 paths a statement.
 `loom code backfill --contract-facets` re-ingests every contract file at the commit in
-repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
-`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
-no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
-`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
-are the rows of files that a build that does not maintain the table deleted or renamed
-([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
-row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
-lease, and a file being ingested writes its contract rows before its file row. A failed
-read or batch is counted in the run's `errors` and the index phase still closes.
+repair mode, then runs the same sweep (`_retire_orphan_facets` in
+`server/cli/code_backfill.py`) until a read comes back short. A failed read or batch is
+counted in the run's `errors` and ends the sweep, and the index phase still closes.
 
 ### Registration facts
 
@@ -1935,6 +1934,25 @@ that still finds such a row reports it `dropped` and judges it gone with the pat
 lacks, so the heal never re-indexes it. A file refused only as generated stays: ingest keeps
 its declarations. A worker of an earlier build that is still running can index a retired path
 again, and the next scan of a current worker retires it again.
+
+A scan that reads the last path then retires the rows that a build which does not retire
+them left, before it records `retire_scan_done_at` (`_retire_orphans` in
+`code/app/index/ingest_pass.py`, over `code/app/index/orphans.py`). These are the test facet
+and contract rows of a path with no live `code_files` row, left when such a build deleted or
+renamed the file, and the chunks, symbols, edges and facets of a file whose row records it
+past `LOOM_CODE_INGEST_MAX_FILE_BYTES` (no chunk, and an `index_error` of the `skipped`
+stage), kept from its earlier content. The second kind goes through `tombstone_file` with
+the error row kept, its dependents recorded and settled as a refused batch's are. Each read
+takes at most `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths and skips rows younger than twice
+`LOOM_CODE_INGEST_MAX_PASS_SECONDS`, since a file being ingested writes these rows before
+its file row. The reads are decision statements at sequential consistency. The error rows
+stay live, so the step pages through all of them for the ones that still hold a chunk or a
+symbol. While a read comes back full, or the budget runs out before the oversize read or
+its batch, the scan keeps its place at the last path and the next pass runs the step again.
+A failure is counted in the pass's errors and fails the ingest tier, and the scan completes;
+the next scan retries. In the steady state the step sends two `GROUP BY` reads over the live
+facet and contract rows, the reads of the error rows and, where there are any, of their
+chunks and symbols, and writes nothing.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`

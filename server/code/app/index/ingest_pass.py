@@ -50,7 +50,7 @@ from server.code.domain.index.state import (
 )
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import leases, org_registry, pg, pg_registry
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, query_tag
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -786,9 +786,11 @@ async def _steady_state(
 
 
 async def _tombstone_gone(
-    repo: Any, cfg: Any, head: str, paths: list[str]
+    repo: Any, cfg: Any, head: str, paths: list[str], *, keep_file_row: bool = False
 ) -> list[FileIngestStats]:
-    """Tombstone paths the head no longer indexes and record each successful write."""
+    """Tombstone paths the head no longer indexes and record each successful write;
+    `keep_file_row` keeps each path's file row, for a file whose row records why it has
+    no other."""
     if not paths:
         return []
     from server.code.app.index.ingest import tombstone_file
@@ -806,6 +808,7 @@ async def _tombstone_gone(
                         cfg.namespace,
                         path=path,
                         embedding_model=get_embedder().model_name,
+                        file_tombstones=[] if keep_file_row else None,
                     )
                 )
             evidence.update(retired)
@@ -914,6 +917,107 @@ async def _retire_spent(
     return True
 
 
+async def _retire_orphans(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+    keep: Any,
+    position: str,
+) -> bool:
+    """The last step of a retirement scan: tombstone the test facets and contract facts of
+    paths with no live file row (`orphans.retire_orphan_facets`), then the chunks, symbols
+    and other rows that a file whose row records the size cap kept from its earlier content
+    (`orphans.oversize_leftovers`), its error row kept. A build that does not retire them
+    left them. Each read takes at most `code_reconcile_heal_per_pass` paths, and skips rows
+    younger than two ingest passes, which a file being ingested writes before its file row.
+    The oversize files' dependents are recorded and settled as a refused batch's are.
+
+    False when the step stopped short: a read came back full, the budget ran out, or the
+    dependents step stopped; the scan keeps `position` and the next pass runs the step
+    again. Any other failure is recorded in `result.errors` and as the ingest tier's
+    failure, and the scan completes: the next scan, an interval later, tries again."""
+    from server.code.app.index import orphans
+    from server.code.app.index.reconcile import owe_dependents
+    from server.embedding.embedder import get_embedder
+
+    size = max(1, int(settings.code_reconcile_heal_per_pass))
+    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
+    try:
+        with query_tag("code_ingest.orphans"):
+            # The budget was checked before the scan's last page, which this step follows
+            facets, done = await orphans.retire_orphan_facets(
+                repo, cfg.org, cfg.namespace, grace_s=grace_s, limit=size
+            )
+            if facets:
+                logger.info(
+                    "code_ingest: %s: retired the facet rows of %d paths with no file row",
+                    cfg.label,
+                    facets,
+                )
+            if await _retire_spent(budget, keep, position, result, cfg, "retire@oversize"):
+                return False
+            gone = await orphans.oversize_leftovers(
+                repo,
+                cfg.org,
+                cfg.namespace,
+                model=get_embedder().model_name,
+                grace_s=grace_s,
+                limit=size,
+            )
+            if not gone:
+                return done
+            if await _retire_spent(budget, keep, position, result, cfg, f"retire@0/{len(gone)}"):
+                return False
+            owed: dict[str, Any] = {}
+            await owe_dependents(repo, cfg, owed, gone, sha=head)
+            retired = await _tombstone_gone(repo, cfg, head, gone, keep_file_row=True)
+            logger.info(
+                "code_ingest: %s: retired the earlier rows of %d of %d files past the size cap",
+                cfg.label,
+                len(retired),
+                len(gone),
+            )
+            if len(retired) < len(gone):
+                result.errors.append(
+                    f"{cfg.label}: retire: orphans: {len(gone) - len(retired)} of "
+                    f"{len(gone)} tombstones failed"
+                )
+            if not await _settle_retired_dependents(
+                repo, cfg, head, owed, result, budget, keep, position, at_head=True
+            ):
+                return False
+            # A failed tombstone does not count toward the cap, so failing paths cannot
+            # hold the scan: the next scan retries them.
+            return done and len(retired) < size
+    except customer.HOLDS:
+        raise
+    except Exception as e:  # noqa: BLE001 — recorded here; the scan still completes
+        result.errors.append(f"{cfg.label}: retire: orphans: {type(e).__name__}: {caller_text(e)}")
+        result.tier_failed(cfg, "ingest", f"retire: orphans: {caller_text(e)}")
+        logger.warning("code_ingest: retiring orphan rows failed for %s: %s", cfg.label, e)
+        return True
+
+
+async def _close_scan(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+    keep: Any,
+    position: str,
+) -> None:
+    """A scan that read the last path runs the orphan step, then records its done time; while
+    the step stops short, it keeps `position`, the last path it read."""
+    if not await _retire_orphans(repo, cfg, head, result, budget, keep, position):
+        await keep(position)
+        return
+    await keep("")
+    await repo.set_state(cfg.org, cfg.namespace, _RETIRE_DONE_KEY, str(int(time.time())))
+
+
 async def _retire_refused(
     repo: Any,
     cfg: Any,
@@ -939,7 +1043,10 @@ async def _retire_refused(
     cannot hold the scan at their page. Dependents are recorded before each batch is
     written, as the reconcile records them. A pass that stopped after the last tombstone
     and before the dependents step left that record with no refused path to find, so the
-    record is settled first, ahead of the scan."""
+    record is settled first, ahead of the scan. Past the last path the scan retires the
+    rows an earlier build left for files the index no longer holds or holds past the size
+    cap (`_retire_orphans`) before it records its done time; while that step stops short,
+    the scan keeps its position at the last path it read."""
     try:
         from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import owe_dependents
@@ -998,10 +1105,8 @@ async def _retire_refused(
                     await keep(after)
                     return
             if len(page) < size:
-                await keep("")
-                await repo.set_state(
-                    cfg.org, cfg.namespace, _RETIRE_DONE_KEY, str(int(time.time()))
-                )
+                position = str(page[-1]) if page else after
+                await _close_scan(repo, cfg, head, result, budget, keep, position)
                 return
             after = str(page[-1])
     except customer.HOLDS:
