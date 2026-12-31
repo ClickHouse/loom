@@ -354,22 +354,13 @@ LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
 REMOVAL_COUNTS: Final = ("documents_pending", "documents_on_hold")
 
 
-def listed_delete(event_type: str, subject: object) -> bool:
-    """Whether the row of `event_type` with the parsed `subject` is a `knowledge.delete`
-    row that names its addresses in a list (`LISTED_ADDRESSES`)."""
-    return (
-        event_type == "knowledge.delete"
-        and isinstance(subject, dict)
-        and any(f in subject for f in LISTED_ADDRESSES)
-    )
-
-
 def uncounted(event_type: str, subject: Mapping[str, Any]) -> dict[str, Any]:
     """`subject`, a parsed row of one of COUNTING_EVENTS, with nothing that counts or names
-    its documents: a `listed_delete` row's `documents` null and neither address list, as a
-    retirement writes one wherever the org may hold a labelled row; a removal's counts
-    null. Any other subject as given."""
-    if listed_delete(event_type, subject):
+    its documents: a `knowledge.delete` row that names its addresses in a list
+    (`LISTED_ADDRESSES`) with `documents` null and neither list, as a retirement writes one
+    wherever the org may hold a labelled row; a removal's counts null. Any other subject as
+    given."""
+    if event_type == "knowledge.delete" and any(f in subject for f in LISTED_ADDRESSES):
         kept = {k: v for k, v in subject.items() if k not in LISTED_ADDRESSES}
         return {**kept, "documents": None}
     if event_type == "knowledge.source.remove":

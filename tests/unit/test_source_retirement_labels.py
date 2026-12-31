@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -40,6 +41,7 @@ from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import SourceDecisions
 from server.knowledge.app import removal_audit
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import removals
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.store.document_removals import ListingRecord, RetirementTally
 from server.memory.app import decision_lineage, decision_narrowing
@@ -519,6 +521,11 @@ WITHHELD = [
         "change_id": "c1",
     },
 ]
+
+
+def test_a_listed_delete_given_as_any_mapping_is_cut() -> None:
+    listed = MappingProxyType({"documents": 2, "address_hmacs": ["a", "b"]})
+    assert removals.uncounted("knowledge.delete", listed) == {"documents": None}
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
