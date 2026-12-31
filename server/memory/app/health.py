@@ -33,7 +33,7 @@ from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -247,13 +247,17 @@ def staleness(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, Any]]:
     """The live rows joined to their usage, served since the UTC date `since`; none with
-    `events_only`."""
+    `events_only`. The scan takes the namespace by its names and applies the label condition
+    after the merge, so it holds the request's store figures back by the scope it renders
+    before its statement (`request_work.withhold_store_parts_under`): an answer that fails
+    after it carries none of its figures either."""
     if input.events_only:
         return []
     params: dict[str, Any] = {"org": input.org, "since": since}
     # A version an open publication request lets the caller read is no live row of the
     # namespace for its holder: the request asks that it be shown, not that it be counted.
     label = label_scope.without_requested(await label_scope.scope(input.org, [input.namespace]))
+    await request_work.withhold_store_parts_under(input.org, label)
     rows = await get_client().query_all(_live_sql(label, params), params)
     return [dict(r) for r in rows]
 

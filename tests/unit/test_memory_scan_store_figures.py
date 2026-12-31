@@ -1,5 +1,6 @@
 """The `loom.memory` reads behind `conflicts.list`, `conflicts.propose_revision`,
-`memory.proposals`, `memory.dedup_list` and `memory.dedup_collapse`, and a few reads of
+`memory.proposals`, `memory.dedup_list`, `memory.dedup_collapse` and `memory.health`'s live
+rows, and a few reads of
 other tables that hold labelled rows or a shadow's events (`loom.working_memory`,
 `loom.memory_embeddings`, `loom.memory_usage_events`), locate their rows by the namespace's
 names, with no key or with a key or id that is no prefix of the sort key past the
@@ -14,11 +15,21 @@ labelled row. A read that takes the rows whatever its caller reads holds by the 
 filter keeps them. Under the Postgres authority, the reads that come before a scan, or
 stand in for it, hold first too.
 
+The conflict counts are kept per scope, caller and audience
+(`conflicts_ops._review_counts_cached`), and a decision anywhere in the namespace drops
+them, a decision on a row the caller cannot read among them, so whether a call reads the
+counts or is answered from the cache follows such rows. The hold is decided before the
+cache is looked in: a count the cache answers holds the figures back as the read that
+filled it did.
+
 A defect these fail on: a reader whose figures differ with a hidden row read beside the
 namespace's rows; a reader that sends a statement on such a table, or calls the Postgres
 read, before the request holds its figures where the org may hold a labelled row, or under
-a scope that reads a label set; and a reader that holds them in an org with no labelled
-row under the plain filter.
+a scope that reads a label set; a reader that holds them in an org with no labelled row
+under the plain filter; a `memory.health` whose live-row statement returns and whose next
+step fails, leaving the statement's figures on the request; and a `conflicts.list`
+`count_only` or `memory.health` call answered from the count cache whose figures differ
+from those of the call that read the counts.
 """
 
 from __future__ import annotations
@@ -26,6 +37,8 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
+from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -36,10 +49,18 @@ from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_admin import MemoryHealthInput
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsProposeRevisionInput
 from server.memory.api.models_graph import MemoryDedupCollapseInput, MemoryDedupListInput
 from server.memory.api.models_proposals import MemoryProposalsInput
-from server.memory.app import conflicts_ops, procedure, proposals_ops, scratchpad
+from server.memory.app import (
+    capture_review,
+    conflicts_ops,
+    health,
+    procedure,
+    proposals_ops,
+    scratchpad,
+)
 from server.memory.app import dedup as dedup_ops
 from server.memory.app.search import pg_validation
 from server.memory.store import (
@@ -57,6 +78,8 @@ from server.transport.http import server_timing_header
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
 MEMORY_ID = "00000000-0000-0000-0000-000000000001"
+# The live rows `memory.health` reads are those served since this day.
+SINCE = date(2025, 1, 1)
 PEER_ID = "00000000-0000-0000-0000-000000000002"
 
 # The scopes a reader of NS may hold: the plain filter, and one that reads label set 1 of
@@ -224,6 +247,10 @@ READERS: dict[str, Read] = {
     "entities.row_entities": lambda ch: entities.row_entities(
         ch, org=ORG, namespaces=[NS], keys=["k"], scope=WHOLE_NAMESPACE
     ),
+    # memory.health's live rows, joined to their usage and served reads
+    "memory.health, the live rows": lambda ch: health._live_rows(
+        MemoryHealthInput(org=ORG, namespace=NS), SINCE
+    ),
 }
 
 # The readers that take the rows whatever their caller reads: they hold by the org alone.
@@ -332,6 +359,122 @@ async def test_a_scope_that_reads_a_label_set_holds_the_figures_of_its_scan(
     ran = await _run(READERS[name], monkeypatch)
     assert ran.held
     assert ran.sent_held == [True] * len(ran.sent_held), ran.sent_held
+
+
+class _FailsAfter(Statements):
+    """A `Statements` whose every statement returns, folding its figures into the request,
+    and whose next step fails."""
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        self._sent(sql)
+        raise RuntimeError("the step after the statement failed")
+
+
+@pytest.mark.parametrize(
+    ("scope", "possible"), [(PLAIN, True), (READS_A_SET, False)], ids=["labels_may_be", "a_set"]
+)
+async def test_memory_health_whose_live_rows_fail_after_their_statement_leaves_no_figure(
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live rows decide their own hold before their statement: a statement that read a
+    hidden row returns, the step after it fails, and the failed request's ledger row and
+    `Server-Timing` carry none of its figures, whatever else `memory.health` reads beside
+    it."""
+    scope_of(scope)
+    _labels(monkeypatch, possible)
+    clear_all()
+    client = _FailsAfter(WITH_HIDDEN)
+    monkeypatch.setattr(ch_mod, "_ch", client)
+    with _request() as work, suppress(RuntimeError):
+        await health._live_rows(MemoryHealthInput(org=ORG, namespace=NS), SINCE)
+    header = server_timing_header(1, narrowed=False)
+    assert client.sent, "the live rows sent no statement"
+    assert "ch;dur=" not in header, header
+    assert "out_ch_statements" not in request_work_columns(work)
+
+
+@pytest.fixture
+def kept_counts(monkeypatch: pytest.MonkeyPatch) -> Statements:
+    """One client for every request, an empty count cache kept from here on, and a caller
+    whose namespace is its own. Of `memory.health`'s parts beside the conflicted count, the
+    event fields send one statement of a table no hidden row sorts in, which nothing but
+    the request's hold keeps from its figures; the others answer empty with no read."""
+    client = Statements(WITH_HIDDEN)
+
+    async def own(org: str, namespace: str) -> str | None:
+        return None
+
+    async def no_events(org: str, namespace: str) -> dict[str, Any]:
+        await client.query_all("SELECT count() FROM loom.event_refs")
+        return {}
+
+    async def no_upstream(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(flagged=0, lower_bound=False, edges=0)
+
+    async def no_identity(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(ch_mod, "_ch", client)
+    monkeypatch.setattr(capture_review, "visible_to", own)
+    monkeypatch.setattr(health, "_event_fields", no_events)
+    monkeypatch.setattr(health, "count_upstream_flagged", no_upstream)
+    monkeypatch.setattr(health, "_identity", no_identity)
+    clear_all()
+    conflicts_ops.reset_conflicts_count_cache()
+    return client
+
+
+async def _badge() -> Any:
+    """A badge's `conflicts.list` with `count_only`."""
+    return await conflicts_ops.handle_conflicts_list(
+        ConflictsListInput(org=ORG, namespace=NS, count_only=True)
+    )
+
+
+async def _events_health() -> Any:
+    """`memory.health` with `events_only`, which reads no live row: of its parts only the
+    conflicted count reads the store."""
+    return await health.handle_memory_health(
+        MemoryHealthInput(org=ORG, namespace=NS, events_only=True)
+    )
+
+
+async def _held(*calls: Callable[[], Awaitable[Any]]) -> tuple[bool, str, dict[str, str]]:
+    """Whether one request that makes `calls` in turn held its store figures back, its
+    `Server-Timing` and its ledger row's work columns."""
+    with _request() as work:
+        for call in calls:
+            await call()
+        header = server_timing_header(1, narrowed=False)
+    return work.store_parts_withheld, header, request_work_columns(work)
+
+
+@pytest.mark.parametrize("call", [_badge, _events_health], ids=["count_only", "memory.health"])
+@pytest.mark.parametrize(
+    ("scope", "possible"), [(PLAIN, True), (READS_A_SET, False)], ids=["labels_may_be", "a_set"]
+)
+async def test_a_count_the_cache_answers_holds_its_figures_as_the_read_that_filled_it(
+    call: Callable[[], Awaitable[Any]],
+    scope: LabelScope,
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    kept_counts: Statements,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first request reads the counts and fills the cache; a second makes the same call
+    twice, each answered from the cache with no count statement. Both requests hold their
+    store figures back, so they answer the same `Server-Timing` and ledger row, with no
+    figure of the counts or of any other statement they sent."""
+    scope_of(scope)
+    _labels(monkeypatch, possible)
+    read = await _held(call)
+    counted = kept_counts.held
+    cached = await _held(call, call)
+    assert counted and kept_counts.held == counted, "a call after the first read the counts"
+    assert read == cached == (True, "app;dur=1", {})
 
 
 class _Refused(Exception):

@@ -29579,6 +29579,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_scan_store_figures.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1137. **A conflict count the count cache answers, and `memory.health`'s live rows, hold the
+      request's store figures back** (no migration, no setting, no stored form, no wire
+      field; `conflicts_ops._review_counts_cached`, `health._live_rows`,
+      `request_work.withhold_store_parts_under`). The conflict counts are kept per scope,
+      caller and audience, and a decision anywhere in the namespace drops them, one on a row
+      the caller cannot read too. N decides the hold under the scope `count_review` reads
+      before it looks in the cache, so a `conflicts.list` `count_only` call or a
+      `memory.health` call that the cache answers holds the figures back as the read that
+      filled it did. N's `memory.health` also holds them back
+      before its scan of the live rows, which takes the namespace by its names and applies
+      the label condition after the merge, under a scope whose condition reads a label
+      column and, in an org that may hold a labelled row, under any other scope. Such a
+      request's `Server-Timing` carries no `ch` or `pg` part and its ledger row no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 holds
+      nothing on a cached count and nothing for the live rows, so while both builds serve,
+      the figures N-1 reports for such a request can still follow a decision on a row the
+      caller is not served or grow with such a row. Both builds answer the same body and
+      write the same rows. A rollback needs no step.
+      `tests/unit/test_memory_scan_store_figures.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
