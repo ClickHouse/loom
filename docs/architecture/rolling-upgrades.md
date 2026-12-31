@@ -31257,6 +31257,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_restore_reconcile.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1189. **A whole-namespace search refused past the scope ceiling names its count only to a
+      caller whose labels hide no row of the namespace** (no migration, no setting, no
+      stored form; one field of an error left out). Both builds refuse the same requests on
+      the same kept count with 422 `SCOPE_TOO_LARGE`, the same message and `ceiling`. N-1
+      sends `vector_rows` to every caller and reads nothing to refuse. For the refusal of a
+      `memory.search` or `memory.search_trace`, N loads the caller's label scope
+      (`scan_ceiling.refuse_search`) and leaves `vector_rows` out when that scope leaves out
+      rows of the namespace itself, or when it cannot be loaded (`BACKEND_UNAVAILABLE`, the
+      label state or a grant unread): N then still answers the same 422 rather than a
+      retryable 503. The load is the only other difference on a refusal. Its statements,
+      those its caches do not answer, count in the refusal's ledger row and `Server-Timing`.
+      A gate check it makes that cannot verify (`namespace_labels._scope`, `_admission`)
+      marks the request unverified (`fail_closed.note_answered_unverified`), so the
+      transports write the ledger row with status class `server`. A platform grant that
+      admits one of the checks of a scope that loads leaves a `namespace.platform_access`
+      audit row for that namespace once the handler fails (`gates._platform_admitted`). No Loom client or the
+      dashboard reads `vector_rows`. While both serve, the same refusal carries it or not by
+      the replica it reaches. A rollback needs no step.
+      `tests/unit/test_search_scope_bounds.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 1189. **`memory.backlinks` counts the links of the live memories at the key the caller is
       served** (no migration, no setting, no wire field; no stored row changes shape;
       `evidence_support.key_support_count`). N's `evidence_count` counts the live links of
