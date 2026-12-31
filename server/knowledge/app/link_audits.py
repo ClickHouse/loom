@@ -12,9 +12,11 @@ behind its links reads, and the others follow within that time. A read takes the
 their profiles and the labels, the profiles in one statement for each batch of sources
 `source_profile.read_org` takes, so its cost grows with the org's sources; an index half
 its life old is read again behind the links reads that still take it, so only a missing
-one is read on their path. Namespace admins are listed the lead-serving versions in their
-worklist (`due_versions`) and in the source list (`fill_serving`), and the governance
-worker counts the versions below the floor across the deployment (`below_floor_count`).
+one is read on their path. Every read runs in a context of its own, charged to the org
+and counted in no caller's request (`_shared_read`). Namespace admins are listed the
+lead-serving versions in their worklist (`due_versions`) and in the source list
+(`fill_serving`), and the governance worker counts the versions below the floor across
+the deployment (`below_floor_count`).
 """
 
 from __future__ import annotations
@@ -34,8 +36,8 @@ from itertools import batched, islice
 from typing import Any, Final
 
 from server.auth.context import caller_in, current_auth, org_quota_key
-from server.core import ch_params, label_scope
-from server.core.ch import query_tag, sequential_reads, set_quota_key, uncounted_in_request
+from server.core import ch_params, label_scope, tenant_pool
+from server.core.ch import query_tag, sequential_reads, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.field_classes import MASKED, Masking
 from server.core.single_flight import SingleFlight
@@ -241,10 +243,9 @@ async def read_index(org: str) -> ServingIndex:
     index read within its life: one read for the callers that miss it at once."""
     index = _serving.get(org)
     if index is None:
-        return await _serving_reads.run(org, lambda: _read_index(org))
+        return await asyncio.shield(_shared_read(org))
     if time.monotonic() - index.read_at >= SERVING_REFRESH_S:
-        # Every links read of the org shares it: no caller's context.
-        _serving_reads.start(org, partial(_refresh, org), context=contextvars.Context())
+        _shared_read(org)
     return index
 
 
@@ -257,22 +258,34 @@ def _relabelled(org: str) -> None:
     and reads an index that holds the label."""
     if _serving.get(org) is None and _serving_reads.running(org) is None:
         return
-    _serving_reads.start(org, partial(_refresh, org), context=contextvars.Context(), max_age_s=0)
+    _shared_read(org, max_age_s=0)
 
 
-async def _refresh(org: str) -> ServingIndex:
-    """The org's index read again behind the reads that found it due, charged to the org
-    rather than to the caller that started it. A failed read leaves the held index to
-    expire, and the next read after that reads on its caller's path."""
-    set_quota_key(org_quota_key(org))
-    return await _read_index(org)
+def _shared_read(org: str, *, max_age_s: float = math.inf) -> asyncio.Future[ServingIndex]:
+    """The read of the org's index running on this replica and begun less than `max_age_s`
+    ago, else one started now (`_read_index`) in a context of its own, whichever caller
+    starts it: every caller of the org takes its answer, so it runs under no caller's
+    token, request, quota key or deadline. A caller that waits for it does so through
+    `asyncio.shield`, so one that stops waiting does not cancel it for the others."""
+    return _serving_reads.start(
+        org, partial(_read_index, org), context=contextvars.Context(), max_age_s=max_age_s
+    )
 
 
 async def _read_index(org: str) -> ServingIndex:
-    """The org's index read now. It reads every active source of the org, so on a links
-    read's path it is the request's private work (`ch.uncounted_in_request`)."""
+    """The org's index read for every caller that takes it (`_shared_read`), charged to
+    the org: its quota key, and its tenant key (`tenant_pool`), so it takes the org's
+    slots of the ClickHouse and Postgres pools rather than those every task outside a
+    request shares. Its statements read every source, profile and sample of the org,
+    another namespace's too, so they count in no request's work: no caller's
+    `Server-Timing` or ledger row carries rows its caller may not read. As background work
+    it waits up to the statement timeout for a pooled Postgres connection, not the
+    request's acquire wait. A failed read stores nothing: the callers waiting for it take
+    its error, and a held index answers until its life ends."""
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     generation, began = _serving.generation, time.monotonic()
-    with uncounted_in_request(), query_tag("knowledge.extractor_serving"):
+    with query_tag("knowledge.extractor_serving"):
         found = await sources_store.index_sources_of(org)
         homed = await mirrors.homed_all(org, [s for s in found if not domain.is_worker_source(s)])
         sources = [s for s in homed if domain.has_home(s)]
@@ -374,7 +387,7 @@ async def due_versions(org: str, namespace: str) -> list[Due]:
     label started (`_relabelled`) is waited for, where a links read takes the held one.
     Raises when the serving index cannot be read."""
     if _serving_reads.running(org) is not None:
-        index = await _serving_reads.run(org, partial(_read_index, org))
+        index = await asyncio.shield(_shared_read(org))
     else:
         index = await read_index(org)
     due = sorted(
