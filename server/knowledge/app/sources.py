@@ -67,6 +67,7 @@ from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import (
     ch,
+    ch_params,
     environment_tier,
     governance_journal,
     ifc,
@@ -99,6 +100,7 @@ from server.core.errors import (
 )
 from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
+from server.core.label_scope import LabelScope
 from server.core.principals import subject_in
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
@@ -3086,16 +3088,25 @@ async def document_address(org: str, namespace: str, value: str) -> str | None:
 
 
 async def document_addresses_in(
-    org: str, namespace: str, values: Sequence[str], *, src: KnowledgeSource | None = None
+    org: str,
+    namespace: str,
+    values: Sequence[str],
+    *,
+    src: KnowledgeSource | None = None,
+    scope: LabelScope | None = None,
 ) -> dict[str, str | None]:
     """For each of `values`, keyed as given, the address of the stored document of the
     namespace it names, live or a tombstone still in its restore window: the first of
     its `source_links.document_addresses` that is one, else None. One value names one
     document, and its forms come most likely first (the thread a Slack link points at
     before its channel-day). With `src`, each form is read as `src` stores its copy
-    (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). One
-    team-id read, only when a value is a Slack message link, and one head read over every
-    candidate."""
+    (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
+    `scope`, the request's label scope of `namespace`, a form whose newest row it leaves
+    out (`documents.label_hidden`) holds nothing, as a form with no row; None reads every
+    row. One team-id read, only when a value is a Slack message link, then a head read of
+    every candidate, and with a scope that leaves rows of the namespace out a label read
+    of every candidate too, whatever the candidates hold: each one statement for each
+    list a parameter carries."""
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
@@ -3109,14 +3120,18 @@ async def document_addresses_in(
         )
         for v in values
     }
-    heads = await document_state.head_facts(
-        org, namespace, {a for found in candidates.values() for a in found}
-    )
+    addresses = sorted({a for found in candidates.values() for a in found})
+    heads = await document_state.head_facts(org, namespace, addresses)
+    hidden: set[str] = set()
+    if scope is not None:
+        with sequential_reads():  # where the last write is, as the heads are read
+            for part in ch_params.chunks(addresses):
+                hidden |= await documents_repo.label_hidden(org, namespace, part, scope=scope)
     floor = utc_now() - restore.RESTORE_WINDOW
 
     def stored(address: str) -> bool:
         head = heads.get(address)
-        if head is None:
+        if head is None or address in hidden:
             return False
         if not head.deleted:
             return True
