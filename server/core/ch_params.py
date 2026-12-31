@@ -13,6 +13,12 @@ all of them (`one_of_unfolded`, `has` over `arrayConcat` of the parameters, whic
 ClickHouse does not fold away when the list is empty), and so is a string longer than one
 field (`text`) and a tuple of such strings (`text_tuple`).
 
+A bound list of names compared with a value folded by `lowerUTF8` is folded in the
+statement too, since Python's `str.lower()` keeps a few capitals `lowerUTF8` lowers
+(U+A7DC): `folded_names` folds a list parameter and `spelled` tests a value folded so
+against it, for a few names; `spelled_in` does it for a list of any length, bound in as
+many parameters as it needs.
+
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
 that refuses it, with 422.
@@ -160,18 +166,23 @@ def folded_names(param: str) -> str:
 def spelled(value: str, param: str = "spellings") -> str:
     """A condition that `value` (SQL text) is one of the names bound as `param`, both
     folded with `lowerUTF8` (`folded_names`). `has` with the folded list on the left, which
-    a bloom index on `lowerUTF8(value)` serves."""
+    a bloom index on `lowerUTF8(value)` serves. ClickHouse does not fold `arrayMap` to a
+    constant, so `has` scans the list for each row it reads: for a few names, such as a
+    user's or a person's spellings; a longer list takes `spelled_in`."""
     return f"has({folded_names(param)}, lowerUTF8({value}))"
 
 
-def spelled_one_of(
-    value: str, names: Sequence[str], param: str
-) -> tuple[str, dict[str, list[str]]]:
-    """`spelled` over a list of `names` that may pass one form field: one term a
-    parameter (`param`, `param_1`, ...) joined with `OR`, and the parameters, as `one_of`
-    binds them."""
-    _, params = _terms(names, param, "String", "")
-    return _joined([spelled(value, n) for n in params], "OR"), params
+def spelled_in(value: str, names: Sequence[str], param: str) -> tuple[str, dict[str, list[str]]]:
+    """A condition that `value` (SQL text) is one of `names`, both folded with `lowerUTF8`,
+    and its parameters (`param`, `param_1`, ...), for a list that may pass one form field:
+    `IN` of one subquery over every parameter, which builds one set. Over a directory
+    page's 6,000 addresses it reads as fast as `IN` of the bound list, where `has` of the
+    folded list (`spelled`) takes about 70 times as long."""
+    terms, params = _terms(names, param, "String", "")
+    return (
+        f"lowerUTF8({value}) IN (SELECT lowerUTF8(arrayJoin(arrayConcat({', '.join(terms)}))))",
+        params,
+    )
 
 
 def _terms[T](

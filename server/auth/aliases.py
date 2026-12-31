@@ -403,8 +403,9 @@ async def _rows_in_clickhouse(
         sql = f"SELECT owner_email, contact_email {tie} LIMIT {TIE_ROWS}"
     else:
         # The alias rows keep person and address lower-cased in Python, so a person is
-        # folded with lowerUTF8 to meet a handle folded so. After a bare UNION ALL the
-        # LIMIT binds the alias branch: each person read holds at most the setting's bound.
+        # folded with lowerUTF8 to meet a handle folded so, and `_verified_rows` keeps the
+        # rows of a handle the tie found. After a bare UNION ALL the LIMIT binds the alias
+        # branch: each person read holds at most the setting's bound.
         sql = f"""
         SELECT owner_email, contact_email, 0 AS alias {tie} LIMIT {TIE_ROWS}
         UNION ALL
@@ -823,19 +824,30 @@ async def _verified_rows(
 
     if not has_aliases(subject):
         return [], []
+    low = subject.lower()
     with own_write_reads(), decision_reads():
         rows = await _rows(
             org, subject, ch, with_aliases=with_aliases, active_only=not include_inactive
         )
+        accounts = [r for r in rows if not r.get("alias")]
+        # The statement folds a person with lowerUTF8 to meet a handle, so it also reaches
+        # another account's handle that only lowerUTF8 folds onto this one (U+A7DC and
+        # U+019B); an alias ties as `alias_rows._holders` matches, by `str.lower()`.
+        persons = {low, *(str(r["owner_email"]).lower() for r in accounts)}
         found = list(
             dict.fromkeys(
-                (str(r["owner_email"]), str(r["contact_email"])) for r in rows if r.get("alias")
+                (str(r["owner_email"]), str(r["contact_email"]))
+                for r in rows
+                if r.get("alias")
+                and (
+                    str(r["contact_email"]).lower() == low
+                    or str(r["owner_email"]).lower() in persons
+                )
             )
         )
         kept = await alias_rows.admitted(
             org, found, ch or get_client(), include_inactive=include_inactive
         )
-    accounts = [r for r in rows if not r.get("alias")]
     return accounts, [{"owner_email": kept[p], "contact_email": p[1]} for p in found if p in kept]
 
 
@@ -1118,22 +1130,34 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     column and `email.lower()` are both folded with `lowerUTF8`, as the erasure
     predicates fold a stored name and the person's spellings (`ch_params.spelled`), so a
     capital Python keeps and `lowerUTF8` lowers (U+A7DC) matches as they match it. One
-    statement, read uncached past other replicas' writes; under the Postgres authority
+    statement, read uncached past other replicas' writes. Under the Postgres authority
     the grants and the accounts with their links are read from their heads first
-    (`pg_grants.subject_held`, `_account_held`, which compare both sides lowered by
-    `str.lower()`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read, or before the grants' or the links' copy has passed."""
-    from server.core import pg, pg_grants
+    (`pg_grants.subject_candidates`, `_account_candidates`): a name read back that
+    `str.lower()` lowers to `email.lower()` answers true, and the statement reads the
+    ledger and folds the other names read back with `lowerUTF8`, as the person terms
+    fold them. Raises when any of it cannot be read, or before the grants' or the links'
+    copy has passed."""
+    from server.core import ch_params, pg, pg_grants
     from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
     from server.core.event_source import ALL_EVENTS
 
     e = email.lower()
     heads = _CH_HEADS_HELD
+    params: dict[str, Any] = {"org": org, "e": e}
     if pg.enabled():
         # The ClickHouse grants and links stopped at their copies: a later one is the head's.
-        if await pg_grants.subject_held(org, e) or await _account_held(org, e):
+        names = await pg_grants.subject_candidates(org, e)
+        if not any(n.lower() == e for n in names):
+            names += await _account_candidates(org, e)
+        if any(n.lower() == e for n in names):
             return True
-        heads = ""
+        # `str.lower()` keeps a capital `lowerUTF8` lowers (U+A7DC), and the person terms
+        # fold with `lowerUTF8`: a name read back that folds so to the address holds it.
+        held, more = ch_params.spelled_in("{e:String}", names, "heads")
+        heads = f"""
+            SELECT 1 WHERE {held}
+            UNION ALL"""
+        params |= more
     client = ch or get_client()
     # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
     sql = f"""
@@ -1147,15 +1171,16 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     # No sort key orders the ledger by subject, so a false answer reads the org's whole
     # ledger: the DDL class's deadline, as an erasure's whole-org count takes.
     with own_write_reads(), statement_timeout(class_timeout_s("ddl")):
-        rows = await client.query_all(sql, params={"org": org, "e": e})  # type: ignore[attr-defined]
+        rows = await client.query_all(sql, params=params)  # type: ignore[attr-defined]
     return bool(rows)
 
 
-async def _account_held(org: str, low: str) -> bool:
-    """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
-    account of `org` whose handle, or whose verified contact email, is `low` in any case,
-    folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy has
-    passed: a command run beside a booting server would find no link."""
+async def _account_candidates(org: str, low: str) -> list[str]:
+    """`held_by_loom_principal`'s account branch on the registry's and the links' heads:
+    the handles and verified contact emails of `org`'s accounts that may be `low` in some
+    case, each whose ASCII letters lowered are `low` and each wider than ASCII
+    (`folded_or_wide`), for the caller to fold. Refuses until the links' copy has passed:
+    a command run beside a booting server would find no link."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import folded_or_wide
@@ -1169,11 +1194,12 @@ async def _account_held(org: str, low: str) -> bool:
         org,
         low,
     )
-    return any(
-        str(r["owner_email"]).lower() == low
-        or (r["verified"] and str(r["contact_email"]).lower() == low)
+    return [
+        name
         for r in rows
-    )
+        for name in (str(r["owner_email"]), str(r["contact_email"]) if r["verified"] else "")
+        if name
+    ]
 
 
 __all__ = [

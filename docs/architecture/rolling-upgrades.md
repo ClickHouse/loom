@@ -30485,13 +30485,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       counts a table by the id as stored, as it counts `loom.discussion_turns` and the seven
       living-document tables (`loom.document_parses` and the others its user step deletes),
       the N-1 step leaves the rows and the census fails the saga until an N replica runs the
-      step again. Under ClickHouse-only, each build's check of a Loom principal's address
-      folds as its own person terms do, so neither build's person erasure reaches a Loom
-      user's rows. A saga completed with such rows in place is not run again. The operator
-      step: once every replica runs N, a roll forward after a rollback included, request
-      again each user and speaker erasure the erasure ledger still holds as completed, with
-      an org admin's token, once per org: `erasure.list` with `status: "completed"` lists
-      the `user_id` sagas in the org-wide view alone ([upgrade
+      step again. Under either authority, each build's check of a Loom principal's address
+      folds as its own person terms do (under Postgres, N folds the names the heads read
+      back with `lowerUTF8` in the ledger's statement), and one build runs both in a run of
+      the saga, so neither build's person erasure reaches a Loom user's rows. A saga
+      completed with such rows in place is not run again. The operator step: once every
+      replica runs N, a roll forward after a rollback included, request again each user and
+      speaker erasure the erasure ledger still holds as completed, with an org admin's
+      token, once per org: `erasure.list` with `status: "completed"` lists the `user_id`
+      sagas in the org-wide view alone ([upgrade
       procedure](../operations/upgrades.md#upgrade-procedure), step 28). Both builds read
       and write the same rows, so a rollback needs no other step.
       `tests/unit/test_erasure_spelling_fold.py` and
