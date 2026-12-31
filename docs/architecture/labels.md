@@ -5068,18 +5068,19 @@ tombstoned one included.
   caller is not served as none. `knowledge.restore` reads the newest row at the address
   under the target, whatever label columns it carries, and judges it by the request's label
   scope of the target before any answer names it, and again under the claim: a document
-  that carries a removal entry its caller does not hold, or any entry while the removals
-  are unread, answers as an empty address (`not_found`, or `purged` from the address's
-  privacy record, which holds no label), with no `doc_id` or `revision`, and is never
-  restored. The read's bytes, and under the Postgres authority the statements its head
-  takes, would tell such a row from none, so the request holds its store figures back where
-  the org may hold a labelled row (`request_work.withhold_store_parts_in`), decided before
-  the read. A head that a writer taking no claim stored at the address
-  since the call read it is answered as none, as a deleted one is, when the caller is not
-  served it: in the conflict of a guarded `knowledge.delete` or `knowledge.bulk_add` entry
-  refused at commit, in a re-delete's answer when the address was written again meanwhile,
-  and when a delete's read of the head under the claim finds it, where the delete, guarded
-  or not, leaves that head and runs as for a deleted one. A list reads the parse records
+  that carries a removal entry its caller does not hold, or, while the removals are unread,
+  any entry whose holder it does not hold, answers as an empty address (`not_found`, or
+  `purged` from the address's privacy record, which holds no label), with no `doc_id` or
+  `revision`, and is never restored. The read's bytes, and under the Postgres authority the
+  statements its head takes, would tell such a row from none, so the request holds its
+  store figures back where the org may hold a labelled row
+  (`request_work.withhold_store_parts_in`), decided before the read. A head that a writer
+  taking no claim stored at the address since the call read it is answered as none, as a
+  deleted one is, when the caller is not served it: in the conflict of a guarded
+  `knowledge.delete` or `knowledge.bulk_add` entry refused at commit, in a re-delete's
+  answer when the address was written again meanwhile, and when a delete's read of the head
+  under the claim finds it, where the delete, guarded or not, leaves that head and runs as
+  for a deleted one. A list reads the parse records
   and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
   matches protection rules, `protected_prefix` and the items under stewardship of a stale

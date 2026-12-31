@@ -166,10 +166,8 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     # not served: a restore writes rows back; it serves no text
     org, ns, uri = input.org, input.namespace, input.source_uri
-    # The address's row is read whatever label columns it carries and judged after the read
-    # (`_served_row`): its bytes, and under the Postgres authority the statements its head
-    # takes, would tell a row the caller cannot read from none. So the request holds its
-    # store figures back where the org may hold such a row, decided before the read.
+    # Judged after the read (`_served_row`), whose bytes and Postgres statements would tell a
+    # hidden row from none: the figures are held back by the org, before the read.
     scope = await label_scope.scope(org, [naming.target_of(ns)])
     await request_work.withhold_store_parts_in(org)
     # Sequential from the first read: a restore right after the caller's delete must see it.
@@ -228,9 +226,9 @@ async def _served_row(
 ) -> DocumentRow | None:
     """The newest row at the address, deleted or live, read as an own write, when `scope`,
     the request's label scope of the target, admits it; else None. A row that carries a
-    removal entry its caller does not hold, or any entry while the removals are unread,
-    answers as an empty address does: no answer names its doc_id or revision, and it is
-    never restored."""
+    removal entry its caller does not hold, or, while the removals are unread, any entry
+    whose holder it does not hold, answers as an empty address does: no answer names its
+    doc_id or revision, and it is never restored."""
     doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
     return doc if doc is None or label_scope.admits(doc, scope) else None
 

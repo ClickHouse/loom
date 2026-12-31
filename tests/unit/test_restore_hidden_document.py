@@ -1,9 +1,10 @@
 """knowledge.restore reads the newest row at its address whatever label columns it carries
 (`documents.get_one`) and judges it by the request's label scope of the target before any
-answer names it: a document that carries a removal entry its caller does not hold, or any
-entry while the removals are unread, answers as an empty address does (`not_found`, no
-`doc_id` and no `revision`), and leaves the same audit row, whatever state it is in. The read
-takes the row's bytes, and under the Postgres authority statements that follow its head's
+answer names it: a document that carries a removal entry its caller does not hold, or,
+while the removals are unread, any entry whose holder it does not hold, answers as an empty
+address does, whatever state it is in: `not_found`, or `purged` from a privacy record of
+the address, which carries no label, never the document's `doc_id` or `revision`, and with
+the same audit row. The read takes the row's bytes, and under the Postgres authority statements that follow its head's
 state, so the request holds its store figures back where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`), decided by the org before the read.
 
@@ -21,6 +22,7 @@ from server.core import ch, label_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
 from server.knowledge.app import restore
+from server.knowledge.domain.removals import Removal
 from server.knowledge.store import deletions, document_removals, document_text, pg_documents
 from server.knowledge.store import documents as documents_repo
 from server.observability.event_args import request_work_columns
@@ -33,12 +35,34 @@ DELETED = NOW - timedelta(days=1)  # inside the restore window
 TAG = "knowledge.restore req-1"
 
 # Scopes that leave the document out: one holds no reader of its entry, and one could not
-# read the removals, so a row carrying any entry it does not hold is left out.
+# read the removals, so a row carrying an entry whose holder it does not hold is left out.
 LEAVES_ENTRY_OUT = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)}, org=ORG)
 REMOVALS_UNREAD = LabelScope(targets=(NS,), summary_unread=True, org=ORG)
 # One that holds the entry, and the plain filter.
 HOLDS_ENTRY = LabelScope(targets=(NS,), unheld={NS: ("ops#1:everyone",)}, org=ORG)
 PLAIN = LabelScope(targets=(NS,))
+# A privacy record of an earlier document at the address: an empty address answers `purged`
+# with its doc_id, and so must a hidden document's, whose own doc_id the record does not name.
+EARLIER = "00000000-0000-0000-0000-00000000000a"
+EARLIER_PURGE = Removal(
+    removal_id="r0",
+    kind="privacy",
+    cause="retention",
+    state="purged",
+    source_name="",
+    item_type="",
+    item_time=None,
+    hold_ids=(),
+    pass_id="p0",
+    source_uri=URI,
+    doc_id=EARLIER,
+    changed_at=NOW - timedelta(days=30),
+)
+# What the address's privacy records hold, and the answer an empty address then gets.
+_RECORDS: dict[str, tuple[list[Removal], tuple[str, str]]] = {
+    "no record": ([], ("not_found", "")),
+    "another document's record": ([EARLIER_PURGE], ("purged", EARLIER)),
+}
 
 
 def _row(superseded_at: datetime | None) -> dict[str, Any]:
@@ -105,6 +129,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "rows": {},
         "heads": {},
         "moved_to": None,
+        "records": [],
         "scope": LEAVES_ENTRY_OUT,
         "scopes": [],
         "possible": True,
@@ -129,8 +154,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {u: {c: "text" for c in columns} for u in at}
 
     async def removed_records_of(org: str, namespace: str, uris: Any) -> dict[str, Any]:
-        _sent(0)
-        return {}
+        records = list(state["records"])
+        _sent(len(records))
+        return {uris[0]: records} if records else {}
 
     async def scope_of(org: str, names: Any) -> LabelScope:
         state["scopes"].append(tuple(names))
@@ -199,6 +225,7 @@ async def _call(if_revision: int | None = None) -> tuple[Any, str, dict[str, str
     return out.model_dump(), timing, store
 
 
+@pytest.mark.parametrize("records", list(_RECORDS))
 @pytest.mark.parametrize("scope", [LEAVES_ENTRY_OUT, REMOVALS_UNREAD], ids=["entry", "unread"])
 @pytest.mark.parametrize("held", list(_HELD))
 @pytest.mark.parametrize("state", list(_STATES))
@@ -208,14 +235,19 @@ async def test_a_document_the_caller_cannot_read_answers_as_an_empty_address(
     state: str,
     held: str,
     scope: LabelScope,
+    records: str,
 ) -> None:
     """Fails when a restore answers a document its caller's labels hide by its state
     (`live`, `revision_mismatch`, `expired`, `moved`), naming its `doc_id` and `revision`,
-    or restores it, or when the request's `Server-Timing` or ledger row grows with its row
-    or with the statements its head takes: the same call meets an empty address and then
-    that document, and both answer `not_found` with the same audit row and figures."""
+    or restores it; when it judges the address's privacy records by that document, so a
+    record of an earlier document there answers `purged` for an empty address and
+    `not_found` for the hidden one; or when the request's `Server-Timing` or ledger row
+    grows with its row or with the statements its head takes. The same call meets an empty
+    address and then that document, and both answer alike with the same audit row and
+    figures."""
     monkeypatch.setattr(pg, "enabled", lambda: _HELD[held][0])
     world["scope"] = scope
+    world["records"], (reason, doc_id) = _RECORDS[records]
     superseded_at, if_revision, moved_to = _STATES[state]
     world["moved_to"] = moved_to
     empty = await _call(if_revision)
@@ -227,7 +259,7 @@ async def test_a_document_the_caller_cannot_read_answers_as_an_empty_address(
     assert world["notes"] == empty_notes
     assert world["written"] == []
     answer, timing, store = empty
-    assert (answer["reason"], answer["doc_id"], answer["revision"]) == ("not_found", "", None)
+    assert (answer["reason"], answer["doc_id"], answer["revision"]) == (reason, doc_id, None)
     assert "ch;" not in timing and "pg;" not in timing and store == {}
     assert world["scopes"] == [(NS,), (NS,)]
 

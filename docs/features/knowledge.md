@@ -12810,9 +12810,9 @@ source whose token stayed revoked purges its copies, or `excluded_author`, as a 
 source removes a thread only authors it leaves out wrote, or one no person wrote in under
 its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet,
-and before `not_found` when no row is left. A removal a legal hold deferred answers
-nothing: the document restores as any deleted one
+removed document. Restore answers it whether or not the purge has run yet, and before
+`not_found` when no row is left, or none the caller may read. A removal a legal hold
+deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
