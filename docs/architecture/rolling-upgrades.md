@@ -27045,17 +27045,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 1071. **The compiler tiers an entry excludes** (`scip_excluded_producers` of an entry in
      `LOOM_CODE_REPOS_JSON`, and `loom.code_repos.scip_excluded_producers`, migration
-     `519_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
+     `521_code_repo_excluded_producers.sql` and, under the Postgres authority, the same
      column on the repository registry's head, Postgres migration
-     `199_code_repo_excluded_producers.sql`): N never runs an excluded tier. N's
+     `200_code_repo_excluded_producers.sql`): on N a build file in
+     the tree does not start a tier the list has. A tier the entry names in
+     `scip_producer` or `scip_extra_producers` runs on N and on N-1 even when the list has
+     it too. N's
      `code.repo.add_branch` writes the source entry's list into the branch's row, and N
      reads it back into the branch's entry. N-1 ignores the key and never reads the column.
      For an entry that names a producer, N-1 runs that tier and its
-     `scip_extra_producers` alone, so it runs no excluded tier either. For an entry that
+     `scip_extra_producers` alone, so it infers no excluded tier either. For an entry that
      names none, N-1 runs every tier the tree calls for, an excluded one included: a
      branch that inherits an exclusion of Go and has a `go.mod` runs Go on N-1. So an
-     exclusion holds for a tier once every process that runs that tier's worker runs N.
-     Until then an N-1 worker can run the excluded tier on such an entry and move its
+     exclusion holds for an inferred tier once every process that runs that tier's worker
+     runs N. Until then an N-1 worker can run the excluded tier on such an entry and move its
      watermark; N gives that tier no card and waits on none of its runs, as for a tier
      excluded after it ran. A branch N-1 adds gets `[]`, so N runs every tier that
      branch's tree calls for until it is added again through N. A row N-1 copies whole
