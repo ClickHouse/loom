@@ -1957,9 +1957,12 @@ async def test_a_hidden_document_under_the_other_name_goes_under_the_writes_own_
     assert _holds_reads(hidden_sent) == 2
     assert hidden_claims == empty_claims and len(empty_claims) == 1
     # The removal, then the other name read again under the claim
-    # (`writes._remove_landed_over`), before the row.
+    # (`writes._remove_landed_over`), before the row: the target's from ClickHouse, the
+    # shadow's from the store.
     removal = slice(hidden_log.index("removed"), hidden_log.index("row written"))
-    assert hidden_log[removal][:2] == ["removed", "other read"]
+    assert hidden_log[removal] == ["removed", "other read"] + (
+        [] if shadow else ["shadow read", "rows read"]
+    )
     assert hidden_log[: removal.start] + hidden_log[removal.stop :] == empty_log
     assert empty_log.count("other read") == 1  # under the claim, whatever it holds
     ((doc, held),) = removed
