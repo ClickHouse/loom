@@ -1194,12 +1194,12 @@ def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
     }
 
 
-async def test_a_per_org_run_drops_the_org_list_rows_of_every_namespace_it_restores(
+async def test_a_per_org_run_hands_the_org_lists_every_namespace_it_restores(
     warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run resumed once fenced copies back each namespace but a sole copy, and hands the
-    org lists every namespace it restores, the sole copy included, so each loses its org
-    list rows on its other shards too, as the split does on shard 6."""
+    """A run resumed once fenced copies back each namespace but the sole copy, and hands
+    `after_shard_restore` the shard and every namespace it restores, the sole copy
+    included."""
     warehouses["registry"] = _registry([LOST])
     run = store.Run("acme", uuid.UUID(int=2), 5, "fenced", AT, "b1", AT - timedelta(hours=2))
     docs = _entry()
