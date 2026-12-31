@@ -20,6 +20,7 @@ from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.memory import store
 from server.memory.api.models_crud import MemoryAmendInput
 from server.memory.app import amend, labels, provenance
+from server.memory.domain import admission
 from server.memory.domain import review_policy as rp
 from server.memory.domain import suite_gate as suite_gate_domain
 from server.memory.domain.admission import admit
@@ -28,7 +29,6 @@ from server.memory.domain.proposal_review import reviewed_changes
 from server.memory.domain.provenance import EXTRACTION_WORKER_ACTOR, pipeline_actor
 from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store import (
-    early_admission,
     pg_memory,
     pg_publish,
     protection_gate,
@@ -166,28 +166,17 @@ def test_a_labelled_row_answers_to_the_rule_of_its_target() -> None:
     assert _refused([unlabelled], _heads(apart), BOT, ON)
 
 
-async def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a labelled row under the rule passes for repeating a version its request is
-    not served, which its commit would let through: the answer would tell that text."""
+def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other() -> None:
+    """Fails when a labelled row under the rule passes its commit for repeating a version its
+    request is not served (`admission.unserved`): the answer would tell that text. A head
+    that is not that version, one written since included, is judged as it is."""
     apart = _row(namespace="ns~derived", input_namespaces=["elsewhere"])
     row = _next(apart, input_namespaces=["another"])
     assert not _refused([row], _heads(apart), BOT, ON), "the commit compares with that head"
-
-    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
-        return review_gate.CommitRules(ON, frozenset())
-
-    monkeypatch.setattr(review_gate, "rules_for", rules_for)
-
-    async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
-        return _heads(apart)
-
-    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
-    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
-    with pytest.raises(AuthInsufficientError):
-        await early_admission.refuse_hidden_text(row, Pair(None, (apart,), (apart,)))
-    await early_admission.refuse_hidden_text(row, Pair(apart, (), (apart,)))
+    with admission.unserved([apart]):
+        assert _refused([row], admission.judged_heads([row], _heads(apart)), BOT, ON)
+        since = apart.model_copy(update={"version": apart.version + 1})
+        assert not _refused([row], admission.judged_heads([row], _heads(since)), BOT, ON)
 
 
 @pytest.mark.suite_gate
@@ -237,9 +226,6 @@ async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
 
         pair = Pair(head, (hidden,), (head, hidden))
         monkeypatch.setattr(labels, "key_pair", lambda *_a, **_k: answer(pair))
-        monkeypatch.setattr(
-            early_admission, "memory_rows_by_identity_keys", lambda *_a, **_k: answer(heads)
-        )
         monkeypatch.setattr(store, "insert_versions_over_heads", commit)
         span = {"valid_from": NOW - timedelta(days=9), "valid_to": NOW - timedelta(days=5)}
         body = MemoryAmendInput(

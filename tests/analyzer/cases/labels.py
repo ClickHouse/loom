@@ -19,7 +19,8 @@ what an audience withheld for their label read those rows alone (`label.withheld
 shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`).
+(`label.kept.memory_repo.past_time`). A source's held list and its count keep each held
+row by its document's newest row (`label.held_rows`).
 """
 
 from __future__ import annotations
@@ -266,7 +267,13 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     judges the record by, then that row's label columns: read only under a scope that
     leaves rows out, which no handler case drives the record reads under. A read by id
     alone, and one keyed by the records' schema and keys. Then where the record history
-    starts, which leaves out the versions of the active records those rows hide."""
+    starts, which leaves out the versions of the active records those rows hide, and the
+    record conflicts, whose rows quote only records the request reads, of the namespace
+    and of a schema's key, then with the records of a user an erasure's fence holds left
+    out, under the scope and under one that leaves out no row, and with the decision
+    extractor's records left out, as a person erasure's fence leaves them out, under each
+    scope, alone and beside a user's."""
+    from server.memory.api.models_records import MemoryRecordConflictsInput
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
@@ -275,6 +282,21 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     label = await label_scope.scope(ORG, [NS])
     await record_query.record_history_start(ORG, NS, label, ch=ch)
+    conflicts = MemoryRecordConflictsInput(org=ORG, namespace=NS)
+    await record_query.record_conflicts(conflicts, label, ch=ch)
+    keyed = conflicts.model_copy(update={"schema_name": "vendor", "memory_key": "k1"})
+    await record_query.record_conflicts(keyed, label, ch=ch)
+    fenced = ["erased-user"]
+    await record_query.record_conflicts(conflicts, label, fenced, ch=ch)
+    await record_query.record_conflicts(conflicts, LabelScope(targets=(NS,)), fenced, ch=ch)
+    await record_query.record_conflicts(
+        conflicts, LabelScope(targets=(NS,)), fenced_extractor=True, ch=ch
+    )
+    await record_query.record_conflicts(conflicts, label, fenced_extractor=True, ch=ch)
+    await record_query.record_conflicts(conflicts, label, fenced, fenced_extractor=True, ch=ch)
+    await record_query.record_conflicts(
+        conflicts, LabelScope(targets=(NS,)), fenced, fenced_extractor=True, ch=ch
+    )
 
 
 async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -409,6 +431,19 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import label_removals
+
+    await label_removals.count_carriers(ORG, NS, ["team#0:everyone"])
+    await label_removals.distinct_carried(ORG, NS)
+
+
+async def _carried_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import label_sets
+
+    await label_sets.carried_removals()
+
+
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The part of a list's change watermark read in its namespace's shadow: the newest
     version among the rows of the sets a scope reads there, less those a removal entry the
@@ -420,6 +455,18 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await reads.readable_shadow_version(ORG, label, ch=ch)
     await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
+
+
+async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A page of a source's held list and the held values' count, each keeping a held row
+    by its document's newest row under a scope that leaves rows of the namespace out
+    (`held_items._label_admitted_term`). A page's position is a parameter, so a page after
+    one renders the same statement."""
+    from server.knowledge.store import held_items
+
+    scope = label_for((NS,))
+    await held_items.listed(ORG, NS, "handbook", ("", ""), limit=201, scope=scope, ch=ch)
+    await held_items.held_counts(ORG, NS, ["handbook", "wiki"], cap=201, scope=scope, ch=ch)
 
 
 def cases() -> list[Case]:
@@ -474,6 +521,12 @@ def cases() -> list[Case]:
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
+    out.append(
+        Case("label.count_carriers", "server.memory.store.label_removals", _count_carriers, {})
+    )
+    out.append(
+        Case("label.carried_removals", "server.memory.store.label_sets", _carried_removals, {})
+    )
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
     for name in _OWN_BASES:
         base = by_name[name]
@@ -528,6 +581,14 @@ def cases() -> list[Case]:
             _under_forms(past.drive),
             {**past.axes, "label": ("kept",)},
             past.rows,
+        )
+    )
+    out.append(
+        Case(
+            "label.held_rows",
+            "server.knowledge.store.held_items",
+            _under_forms(_held_rows),
+            {"label": FORMS},
         )
     )
     return out

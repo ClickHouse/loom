@@ -105,17 +105,17 @@ async def test_a_memory_used_once_ranks_above_one_shown_fifty_times(
             [[ids[SHOWN], org, ns, "recall", 50], [ids[USED], org, ns, "used", 1]],
             column_names=["memory_id", "org", "namespace", "event_type", "event_count"],
         )
-        # The fifty recalls as a build that counted them folded them, before a folded row
-        # named its memory.
+        # The fifty recalls as a build that counted them folded them, for the memory shown.
         ch_client.insert(
             "loom.memory_reinforcement",
-            [[org, ns, "a", "-", SHOWN, 51, datetime.now(UTC), 1]],
+            [[org, ns, "a", "-", SHOWN, ids[SHOWN], 51, datetime.now(UTC), 1]],
             column_names=[
                 "org",
                 "namespace",
                 "agent",
                 "user_id",
                 "memory_key",
+                "memory_id",
                 "reinforcement_count",
                 "last_reinforced_at",
                 "version",

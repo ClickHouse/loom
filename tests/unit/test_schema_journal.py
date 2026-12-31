@@ -5,11 +5,11 @@ importing the runner."""
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from pathlib import Path
 
 from server.core.schema.journal import created_objects, object_ddl
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -53,8 +53,6 @@ def test_status_and_table_rebuild_do_not_import_the_runner() -> None:
         "print('server.core.schema.migrate' in sys.modules)\n"
     )
     env = {"PATH": os.environ.get("PATH", ""), "LOOM_ENV_FILE": "", "PYTHONPATH": str(ROOT)}
-    out = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, env=env, cwd=ROOT, timeout=60
-    )
+    out = run_inner([sys.executable, "-c", probe], env=env, cwd=ROOT)
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.strip() == "False"

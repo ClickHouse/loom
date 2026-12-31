@@ -141,9 +141,18 @@ class _Pass:
         self.budget_s = budget_s
         self.ends = time.monotonic() + budget_s
         self.now = now  # the store's clock; read again before the count
+        self.led = False
 
     def left_s(self) -> float:
         return self.ends - time.monotonic()
+
+    def lead(self) -> bool:
+        """True at the first call only: the first namespace the content key step reaches in
+        the pass leads it (`org_delete_content.key_step`)."""
+        if self.led:
+            return False
+        self.led = True
+        return True
 
     def due(self, step: str) -> list[Deletion]:
         return [
@@ -247,16 +256,24 @@ def _first_step() -> str:
 
 
 async def _content_keys(work: _Pass) -> int:
-    """Step 3's content key step for each org due (`org_delete_content.key_step`), which
-    moves it to its Postgres batches. Each org has an even share of the pass's time left
-    (`_share`): one for each org from it on, and one for the orgs at the later steps,
-    counting an org that finished its key step earlier in this pass. An org its share runs
-    out on goes on at the next pass from where it stopped, and the orgs the pass ends before
-    wait for the next, both logged with no round counted; a failure counts a round. Returns
-    the number of orgs left for the next pass."""
+    """Step 3's content key step for each org due (`org_delete_content.key_step`), oldest
+    deletion first, which moves it to its Postgres batches. Each org has an even share of
+    the pass's time left (`_share`): one for each org from it on, and one for the orgs at
+    the later steps, counting an org that finished its key step earlier in this pass. An org
+    its share runs out on goes on at the next pass from where it stopped, and the orgs the
+    pass ends before wait for the next, both logged with no round counted; a failure counts
+    a round.
+
+    A namespace's move abort or drop is bounded by the pass's time left, not the org's
+    share: a share can be shorter than the abort's lease wait at every pass. The first
+    namespace the step reaches in the pass, whichever org it belongs to, leads the step: its
+    abort or drop has no bound, since a later pass would reach it no earlier. So an abort
+    whose wait is longer than a whole pass starts there instead of waiting at every pass.
+    The orgs go oldest deletion first (`stop_from`), so an org deleted later never takes the
+    lead from one deleted earlier. Returns the number of orgs left for the next pass."""
     from server.erasure.app import org_delete_content
 
-    due = work.due(CONTENT_KEYS)
+    due = sorted(work.due(CONTENT_KEYS), key=lambda r: r.stop_from)
     steps = (PG_BATCHES, CONTENT_SHARDS, ERASE, DELETE, COUNT)
     waiting = 0
     for i, record in enumerate(due):
@@ -269,8 +286,12 @@ async def _content_keys(work: _Pass) -> int:
             waiting += len(due) - i
             break
         later = 1 if any(work.due(s) for s in steps) else 0
+        share = _share(work, len(due) - i + later)
         try:
-            if not await org_delete_content.key_step(record, _share(work, len(due) - i + later)):
+            done = await org_delete_content.key_step(
+                record, share, abort_left_s=work.left_s, leads=work.lead
+            )
+            if not done:
                 log.info(
                     "org_delete: the content key step of org %r goes on at the next pass: "
                     "its time in this pass ran out",
@@ -290,9 +311,10 @@ async def _content_shards(work: _Pass) -> int:
     (`org_delete_content.shard_step`), which moves it to its erase step once done. Each org
     has an even share of the pass's time left (`_share`), as at the key step, which bounds
     its cache drops: a warehouse replica that is down holds its own org, not the orgs after
-    it. An org the step waits for (the masking pass, a backup, a cache, its share run out)
-    is left for a later pass with no round counted, and so are the orgs the pass ends
-    before, logged; a failure counts a round. Returns the number of orgs left waiting."""
+    it. An org the step waits for (the masking pass, a pooled shard that does not answer, a
+    backup, a cache, a Cloud configuration not read, its share run out) is left for a later
+    pass with no round counted, and so are the orgs the pass ends before, logged; a failure
+    counts a round. Returns the number of orgs left waiting."""
     from server.erasure.app import org_delete_content
 
     due = work.due(CONTENT_SHARDS)

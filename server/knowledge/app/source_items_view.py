@@ -27,7 +27,8 @@ it, and a private team it withholds or no longer sees (`linear.team_held`) by na
 namespace admin alone. A team item is
 projected as its team is, and on a mirrored source one whose team no turn listed as a
 team whose copies admit no one. An update narrowed to an audience answers a mirrored
-source's team items as to a reader no copy admits: none (`update_team_items`).
+source's team items as to a reader no copy admits: none (`update_team_items`), and its
+probe, as the probe of a recording source in the mirror, empty (`update_probe`).
 
 A mirrored source's counts live in its namespace's mirror. They are read as the catalogue
 reads them (`catalog.read_mirrored`): once the request's mirror plan is prepared, which
@@ -46,7 +47,11 @@ from server.auth import reach
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
 from server.core.request_work import mark_mirrored
-from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceChannel,
+    KnowledgeSourceProbe,
+    KnowledgeSourceTeam,
+)
 from server.knowledge.app import source_access
 from server.knowledge.app.source_access import AccessSet, ReadPlan
 from server.knowledge.domain import listing_visibility, slack_follow
@@ -68,6 +73,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     channel_items,
     linear_mirrored,
+    mirror_synced,
     names_teams,
     private_access,
     private_slack,
@@ -337,6 +343,18 @@ def update_team_items(
         return [dict(item) for item in items]
     view = Seen(frozenset(), "knowledge.source.update").team_view(src, [])
     return apply_team_items(items, view)
+
+
+def update_probe(src: KnowledgeSource, probe: KnowledgeSourceProbe) -> KnowledgeSourceProbe:
+    """What the probe of an update of `src` found, as that update answers it: whole on a
+    request that is not narrowed and for a source its namespace reads. An update
+    narrowed to an audience answers the probe of a mirrored source the tail of
+    `sources._update` serves, a tracker or a recording one, as it answers its team items
+    (`update_team_items`), as to a reader no copy admits: empty. It reads nothing and
+    marks no request."""
+    if reach.narrowed() and mirror_synced(src):
+        return KnowledgeSourceProbe()
+    return probe
 
 
 def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dict[str, Any]]:
