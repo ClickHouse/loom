@@ -1583,34 +1583,33 @@ served: a tagged document there withholds nothing of the target's document serve
 target's tags are those of every version, one the caller's labels hide included, so a
 document that carried a withheld source's tag stays withheld after an untagged revision,
 under its own name or moved to the shadow by a labelled revision that deleted the target's.
-A shadow's are those of the versions the condition admits: a version there of a label set
-the caller does not read is served to them at no revision, so its tag withholds nothing of
-the shadow's document they read. The drafts of an address are the target document's, and the
-same check withholds them where `knowledge.get` withholds the address. The heads judged are
-the ones ClickHouse holds, as for the statements that leave held addresses out, and under
-the Postgres authority the authority's heads as well, read as `served_document` reads them
-(`documents._said_by_authority`): a name either gives a say has one. So a revision Postgres
-committed and ClickHouse does not hold yet withholds what it will withhold once published,
-and what the head it replaces withholds: a readable revision over a hidden head with a
-tagged version below it keeps the address withheld, as the label-blind check withholds it.
-The tags read reads every row of the names in its range, hidden ones included, and the
-authority's head reads take the target's head whatever label columns it carries, so each of
-these readers holds the request's store figures back by the scope and the org before the
-check (`documents.judged_scope`): `knowledge.get`, `knowledge.outline` and the chunks read
-before their first statement, and `knowledge.get` before it starts its reads of the address
-side by side. The request's time and the ledger row's `out_ch_share_wait_ms` and
-`out_ch_share_peak` still grow with the rows these reads take. Under a scope whose condition
-reads no label column, and for the other callers of the check, the hit filter of
-`knowledge.search` at a past time among them (`past_time._kept`), the tags are those of
-every row of the target at the address (`documents.tags_of`). The statements that leave the
-held addresses out of a search or a list (`documents.held_addresses_sql`) take the target's
-rows alone, a row the caller's labels hide among them, so a document of the shadow that
-carries a withheld source's tag is not left out there.
-
-`namespace.history_coverage` reads, counted and under the label condition, where the
-document history starts (`store.retained_from`) and a period's change counts, so it holds
-the request's store figures back at its start, by the request's scope of the namespace and
-the org, whatever its reads find.
+A shadow's are those of the versions the condition admits: a version there the condition
+hides, of a label set the caller does not read or carrying a removal they do not hold, is
+served to them at no revision, so its tag withholds nothing of the shadow's document they
+read. The drafts of an address are the target document's, and the same check withholds them
+where `knowledge.get` withholds the address. The heads judged are the ones ClickHouse holds,
+as for the statements that leave held addresses out, and under the Postgres authority the
+authority's heads as well, read as `served_document` reads them
+(`documents._said_by_authority`): a name either gives a say has one, and each head the
+authority's judgement picks adds its own tags. So a revision Postgres committed and
+ClickHouse does not hold yet withholds what its own tags and the versions ClickHouse holds
+of the names it gives a say withhold, and what the head it replaces withholds: a readable
+revision over a hidden head with a tagged version below it keeps the address withheld, as
+the label-blind check withholds it, and so does a tagged first revision. The tags of a
+revision committed between the published one and the authority's head are in neither until
+it is published. The tags read reads every row of the names in its range, hidden ones
+included, and the authority's head reads take the target's head whatever label columns it
+carries, so each of these readers holds the request's store figures back by the scope and
+the org before the check (`documents.judged_scope`): `knowledge.get`, `knowledge.outline`
+and the chunks read before their first statement, and `knowledge.get` before it starts its
+reads of the address side by side. The request's time and the ledger row's
+`out_ch_share_wait_ms` and `out_ch_share_peak` still grow with the rows these reads take.
+Under a scope whose condition reads no label column, and for the other callers of the check,
+the hit filter of `knowledge.search` at a past time among them (`past_time._kept`), the tags
+are those of every row of the target at the address (`documents.tags_of`). The statements
+that leave the held addresses out of a search or a list (`documents.held_addresses_sql`)
+take the target's rows alone, a row the caller's labels hide among them, so a document of
+the shadow that carries a withheld source's tag is not left out there.
 
 A read of a document by address that serves the caller reads the target's head at each
 address whatever label columns it carries, counted in the request, and judges it by the

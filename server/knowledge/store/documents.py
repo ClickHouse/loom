@@ -647,15 +647,17 @@ async def served_tags(
     revision moved into the shadow is still the target's document. A name whose head the
     scope hides gives none of its versions a say. The target's tags are every version's,
     an older one the scope hides included, as `tags_of` takes them; a shadow's are those
-    of the versions the condition admits, since a version of another label set there is
-    never served to the caller. The heads judged are those ClickHouse holds, as the
-    statements that leave held addresses out read them, and under the Postgres authority
-    the authority's heads as well (`_said_by_authority`): a name either gives a say has
-    one, so a revision committed but not published yet withholds what it will withhold
-    once published, and what the head it replaces withholds. An address with no head the
-    scope admits is absent. One statement for each list of addresses a parameter
-    carries; it reads every row of the names in its range twice, hidden ones included,
-    and under the Postgres authority each name's heads are read before it."""
+    of the versions the condition admits: a version there it hides, of a label set the
+    caller does not read or carrying a removal they do not hold, is never served to them.
+    The heads judged are those ClickHouse holds, as the statements that leave held
+    addresses out read them, and under the Postgres authority the authority's heads as
+    well (`_said_by_authority`): a name either gives a say has one, and each head the
+    authority's judgement picks adds its own tags. So a revision committed but not
+    published yet withholds what its own tags and the versions ClickHouse holds of the
+    names it gives a say withhold, and what the head it replaces withholds. An address
+    with no head the scope admits is absent. One statement for each list of addresses a
+    parameter carries; it reads every row of the names in its range twice, hidden ones
+    included, and under the Postgres authority each name's heads are read before it."""
     if scope.targets is None or len(scope.targets) != 1:
         raise ValueError(f"served_tags reads one target's names, not {scope.targets!r}")
     from server.core import pg
@@ -663,9 +665,11 @@ async def served_tags(
     client = ch or _default_client()
     uris = sorted(set(source_uris))
     target_name = scope.targets[0]
-    said = await _said_by_authority(org, scope, target_name, uris, ch) if pg.enabled() else {}
-    target = f"NOT {shadow_name_sql()}"
+    said: dict[str, set[str]] = {}
     out: dict[str, list[str]] = {}
+    if pg.enabled():
+        said, out = await _said_by_authority(org, scope, target_name, uris, ch)
+    target = f"NOT {shadow_name_sql()}"
     for part in ch_params.chunks(uris):
         params: dict[str, Any] = {"org": org, "uris": part, "limit": len(part)}
         names = label_scope.namespaces_sql(scope, params)
@@ -693,7 +697,9 @@ async def served_tags(
             f" AND ({target} OR {names}) GROUP BY source_uri LIMIT {{limit:UInt32}}",
             params=params,
         )
-        out.update((str(r["source_uri"]), list(r["tags"] or ())) for r in rows)
+        for r in rows:
+            uri = str(r["source_uri"])
+            out[uri] = list(dict.fromkeys([*out.get(uri, ()), *(r["tags"] or ())]))
     return out
 
 
@@ -703,20 +709,23 @@ async def _said_by_authority(
     target: str,
     source_uris: list[str],
     ch: _CHClient | None,
-) -> dict[str, set[str]]:
-    """{name: addresses} under the Postgres authority: at each of `source_uris`, the name
+) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+    """Under the Postgres authority, {name: addresses}: at each of `source_uris`, the name
     whose head a read under `scope`, the request's scope of `target`, serves, and the
     target whenever the scope admits its head, judged by the heads the authority answers
-    (`head_columns`, a deleted one included) as `served_tags` judges ClickHouse's. A head
-    committed but not published yet is one of them, so it can give its name a say that
-    ClickHouse's head does not. The shadow's read runs uncounted in the request
+    (`head_columns`, a deleted one included) as `served_tags` judges ClickHouse's; and
+    {address: tags} of the heads so picked. A head committed but not published yet is
+    one of them, so it can give its name a say that ClickHouse's head does not, and its
+    tags are in no ClickHouse row yet. The shadow's read runs uncounted in the request
     (`_newest`); the target's is counted, after its caller held the request's store
     figures back."""
     names = (target, *label_scope.reads_shadows(scope, [target]))
+    columns = (*_HEAD_REACH, "tags")
     found = await asyncio.gather(
-        *(head_columns(org, name, source_uris, _HEAD_REACH, deleted=True, ch=ch) for name in names)
+        *(head_columns(org, name, source_uris, columns, deleted=True, ch=ch) for name in names)
     )
     said: dict[str, set[str]] = {}
+    tags: dict[str, list[str]] = {}
     for uri in source_uris:
         admitted = {
             name: heads[uri]
@@ -730,7 +739,8 @@ async def _said_by_authority(
         if ranked:
             for name in {ranked[-1][0], target} & admitted.keys():
                 said.setdefault(name, set()).add(uri)
-    return said
+                tags.setdefault(uri, []).extend(admitted[name].get("tags") or ())
+    return said, tags
 
 
 def held_addresses_sql(

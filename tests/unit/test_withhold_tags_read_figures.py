@@ -2,18 +2,20 @@
 first (`copy_freshness.kept`), counted, which takes the rows at the addresses whatever
 label columns they carry: every row of the target (`documents.tags_of`), or under a scope
 whose condition reads a label column the versions of the names it judges, a hidden one of
-the target included (`documents.served_tags`). A document there that carries a withheld source's tag
-is left out before anything else is read, so its address answers early and skips the
-holds the path of an address that holds nothing takes later. The request holds its store
-figures back before the tags read, decided by the org
-(`request_work.withhold_store_parts_in`), so `Server-Timing` and the ledger row's
-`out_ch_*` and `out_pg_*` columns are the same for a hidden document at a withheld address
-and for an empty address: `knowledge.outline`, the chunks `knowledge.synthesize` reads of a
-document (`document_reads.served_chunks`), `knowledge.get` at a revision
-(`past_time._head`), the held item a release or a purge names (`held_items._admitted_item`)
-and `GET /v1/knowledge.download`, each of which takes the target's scope and holds by it
-first, with or without a withhold (`documents.judged_scope`). In an org that holds no
-labelled row, every reader reads every row at the address and the figures stay.
+the target included (`documents.served_tags`). A document there that carries a withheld
+source's tag is left out before anything else is read, so its address answers early and
+skips the holds the path of an address that holds nothing takes later. The request holds
+its store figures back before the tags read: by the scope a reader passes, without asking
+the org under a label-reading scope (`request_work.withhold_store_parts_under`), and with
+no scope where the org may hold a labelled row (`request_work.withhold_store_parts_in`). So
+`Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*` columns are the same for a
+hidden document at a withheld address and for an empty address: `knowledge.outline`, the
+chunks `knowledge.synthesize` reads of a document (`document_reads.served_chunks`),
+`knowledge.get` at a revision (`past_time._head`), the held item a release or a purge names
+(`held_items._admitted_item`) and `GET /v1/knowledge.download`, each of which takes the
+target's scope and holds by it first, with or without a withhold
+(`documents.judged_scope`). In an org that holds no labelled row, every reader reads every
+row at the address and the figures stay.
 
 The world, its fakes and the figures of one request are those of the label-judged heads
 test: each counted statement sent before the request holds its figures back is noted in

@@ -22,7 +22,6 @@ import asyncio
 import time
 from datetime import datetime
 
-from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import ValidationError
@@ -76,16 +75,10 @@ async def handle_namespace_history_coverage(
     """The coverage of the instant asked, or of the two ends of the period with the
     period's change counts. Under the Postgres authority the read first waits at the
     delivery barrier or answers 503; a store or an erasure ledger that fails fails the
-    request. Where the document history starts (`store.retained_from`) and the period's
-    counts (`store.change_counts`) are read counted, under the label condition, so their
-    rows and bytes grow with versions it leaves out: the request's store figures are held
-    back by its label scope of the namespace and the org before the first statement
-    (`request_work.scope_and_withhold`), whatever the reads find. In an org with
-    no labelled row the plain filter keeps them."""
+    request."""
     instants, since = _asked(input)
     if since is not None:
         note_budget_shape("period")
-    await request_work.scope_and_withhold(input.org, [input.namespace])
     read = await past_time.scope_coverage(input.org, input.namespace, instants, since=since)
     # Neither read uses what the other finds, so the op waits for the slower one.
     starts, shared = await asyncio.gather(

@@ -1,8 +1,8 @@
 """The reads of labelled tables under a label scope that leaves rows out.
 
-With nothing to leave out a read's namespace condition is the plain namespace filter,
-which every other case renders. A request that does not hold a lapsed removal ("unheld")
-renders a removal test on `reach_removed`, and one whose removal summary could not be read
+With nothing to leave out a read's namespace condition is the plain namespace filter, which
+every other case renders. A request that does not hold a lapsed removal ("unheld") renders
+a removal test on `reach_removed`, and one whose removal summary could not be read
 ("unread") a test that the row carries none; each goes where the statement resolves
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
@@ -12,17 +12,15 @@ duplicate and successor steps, and the lookups and reports beside search do too.
 cases drive the cases that read memory rows again under each form, with the loader
 answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them. A read under a scope an open publication
-request widens renders the requested version's term (`label.requested`), and the counts of
-what an audience withheld for their label read those rows alone (`label.withheld_count`,
-`label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`). A native withhold's tags read of
-one document's address judges the names whose heads the scope admits, and under the
-Postgres authority those its heads give a say too (`label.served_tags`). The reads of
-memory at a past time
-run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
-version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`).
+statement puts them. A read under a scope an open publication request widens renders the
+requested version's term (`label.requested`), and the counts of what an audience withheld
+for their label read those rows alone (`label.withheld_count`, `label.record_audience`). A
+list's change watermark reads the newest version among a shadow's rows under the scope
+(`label.list_watermark`). A native withhold's tags read of one document's address judges
+the names whose heads the scope admits, and under the Postgres authority those its heads
+give a say too (`label.served_tags`). The reads of memory at a past time run again under a
+scope that reads one of a shadow's two kept sets ("kept"), so their version, bounds and
+reduction statements leave out the other's rows (`label.kept.memory_repo.past_time`).
 """
 
 from __future__ import annotations

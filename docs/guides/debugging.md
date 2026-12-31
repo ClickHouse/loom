@@ -57,26 +57,25 @@ states](../architecture/decision-lineage.md#a-decisions-version-and-digests)), a
 as a second guard behind the private work its compute read runs as, should a statement of
 that read count on the request: what it leaves out is the figures of the summary's ledger
 reads in the caller's scope, and its row makes a later compute read leave the summary out.
-They are omitted too for a read by key, id or working-memory block, at a past time too,
+They are omitted too for a read by key, id or working-memory block, at a past time too, and
 for the read of the document `knowledge.get` serves at an address (in `knowledge.get`,
 `knowledge.outline`, `knowledge.synthesize`, `knowledge.bulk_add` or
 `knowledge.citations.check`, among others) or of documents or their heads at addresses whose
 labels are judged after the read (in `stewardship.assign`, `stewardship.review`,
 `knowledge.schema_checks.run`, `knowledge.source.held`, `knowledge.dataset_get`,
 `knowledge.query`, `knowledge.source.inspect` or `knowledge.source.locate`, among others),
-under a label scope that can leave a row there out, for `namespace.history_coverage` under
-one that can leave out a version of the namespace, for a list, a count, a search, a
+under a label scope that can leave a row there out, for a list, a count, a search, a
 namespace snapshot, or a report or pass that scans a namespace (`memory.inspect`,
 `memory.outline`, `namespace.audit`, `namespace.validate`, `memory.sweep_expired`,
 `memory.reindex`, and an `insights.query` report over `memory`, `documents`,
-`memory_usage_totals` or `memory_record_conflicts`) under a label scope that can leave a row
-out, and, in an org that may hold a labelled row, for every such read and scan, a write's
-read of a key's head or versions or of the documents it cites, a change request's settling,
-a dictionary facet's read of live versions, a links read's head read and a native withhold's
-check of an address included, a knowledge write by address or `governance.declassify`'s
-selection: a namespace's rows share storage granules with the rows of the names sorted
-beside it, a labelled shadow's among them ([reading labelled
-rows](../architecture/labels.md#reading-labelled-rows)). So are they for
+`memory_usage_totals` or `memory_record_conflicts`) under a label scope that can leave a
+row out, and, in an org that may hold
+a labelled row, for every such read and scan, a write's read of a key's head or versions or
+of the documents it cites, a change request's settling, a dictionary facet's read of live
+versions, a links read's head read and a native withhold's check of an address included, a
+knowledge write by address or `governance.declassify`'s selection: a namespace's rows share
+storage granules with the rows of the names sorted beside it, a labelled shadow's among them
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). So are they for
 a conversation read, whether or not it finds a turn, under a label scope that reads a label
 set and, in an org that may hold a labelled row, under any scope: `conversation.get`,
 `conversation.list`, `conversation.threads`, `conversation.compact`, `conversation.update`

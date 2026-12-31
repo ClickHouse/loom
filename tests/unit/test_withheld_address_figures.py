@@ -1,6 +1,5 @@
-"""A read of one document address under a native withhold, and the coverage of a
-namespace's history, answer and count the same whether a row the caller's labels hide is
-there or not.
+"""A read of one document address under a native withhold answers and counts the same
+whether a row the caller's labels hide is there or not.
 
 `knowledge.get` (today and at a past time), `knowledge.outline` and the chunks
 `knowledge.synthesize` reads of a document (`document_reads.served_chunks`) ask first
@@ -12,29 +11,25 @@ time was served (`past_time.passages_as_served`) and a get's read of the address
 drafts. Under a native withhold that reads the tags of the address's rows, counted. With
 the request's label scope of the target, the read takes the tags of the one name whose
 head that scope serves, and of the target whenever the scope admits its head: every
-version of the target, and those of a shadow the scope reads (`documents.served_tags`). A
-document a label hides decides neither whether the address is withheld nor anything the
-request counts. Under the Postgres authority the heads it judges are the authority's as
-well as ClickHouse's, so a revision committed and not published yet is withheld as it
-will be once published. The request's store figures are held back by that scope and the
-org before the first statement (`documents.judged_scope`).
-
-`namespace.history_coverage` reads where the namespace's document history starts
-(`store.retained_from`) and, for a period, how many keys changed (`store.change_counts`),
-counted, each under the label condition, so its rows and bytes grow with versions the
-condition leaves out. It holds the figures back the same way at its start.
+version of the target, and the versions of a shadow the scope admits
+(`documents.served_tags`). A document a label hides decides neither whether the address
+is withheld nor anything the request counts. Under the Postgres authority the heads it
+judges are the authority's as well as ClickHouse's, with the tags of those it picks, so
+a revision committed and not published yet withholds what its own tags and the versions
+ClickHouse holds withhold. The request's store figures are held back by that scope and
+the org before the first statement (`documents.judged_scope`).
 
 The answer, `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*` columns are
 compared in two worlds that differ by one row the caller's labels hide. An org that holds
-no labelled row keeps its figures. The cases of `_VERSIONS` run the statements on
-clickhouse-local."""
+no labelled row keeps its figures. The cases of `_VERSIONS` and `_COMMITTED` run the
+statements on clickhouse-local."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
@@ -43,10 +38,6 @@ import pytest
 from server.auth import authz, namespace_labels
 from server.core import ch, label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
-from server.identity.api.models import NamespaceHistoryCoverageInput
-from server.identity.app import namespace_history_coverage as coverage_op
-from server.identity.app import past_reads
-from server.identity.store import namespace_guides, skills
 from server.knowledge.api.models_citations import Citation
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeOutlineInput
 from server.knowledge.app import (
@@ -70,9 +61,6 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as document_past_store
-from server.memory.app import past_time as memory_past
-from server.memory.app.search import pg_validation
-from server.memory.store import past_time as memory_past_store
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -432,8 +420,9 @@ def _insert(v: _Version, user: str) -> str:
 # hide gives none of its versions' tags a say. The target, when its head is the one the
 # caller is served or whenever the caller's labels admit it, a deleted one included, is
 # judged by every version's tags, an older one its labels hide included; a shadow whose
-# head the caller is served, by those of the versions its labels read. A shadow the
-# caller is not served gives its tags no say.
+# head the caller is served, by those of the versions its labels admit, so a version
+# there of a set they do not read or with a removal they do not hold has no say. A shadow
+# the caller is not served gives its tags no say.
 _VERSIONS: dict[str, tuple[tuple[_Version, ...], tuple[str, int] | None]] = {
     "hidden head over a tagged version": (
         (
@@ -471,6 +460,13 @@ _VERSIONS: dict[str, tuple[tuple[_Version, ...], tuple[str, int] | None]] = {
     "readable shadow version over a hidden tagged one": (
         (
             _Version(SHADOW, 1, 1, label=OTHER, tags=(WITHHELD,)),
+            _Version(SHADOW, 2, 2, label=SHARED),
+        ),
+        (SHADOW, 2),
+    ),
+    "readable shadow version over a tagged one of its set the removal hides": (
+        (
+            _Version(SHADOW, 1, 1, label=SHARED, removed=(REMOVED,), tags=(WITHHELD,)),
             _Version(SHADOW, 2, 2, label=SHARED),
         ),
         (SHADOW, 2),
@@ -660,24 +656,51 @@ async def test_the_drafts_of_an_address_are_withheld_where_its_get_withholds_the
     assert tag_reads == ["tags_of" if scope is PLAIN else "served_tags"]
 
 
+# Under the Postgres authority: the versions ClickHouse holds before a revision is
+# published, the revision, and the other heads the authority answers, published. A get
+# withholds the address before the revision is published as after.
+_COMMITTED: dict[str, tuple[tuple[_Version, ...], _Version, tuple[_Version, ...]]] = {
+    "readable revision over a hidden head over a tagged version": (
+        (_Version(NS, 1, 1, tags=(WITHHELD,)), _Version(NS, 2, 2, removed=(REMOVED,))),
+        _Version(NS, 3, 3),
+        (),
+    ),
+    "tagged first revision": ((), _Version(NS, 1, 1, tags=(WITHHELD,)), ()),
+    "readable shadow revision over a tagged shadow version beside the target's": (
+        (_Version(NS, 2, 2), _Version(SHADOW, 1, 1, label=SHARED, tags=(WITHHELD,))),
+        _Version(SHADOW, 3, 3, label=SHARED),
+        (_Version(NS, 2, 2),),
+    ),
+}
+
+
+def _head(v: _Version, *, owed: bool) -> pg_documents.Head:
+    return pg_documents.Head(
+        _row(v.namespace, v.version, removed=v.removed, label=v.label, tags=v.tags), owed=owed
+    )
+
+
 @needs_clickhouse
 @pytest.mark.parametrize("published", [False, True], ids=["committed", "published"])
+@pytest.mark.parametrize("case", list(_COMMITTED))
 async def test_a_revision_not_published_yet_keeps_its_address_withheld(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, published: bool
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, case: str, published: bool
 ) -> None:
-    """Fails when, under the Postgres authority, a readable revision of the target that is
-    committed but not yet published serves the address while ClickHouse holds a head the
-    caller's labels hide over a version that carries the withheld source's tag: judged
-    by ClickHouse's head alone, the target had no say, and the revision was served where
-    it is withheld once published, and where the label-blind check withholds it. The
-    withhold is judged by the authority's heads as well, with the figures held back."""
+    """Fails when, under the Postgres authority, a revision committed but not published
+    yet serves the address a get withholds once it is published. Judged by ClickHouse's
+    heads alone, a readable target revision over a hidden head gave the target, and its
+    tagged version, no say; a readable shadow revision newer than the target's document
+    gave the shadow's tagged version none; and a tagged first revision, in no ClickHouse
+    row yet, carried no tag at all. The withhold is judged by the authority's heads as
+    well, with their own tags, and the figures are held back."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    versions = [_Version(NS, 1, 1, tags=(WITHHELD,)), _Version(NS, 2, 2, removed=(REMOVED,))]
-    if published:
-        versions.append(_Version(NS, 3, 3))
+    held, revision, others = _COMMITTED[case]
+    versions = [*held, revision] if published else list(held)
     local = LocalCH(ddl("documents"), *(_insert(v, "-") for v in versions))
     monkeypatch.setattr(documents_repo, "_default_client", lambda: local)
-    world["heads"][(NS, URI)] = pg_documents.Head(_row(NS, 3), owed=not published)
+    for v in others:
+        world["heads"][(v.namespace, URI)] = _head(v, owed=False)
+    world["heads"][(revision.namespace, URI)] = _head(revision, owed=not published)
 
     async def text_at(org: str, namespace: str, at: Any, **_: Any) -> dict[str, Any]:
         return {u: {} for u in at}  # the head's row holds its text
@@ -696,110 +719,3 @@ async def test_a_withhold_check_refuses_a_scope_of_another_target(world: dict[st
         await copy_freshness.kept(held, ORG, NS, [URI], scope=other)
     with pytest.raises(ValueError, match="one target's names"):
         await documents_repo.served_tags(ORG, LabelScope(targets=(NS, "wiki")), [URI])
-
-
-# -- namespace.history_coverage ------------------------------------------------------
-
-NOW = datetime(2030, 6, 1, tzinfo=UTC)
-
-
-@pytest.fixture
-def coverage(monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]) -> dict[str, Any]:
-    """The reads of `namespace.history_coverage`, each counted where it is counted. The
-    oldest ingestion's read (`store.retained_from`) and the change counts
-    (`store.change_counts`) read every version in their ranges, `hidden` more where a
-    version the caller's labels hide is there; the oldest memory version is read
-    uncounted, as `_history_start` reads it. `readable` is what the caller's gate check
-    answers for the namespace."""
-    state: dict[str, Any] = {"hidden": 0, "readable": True}
-
-    async def admit(*_a: Any, **_k: Any) -> bool:
-        return False
-
-    async def bounds_and_heads(*_a: Any, **_k: Any) -> Any:
-        _counted(1)  # the directory leg alone
-        return {}, {}, None
-
-    async def oldest_version(*_a: Any, **_k: Any) -> int:
-        return 0
-
-    async def change_counts(*_a: Any, **_k: Any) -> dict[str, int]:
-        _counted(2 + state["hidden"])
-        return {"added": 2}
-
-    async def fence(*_a: Any, **_k: Any) -> list[Any]:
-        return []
-
-    async def shared(_org: str, _ns: str, bounds: list[int], _p: str = "") -> list[Any]:
-        return [memory_past.SharedSet() for _ in bounds]
-
-    async def reach(org: str, namespaces: list[str], **_: Any) -> Any:
-        found = list(namespaces) if state["readable"] else []
-        return found, set(), set()
-
-    async def first_acts(*_a: Any) -> tuple[None, None]:
-        return None, None
-
-    async def first_written(*_a: Any) -> None:
-        return None
-
-    async def retained_from(*_a: Any, **_k: Any) -> int:
-        _counted(1 + state["hidden"])
-        return 1_000_000_000
-
-    async def not_fenced(*_a: Any) -> bool:
-        return False
-
-    from server.erasure.app import ledger_reads
-
-    monkeypatch.setattr(pg_validation, "admit", admit)
-    monkeypatch.setattr(memory_past_store, "bounds_and_heads", bounds_and_heads)
-    monkeypatch.setattr(memory_past_store, "oldest_version", oldest_version)
-    monkeypatch.setattr(memory_past_store, "change_counts", change_counts)
-    monkeypatch.setattr(ledger_reads, "unfinished_reaching", fence)
-    monkeypatch.setattr(memory_past, "shared_at_each", shared)
-    monkeypatch.setattr(coverage_op, "reach", reach)
-    monkeypatch.setattr(skills, "first_acts", first_acts)
-    monkeypatch.setattr(namespace_guides, "first_written", first_written)
-    monkeypatch.setattr(document_past_store, "retained_from", retained_from)
-    monkeypatch.setattr(past_reads, "fenced", not_fenced)
-    monkeypatch.setattr(coverage_op, "utc_now", lambda: NOW)
-    return state
-
-
-async def _history_coverage() -> Any:
-    out = await coverage_op.handle_namespace_history_coverage(
-        NamespaceHistoryCoverageInput(org=ORG, namespace=NS, since=NOW - timedelta(days=2))
-    )
-    return out.changes, [k.retained_from for k in out.coverage.kinds or ()]
-
-
-@pytest.mark.parametrize("readable", [True, False], ids=["readable", "gate unverified"])
-@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
-async def test_a_hidden_version_moves_no_figure_of_the_history_coverage(
-    coverage: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool, readable: bool
-) -> None:
-    """Fails when `namespace.history_coverage` keeps the figures of its reads under the
-    label condition, whose rows and bytes grow with a version the caller's labels hide:
-    the ledger row and `Server-Timing` told a namespace that holds one from one that holds
-    none. Held back at the op's start, whatever the caller's gate check answers."""
-    monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    coverage["readable"] = readable
-    none = await _figures(_history_coverage)
-    coverage["hidden"] = 1
-    one = await _figures(_history_coverage)
-    assert one == none
-    assert none[1:] == ("app;dur=5", {}, True)
-
-
-@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
-async def test_the_history_coverage_of_an_org_with_no_labelled_row_keeps_its_figures(
-    coverage: dict[str, Any], world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
-) -> None:
-    """Fails when the plain filter, in an org that holds no labelled row, loses the
-    coverage's figures: no version there is hidden from any reader."""
-    monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    world["scope"], world["possible"] = PLAIN, False
-    _, timing, ledger, held = await _figures(_history_coverage)
-    assert held is False
-    assert timing.startswith("app;dur=5, ch;") and ledger["out_ch_statements"] != "0"

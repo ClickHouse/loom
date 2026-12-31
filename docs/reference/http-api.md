@@ -605,15 +605,12 @@ Loom omits the database details from `Server-Timing` if the request:
   `knowledge.source.inspect`, `knowledge.source.locate` and the drafts `knowledge.get` and
   `knowledge.list` serve do) under such a label scope;
 - lists, counts or searches a namespace under a label scope that can leave out a row;
-- calls `namespace.history_coverage` under a label scope that can leave out a version of
-  the namespace;
 - or, in an org that may hold a labelled row, reads memory by key, id or block, such links,
   or such a document or head, or lists, counts or searches a namespace, at all, a write's
   read of a key's head or versions, a write's read of the documents it cites, a change
   request's settling, a dictionary facet's read of live versions, a links read's head read
-  and a native withhold's check of an address included, calls `namespace.history_coverage`,
-  or makes a knowledge write by address ([reading labelled
-  rows](../architecture/labels.md#reading-labelled-rows)).
+  and a native withhold's check of an address included, or makes a knowledge write by
+  address ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
 narrowed or marked request. The row of a held request, one that Loom omits them for in the
