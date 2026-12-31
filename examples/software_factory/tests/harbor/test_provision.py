@@ -95,19 +95,26 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(writes, ["_backfill", "_compile", "_backfill", "_compile"])
         self.assertEqual(provision._rpc.call_args.args[1]["compiler_snapshots"], {head: snapshot})
 
-    def test_history_notes_declare_content_from_outside_loom(self):
-        token = self.root / "setup.token"
-        token.write_text("setup token")
+    def test_history_notes_declare_outside_content_through_one_token_per_slot(self):
         provision = Mock()
-        provision._mint_setup.return_value = provision._mint.return_value = token
-        provision._source.return_value = ("b" * 40, {"src/a.py": "source"})
-        notes = []
+        minted = {}
 
-        def api(operation, body, token, *, phase):
-            if operation != "memory.set":
-                return {}
-            notes.append(body)
-            raise RuntimeError("Reached the first note")
+        def mint(org, roles, name):
+            minted[name] = roles
+            path = self.root / (name + ".token")
+            path.write_text(name)
+            return path
+
+        provision._mint.side_effect = mint
+        provision._mint_setup.side_effect = lambda org, namespaces, name: mint(org, {}, name)
+        provision._source.return_value = ("b" * 40, {"src/a.py": "source"})
+        provision._gets.side_effect = RuntimeError("Reached the read-back")
+        writes = []
+
+        def api(operation, body, credential, *, phase):
+            if operation == "memory.set":
+                writes.append((body["namespace"], credential, body["labels"]))
+            return {}
 
         provision._api.side_effect = api
         note = {
@@ -122,9 +129,12 @@ class ProvisioningContracts(unittest.TestCase):
             "org": "org",
             "namespace": "code",
             "index_tier": "treesitter",
-            "memory_slots": [{"order": 2, "arm": "loom-treesitter-memory"}],
+            "memory_slots": [
+                {"order": 2, "arm": "loom-treesitter-memory"},
+                {"order": 7, "arm": "loom-treesitter-memory"},
+            ],
         }
-        with self.assertRaisesRegex(RuntimeError, "Reached the first note"):
+        with self.assertRaisesRegex(RuntimeError, "Reached the read-back"):
             Provisioner._prepare_group(
                 provision,
                 "task:treesitter",
@@ -132,14 +142,16 @@ class ProvisioningContracts(unittest.TestCase):
                 {"task": {"source_roots": ["src"]}},
                 {"task": {"data": {"kind": "historical-snapshot", "history_events": [note]}}},
                 [],
-                {"2": {"repository_tag": "repo:task"}},
+                {"2": {"repository_tag": "repo:task"}, "7": {"repository_tag": "repo:task"}},
                 {},
                 {},
                 {"task": "source.git"},
                 {},
                 {},
             )
-        self.assertEqual(notes[0]["labels"], [])
+        self.assertEqual(writes, [("memory-2", "seed-code-2", []), ("memory-7", "seed-code-7", [])])
+        self.assertEqual(minted["seed-code-2"], {"memory-2": "writer"})
+        self.assertEqual(minted["seed-code-7"], {"memory-7": "writer"})
 
     def test_namespace_installer_and_attempt_tokens_use_distinct_claim_shapes(self):
         from examples.software_factory.harbor.native_setup import external
