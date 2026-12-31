@@ -5348,9 +5348,10 @@ tombstoned one included.
   which it joins by request id (`insights.store.usage_measures`), so that compute still
   follows those documents.
 - **Batch writes.** When a caller cannot read a head in the target, the batch path of
-  `knowledge.bulk_add` treats that head as a single write does. It splits all the heads
-  once. An entry’s conflict, `unchanged` under `replace`, refusal and inherited columns
-  name no such head. The batch needs no `labels.over_other_side` check under its claims.
+  `knowledge.bulk_add` treats that head as a single write does. Each visibility check
+  considers the heads together (`writes._seen_all`). An entry's conflict, `unchanged`
+  under `replace`, refusal and inherited columns name no such head. The batch needs no
+  `labels.over_other_side` check under its claims.
   It writes plain entries into the target alone, which holds no kept version, since a
   kept label stores apart. A batch call whose label scope leaves out rows of the target
   (`LabelScope.leaves_out`), so that a head there may be hidden from its caller, reads the
