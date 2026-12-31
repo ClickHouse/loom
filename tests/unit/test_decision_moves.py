@@ -478,12 +478,12 @@ def test_a_copy_written_short_copies_no_edge_and_is_removed(world: _World) -> No
 def test_a_copy_whose_asks_label_no_shadow_holds_fails_and_is_removed(
     world: _World, monkeypatch: pytest.MonkeyPatch, filed: str
 ) -> None:
-    """Fails when a move goes on past a labelled ask whose label set neither the source's
-    shadow nor the target's holds, whose copy no label erasure would find, or leaves at
-    the target what it copied before the label read failed: the ask the source held at
-    the first read (`before`) or one the target's read finds after the copy (`during`).
-    The move ends `failed` with no edge, link or purge of the source, and the copy goes
-    under the lease."""
+    """Fails when a move goes on past a labelled ask, held by the source at the first read
+    (`before`) or found at the target after the copy (`during`), whose label set neither
+    the source's shadow nor the target's holds, so no label erasure would find its copy;
+    or when it leaves at the target what it copied before the label read failed. The move
+    ends `failed` with no edge, link or purge of the source, and its copy is removed under
+    the move's lease."""
     ask = AskLabel(("r#5",), 7)
     read: list[tuple[str, int]] = []
 
@@ -502,6 +502,7 @@ def test_a_copy_whose_asks_label_no_shadow_holds_fails_and_is_removed(
     assert ("rows" in _names(world)) == (filed == "during")
     assert not {"edges", "audit", "links", "purge"} & set(_names(world))
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
+    assert _names(world).count("lease") == 1
     assert (world.target_versions, world.records_there) == ([], False)
 
 

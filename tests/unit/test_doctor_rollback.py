@@ -230,7 +230,11 @@ def test_a_target_that_reads_an_asks_label_checks_nothing_more() -> None:
     assert ch.sent == []
 
 
-@pytest.mark.parametrize("target", [CAPTURE_TURNS_MIGRATION, CHANGE_LABELS_MIGRATION - 1])
+@pytest.mark.parametrize(
+    "target",
+    [CAPTURE_TURNS_MIGRATION, CHANGE_LABELS_MIGRATION - 1],
+    ids=["capture-turns", "below-this-release"],
+)
 def test_below_the_ask_label_release_a_labelled_ask_fails(target: int) -> None:
     """A build that reads no ask's label would show the asked text to every reader of the
     memory and accept a waiting one under the deciding person's label alone. A decision
