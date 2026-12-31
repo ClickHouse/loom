@@ -126,7 +126,7 @@ from typing import Any
 
 from loom import cli_fields, cli_output, cli_run_ref, cli_runs_active
 from loom.cli_apply import add_apply_flags
-from loom.cli_curator import _line, _plural, _session, _session_options
+from loom.cli_curator import _LABELS_MAY_HIDE, _line, _plural, _session, _session_options
 from loom.cli_docs import Stop
 from loom.cli_person import (
     LINK_SOURCE_WORDS,
@@ -170,7 +170,7 @@ GOAL_CHARS = 60
 KEYS_SHOWN = 20
 # What `show` prints for a curator pass whose figures the server withholds: when it closed,
 # how long it ran and its metadata but its mode.
-WITHHELD = "withheld: your labels may hide a row of the namespace"
+WITHHELD = f"withheld: {_LABELS_MAY_HIDE}"
 # The most characters of a metadata value `show` prints.
 VALUE_CHARS = 120
 # The longest source `run.grade` takes.

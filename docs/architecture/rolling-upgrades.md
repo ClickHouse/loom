@@ -34855,12 +34855,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no caller is served the figures. To any other caller, one whose label state cannot
       be read included, N serves a pass row with `completed_at` "", `duration_ms` 0,
       `metadata` holding only `mode` and `counts_withheld: true`, answers `run.get`'s
-      `elapsed_seconds` 0, and sorts the pass as 0 ms in `duration_desc` and
-      `duration_asc`. N-1 serves every pass row whole to every viewer
-      of the namespace and sorts it by its stored duration. While both builds serve, such
-      a caller reads a pass's figures, and the order they put it in, from an N-1 replica
-      and not from an N one, so the window serves nothing N-1 did not serve before the
-      upgrade. A client that ignores the field, N-1's dashboard and `loom runs show`
+      `elapsed_seconds` 0, sorts the pass as 0 ms in `duration_desc` and
+      `duration_asc`, and holds back the answer's store figures. N-1 serves every pass
+      row whole to every viewer of the namespace, sorts it by its stored duration and
+      holds no store figure back for it. While both builds serve, such a caller reads a
+      pass's figures, and the order they put it in, from an N-1 replica and not from an
+      N one, so the window serves nothing N-1 did not serve before the upgrade. A client that ignores the field, N-1's dashboard and `loom runs show`
       among them, shows such a pass with a duration of 0 and its mode as its only
       metadata; N's clients read a missing `counts_withheld` as false. `fields` keeps the
       mark on N; N-1 refuses `counts_withheld` as a name in `fields`, so no client of N

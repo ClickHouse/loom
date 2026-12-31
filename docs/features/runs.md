@@ -2731,9 +2731,9 @@ these shapes stores the brief and fills no summary.
 addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a pass's
 row to whoever may read the namespace's runs, and its figures only to a reader whose
 labels hide no row of the namespace ([withheld figures](#withheld-figures-of-a-pass)).
-Neither curator row is an agent's work, so
-three reads leave both out: `run.list(grade="ungraded")`, the run count of
-`namespace.inventory`, and the runs manifest of a context pack.
+Neither curator row is an agent's work, so three reads leave both out:
+`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
+manifest of a context pack.
 
 ### Curator passes
 
@@ -2784,15 +2784,20 @@ with `completed_at` empty, `duration_ms` 0, `metadata` holding only `mode`, and
 `counts_withheld: true`. The row's id, agent, user, session, goal, environment, status
 and start are served as stored. `run.get` answers `elapsed_seconds` 0 for it. A sort by
 duration places such a pass as a run of 0 ms, so the order of a page says nothing of how
-long a pass ran, and `fields` keeps `counts_withheld` whatever it names. The decision is
-read from the reader's label state before the ledger is read: by `run.list` on every
-call, and by `run.get` when the id has a pass's shape. No other run's row carries
-`counts_withheld`.
+long a pass ran, and `fields` keeps `counts_withheld` whatever it names. The answer's
+`Server-Timing` leaves out the statements' figures, which grow with the row's metadata.
+The decision is read from the reader's label state before the ledger is read: by
+`run.list` on every call, and by `run.get` when the id has a pass's shape. No other
+run's row carries `counts_withheld`.
+
+The status is still served, as `curator.status` serves it, and it turns from `active`
+when the pass closes. A reader who polls `run.list(status="active")` therefore learns
+when a pass closed, and so how long it ran, to within the poll's interval.
 
 `loom runs show` prints a `figures` line under the start of such a pass, `withheld: your
-labels may hide a row of the namespace`, and `withheld` as its elapsed time. In the dashboard its
-duration reads "withheld", and its replay says "Figures withheld: your labels may hide a
-fact or document of this namespace."
+labels may hide a row of the namespace`, and `withheld` as its elapsed time. In the
+dashboard its duration reads "withheld", and its replay says "Figures withheld: your
+labels may hide a fact or document of this namespace."
 
 ## A link to a run
 

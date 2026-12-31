@@ -92,8 +92,10 @@ const ReviewBriefDrawer = lazy(() =>
   import("./code/ReviewBriefDrawer").then((m) => ({ default: m.ReviewBriefDrawer })),
 );
 
-// The eleven fields a run row reads of those a run carries; the replay reads the rest
-// (the request, the expected outcome, the response, the confidence) from run.get.
+// The eleven fields a run row asks for of those a run carries; the replay reads the rest
+// (the request, the expected outcome, the response, the confidence) from run.get. The row
+// also reads `counts_withheld`, which run.list sends whatever `fields` names, so it is not
+// named here: a build that does not know it refuses it as a name.
 export const RUNS_FIELDS = [
   "run_id",
   "agent",

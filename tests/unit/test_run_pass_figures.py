@@ -10,13 +10,14 @@ status, start and mode with `counts_withheld`."""
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
-from server.core import label_scope, naming
+from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
 from server.settings import settings
 from server.tasks.api.models_run import RunGetInput, RunListInput
@@ -41,7 +42,9 @@ PASS = pass_run_id(int((STARTED - datetime(1970, 1, 1)).total_seconds()))
 AGENT_RUN = "r-of-an-agent"
 
 # Scopes that may hide a row of the namespace: a lapsed removal the caller does not hold,
-# a label state that could not be read, and a set of the shadow the caller does not read.
+# a label state that could not be read, a set of the shadow the caller does not read, and
+# a shadow none of whose sets the caller reads. The last reads no label column, so no
+# other read of `run.get` holds its store figures back.
 HIDES_REMOVAL = LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)}, unheld={NS: (REMOVAL,)})
 UNREAD = LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True)
 MISSES_SET = LabelScope(
@@ -49,9 +52,11 @@ MISSES_SET = LabelScope(
     shadows={SHADOW: (READ_SET,)},
     loaded={SHADOW: frozenset({READ_SET, READ_SET + 1})},
 )
+READS_NO_SET = LabelScope(targets=(NS,), loaded={SHADOW: frozenset({READ_SET})})
 READS_EVERY_SET = LabelScope(
     targets=(NS,), shadows={SHADOW: (READ_SET,)}, loaded={SHADOW: frozenset({READ_SET})}
 )
+PLAIN = LabelScope(targets=(NS,))
 
 
 @pytest.fixture(autouse=True)
@@ -161,23 +166,43 @@ class _FakeCH:
         return self.rows if "FROM loom.agent_runs" in sql else []
 
 
-async def _served(hidden: bool, caller: bool = True) -> tuple[dict[str, Any], ...]:
-    """The pass's row as `run.list` serves it, the agent's run beside it, and the pass as
-    `run.get` serves it, with its elapsed time."""
+@dataclass(frozen=True)
+class _Answers:
+    """What `run.list` and `run.get` of the pass answered, whole, and whether each held
+    its store figures back (`request_work.store_parts_withheld`)."""
+
+    listed: dict[str, Any]
+    got: dict[str, Any]
+    held: tuple[bool, bool]
+
+    def rows(self) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        """The pass's row as `run.list` serves it, the agent's run beside it, and the
+        pass as `run.get` serves it."""
+        passed, agent = self.listed["runs"]
+        return passed, agent, self.got["run"]
+
+
+async def _served(hidden: bool, caller: bool = True) -> _Answers:
+    """Each op called in a request of its own, as the transport binds one."""
     ch = _FakeCH([_pass_row(hidden), _agent_row()])
     viewer = principal("viewer", org=ORG, namespaces=(NS,)) if caller else None
     with patch.object(h, "get_client", return_value=ch), acting_as(viewer):
-        listed = await h.handle_run_list(RunListInput(org=ORG, namespace=NS))
-        got = await h.handle_run_get(RunGetInput(org=ORG, namespace=NS, run_id=PASS))
-    passed, agent = (r.model_dump(mode="json") for r in listed.runs)
+        with request_work.bind(request_work.RequestWork()):
+            listed = await h.handle_run_list(RunListInput(org=ORG, namespace=NS))
+            list_held = request_work.store_parts_withheld()
+        with request_work.bind(request_work.RequestWork()):
+            got = await h.handle_run_get(RunGetInput(org=ORG, namespace=NS, run_id=PASS))
+            get_held = request_work.store_parts_withheld()
     assert got.run is not None
-    return passed, agent, got.run.model_dump(mode="json"), {"elapsed": got.elapsed_seconds}
+    return _Answers(
+        listed.model_dump(mode="json"), got.model_dump(mode="json"), (list_held, get_held)
+    )
 
 
 @pytest.mark.parametrize(
     "scope",
-    [HIDES_REMOVAL, UNREAD, MISSES_SET],
-    ids=["removal unheld", "label state unread", "a shadow set unread"],
+    [HIDES_REMOVAL, UNREAD, MISSES_SET, READS_NO_SET],
+    ids=["removal unheld", "label state unread", "a shadow set unread", "no shadow set read"],
 )
 async def test_a_pass_row_serves_no_figure_where_labels_may_hide_a_row(
     monkeypatch: pytest.MonkeyPatch, scope: LabelScope
@@ -185,61 +210,74 @@ async def test_a_pass_row_serves_no_figure_where_labels_may_hide_a_row(
     """Two worlds, with and without a pending proposal the caller is not served: fails
     when `run.list` or `run.get` tells the caller how the pass ended, when it closed, how
     long it ran, what it counted, the model calls and their cost, the proposals its
-    opinions name, or its questions and corrections. Each differs between the two worlds,
-    so a caller whose label scope may hide a row reads the same row in both: its id,
-    agent, goal, status, start and mode, marked `counts_withheld`. The agent's run beside
-    it keeps its own figures."""
+    opinions name, or its questions and corrections, in any field of either answer, or
+    when either keeps its store figures, which grow with the metadata the ledger read
+    takes. Each differs between the two worlds, so a caller whose label scope may hide a
+    row reads the same answers in both: the pass's id, agent, goal, status, start and
+    mode, marked `counts_withheld`. The agent's run beside it keeps its own figures."""
     _scoped(monkeypatch, scope)
     with_hidden = await _served(hidden=True)
     without = await _served(hidden=False)
     assert with_hidden == without
-    passed, agent, got, elapsed = with_hidden
+    assert with_hidden.held == (True, True)
+    assert with_hidden.listed["total"] == 2
+    passed, agent, got = with_hidden.rows()
     for row in (passed, got):
         assert row["counts_withheld"] is True
         assert (row["completed_at"], row["duration_ms"]) == ("", 0)
         assert row["metadata"] == {"mode": "assist"}
         assert (row["run_id"], row["agent"], row["goal"]) == (PASS, PASS_AGENT, PASS_GOAL)
         assert (row["status"], row["started_at"]) == ("completed", "2026-09-11T12:00:00.000Z")
-    assert elapsed == {"elapsed": 0}
+    assert with_hidden.got["elapsed_seconds"] == 0
     assert "counts_withheld" not in agent
     assert (agent["duration_ms"], agent["metadata"]) == (9000, {"pr": 7})
 
 
-@pytest.mark.parametrize("scope", [READS_EVERY_SET, None], ids=["reads every set", "no caller"])
+@pytest.mark.parametrize(
+    "scope", [READS_EVERY_SET, PLAIN, None], ids=["reads every set", "no label set", "no caller"]
+)
 async def test_a_caller_whose_labels_hide_no_row_reads_the_pass_figures(
     monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None
 ) -> None:
     """Fails when the figures are withheld from a caller whose label scope keeps every row
     of the namespace and of its shadow, or from a request with no caller: each reads the
-    row as the worker wrote it, with no `counts_withheld`."""
+    row as the worker wrote it, with no `counts_withheld`, and the decision holds no
+    store figure back. `run.get`'s read of the run's decisions holds them back by its own
+    rule under a scope that reads a label column."""
     _scoped(monkeypatch, scope)
-    passed, _agent, got, elapsed = await _served(hidden=True, caller=scope is not None)
+    answers = await _served(hidden=True, caller=scope is not None)
+    assert answers.held == (False, scope is not None and scope.reads_labels)
+    passed, _agent, got = answers.rows()
     stored = json.loads(_pass_row(True)["metadata"])
     for row in (passed, got):
         assert "counts_withheld" not in row
         assert row["metadata"] == stored
         assert (row["completed_at"], row["duration_ms"]) == ("2026-09-11T12:00:16.500Z", 16_500)
-    assert elapsed == {"elapsed": 16}
+    assert answers.got["elapsed_seconds"] == 16
 
 
 async def test_a_label_state_that_fails_to_load_withholds(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a label scope that cannot be loaded for the decision serves the figures,
-    or fails the read: the answer is the one for a caller whose labels may hide a row,
-    even where a later load would have kept every row."""
+    """Fails when a label scope that cannot be loaded for the decision serves the figures
+    or the store figures, or fails the read: the answer is the one for a caller whose
+    labels may hide a row, even where a later load would have kept every row."""
     calls: list[str] = []
 
     async def failing_once(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         calls.append(org)
         if len(calls) == 1:
             raise RuntimeError("label state read failed")
-        return READS_EVERY_SET
+        return PLAIN
 
     for read in ("list", "get"):
         calls.clear()
         monkeypatch.setattr(label_scope, "_loader", failing_once)
         ch = _FakeCH([_pass_row(True), _agent_row()])
         viewer = principal("viewer", org=ORG, namespaces=(NS,))
-        with patch.object(h, "get_client", return_value=ch), acting_as(viewer):
+        with (
+            patch.object(h, "get_client", return_value=ch),
+            acting_as(viewer),
+            request_work.bind(request_work.RequestWork()),
+        ):
             if read == "list":
                 listed = await h.handle_run_list(RunListInput(org=ORG, namespace=NS))
                 row, agent = listed.runs
@@ -248,6 +286,7 @@ async def test_a_label_state_that_fails_to_load_withholds(monkeypatch: pytest.Mo
                 got = await h.handle_run_get(RunGetInput(org=ORG, namespace=NS, run_id=PASS))
                 assert got.run is not None
                 row = got.run
+            assert request_work.store_parts_withheld(), read
         assert row.counts_withheld, read
         assert (row.metadata, row.duration_ms, row.completed_at) == ({"mode": "assist"}, 0, "")
 

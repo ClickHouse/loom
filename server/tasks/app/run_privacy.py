@@ -22,7 +22,7 @@ from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.memory.app.provenance import session_owner
 from server.memory.domain import curator as codes
 from server.memory.domain.fact_scope import person_tag
@@ -91,22 +91,30 @@ async def serves_pass_figures(org: str, namespace: str) -> bool:
     """Whether the caller is served the figures of a curator pass's row of `(org,
     namespace)` (`curator.pass_figures_served`), decided by its label state alone, before
     the ledger is read. A label scope that cannot be loaded serves none, and marks the
-    answer the server's."""
+    answer the server's. A caller served none has the request's store figures held back
+    too (`request_work.withhold_store_parts`): the bytes the ledger read takes grow with
+    the pass row's metadata, its questions and its opinions' proposal ids."""
     try:
         scope = await label_scope.scope(org, [namespace])
     except Exception as e:  # noqa: BLE001 — an unread label state withholds the figures
         log.warning("run ledger: label scope of %s unread: %s", namespace, e)
         note_answered_unverified()
-        return False
-    return codes.pass_figures_served(scope, namespace)
+        served = False
+    else:
+        served = codes.pass_figures_served(scope, namespace)
+    if not served:
+        request_work.withhold_store_parts()
+    return served
 
 
 def withhold_pass_figures(runs: Sequence[RunRow]) -> None:
     """Withhold the figures of each curator pass among `runs`, by its id's shape, for a
     caller `serves_pass_figures` answers False for: when the pass closed and how long it
     ran, and every key of its metadata but those `curator.PASS_KEPT_METADATA` names, the
-    row then marked `counts_withheld`. Its id, agent, goal, status and start stay: its
-    schedule decided them, as it did the mode."""
+    row then marked `counts_withheld`. Its id, agent, goal and start stay, as its schedule
+    decided them and the mode. Its status stays as `curator.status` serves it: it turns
+    from `active` when the pass closes, so a caller who polls for it learns the close
+    within the poll's interval."""
     for run in runs:
         if not is_pass_run_id(run.run_id):
             continue
