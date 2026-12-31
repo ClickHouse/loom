@@ -1637,10 +1637,10 @@ async def read_versions(
     asked whole and every other with no text, in one statement for each slice of the
     versions asked that fits one form field (`store.versions_naming`). The bounds, the
     heads and the directory row are read once, at the highest version asked
-    (`bounds_and_heads`). So the statements a request sends depend on the versions it
-    asks alone, never on how many versions a key holds or whether the request may read
-    them. A version the history no longer holds, and a key those guards hide, answer as
-    a version that never existed. A version of `guards` is read for the guards of its key
+    (`bounds_and_heads`). So the statements that read the versions depend on the
+    versions it asks alone; the refusal probe's follow the answers, as for a read by key.
+    A version the history no longer holds, and a key those guards hide, answer as a
+    version that never existed. A version of `guards` is read for the guards of its key
     alone: it is judged as the others are, over the key's versions at or below it, and
     its text is not read. `started_s` is when the request began reading: an erasure
     unfinished then, or finished since, fences. Nothing is written. A store, a ledger or
@@ -1654,7 +1654,7 @@ async def read_versions(
     ids = list(dict.fromkeys(key for key, _ in asked))
     highest = max((version for _, version in asked), default=0)
     with sequential_reads():
-        versions = (
+        asked_rows = (
             await store.versions_naming(org, namespace, asked, whole=set(asked) - bare, scope=scope)
             if asked
             else {}
@@ -1668,7 +1668,7 @@ async def read_versions(
         bounds,
         heads,
         registration,
-        asked_rows=versions,
+        asked_rows=asked_rows,
     )
     answers, window, _ = await _guarded(
         org,
