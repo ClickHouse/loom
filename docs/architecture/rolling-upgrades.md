@@ -34536,6 +34536,84 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_repo_config_inheritance.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1311. **The audit rows of a source's stored copies, of the decision cascade, of the extractor's
+      placements, said times, settles, moves and re-derivation receipts, and of the
+      `decision.record` and `memory.delete_version` rows of `loom decisions extract` carry the
+      label of the row they name** (no migration, no setting, no stored form, no wire field;
+      `audit_label.with_labels`, `source_worker_turns.write_copy`, `ingest_lane._audited`,
+      `decision_cascade_acts.Batch.labelled`, `decision_current.audit_version`,
+      `decision_purge.settle_versions`, `decision_rederive.after_purge`,
+      `decision_rederive.purged_whole`, `decision_moves._audit_moved`,
+      `decision_extract._audit`). N's `knowledge.source.worker.put` row of a copy that carries a
+      removal entry, and its `knowledge.source.worker.put_batch` row of a call that stored one,
+      carry that copy's label in `row_labels`. N's `decision.cascade` rows carry the label of
+      the decision's head as the pass read it; a row about a key whose head the pass did not
+      read names no document and carries no label, where N-1 names the document in it. N's
+      `decision.version` rows of a version or a proposal a placement wrote, of a said time it
+      stored, of a settle the extractor wrote, of a settle of the cascade, a narrowing or a
+      re-derivation's expiry, of the re-derivation receipts of the versions the cascade or a
+      narrowing purges, and of a decision a narrowing or a widening moved carry the label of the
+      decision's row. So do the `decision.record` and `memory.delete_version` rows of
+      `loom decisions extract`, a record row taking the label of the row the write stored. N-1
+      writes these rows with no label where no note of the request reaches the row they name:
+      the rows of a copy, the rows of a keep, of a retire over a tombstone already in and of the
+      second phase of a privacy delete, a cascade's or a narrowing's settle that leaves the row
+      as it is, the re-derivation receipts of a cascade's or a narrowing's purge, a move's row
+      once its retry finds the source's rows gone, and every placement, said time, settle,
+      record and delete row of `loom decisions extract`. Every reader of the namespace is served
+      those. Both builds judge `row_labels` the same way, so a row is served alike by either
+      build, and only the rows each build writes differ. Rows already written, by N-1 or before
+      the upgrade, are not rewritten and stay served to every reader of their namespace. A
+      rollback needs no step, since N-1 judges the rows N wrote by their labels, and no operator
+      step is needed. N's side is checked by `tests/unit/test_source_worker_ops.py`,
+      `tests/unit/test_source_worker_put_batch.py`, `tests/unit/test_decision_cascade_legs.py`,
+      `tests/unit/test_decision_lineage_write.py`,
+      `tests/unit/test_decision_cascade_versions.py`, `tests/unit/test_decision_revision.py`,
+      `tests/unit/test_decision_rederive.py`, `tests/unit/test_decision_narrowing.py`,
+      `tests/unit/test_decision_moves.py`, `tests/unit/test_decision_extract.py` and
+      `tests/unit/test_decision_ops.py`; the mixed-version gate does not check this rule.
+
+1312. **A redaction keeps the reason an expiry stamped on the version it anonymized** (no
+      migration, no setting, no wire field; `redaction._REDACTED_REASON`,
+      `pg_memory._scrubbed_row`, `redaction_lineage.caller_redaction_reason`). An
+      `anonymize` expiry stamps the version it writes with a `redaction_reason` that
+      starts with `expired:anonymize`, and a later copy of that version, such as a
+      delete's tombstone, carries the stamp. N's `memory.redact` of that version, once it
+      is no longer the key's live head, scrubs it and each such copy it reaches, stamps
+      them with the call's time and keeps their reason as stored, in `loom.memory` and
+      `loom.memory_versions` and, under the Postgres memory authority, in the heads and
+      the revision journal. Under that authority the version's `loom.memory_redactions`
+      row keeps the call's time and reason; under ClickHouse alone the call's reason for
+      such a version is not stored, and the call's audit row keeps its length. A replay of
+      the redaction after a restore of the Postgres memory authority takes its reason from
+      the one the row stores, since the row holds no other. N refuses a `reason` that
+      starts with `expired:anonymize` (422 `VALIDATION_FAILED`). N-1 does not apply this
+      rule: send a redaction of a version an expiry anonymized once every replica runs N.
+      A rollback needs no step. `tests/unit/test_redact_anonymized_version.py` checks N's
+      side; the mixed-version gate does not check this rule ([scrubbing
+      history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
+1313. **A version a call names is fenced as a read by key of that version** (no migration,
+      no setting, no wire field, no stored form; `app.past_time.read_versions`,
+      `past_time.versions_naming`). N reads each version a call names, a run's revision in
+      `run.reliance` with content and a version the marks of a replaced decision compare,
+      at itself: its key's versions at or below it, up to 256 under each name, as
+      `memory.get` with `version` reads them, in versions statements whose number depends
+      on the versions named alone. N-1 reads every key once at the highest version named,
+      reads a key again at a lower version named where that first page under a name whose
+      head the request may read is full, versions the request may not read counted, and
+      judges each version over what both reads hold at or below it. The erasure fence
+      judges a version over its key's versions under every name, so under a user's
+      unfinished erasure the builds can differ where a page reaches a version a
+      consolidation wrote: N-1 drops a version above a full page whose key it read again
+      at a lower version whose page reaches one, and serves a lower version of a key it
+      did not read again at that version, whose page under a name whose head the request
+      may not read reaches one below that name's first page. N serves the first and drops
+      the second, as `memory.get` of each version does on either build. Neither build
+      stores anything for this, so a rollback restores N-1's answers and needs no step;
+      `tests/unit/test_past_time_guard.py` and `tests/unit/test_past_time_name_lines.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1311. **`knowledge.source.list` counts an admin grant it could not verify as the server's
       failure** (no migration, no setting, no stored form, no wire field;
       `sources._WorkerViewer.list_admin`). On a request not narrowed to an audience, N

@@ -167,6 +167,28 @@ def test_an_audit_row_that_sets_its_labels_keeps_them(bag: request_work.RequestW
     assert audit_label.stored_subject(ORG, TARGET, "plan") == "plan"
 
 
+def test_a_subject_given_the_label_of_a_row_it_names_keeps_the_noted_labels_too(
+    bag: request_work.RequestWork,
+) -> None:
+    """Fails when a subject given the label of a row no note reaches (a decision beside
+    its document's address hash) drops the labels the request noted of the rows it names
+    by a value, holds an entry twice, or, given no label, sets the field, which would keep
+    the noted labels off it."""
+    audit_label.note(LABELLED)
+    subject = {"memory_key": "plan", "address_sha256": "ab" * 32}
+    given = audit_label.with_labels(ORG, TARGET, subject, [REMOVED, None, REMOVED])
+    assert given == {**subject, audit_label.FIELD: [REMOVED, LABEL]}
+    assert audit_label.stored_subject(ORG, TARGET, given) == given
+    plain = audit_label.with_labels(ORG, TARGET, subject, [audit_label.label_of(PLAIN)])
+    assert plain == subject
+    assert audit_label.stored_subject(ORG, TARGET, plain) == {**subject, audit_label.FIELD: [LABEL]}
+    unread = audit_label.unread_entry(TARGET)
+    assert audit_label.with_labels(ORG, TARGET, {"k": "x"}, [unread]) == {
+        "k": "x",
+        audit_label.FIELD: [unread],
+    }
+
+
 def test_outside_a_request_nothing_is_noted() -> None:
     with request_work.bind(None):
         audit_label.note(LABELLED)
