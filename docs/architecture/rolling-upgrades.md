@@ -31926,6 +31926,90 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_targets.py` checks N's side; the mixed-version gate does not
       check this rule.
 
+1216. **A copy rule's run with nobody present reads its source as the rule's owner reads
+      it now** (no migration, no setting; no wire field added or removed; no stored row
+      changes shape). On N, a run with nobody present reads its candidates, and its write
+      reads each source again, in the owner's label scope
+      (`copy_rule_standing.owner_scope`): a row whose removal lapsed is a candidate only
+      where the gate admits the owner to the removed namespace, and no row that carries a
+      removal is one while the org's removals are past their bound. A run whose owner's
+      label scope cannot be checked, its removals unread or a gate check unverified, is
+      recorded `failed`, `standing_unverified`, and reads no row. A requested run reads in
+      the requester's label scope too, and under the Postgres memory authority a newer
+      head the scope leaves out is no candidate. The owner's standing takes the gate's
+      label step: it asks viewer on each namespace the source's or the destination's
+      default label names, refused `owner_lost_access` when the owner lacks one, and a
+      restricted one answers `restricted`. N's `audit.list`, namespace snapshot audit tail
+      and `erasure.export` answer a `memory.copy_rule.run` audit row's counts over the
+      source only to a reader of the source who holds every removal entry of it, and serve
+      every other reader of the destination the row without them. A match that carries no
+      removal entry takes its key and its place in the rule's bound before one that
+      carries a removal, and N writes the matches in that order: the place of a write it
+      refuses goes to the next deferred match in that order, a plain one before one that
+      carries a removal (`copy_rules._proposals`). A requester who does not read the
+      source is answered only the proposals every reader of the destination reads
+      (`rows`, `applied`), and its `failed` is zero. A requested run whose label scope or
+      label state is unverified, the requester's of the source or the destination's, is
+      recorded `failed`, `standing_unverified`. The run record's `failed` counts only the
+      failed writes of memories that carry no removal entry, and `memory.copy_rule.list`
+      answers it only to a reader of the source; `failed` is among the subject fields the
+      audit projection withholds. N records a run `waiting` when the rule held its bound
+      of undecided proposals as it started (`Evaluated.bound_full`), whether or not a
+      match was deferred. While both builds serve, N-1's standing takes no label step, so
+      a rule's last run can flip between `refused` and `ran` as the worker's leader or the
+      replica a request reaches changes build. The worker on an N-1 leader reads the
+      source in the plain filter, and a requested run on an N-1 replica reads it in the
+      requester's label scope alone and names that requester every proposal it wrote, so
+      a run N-1 makes can propose a row that N leaves out. N-1 takes keys and places in
+      the bound in candidate order alone, and writes the matches, and hands a refused
+      write's place to the next deferred match, in candidate order, so a plain match
+      written on N can be deferred on N-1 behind one that carries a removal. An N-1
+      replica serves a run row's counts over the source to every reader of the source,
+      whatever removal entries of the source it lacks. An N-1 replica answers a requester
+      who does not read the source the run's whole `failed`. It records a requested run
+      whose requester's label scope is unverified as `ran`, and one whose label state
+      went unread as `failed`, `error` or `usage_unavailable`, where N records `failed`,
+      `standing_unverified`. An N-1 run records `failed` over every failed write, and
+      `waiting` only when the bound had no room and a match was deferred
+      (`Evaluated.full`), so a run that starts with a full bound and finds no new match is
+      `ran` on N-1 and `waiting` on N. That row is served until the rule's next run; N-1's
+      list and audit projection serve `failed` to every viewer of the destination, from a
+      row either build wrote. A run's copy keeps each removal its source carries on both
+      builds (`labels.label_for_copy`), so the copy is served to no reader the removal
+      leaves out. Every run follows the rule once every process runs N. The release before
+      N holds copy rules and labels, so a rolling upgrade from it shares this window. No
+      operator step is needed. A rollback needs no step: no stored row changes shape, and
+      either build reads a run row the other wrote. `tests/unit/test_copy_rule_run.py`,
+      `tests/unit/test_copy_rule_unattended.py`, `tests/unit/test_copy_rule_standing.py`,
+      `tests/unit/test_copy_rule_preview.py`,
+      `tests/unit/test_copy_rule_audit_projection.py`,
+      `tests/unit/test_namespace_snapshot.py` and `tests/unit/test_label_scope.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1217. **`knowledge.restore` judges an address under the target and its derived shadow** (no
+      migration, no setting, no stored form, no wire field; `restore._served_row`,
+      `store.restores_after`). N reads the newest row under both names and judges them as
+      `documents.label_split` does, leaving out a person's kept version its caller is not
+      served: it restores a document deleted in the shadow there, or the shared document
+      beside such a kept version, and where a deleted row under one name stands beside a
+      live document under the other it answers `live`, or as an empty address for a caller
+      the live document's label leaves out, and writes nothing. N-1 reads the target alone:
+      it answers a document deleted in the shadow as an empty address, and restores the
+      target's tombstone beside a live document in the shadow, such as the one a labelled
+      write leaves there, so the address then holds a live document under each name, and
+      restores a shared document a person deleted while their kept version is live, which N
+      answers that person `live` with the kept version. While both serve, a restore N-1
+      answers can leave such a pair; reads resolve it by the served document
+      (`source_claims.served_document`), and the address's next `knowledge.delete` removes
+      both. A row N restored in the shadow is one N-1 reads as any shadow row. N files that
+      restore's record under the target, as every knowledge write's, with the document's
+      label, which names the shadow, and N's reads at a past time take it as the shadow's;
+      N-1's take it as the target's, so a read N-1 serves at a time between that delete and
+      the restore leaves out the target's passages at the address and can serve the
+      shadow's, deleted then, to a reader of the label. A rollback needs no step and leaves
+      those records, which N-1 reads so. `tests/unit/test_restore_under_shadow.py` checks
+      N's side; the mixed-version gate does not check this rule.
+
 1216. **A revision that sends content stores the writer's label joined with its row's**
       (no migration, setting or wire field; the label a revised row stores, where it is
       stored, the audit receipt and the refusals of `memory.update`,

@@ -1078,6 +1078,11 @@ $ loom copy-rule schedule runbooks --namespace team-support --off
   A paused rule keeps its schedule and makes no run until it is enabled.
 - A scheduled run only proposes, as the owner's own run does. An administrator of the
   destination other than the owner accepts or rejects each proposal.
+- A scheduled run reads the source as the owner reads it when the run starts: it counts and
+  copies no memory the owner is not served then. A run is refused with `owner_lost_access`
+  once the owner no longer reads the source or writes the destination, or no longer reads
+  every namespace the default label of either names. A run a service account asks for also
+  leaves out the memories its label scope leaves out (a removal that lapsed for it).
 - `--every` and `schedule_hours` take 1 to 720 hours, and the dashboard takes the same
   range, 1 hour to 30 days.
 - `memory.copy_rule.list`, `loom copy-rule list` and the rule's row in the dashboard show
