@@ -34593,7 +34593,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule ([scrubbing
       history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
 
-1310. **A version a call names is fenced as a read by key of that version** (no migration,
+1313. **A version a call names is fenced as a read by key of that version** (no migration,
       no setting, no wire field, no stored form; `app.past_time.read_versions`,
       `past_time.versions_naming`). N reads each version a call names, a run's revision in
       `run.reliance` with content and a version the marks of a replaced decision compare,
