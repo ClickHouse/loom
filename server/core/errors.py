@@ -637,7 +637,9 @@ class LabelTooWideError(ValidationError):
     reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
-    removes a namespace its writer's memory row does not (`limit` 0). Not retryable."""
+    removes a namespace its writer's memory row does not, or a decision's or another kind's
+    row, stored beside its record, would be stored apart from its namespace (`limit` 0).
+    Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1446,9 +1448,10 @@ class MemoryMovedError(LoomServerError):
 
 
 class IdempotentConflictError(LoomServerError):
-    """409 — the idempotency key was sent before with another body: the write it keyed is
-    already recorded. Send a new key for a new write; the first body sent again with this
-    key replays that write's answer."""
+    """409 — the idempotency key was sent before with another body, or with the same body
+    for a person audience that resolves to another person or narrows the read otherwise:
+    the write it keyed is recorded. Send a new key for a new write; the first call sent
+    again for the audience it was answered for replays that write's answer."""
 
     code = "IDEMPOTENT_CONFLICT"
     status_code = 409
@@ -2963,6 +2966,12 @@ class BackendUnavailableError(LoomServerError):
     Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
     org's namespace label settings could not be read, or hold more rows than one read takes
     (docs/architecture/labels.md): nothing was decided, so resend the call.
+
+    A write filed under a person's login handle (docs/architecture/labels.md) answers it
+    when the directory's read of that handle ended at its bound with no handle that is
+    the person's name: nothing was stored, since the handle may be stored past the
+    bound. A person's own mail upload raises it in its job, which is tried again, then
+    fails `retries_exhausted`.
 
     A content call answers it with `reason: "run_label_unavailable"`, a `cause` and a 5 s
     wait when the run's record of the namespaces the reply serves from cannot be stored

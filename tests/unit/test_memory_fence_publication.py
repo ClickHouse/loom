@@ -488,10 +488,11 @@ async def test_unacknowledged_restore_leaves_its_mirror_for_retry(monkeypatch):
     committed.assert_not_called()
     announced.assert_not_awaited()
     assert mirror_calls == []
-    retry = await restore._restore_live(request, restored, ch=ch)
+    head = _hydrate(restored)
+    retry = await restore._restore_live(request, head, ch=ch)
     assert retry.restored and retry.from_status == "tombstoned"
     assert mirror_calls == [True]
-    assert not (await restore._restore_live(request, restored, ch=ch)).restored
+    assert not (await restore._restore_live(request, head, ch=ch)).restored
 
 
 @pytest.mark.asyncio

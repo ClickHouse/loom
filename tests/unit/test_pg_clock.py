@@ -1,5 +1,5 @@
-"""pg_clock drives the test's loop, refuses a test off the function loop, and fails a test
-that leaves a task behind."""
+"""pg_clock drives the test's loop, refuses a test off the function loop and a plain
+function under its mark, and fails a test that leaves a task behind."""
 
 from __future__ import annotations
 
@@ -44,6 +44,11 @@ async def test_on_the_session_loop(pg_clock):
 
 
 @pytest.mark.asyncio(loop_scope="function")
+def test_a_plain_function_under_the_mark(pg_clock):
+    pass
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_leaves_a_task(pg_clock):
     _LEFT.append(asyncio.get_running_loop().create_task(asyncio.Event().wait()))
 """
@@ -56,15 +61,19 @@ def test_pg_clock_drives_the_loop_and_refuses_misuse(
     pytester.makeini(_INNER_INI)
     pytester.makeconftest("from tests.unit.conftest import pg_clock  # noqa: F401\n")
     pytester.makepyfile(test_inner=_INNER_TESTS)
-    result = pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
     # A conftest that fails at import ends the run with no summary line for the outcomes.
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
     # The leaking test passes its call and errors at teardown.
-    result.assert_outcomes(passed=2, errors=2)
+    result.assert_outcomes(passed=2, errors=3)
     result.stdout.fnmatch_lines(
         [
             "*ERROR at setup of test_on_the_session_loop*",
             "*pg_clock needs pytest.mark.asyncio(loop_scope='function')*",
+            "*ERROR at setup of test_a_plain_function_under_the_mark*",
+            "*pg_clock needs an async test function, not a plain one under the mark*",
             "*ERROR at teardown of test_leaves_a_task*",
             "*the test left tasks on its loop*",
         ]

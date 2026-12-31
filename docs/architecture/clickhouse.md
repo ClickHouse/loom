@@ -4741,12 +4741,15 @@ Private work inside a request (`diagnostics.private_work`), which counts in none
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
 and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
-address and the read that fills one of the process caches below, `ch.uncounted_in_request`),
-it sends no `query_id` of Loom's (ClickHouse assigns one), and it records no span. A
-refusal's write of its pattern's hit count, which runs after the refusal answered
-(`blacklist_guard.note_hit`), is private work of the refusing request too, under
-`ch.op_named` (`<op>`). Private work's statements are left out of the statement capture
-(`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment` carries no shape digest
+address and the read that fills one of the process caches below, `ch.uncounted_in_request`;
+for a links read's pages and the reads that find its starting items, `knowledge.links.read`,
+`knowledge.links.expand`, `knowledge.links.filter`, `knowledge.links.derived` or
+`code.bisect.causes`, and the op itself for a tracker's edges, the decision chain and the
+code plane's closing read), it sends no `query_id` of Loom's (ClickHouse assigns one), and
+it records no span. A refusal's write of its pattern's hit count, which runs after the
+refusal answered (`blacklist_guard.note_hit`), is private work of the refusing request too,
+under `ch.op_named` (`<op>`). Private work's statements are left out of the statement
+capture (`LOOM_CH_CAPTURE_STATEMENTS`), and their `log_comment` carries no shape digest
 (`LOOM_CH_LOG_COMMENT_STATEMENT_DIGEST`) and no `seq@<site>`
 (`LOOM_CH_LOG_COMMENT_SEQ_SITE`). The request that finds one of these caches
 empty or expired fills it as private work, and one that joins a fill under way counts none

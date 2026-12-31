@@ -133,6 +133,7 @@ from server.memory.api.models_labels import (
 )
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.labels import (
     SUPERSEDED_TRACE,
     Evidence,
@@ -150,6 +151,7 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.run_reads import (
     READS_MAX,
     WRITER_KEY_PREFIX,
@@ -245,6 +247,13 @@ DERIVATION_PENDING_TEXT: Final = (
 )
 LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
+)
+# A write for a person whose login handle the directory's read did not answer
+# (`aliases.TooManySpellings`). It names no retry: the same write is refused until
+# accounts leave the directory.
+HANDLE_UNREAD_TEXT: Final = (
+    "The login handle of the person this write is stored for could not be read from the "
+    "directory, so nothing was stored."
 )
 # A person's write held by the namespace reads its run's chain lost, which the MCP session's
 # run beside the chain never holds (`run_reads.label_reads`): its advice names no session.
@@ -1907,7 +1916,9 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
     handle as the directory spells it, so a user erasure under that handle reaches the row;
     '' when it holds none. Raises 422 `person_entry_user` when the request named another
     concrete user, compared in any case; an address is read as the handle the directory
-    ties it to."""
+    ties it to. Raises 503 when the directory cannot be read, or its read of the person's
+    handle ended at its bound with none (`_stored_handle`): the row is stored under no
+    other spelling."""
     person = label.person
     if not person:
         return ""
@@ -1926,12 +1937,18 @@ async def _stored_handle(ctx: WriteContext, person: str) -> str:
     entry names it): the write's audience's when it names the person, which the request's
     reach resolved already; else the account whose handle it is in any case, verified or
     not, or for an address no handle is, the person it is tied to, read once per call
-    (`one_call`). `person` as named when no account is it."""
+    (`one_call`). `person` as named when no account is it. Raises 503
+    `BACKEND_UNAVAILABLE` where the read of that handle ended at its bound with none that
+    is the name (`aliases.TooManySpellings`): the account's handle may be stored past the
+    bound, so the write is filed under no other spelling."""
     if rules.is_person_entry(ctx.audience) and rules.person_of(ctx.audience) == person:
         return ctx.audience.removeprefix(PERSON_ENTRY_PREFIX)
 
     async def directory() -> str:
-        handle = await aliases.account_handle(ctx.org, person)
+        try:
+            handle = await aliases.account_handle(ctx.org, person)
+        except aliases.TooManySpellings as e:
+            raise BackendUnavailableError(HANDLE_UNREAD_TEXT) from e
         if handle is None and "@" in person:
             handle = await aliases.canonical_subject(ctx.org, person)
         return handle or person
@@ -1971,6 +1988,42 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         limit=limit,
         cause=out.cause,
     )
+
+
+# Why a kind's or a decision's row is never stored apart, the first sentence of each
+# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`).
+KIND_ROW_STORED: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key."
+)
+# A revision or a restore of a kind's or a decision's row stored in a derived shadow
+# (`refuse_kind_row_in_shadow`); a write that would store one there is refused in
+# `write._set_fetch_existing`.
+KIND_ROW_SHADOW_TEXT: Final = (
+    KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
+    "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
+    "content again from a call that reads none of the label and is served no labelled "
+    "version of the key, or save it with memory.set under another type."
+)
+
+
+def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
+    """A row whose typed record its kind's or decision's ops write beside it: of a kind's
+    type (`KIND_TYPES`), or tagged a decision."""
+    return memory_type in KIND_TYPES or is_decision(memory_type, tags)
+
+
+def refuse_kind_row_in_shadow(
+    op: str, namespace: str, memory_type: str, tags: Collection[str]
+) -> None:
+    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
+    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
+    stored there, or memory.move or a copy (memory.copy_to, memory.cross_promote, a copy
+    rule's run), which set no `MemorySetInput._kind_row`. The refusal names none of its
+    label, which the caller may not read."""
+    if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
+        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:
@@ -2821,6 +2874,21 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     if pair.served is not None:
         audit_label.note(pair.served)
     return pair
+
+
+async def document_pairs[K, D](
+    org: str, groups: Mapping[K, Sequence[D]], scope: LabelScope
+) -> dict[K, Pair[D]]:
+    """`document_pair` for many addresses at once (`groups`: each address's live documents
+    under a target and its derived shadow), split by `scope`, the request's label scope of
+    that target, from one read of the kept sets among them all (`_split_all`): a capped
+    shadow's unknown sets are read by their ids once. Each served one is noted for the
+    request's audit rows that name it."""
+    pairs = await _split_all(org, groups, scope)
+    for pair in pairs.values():
+        if pair.served is not None:
+            audit_label.note(pair.served)
+    return pairs
 
 
 async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
