@@ -151,9 +151,8 @@ def test_a_receipt_with_the_optional_keys_keeps_the_required_ones_unchanged() ->
 
 
 def test_a_receipt_read_without_its_counts_keeps_its_names_and_times_alone() -> None:
-    """Fails when a reader `purge_counts_shown` does not admit is served a count of the receipt
-    or a hold it names, or loses its source, cause, mechanism or times; or when a caller
-    with a principal is admitted."""
+    """Fails when the cut receipt keeps a count or a hold it names, or loses its source,
+    cause, mechanism or times."""
     given = {"learned_at": "2026-12-20T09:00:00+00:00", "late": True, "purged": 11}
     whole = _receipt(**given, hold_ids=(7,))
     cut = removals.uncounted_receipt(whole)
@@ -165,13 +164,6 @@ def test_a_receipt_read_without_its_counts_keeps_its_names_and_times_alone() -> 
     }
     # A receipt without `purged` (a chat source's) gets no such key.
     assert "purged" not in removals.uncounted_receipt(_receipt())
-    assert (
-        removals.purge_counts_shown(principal=True),
-        removals.purge_counts_shown(principal=False),
-    ) == (
-        False,
-        True,
-    )
 
 
 def test_a_listing_digest_ignores_order_and_repeats() -> None:

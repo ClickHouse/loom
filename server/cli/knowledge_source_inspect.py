@@ -264,7 +264,7 @@ def _revocation(held: dict[str, Any]) -> str:
     """A revocation purge in words: `purging, due <time>`, `purged <time>`, `cancelled`,
     `not rolling`, or a state a newer server sends, as it sent it (nothing for none), then
     the copies a legal hold defers and the holds, or `counts withheld` for a done purge
-    whose counts the server withheld (`removed` null: a caller with a principal)."""
+    whose counts the server left out (no `removed`: a caller with a principal)."""
     state = held.get("state")
     if state == "pending":
         words = [f"purging, due {_one_line(str(held.get('due_by') or ''))}"]

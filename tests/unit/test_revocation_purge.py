@@ -16,10 +16,12 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
+from server.auth import reach
 from server.auth.jwt import AuthInfo
 from server.core import ch, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.principals import actor_for
+from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import receipt_markers
 from server.insights.app import audit as audit_app
 from server.insights.store.audit import AuditRow
@@ -1752,7 +1754,8 @@ async def _filed_and_served(
         return frozenset()
 
     async def administered(*_: Any, **__: Any) -> set[str]:
-        return {NS}
+        # The namespace's admin alone administers it.
+        return {NS} if auth_context.current_auth() is READERS["admin"] else set()
 
     monkeypatch.setattr(audit_app, "readable_names", none_read)
     monkeypatch.setattr(audit_app, "listed_namespaces", none_read)
@@ -1791,3 +1794,59 @@ async def test_a_principal_reads_the_receipt_the_same_with_and_without_a_copy_th
         assert (subject["removed"], subject["purged"], subject["deferred"]) == (None, None, None)
         assert "hold_ids" not in subject
         assert {k: subject[k] for k in kept} == {k: filed[k] for k in kept}
+
+
+async def test_an_erasure_export_narrowed_to_an_audience_reads_the_counts_as_a_principal_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `erasure.export` serves a source purge's counts or the holds it names, or
+    an erasure's residue count, to a read narrowed to an audience with auth off: the
+    audience may not read every copy they count, so the read is answered as a caller with a
+    principal is. The same export for the caller alone serves them as stored."""
+    receipt = removals.receipt_subject(
+        source="drive",
+        source_id="s-1",
+        kind="gdrive",
+        cause="credential_revoked",
+        mechanism="revocation",
+        removed=2,
+        deferred=1,
+        done_at="2026-04-01T09:40:00+00:00",
+        purged=1,
+        hold_ids=(HOLD,),
+    )
+    abandoned = {
+        "erasure_id": "e1",
+        "last_error": "max_attempts (5) exceeded",
+        "residue_count": 4,
+        "completed_steps": ["a"],
+    }
+    rows: list[dict[str, object]] = [
+        {"event_type": event, "namespace": NS, "subject": json.dumps(subject, sort_keys=True)}
+        for event, subject in ((removals.COPIES_PURGED, receipt), ("erasure.abandoned", abandoned))
+    ]
+
+    async def none_read(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(erasure_handlers, "readable_names", none_read)
+    monkeypatch.setattr(erasure_handlers, "listed_namespaces", none_read)
+    monkeypatch.setattr(erasure_handlers, "administered_namespaces", none_read)
+    audience = reach.Audience("group", name="g", sent="group:g")
+
+    async def exported(auth: AuthInfo | None, *, narrowed: bool) -> list[dict[str, Any]]:
+        bound = reach.bound(reach.Reach(org=ORG, audience=audience))
+        auth_context.set_current_auth(auth)
+        try:
+            with bound if narrowed else contextlib.nullcontext():
+                _, audited = await erasure_handlers._as_answered(ORG, [], rows)
+        finally:
+            auth_context.set_current_auth(None)
+        return [json.loads(str(r["subject"])) for r in audited]
+
+    alone = await exported(None, narrowed=False)
+    narrowed = await exported(None, narrowed=True)
+    assert alone[0] == receipt and alone[1]["residue_count"] == 4
+    assert narrowed == await exported(READERS["viewer"], narrowed=False)
+    assert narrowed[0] == removals.uncounted_receipt(receipt)
+    assert narrowed[1] != alone[1]

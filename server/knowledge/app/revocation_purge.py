@@ -47,8 +47,8 @@ first writes the audit chain's `revoked` markers of the receipts it takes
 pulls each home's vector purge window in to the entry's bound, as the document purge worker
 can have purged its records first. Then it files one `knowledge.source.copies_purged` audit
 row, the receipt, naming the source, its counts and the holds that keep the rest, stored
-whole and read without its counts and holds by a caller with a principal, and the entry is
-`done`, unless a home was added since its walk. A hold's release removes what it
+whole and read without its counts and holds by a caller who may not read every copy, and
+the entry is `done`, unless a home was added since its walk. A hold's release removes what it
 kept (`revoked_verdicts`); each pass then reads the done entries a hold defers copies of,
 and for each one some of whose records changed state since it last looked, deletes the read
 receipts filed for the copies a release removed while the hold kept them
@@ -981,7 +981,7 @@ async def _receipt(entry: Revocation) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
     read the audit log, naming the entry's removal cause and its mechanism. Written whole,
     the compliance record: its counts take the copies at every home, the mirror's among
-    them, so each read cuts them and the holds for a caller with a principal
+    them, so each read cuts them and the holds for a caller who may not read every copy
     (`failure_reason.caller_audit_subject`). Raises when the row is not written: the entry
     stays pending."""
     assert entry.done_at is not None

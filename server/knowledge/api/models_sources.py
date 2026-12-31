@@ -1713,26 +1713,31 @@ class KnowledgeSourceRevocation(BaseModel):
         "LOOM_ROLLING_REVOCATION_PURGE_S as it was then, ISO UTC."
     )
     done_at: str = Field(default="", description="When the purge finished, ISO UTC; '' before.")
+    # A withheld count is left out, not sent as null: a client built when the counts were
+    # integers still decodes the answer, reading its default.
     removed: int | None = Field(
         default=None,
-        description="Copies removed, purged and deferred, once the purge is done; 0 before. "
-        "Null to a caller with a principal and to a read narrowed to an audience: the counts "
-        "take copies a reader may not read.",
+        exclude_if=lambda value: value is None,
+        description="Copies removed (purged and deferred) once the purge is done; 0 before, "
+        "and absent to a caller with a principal or a read narrowed to an audience, since "
+        "the counts take copies a reader may not read.",
     )
     purged: int | None = Field(
         default=None,
-        description="Copies purged for good, once the purge is done; 0 before; null where "
+        exclude_if=lambda value: value is None,
+        description="Copies purged for good once the purge is done; 0 before; absent where "
         "`removed` is.",
     )
     deferred: int | None = Field(
         default=None,
+        exclude_if=lambda value: value is None,
         description="Copies a legal hold keeps, each purged once its holds are released, "
-        "once the purge is done; 0 before; null where `removed` is.",
+        "once the purge is done; 0 before; absent where `removed` is.",
     )
     hold_ids: list[str] | None = Field(
         default=None,
-        description='The legal holds that defer copies ("H-7"); null where `removed` is, '
-        "since a hold named says a copy was deferred.",
+        description='The legal holds that defer copies ("H-7"); null where `removed` is '
+        "absent, since a hold named says a copy was deferred.",
     )
 
 

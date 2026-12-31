@@ -538,7 +538,7 @@ describe("syncBadge", () => {
       "Purged Apr 1, 2026, 09:40 UTC; 2 copies deferred by legal holds",
     );
     // A signed-in caller is answered no count and no hold: the line says so.
-    const withheld = { ...done, removed: null, purged: null, deferred: null, hold_ids: null };
+    const withheld = { ...times, state: "done" as const, done_at: done.done_at, hold_ids: null };
     expect(revocationLine({ revocation: withheld })).toBe("Purged Apr 1, 2026, 09:40 UTC; counts withheld");
     // A source that was not rolling, a cancelled purge, none started, an older server: nothing.
     expect(revocationLine({ revocation: { ...times, state: "not_rolling" } })).toBe("");

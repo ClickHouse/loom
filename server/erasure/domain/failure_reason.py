@@ -167,15 +167,15 @@ def caller_audit_subject(
 
     An erasure's `erasure.completed`, `erasure.failed` and `erasure.abandoned` subjects
     keep its counts only for a caller who `reads_counts`, one with no principal (auth off,
-    a host command), from whom no row is hidden, and a completed saga's also for a caller
-    with one where its scope keeps them (`receipts.counts_withheld`). For any other the
-    subject is cut as its receipt is (`receipts.uncounted`): no step's rows, census, rows
-    or residue of a store reached, residue count or residue failure counts. A failed or an
-    abandoned saga's subject names no scope, so a caller with a principal reads it without
-    them whatever the scope. A source purge's receipt (`knowledge.source.copies_purged`)
-    keeps its counts and the holds that defer its copies only for a caller who
-    `reads_counts` too (`removals.purge_counts_shown`), and is cut for any other
-    (`removals.uncounted_receipt`). Each default withholds."""
+    a host command) whose read is not narrowed to an audience, from whom no row is hidden
+    (`context.reads_every_copy`), and a completed saga's also for a caller with one where
+    its scope keeps them (`receipts.counts_withheld`). For any other the subject is cut as
+    its receipt is (`receipts.uncounted`): no step's rows, census, rows or residue of a
+    store reached, residue count or residue failure counts. A failed or an abandoned
+    saga's subject names no scope, so a caller with a principal reads it without them
+    whatever the scope. A source purge's receipt (`knowledge.source.copies_purged`) keeps
+    its counts and the holds that defer its copies only for a caller who `reads_counts`
+    too, and is cut for any other (`removals.uncounted_receipt`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -211,8 +211,7 @@ def _counted_subject(
     from server.erasure.domain import receipts  # it imports this module
 
     if event_type == removals.COPIES_PURGED:
-        shown = removals.purge_counts_shown(principal=not reads_counts)
-        return parsed if shown else removals.uncounted_receipt(parsed)
+        return parsed if reads_counts else removals.uncounted_receipt(parsed)
     if event_type == "erasure.completed":
         scope_type = str(parsed.get("scope_type") or "")
         withheld = receipts.counts_withheld(scope_type, caller=not reads_counts)

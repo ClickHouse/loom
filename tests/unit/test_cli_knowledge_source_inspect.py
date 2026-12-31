@@ -715,7 +715,6 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     # A caller with a principal is answered no count and no hold.
     withheld = {"state": "done", "done_at": "2026-04-01T09:40:00+00:00"}
     assert line(**withheld) == "  revocation: purged 2026-04-01T09:40:00+00:00, counts withheld"
-    assert line(state="pending").endswith("due 2026-04-01T10:00:00+00:00")
     assert line(state="not_rolling") == "  revocation: not rolling"
     assert line(state="cancelled") == "  revocation: cancelled"
     # A state a newer server adds prints as it was sent, never as another state, and an

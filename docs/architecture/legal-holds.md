@@ -484,15 +484,15 @@ stored receipt lists those holds, which a caller with no principal alone reads. 
 the registration that wrote it read its upstream again after the record: a turn of its
 worker ended without an error, with its access standing. A newer registry row is no such
 evidence, as a pause or a discovery switch writes one too, and a connected source is never
-active again. A record in a mirror is
-judged by the registry row of the namespace the mirror serves, as the mirror holds none,
-so the Slack evaluator still answers for a mirrored Slack source, and the
-`("gdrive", "credential_revoked")` evaluator for a shared Drive source, which cancels once
-the source's token passes again and a turn ended ok after the record. A removed rolling
-source's held copy has a record of cause `source_removed`, deleted for good at the release
-whatever the source's kind. Once the release has deleted a copy, the revocation leg's next
-pass deletes the read receipts filed for it while the hold kept it, as the purge did for
-the copies it reached, and a failed delete is run again by the pass after.
+active again. A record in a mirror is judged by the registry row of the namespace the
+mirror serves, as the mirror holds none, so the Slack evaluator still answers for a
+mirrored Slack source, and the `("gdrive", "credential_revoked")` evaluator for a shared
+Drive source, which cancels once the source's token passes again and a turn ended ok after
+the record. A removed rolling source's held copy has a record of cause `source_removed`,
+deleted for good at the release whatever the source's kind. Once the release has deleted a
+copy, the revocation leg's next pass deletes the read receipts filed for it while the hold
+kept it, as the purge did for the copies it reached, and a failed delete is run again by
+the pass after.
 
 Placing or updating a hold whose targets name a rolling source answers a warning for each
 such source, in `warnings` and in the dialog:
@@ -506,9 +506,13 @@ window is rolling without a read, whatever its card computes, and the other name
 modes are read together, one statement each for their cards and sync states. A failed read
 of the sources or of their modes answers no warning and is noted in `degraded`. A hold's
 `conflicts.revocation_purge` counts the deferred records of cause `credential_revoked` its
-targets cover, shown to the hold's namespace admins as the other conflicts are. A document
-target is counted at its own address, so a place or update dry run counts a deferral no
-active hold names yet.
+targets cover, shown to the hold's namespace admins as the other conflicts are. A source
+target counts the records in the hold's namespace, and those in the namespace's mirror
+only for a caller with no principal whose read is not narrowed to an audience
+(`context.reads_every_copy`): each mirror copy is read through its own access list, so
+for any other caller, a namespace admin included, the count would move with a copy they
+may not read. A document target is counted at its own address, so a place or update dry
+run counts a deferral no active hold names yet.
 
 ## Why a hold refuses a table TTL
 

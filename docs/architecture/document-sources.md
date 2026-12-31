@@ -6829,13 +6829,12 @@ unset, writes one `knowledge.source.copies_purged` audit row in the source's nam
 name, id and kind, the cause, the mechanism `revocation`, the records of the cause
 changed since `revoked_since` in states `removed` and `purged` (`removed`) and
 `deferred` (`deferred`), and `done_at`. The row is stored whole, and a caller with a
-principal reads its counts as `null`, as a rolling source's receipt
-([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
-Right after the row it sets `revoked_purged_at`
-under the sources lease, while the stored `revoked_since` is unchanged, rather than with
-the turn's state at its end, so a later failure of the turn does not lose the mark. A
-receipt that could not be written is written by a later turn; only a failure between the
-row and its mark writes the row a second time.
+principal reads its counts as `null`, as a rolling source's receipt ([revocation of a
+rolling source](source-governance.md#revocation-of-a-rolling-source)). Right after the
+row it sets `revoked_purged_at` under the sources lease, while the stored `revoked_since`
+is unchanged, rather than with the turn's state at its end, so a later failure of the
+turn does not lose the mark. A receipt that could not be written is written by a later
+turn; only a failure between the row and its mark writes the row a second time.
 
 The release leg's evaluator for (`slack`, `credential_revoked`) removes a released
 document while the clock that wrote its record still runs, one that began no later than

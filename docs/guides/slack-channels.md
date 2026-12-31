@@ -840,9 +840,9 @@ deleted 90 days after it was retired. When no live copy is left, Loom writes one
 `knowledge.source.copies_purged` row to the audit log, naming the source, the cause and
 how many documents were removed and deferred: the receipt. A signed-in reader of the
 audit log reads it without the counts, since they count copies that reader may not read;
-with auth off the counts are there. `sync.revoked_purge_at` says
-when the deletion is due, and `loom knowledge source list` prints it on standard error
-with the command that stops it:
+with auth off the counts are there. `sync.revoked_purge_at` says when the deletion is
+due, and `loom knowledge source list` prints it on standard error with the command that
+stops it:
 
 ```bash
 loom knowledge source rotate --namespace eng --name eng-slack --credential-file app-token.txt

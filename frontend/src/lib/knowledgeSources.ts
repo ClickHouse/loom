@@ -44,17 +44,17 @@ export interface HeldDocument {
 }
 
 /** The purge of a rolling source's copies after its credential was revoked. The counts are
- *  the server's once the purge is done (0 before); null to a signed-in caller, since they
+ *  the server's once the purge is done (0 before); absent to a signed-in caller, since they
  *  count copies that caller may not read. */
 export interface KnowledgeSourceRevocation {
   state: "pending" | "done" | "not_rolling" | "cancelled";
   learned_at: string;
   due_by: string;
   done_at?: string;
-  removed?: number | null;
-  purged?: number | null;
-  deferred?: number | null;
-  /** The holds that defer copies ("H-7"); null where the counts are. */
+  removed?: number;
+  purged?: number;
+  deferred?: number;
+  /** The holds that defer copies ("H-7"); null where the counts are absent. */
   hold_ids?: string[] | null;
 }
 
@@ -1986,7 +1986,7 @@ export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Da
 
 /** What a source's row says of the purge a credential revocation started: when it is
  *  due while it runs, when it ended, and the copies a legal hold defers with the holds, or
- *  that the counts are withheld where the server answers them null (a signed-in caller).
+ *  that the counts are withheld where the server leaves them out (a signed-in caller).
  *  "" when none was started, for a source that was not rolling, whose copies are retired
  *  as any revoked source's are, and for a purge cancelled because the source read its
  *  upstream again. */

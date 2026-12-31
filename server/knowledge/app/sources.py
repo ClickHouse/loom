@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, get_args
 import pydantic
 
 from server.auth import authz, machines, reach
-from server.auth.context import current_auth
+from server.auth.context import current_auth, reads_every_copy
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import check_persons, refused_persons
@@ -277,7 +277,7 @@ from server.knowledge.domain.mcp_worker_source import (
 )
 from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
-from server.knowledge.domain.removals import SOURCE_REMOVED, purge_counts_shown
+from server.knowledge.domain.removals import SOURCE_REMOVED
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.source_links import (
@@ -1946,10 +1946,11 @@ async def _unlisted_revocations(
 
 def _revocation_shown(item: revocation_queue.Revocation) -> KnowledgeSourceRevocation:
     """A revocation entry as list and inspect answer it: its state and times, and its
-    counts and deferring holds only to a caller with no principal, as its receipt in the
-    audit log is read (`removals.purge_counts_shown`): null counts and no holds to every other,
-    a namespace admin and a read narrowed to an audience included."""
-    if purge_counts_shown(principal=current_auth() is not None or reach.narrowed()):
+    counts and deferring holds only to a request that reads every copy
+    (`context.reads_every_copy`), as its receipt in the audit log is read; no counts and
+    no holds to every other, a namespace admin and a read narrowed to an audience
+    included."""
+    if reads_every_copy():
         counts: dict[str, Any] = {
             "removed": item.removed,
             "purged": item.purged,

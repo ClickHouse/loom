@@ -46,8 +46,11 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceCheckInput,
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
+    KnowledgeSourceListOutput,
     KnowledgeSourceParseLinksInput,
     KnowledgeSourceRemoveInput,
+    KnowledgeSourceRevocation,
+    KnowledgeSourceRevoked,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
@@ -68,6 +71,7 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.conftest import AuditRetirements
+from tests.unit.nesting_transports import IDENT, probe, wire
 from tests.unit.schema_ddl import column_names
 from tests.unit.single_user import serve
 
@@ -522,7 +526,8 @@ def _purged_source(fake: _Store) -> KnowledgeSource:
 
 
 # What a revocation block answers of a done purge: its state and times, then its counts
-# and holds as a caller with no principal reads them, and as every other caller does.
+# and holds as a caller with no principal reads them, and as every other caller does: the
+# counts left out and no holds.
 _PURGE_TIMES = {
     "state": "done",
     "learned_at": "2026-04-01T09:00:00+00:00",
@@ -530,7 +535,7 @@ _PURGE_TIMES = {
     "done_at": "2026-04-01T09:40:00+00:00",
 }
 _PURGE_COUNTED = {"removed": 14, "purged": 12, "deferred": 2, "hold_ids": ["H-3"]}
-_PURGE_WITHHELD = {"removed": None, "purged": None, "deferred": None, "hold_ids": None}
+_PURGE_WITHHELD = {"hold_ids": None}
 
 
 def _revocation_blocks(src: KnowledgeSource, auth: AuthInfo | None) -> list[dict[str, Any]]:
@@ -645,7 +650,7 @@ def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_t
         "inspect": ("done", 2, ["H-3"]),
         "revoked old-drive": ("pending", 2, ["H-3"]),
     }
-    assert narrowed == {where: alone[where] | _PURGE_WITHHELD for where in ("list", "inspect")}
+    assert narrowed == {where: _PURGE_TIMES | _PURGE_WITHHELD for where in ("list", "inspect")}
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
@@ -729,6 +734,76 @@ def test_list_answers_the_pending_purge_of_a_source_it_no_longer_lists(
             [],
         )
         assert out.sources[0].sync.revocation is not None
+
+
+def test_a_principal_reads_the_purge_of_a_source_no_longer_listed_without_its_counts(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the purge of a source the list no longer holds counts its copies or names
+    the holds that defer them to a caller with a principal, a namespace admin included: its
+    `revoked_sources` entry follows the rule a listed source's block does. With auth off it
+    carries them."""
+    src = _purged_source(fake)
+    # Pending again over a done purge whose copies a hold defers, so it carries counts.
+    fake.revocations["s-stopped"] = dataclasses.replace(
+        fake.revocations[src.source_id],
+        name="old-drive",
+        source_id="s-stopped",
+        state="pending",
+        done_at=None,
+    )
+    monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=True))
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    pending = _PURGE_TIMES | {"state": "pending", "done_at": ""}
+    for auth, counts in ((None, _PURGE_COUNTED), (_auth(Role.ADMIN), _PURGE_WITHHELD)):
+        set_current_auth(auth)
+        try:
+            out = asyncio.run(app.handle_knowledge_source_list(listed))
+        finally:
+            set_current_auth(None)
+        revoked = [(r.name, r.revocation.model_dump()) for r in out.revoked_sources]
+        assert revoked == [("old-drive", pending | counts)], auth
+
+
+def test_a_withheld_revocation_count_is_left_out_on_both_transports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revocation's withheld counts reach the wire as null, over HTTP or MCP:
+    a client built when they were integers fails to decode a null, and reads a key left out
+    as its default. A count answered is sent."""
+    times = {k: v for k, v in _PURGE_TIMES.items() if k != "state"}
+    answer = KnowledgeSourceListOutput(
+        revoked_sources=[
+            KnowledgeSourceRevoked(
+                name="withheld", revocation=KnowledgeSourceRevocation(state="done", **times)
+            ),
+            KnowledgeSourceRevoked(
+                name="counted",
+                revocation=KnowledgeSourceRevocation(state="done", **times, **_PURGE_COUNTED),
+            ),
+        ]
+    )
+
+    async def handler(_inp: Any) -> KnowledgeSourceListOutput:
+        return answer
+
+    op = probe(
+        "test.source_revocations",
+        KnowledgeSourceListInput,
+        KnowledgeSourceListOutput,
+        handler,
+        writes=False,
+    )
+    wired = wire(monkeypatch, [op])
+    args = {"org": IDENT["org"], "namespace": IDENT["namespace"]}
+    over_http = wired.post(op, args)
+    assert over_http.status_code == 200, over_http.text
+    over_mcp = wired.call(op, args)
+    assert over_mcp["isError"] is False, over_mcp
+    for sent in (over_http.json(), over_mcp["structuredContent"]):
+        revoked = {r["name"]: r["revocation"] for r in sent["revoked_sources"]}
+        assert not {"removed", "purged", "deferred"} & set(revoked["withheld"])
+        assert revoked["counted"] == _PURGE_TIMES | _PURGE_COUNTED
 
 
 # Fails when a list reads the namespace's sources or their sync states from a replica

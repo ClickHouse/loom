@@ -15588,13 +15588,13 @@ export interface KnowledgeSourceRevocation {
   due_by: string;
   /** When the purge finished, ISO UTC; '' before. */
   done_at?: string;
-  /** Copies removed, purged and deferred, once the purge is done; 0 before. Null to a caller with a principal and to a read narrowed to an audience: the counts take… */
+  /** Copies removed (purged and deferred) once the purge is done; 0 before, and absent to a caller with a principal or a read narrowed to an audience, since the… */
   removed?: number | null;
-  /** Copies purged for good, once the purge is done; 0 before; null where `removed` is. */
+  /** Copies purged for good once the purge is done; 0 before; absent where `removed` is. */
   purged?: number | null;
-  /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before; null where `removed` is. */
+  /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before; absent where `removed` is. */
   deferred?: number | null;
-  /** The legal holds that defer copies ("H-7"); null where `removed` is, since a hold named says a copy was deferred. */
+  /** The legal holds that defer copies ("H-7"); null where `removed` is absent, since a hold named says a copy was deferred. */
   hold_ids?: string[] | null;
 }
 
