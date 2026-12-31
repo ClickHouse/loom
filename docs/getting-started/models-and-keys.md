@@ -1130,6 +1130,36 @@ and every `loom` command) refuses these settings without an https
 issuer its own verifier trusts, and its own verifier never accepts a token with
 the gateway's audience.
 
+### An org's own embedding endpoint
+
+An org admin can run the org's embedding calls on the org's own compute: a GPU host
+serving the deployment's embedding model behind an OpenAI-compatible `/embeddings`, or the
+deployment's hosted model on the org's own key. The endpoint must serve the model the
+deployment embeds with, under the same model name: Loom checks each save against the
+deployment's own vectors and refuses an endpoint whose vectors differ.
+
+> Embedding calls of these namespaces go to your endpoint. The deployment's language model
+> still reads their content and your queries.
+
+A platform admin first admits the endpoint's host for the org
+(`/v1/admin/embedding_endpoint.set` with `action: admit`; a private host with the address
+ranges it may resolve to). The org admin then sets the route on their own token, over HTTP
+or an SDK; MCP refuses an operation that takes a key:
+
+```bash
+curl -s "$LOOM_URL/v1/org.set_embedding_endpoint" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "<org>", "base_url": "https://embed.example.com/v1", "api_key": "<key>"}'
+```
+
+`fallback_to_deployment` is off by default: a call the endpoint does not serve is refused
+with `EMBEDDING_ROUTE_HELD` and retried later, and the org's text never goes to the
+deployment's provider. `org.embedding_endpoint` reads the route's state, never its key. A
+search's query always embeds on the deployment's model. Collections, restricted
+namespaces, repositories and namespaces with a default label stay on the deployment's
+model. [Embedding routes](../architecture/embedding-routes.md) explains the scope, the
+verification and the failure policy.
+
 ## Apply changes and check the result
 
 **Dashboard changes:** wait for Models & keys to report the active configuration. If a

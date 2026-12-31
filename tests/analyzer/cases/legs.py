@@ -967,7 +967,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
     )
     # Its reads of the derived shadow under the caller's label terms: the keys it sees
-    # change, or (the vector axis) a page of those with a row it does not read, which it
+    # change, or (the vector axis) a page of those whose head it does not read, which it
     # writes apart, a range of keys after one up to another, of named keys too (the
     # user_id axis), with the end of the next page, and with the protection's mark (the
     # user_id axis), and the oldest version it reads.

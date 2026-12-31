@@ -598,7 +598,7 @@ class LabelTerms:
     each value bound in `params`. A key is the caller's when what the caller reads at it
     changes: every row it has is admitted, or the one admitted is live and the other is
     not admitted, so the key comes into or goes out of its reads. With `unread`, the
-    terms read the other keys (`others`)."""
+    terms read the keys whose head the caller does not read (`others`)."""
 
     head: str
     version: str
@@ -606,7 +606,7 @@ class LabelTerms:
     unread: bool = False
 
     def others(self) -> LabelTerms:
-        """The terms of the keys the caller does not see change."""
+        """The terms of the keys whose head the caller does not read."""
         return replace(self, unread=True)
 
 
@@ -630,9 +630,10 @@ _SEEN_KEY = (
     " OR version_now != 0 AND version_at != 0 AND (seen_now AND NOT seen_at"
     " OR seen_at AND NOT tombstoned_then AND NOT seen_now))"
 )
-# The keys with a row the caller does not read (`LabelTerms.others`), which the rollback
-# writes apart: a key of which it reads one row is one of these too.
-_UNSEEN_ROW = "(version_now != 0 AND NOT seen_now OR version_at != 0 AND NOT seen_at)"
+# The keys whose head the caller does not read (`LabelTerms.others`), which the rollback
+# writes apart: a key that comes into its reads is one of these too. A key whose head it
+# reads is the call's, whether or not it reads the version then.
+_UNSEEN_HEAD = "(version_now != 0 AND NOT seen_now)"
 # A key that comes into the caller's reads: it reads the version then and not the head
 # (`one_row`). It comes after the keys the caller reads whole and takes no place in the
 # bound, since whether the pass writes it depends on the head the caller does not read, and
@@ -757,7 +758,7 @@ async def rollback_change_rows(
     comes after the others and is counted on each row (`seen_reinstate`; their labels:
     `rollback_incoming_labels`); one that goes out of them, its head read and its version
     then not, sorts as a key created since does; one whose head it reads is a delete over
-    a version it does not read is settled. With `terms.unread`, the keys with a row the
+    a version it does not read is settled. With `terms.unread`, the keys whose head the
     caller does not read.
 
     `page`: the keys of that range alone, in the table's key order, protected and
@@ -867,7 +868,7 @@ def _change_statement(
     if terms is not None:
         head_label, version_label = _HEAD_LABEL, _VERSION_LABEL
         seen = _SEEN.format(head=terms.head, version=terms.version)
-        reach = f" AND {_UNSEEN_ROW if terms.unread else _SEEN_KEY}"
+        reach = f" AND {_UNSEEN_HEAD if terms.unread else _SEEN_KEY}"
         if not terms.unread:
             shown, settled, seen = " AND seen_now", _SETTLED_SEEN, seen + _ONE_ROW
             if labels:

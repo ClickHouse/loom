@@ -41,9 +41,11 @@ from tests.unit.test_rollback_readable_totals import (
     _SHADOW,
     _THEIRS,
     _answer,
+    _Applied,
     _audit,
     _memory_rows,
     _rollback,
+    _row,
     _served,
     _World,
     _world,
@@ -304,6 +306,87 @@ async def test_a_key_of_the_namespace_that_goes_out_of_the_callers_reads_answers
         (1, True, ["a/x"]) if max_keys else (2, False, keys)
     )
     assert ledger[1:] == ((False, False) if dry_run else (True, True))
+
+
+async def test_a_version_hidden_under_a_readable_head_is_the_calls_in_both_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`a/x` of the namespace holds a head the caller reads over a version then that
+    carries the removal, and `b/y` of the shadow a head of the caller's over a version
+    kept for another person then. Fails when the answer, the audit rows the caller is
+    served, the rows the rollback writes and who writes them, what the caller reads
+    afterwards or the `memory.revision` rows it is served of those writes differ from
+    those of a namespace where both keys were created since: the call counts both under
+    `remove` and tombstones each under its head's label, and the pass writes neither."""
+    keys = [(_NS, "a/x"), (_SHADOW, "b/y")]
+    seen = []
+    for hidden in (False, True):
+        world = _World(monkeypatch, _HIDES)
+        if hidden:
+            _removed(world, "a/x", now=False)
+            world.changed(_SHADOW, "b/y", _THEIRS, now=_MINE)
+        else:
+            world.changed(_NS, "a/x", born=True)
+            world.changed(_SHADOW, "b/y", _MINE, born=True)
+        out = await _rollback(dry_run=False)
+        heads = [world.heads[k] for k in keys]
+        stored = [
+            (h.value, h.label_set_id, list(h.reach_removed), bool(h.tombstoned_at)) for h in heads
+        ]
+        shown = [None if h.tombstoned_at or not world._reads(h) else h.value for h in heads]
+        audited = _audit(await _served(world.audited))
+        revisions = await world.revisions(_HIDES)
+        seen.append((_answer(out), audited, world.applied, stored, shown, revisions))
+    assert seen[0] == seen[1]
+    answer, _, applied, stored, _, revisions = seen[1]
+    assert (answer["reinstate"], answer["remove"], answer["skipped_already_gone"]) == (0, 2, 0)
+    assert applied == [(_NS, ["a/x"], True), (_SHADOW, ["b/y"], True)]
+    assert stored == [("a/x now", 0, [], True), ("b/y now", _MINE[0], [], True)]
+    assert [(r["memory_key"], r["tombstoned"]) for r in revisions] == [
+        ("a/x", True),
+        ("b/y", True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scope", "left"), [(_HIDES, True), (_HOLDS, False)], ids=["unheld", "held"]
+)
+async def test_the_calls_removes_of_the_namespace_leave_a_head_written_since_under_a_removal(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, left: bool
+) -> None:
+    """The call's apply of the namespace's removes: `out`, whose version then carries the
+    removal and whose head was written since the plan carrying it too, and `kept`, whose
+    head is the one the plan read. Fails when a caller who does not hold the removal has
+    `out` tombstoned, a write over a head it does not read that would carry the removal
+    too, or is not answered it as gone already, as for the shadow; or when a caller who
+    holds the removal, and so reads the namespace whole, has that head left."""
+    from server.identity.api.models import NamespaceRollbackOutput
+
+    world = _Applied(monkeypatch)
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+    plan = memory_rollback.svc.RollbackPlan()
+    for key, version in (("out", 301), ("kept", 300)):
+        head = _row(_NS, key, version, f"{key} now")
+        world.heads[key] = _carries(head) if key == "out" else head
+        plan.remove.append(memory_rollback.svc.RollbackAction("a", "-", "-", key, "remove", 300, 0))
+    applied = memory_rollback.Applied(labels=[])
+    at = datetime(2026, 2, 1)
+    await memory_rollback.apply_rollback(
+        "o",
+        _NS,
+        plan,
+        applied_at=at,
+        ch=world.ch,
+        applied=applied,
+        checked=memory_rollback.Checked({}, 0),
+    )
+    tombstoned = sorted(r["memory_key"] for r in world.inserted if r["tombstoned_at"] == at)
+    assert tombstoned == (["kept"] if left else ["kept", "out"])
+    out = NamespaceRollbackOutput(
+        dry_run=False, as_of=datetime(2026, 1, 3), version_at=0, reinstate=0, remove=2
+    )
+    handler._count_applied(out, applied, seen_reinstate=0, applied_at=at)
+    assert (out.remove, out.skipped_already_gone) == ((1, 1) if left else (2, 0))
 
 
 async def test_a_key_of_the_namespace_that_comes_into_the_callers_reads_is_counted_back(
@@ -797,7 +880,8 @@ async def test_the_change_read_of_the_namespace_leaves_out_the_rows_a_removal_hi
     """On the tables: the namespace's own rows, some carrying the removal the caller does
     not hold. Fails when a key whose rows all carry it is the caller's, when one of which
     the caller reads one row is not counted as coming into its reads or going out of them,
-    or when the pass's read does not take every key with a row the caller does not read."""
+    or when the pass's read does not take every key whose head the caller does not read
+    and those alone: a key whose head it reads is the call's."""
     removed = {"reach_removed": [_ENTRY]}
     now = {"content_sha256": "now"}
     history = [
@@ -835,7 +919,6 @@ async def test_the_change_read_of_the_namespace_leaves_out_the_rows_a_removal_hi
     assert await read(terms=terms.others(), page=memory_rollback.svc.Page()) == [
         ("b/removed", 0, 0),
         ("c/removed_since", 0, 1),
-        ("d/read_since", 1, 0),
     ]
     # A caller who holds the removal reads every key whole.
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=_HOLDS))

@@ -464,6 +464,34 @@ async def test_under_postgres_the_bound_counts_a_name_with_its_other_sigma(
     assert await al.account_handles("acme", name) == (["ΟΔΌΣ", name], False)
 
 
+@pytest.mark.asyncio
+async def test_a_names_one_handle_is_not_answered_where_its_read_ends_at_the_bound_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `account_handle` answers None, as for a name no account is, where the
+    read of the name's handles ended at its bound and the fold in Python kept none of its
+    rows: the store may hold the handle that is the name after them, so the read raises
+    `TooManySpellings` and its caller stores under no spelling of its own. Here the rows
+    are the name with its other sigma, which the head's statement reads as the name. With
+    the handle among the rows it is answered, whatever the store holds past them, and a
+    name whose read ends within the bound with none has no account."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    name, handle = "οδός", "οδόΣ"
+    others = ["ΟΔΌσ", "ΟΔόσ", "Οδόσ"]  # each before the handle in the statement's order
+    assert handle.lower() == name and not [h for h in others if h.lower() == name]
+    _handles_of(monkeypatch, "postgres", [*others, handle])
+    assert await al.account_handles("acme", name) == ([], True)
+    with pytest.raises(al.TooManySpellings):
+        await al.account_handle("acme", name)
+    _handles_of(monkeypatch, "postgres", [*others[:2], handle, "οδόσ"])
+    assert await al.account_handles("acme", name) == ([handle], True)
+    assert await al.account_handle("acme", name) == handle
+    _handles_of(monkeypatch, "postgres", others[:2])
+    assert await al.account_handles("acme", name) == ([], False)
+    assert await al.account_handle("acme", name) is None
+    assert await al.account_handle("acme", "nobody") is None
+
+
 # The Postgres statement of `aliases.account_handles` (`_handles_in_postgres`), whole: each
 # handle once, in byte order, one past the bound. For a name that no capital beyond ASCII
 # but the Kelvin sign lowers into, the fold of a handle with that sign as `k` is matched
