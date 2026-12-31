@@ -700,9 +700,9 @@ def _block(namespace: str, label_set: int, content: str, version: int) -> str:
 
 
 def _one(inserts: list[str]) -> str:
-    """The single-row inserts as one insert of their rows, so one part."""
-    head, first = inserts[0].split(" VALUES ", 1)
-    return f"{head} VALUES " + ", ".join([first, *(i.split(" VALUES ", 1)[1] for i in inserts[1:])])
+    """The single-row inserts as one insert of their rows."""
+    head = inserts[0].split(" VALUES ", 1)[0]
+    return f"{head} VALUES " + ", ".join(i.split(" VALUES ", 1)[1] for i in inserts)
 
 
 HIDDEN = "hidden " + "h" * 4000
@@ -747,10 +747,11 @@ async def test_a_hidden_row_at_the_key_grows_the_rows_the_read_reads(
 ) -> None:
     """Why the figures are held back: each statement, run on clickhouse-local over the
     production table, reads one more row with the shadow's row of another label set at the
-    key than with the served row alone. The two rows are written in one insert, so they
-    share the granule the read keeps; in a part of its own, `loom.memory`'s
-    reserved-namespace index rules out the namespace's term and its label-set index the
-    shadow's set, and the read skips the row."""
+    key than with the served row alone. The two rows are written in one insert, so in
+    `loom.memory` and `loom.memory_versions` they share the granule the read keeps; in a part
+    of its own, `loom.memory`'s reserved-namespace index rules out the namespace's term and
+    its label-set index the shadow's set, and the read skips the row. `loom.working_memory`
+    is partitioned by namespace, and its block read takes the hidden row in its answer."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(READS_A_SET)
     read, tables, row = STATEMENTS[name]

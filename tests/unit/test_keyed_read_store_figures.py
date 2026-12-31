@@ -2,17 +2,17 @@
 label condition after the merge (`reads._get_by_key`, `_row_by_id`, `_keys_locate`,
 `_newest_by_ids_sql`, `live_heads`), so the rows and bytes it reads grow with a row at the
 key that the caller is not served, in a granule the read keeps: another label set's version
-of the key in the derived shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Timing` and
-the request's ledger row. So a request whose label scope can leave such a row out holds
-its store figures back (`request_work.withhold_store_parts`), decided by the scope and
-never by what the read found. A read under the plain filter or a shadow's own name holds
-them back in an org that may hold a labelled row: a table sorts by namespace name, so once
-the parts merge, a granule at the edge of a namespace's rows can hold rows of a derived
-shadow sorted beside it, which a read at any key there reads too. A read of a key's or an
-id's heads whatever its caller reads (a write's head read, its own-writer read, the pair
-read under both names, a Postgres record write's head) holds them back in an org that may
-hold a labelled row, and an id's org-wide holder lookup and the reach checks of the
-holders it finds run apart from the request: uncounted, on copies of its memos, noting
+of the key in the derived shadow. Those figures reach the caller in the `ch` and `pg` parts
+of `Server-Timing` and the request's ledger row. So a request whose label scope can leave
+such a row out holds its store figures back (`request_work.withhold_store_parts`), decided
+by the scope and never by what the read found. A read under the plain filter or a shadow's
+own name holds them back in an org that may hold a labelled row: a table sorts by namespace
+name, so once the parts merge, a granule at the edge of a namespace's rows can hold rows of
+a derived shadow sorted beside it, which a read at any key there reads too. A read of a
+key's or an id's heads whatever its caller reads (a write's head read, its own-writer read,
+the pair read under both names, a Postgres record write's head) holds them back in an org
+that may hold a labelled row, and an id's org-wide holder lookup and the reach checks of
+the holders it finds run apart from the request: uncounted, on copies of its memos, noting
 nothing on it.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
