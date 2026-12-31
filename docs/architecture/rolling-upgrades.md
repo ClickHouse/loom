@@ -30501,7 +30501,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
 
-1124. **A held request's ledger row says it held its store parts back, and
+1164. **A held request's ledger row says it held its store parts back, and
       `cost.summary` counts the compute of held and marked calls for an org admin
       alone** (no migration, no wire field; one `args` entry more on a row): N writes
       `store_parts_withheld = "true"` in the `args` of the row of a request that holds
@@ -30524,8 +30524,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1122. **`cost.summary` joins a call's compute by the call tag the server minted for it**
-      (migration 534: `call_tag` on `loom.agent_events` and
+1165. **`cost.summary` joins a call's compute by the call tag the server minted for it**
+      (migration 542: `call_tag` on `loom.agent_events` and
       `loom.agent_events_private`, a `UUID` that reads the zero UUID where no tag was
       written; no wire field): N mints a call tag of 128 random bits for each call and
       each source turn, sends it as 32 hex digits, the third word of every statement's
