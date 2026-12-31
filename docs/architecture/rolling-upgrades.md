@@ -33503,7 +33503,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_code_link_heads_store_figures.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1265. **The link read of the hits a search annotates, a session start lists and
+1274. **The link read of the hits a search annotates, a session start lists and
       `memory.ask` grounds reads the links of the memories served at the hits' identities
       by their ids** (no migration, no setting, no stored form, no wire field;
       `code_links.live_links` reads the ids from `loom.memory` under the request's label
