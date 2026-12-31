@@ -321,23 +321,51 @@ def _opened(cursor: str) -> Any:
     return open_bound(deleted_documents._PURPOSE, _SCOPE, cursor)[0]
 
 
-async def test_a_cursor_at_a_row_removed_for_privacy_tells_nothing_of_it(world: _World) -> None:
-    """Fails when the cursor is readable: the page's last row read is a document removed
-    for privacy, which the reply leaves out, and a readable cursor spells its address and
-    deletion time. Sealed, it tells neither, and the next page continues after that row."""
+def _hidden(world: _World, *uris: str) -> None:
+    """`uris` as documents removed for privacy, each by its own record."""
+    world.records.update({u: [_privacy(u, f"id-{u}")] for u in uris})
+
+
+async def test_a_page_reads_past_a_row_removed_for_privacy_and_its_cursor_stands_at_a_row_served(
+    world: _World,
+) -> None:
+    """Fails when the page is cut before the privacy filter: a document removed for privacy
+    on the page leaves it short while its cursor says more follow, and the cursor stands at
+    the last row read, that document, whose address and deletion time a readable cursor
+    spells. The page reads on until it holds `limit` rows, and its cursor, sealed, stands
+    at the last row it serves."""
     gone = AT - timedelta(minutes=1)
     world.rows = [
         doc("a.md"),
-        doc("drive/salary-review.docx", at=gone, doc_id="d1"),
+        doc("drive/salary-review.docx", at=gone),
         doc("c.md", at=AT - timedelta(minutes=2)),
+        doc("d.md", at=AT - timedelta(minutes=3)),
     ]
-    world.records = {"drive/salary-review.docx": [_privacy("drive/salary-review.docx", "d1")]}
+    _hidden(world, "drive/salary-review.docx")
     first = await world.page(limit=2)
-    assert [r["source_uri"] for r in first.rows] == ["a.md"] and first.next_cursor
+    assert [r["source_uri"] for r in first.rows] == ["a.md", "c.md"] and first.next_cursor
     raw = base64.urlsafe_b64decode(first.next_cursor)
     assert b"salary-review" not in raw and f"{gone:%Y-%m-%dT%H:%M}".encode() not in raw
+    assert _opened(first.next_cursor)[1:] == ["c.md", 0]
     second = await world.page(limit=2, cursor=first.next_cursor)
-    assert [r["source_uri"] for r in second.rows] == ["c.md"] and second.next_cursor is None
+    assert [r["source_uri"] for r in second.rows] == ["d.md"] and second.next_cursor is None
+
+
+async def test_a_page_of_rows_removed_for_privacy_answers_a_full_page_or_none(
+    world: _World,
+) -> None:
+    """Fails when a page of documents removed for privacy answers no row and a cursor:
+    the page reads on past them to the rows that follow, and answers none, with no cursor,
+    when none follows."""
+    hidden = [f"h{i}.md" for i in range(3)]
+    world.rows = [doc(u, at=AT - timedelta(seconds=i)) for i, u in enumerate(hidden)]
+    world.rows += [doc(u, at=AT - timedelta(minutes=i + 1)) for i, u in enumerate(["a.md", "b.md"])]
+    _hidden(world, *hidden)
+    page = await world.page(limit=2)
+    assert [r["source_uri"] for r in page.rows] == ["a.md", "b.md"] and page.next_cursor is None
+    world.rows = world.rows[:3]
+    page = await world.page(limit=2)
+    assert page.rows == [] and page.next_cursor is None
 
 
 async def test_a_cursor_tells_the_two_rows_apart_and_the_other_build_refuses_it(

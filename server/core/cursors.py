@@ -93,7 +93,9 @@ def decode_bound_key(cursor: str, scope: Sequence[str]) -> str:
 # A sealed cursor's position is padded to this many bytes, or to a multiple of it when
 # longer, so the cursor's length does not tell the length of the position it holds. It is
 # above the position that can be a row its caller is not served: an audit row's key, a
-# namespace name of at most 128 characters, an event type, a time and a request id.
+# namespace name of at most 128 characters, an event type, a time and a request id. A
+# deleted-documents cursor holds an address, which has no bound, so its length grows with
+# an address over about 990 bytes; that cursor stands at a row its caller is served.
 _POSITION_BYTES = 1024  # not a setting: a bound above that key's text
 
 

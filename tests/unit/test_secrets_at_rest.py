@@ -609,6 +609,11 @@ SHORT_LIVED: dict[str, str] = {
         "is stored to reseal, and one that does not open is refused, so the export is started "
         "again"
     ),
+    "deleted-documents-cursor": (
+        "the position inside a deleted-documents list cursor, which only the caller holds: "
+        "nothing is stored to reseal, and one that does not open is refused with "
+        "VALIDATION_FAILED, so the list is started again"
+    ),
     "memory.list position": (
         "the position inside a memory.list cursor, which only the caller holds: nothing is "
         "stored to reseal, and a cursor sealed under a root no longer configured is refused "

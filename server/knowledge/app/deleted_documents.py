@@ -4,7 +4,9 @@ decisions a restore brings back (docs/features/knowledge.md, "Restoring a delete
 document").
 
 A document removed for privacy is left out: its privacy record of that very `doc_id` says
-it is deleted for good. The reason comes from what the page reads (`deleted_reasons`):
+it is deleted for good. A page reads on past such documents until it holds `limit` rows
+(`filled_pages.filled`), and its cursor stands at the last row it serves. The reason
+comes from what the page reads (`deleted_reasons`):
 the row's move row, else the newest delete row of its address from the row's own
 tombstone until the other name's later one, of the audit rows the caller is served, and
 for a page with source copies the active sources, their exclusion lists as they stand
@@ -20,9 +22,10 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_in_scope
+from server.core import request_work
 from server.core.ch import own_write_reads
 from server.core.cursors import decode_bound_key, not_issued, open_bound, seal_bound
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.core.naming import is_shadow, shadow_of
@@ -56,6 +59,7 @@ from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
+from server.memory.app.filled_pages import filled
 from server.memory.domain import lineage
 from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
@@ -89,36 +93,49 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
     after = _position(input.cursor, org, ns, input.uri_prefix) if input.cursor else None
     withheld = await copy_freshness.withheld(org, [ns])
     window_start = utc_now() - RESTORE_WINDOW
-    with own_write_reads():  # a document deleted a call ago
-        rows = await documents.list_deleted(
-            org,
-            ns,
-            window_start=window_start,
-            before=after,
-            uri_prefixes=input.uri_prefix,
-            exclude=withheld.sql,
-            limit=input.limit + 1,
-        )
-        page = rows[: input.limit]
+    records: dict[str, list[Removal]] = {}
+
+    async def read(before: Position | None, size: int) -> list[dict[str, Any]]:
+        with own_write_reads():  # a document deleted a call ago
+            return await documents.list_deleted(
+                org,
+                ns,
+                window_start=window_start,
+                before=before,
+                uri_prefixes=input.uri_prefix,
+                exclude=withheld.sql,
+                limit=size,
+            )
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Deleted for good for privacy: that very document's record, never a deferred one.
+        found = await document_removals.removed_records_of(org, ns, [r["source_uri"] for r in rows])
+        records.update(found)
+        return [
+            r
+            for r in rows
+            if privacy_removal(found.get(r["source_uri"], []), record_doc_id(r["doc_id"])) is None
+        ]
+
+    # A page reads on past the documents removed for privacy until it holds `limit` rows,
+    # and its cursor stands at the last row it serves: neither a short page nor the cursor
+    # tells of one left out. The statements that takes are held back from the answer's
+    # figures, as they grow with those documents.
+    request_work.withhold_store_parts()
+    kept, more = await filled(read, served, _place, after, input.limit, op="knowledge.list")
+    with own_write_reads():
         # The other row at each address, whichever page holds it (`_until`).
         last = await documents.addresses_deleted_at(
             org,
             ns,
-            [r["source_uri"] for r in page],
+            [r["source_uri"] for r in kept],
             window_start=window_start,
             uri_prefixes=input.uri_prefix,
             exclude=withheld.sql,
         )
-    for r in page:
+    for r in kept:
         r["deleted_at"] = as_aware_utc(r["deleted_at"])
         r["address_deleted_at"] = as_aware_utc(last.get(r["source_uri"], r["deleted_at"]))
-    records = await document_removals.removed_records_of(org, ns, [r["source_uri"] for r in page])
-    # Deleted for good for privacy: that very document's record, never a deferred one.
-    kept = [
-        r
-        for r in page
-        if privacy_removal(records.get(r["source_uri"], []), record_doc_id(r["doc_id"])) is None
-    ]
     counts = await decision_lineage.restorable_counts(
         org, ns, {r["source_uri"]: r["deleted_at"] for r in kept if not is_shadow(r["namespace"])}
     )
@@ -138,11 +155,9 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
             entry.past_retention, entry.retention_days = True, days
     output = KnowledgeListOutput(
         rows=document_reads.projected(entries, input.fields),
-        next_cursor=(
-            _cursor(page[-1], org, ns, input.uri_prefix) if len(rows) > input.limit else None
-        ),
+        next_cursor=_cursor(more, org, ns, input.uri_prefix) if more is not None else None,
     )
-    output._row_cursor = lambda i: _cursor(kept[i], org, ns, input.uri_prefix)
+    output._row_cursor = lambda i: _cursor(_place(kept[i]), org, ns, input.uri_prefix)
     return output
 
 
@@ -332,14 +347,23 @@ def _entry(
     )
 
 
-# A deleted-documents cursor is sealed (`cursors.seal_bound`): the page's last row read can
-# be one the list leaves out, removed for privacy, and the cursor tells nothing of it. It
-# holds that row's deleted_at and address, and 1 for a row of the derived shadow, else 0,
-# which tells the two rows at one address apart. The readable form the other build of a
-# rolling upgrade writes (`cursors.encode_bound_key`) holds the first two alone; it reads
-# as a cursor of the namespace's row, which leaves out both rows at its time and address,
-# as that build does (docs/architecture/rolling-upgrades.md).
+# A deleted-documents cursor stands at the last row a page serves, its deleted_at, address,
+# and 1 for a row of the derived shadow, else 0, which tells the two rows at one address
+# apart without naming the shadow. It is sealed (`cursors.seal_bound`), so it tells nothing
+# of the row it holds; its length grows with an address over about 990 bytes, an address
+# the reply that issued it shows. The readable form the other build of a rolling upgrade
+# writes (`cursors.encode_bound_key`) holds the first two alone; it reads as a cursor of
+# the namespace's row, which leaves out both rows at its time and address, as that build
+# does (docs/architecture/rolling-upgrades.md).
 _PURPOSE = "deleted-documents-cursor"
+
+# A deleted row's place in the page's order, as a cursor bounds it: its deleted_at (naive
+# UTC), its address and its namespace.
+type Position = tuple[datetime, str, str]
+
+
+def _place(row: Mapping[str, Any]) -> Position:
+    return to_naive_utc(row["deleted_at"]), row["source_uri"], row["namespace"]
 
 
 def _scope(org: str, ns: str, prefixes: Sequence[str]) -> list[str]:
@@ -347,16 +371,13 @@ def _scope(org: str, ns: str, prefixes: Sequence[str]) -> list[str]:
     return ["knowledge.list:deleted", org, ns, *sorted(prefixes)]
 
 
-def _cursor(last: Mapping[str, Any], org: str, ns: str, prefixes: Sequence[str]) -> str:
-    position = [
-        last["deleted_at"].isoformat(),
-        last["source_uri"],
-        int(is_shadow(last["namespace"])),
-    ]
+def _cursor(at: Position, org: str, ns: str, prefixes: Sequence[str]) -> str:
+    deleted_at, uri, name = at
+    position = [as_aware_utc(deleted_at).isoformat(), uri, int(is_shadow(name))]
     return seal_bound(_PURPOSE, _scope(org, ns, prefixes), position)
 
 
-def _position(cursor: str, org: str, ns: str, prefixes: Sequence[str]) -> tuple[datetime, str, str]:
+def _position(cursor: str, org: str, ns: str, prefixes: Sequence[str]) -> Position:
     """The (deleted_at, source_uri, namespace) a deleted-documents cursor carries. An
     ordinary list's cursor of this namespace answers CURSOR_ORDER_CHANGED; any other one,
     422."""
