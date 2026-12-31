@@ -123,8 +123,6 @@ class _BufferedKeys:
     """What a set of unwritten rows is keyed by, for the reads that match on those
     keys: a read none of whose keys is here returns the same rows before the write."""
 
-    names: set[str] = field(default_factory=set)
-    qualified: set[str] = field(default_factory=set)
     symbols: set[tuple[str, str]] = field(default_factory=set)  # (qualified name, id)
     callees: set[tuple[str, str]] = field(default_factory=set)  # (edge kind, caller id)
 
@@ -132,8 +130,6 @@ class _BufferedKeys:
         if table == "code_symbols":
             for r in rows:
                 qualified = str(r.get("qualified_name") or "")
-                self.names.add(str(r.get("name") or ""))
-                self.qualified.add(qualified)
                 self.symbols.add((qualified, str(r.get("symbol_id") or "")))
         elif table == "code_edges":
             for r in rows:
@@ -255,9 +251,7 @@ class RoundReads:
     def _unsettled(self) -> bool:
         return bool(self._pending or self._inflight_paths)
 
-    def _buffers(
-        self, keyed_by: Literal["names", "qualified", "symbols", "callees"], keys: Iterable[Any]
-    ) -> bool:
+    def _buffers(self, keyed_by: Literal["symbols", "callees"], keys: Iterable[Any]) -> bool:
         """Whether a row buffered or being written carries one of `keys`."""
         wanted = keys if isinstance(keys, set) else set(keys)
         return not (
