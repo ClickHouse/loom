@@ -1432,11 +1432,13 @@ async def _linked(
     """memory_id -> the links of the `nss` memories to code in `path`, read from the
     trunk links of the repository the call is about (`_request_trunks`). None named: no
     links. None when the read failed. The link table carries no label column and sorts by
-    the code it names, so the read of the file's links takes those of a shadow's rows
-    there too: in an org that may hold a labelled row the request holds its store figures
-    back first (`request_work.withhold_store_parts_in`). The heads of the links found
-    (`current_links`) are read under the scope of `nss`, by which the reads of their rows
-    beside this one hold the figures (`_held_terms`)."""
+    code path before memory namespace, so `code_links.for_paths` reads the links of every
+    memory namespace linked to the file, a shadow's among them: `nss` prunes nothing inside
+    the path's granules. In an org that may hold a labelled row the request holds its store
+    figures back first (`request_work.withhold_store_parts_in`); in one with no labelled
+    row they are kept, and grow with the links of namespaces the caller does not read. The
+    heads of the links found (`current_links`) are read under the scope of `nss`, by which
+    the reads of their rows beside this one hold the figures (`_held_terms`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 

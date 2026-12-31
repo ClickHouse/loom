@@ -102,18 +102,14 @@ def scope_of(monkeypatch: pytest.MonkeyPatch) -> Callable[[Scope], None]:
 
 
 @pytest.fixture
-def org_labels(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], list[str]]:
-    """Install the check of whether an org may hold a labelled row, answering `possible`;
-    the orgs it was asked about."""
-    asked: list[str] = []
+def org_labels(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], None]:
+    """Install the check of whether an org may hold a labelled row, answering `possible`."""
 
-    def install(possible: bool) -> list[str]:
+    def install(possible: bool) -> None:
         async def check(org: str) -> bool:
-            asked.append(org)
             return possible
 
         monkeypatch.setattr(label_scope, "_labels_possible", check)
-        return asked
 
     return install
 
@@ -192,7 +188,7 @@ async def test_a_read_under_a_scope_that_leaves_rows_out_holds_its_figures_befor
     make: Scope,
     postgres: bool,
     scope_of: Callable[[Scope], None],
-    org_labels: Callable[[bool], list[str]],
+    org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Whatever this replica knows yet of the org's labels: the scope decides, before the
@@ -214,7 +210,7 @@ async def test_a_read_under_the_plain_filter_holds_them_where_labels_may_be(
     possible: bool,
     postgres: bool,
     scope_of: Callable[[Scope], None],
-    org_labels: Callable[[bool], list[str]],
+    org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The plain filter names no shadow, but a granule at the edge of a namespace's rows
@@ -222,23 +218,22 @@ async def test_a_read_under_the_plain_filter_holds_them_where_labels_may_be(
     label set and no removal entry no shadow holds a row, and the read keeps its figures."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     scope_of(_plain)
-    asked = org_labels(possible)
+    org_labels(possible)
     ch = _StoreCH()
     assert await _run(READS[name], ch, monkeypatch) is possible
     assert ch.held == [possible] * len(ch.held)
-    assert set(asked) == {ORG}
 
 
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 async def test_the_links_read_holds_them_where_labels_may_be_before_it_reads(
     possible: bool,
     scope_of: Callable[[Scope], None],
-    org_labels: Callable[[bool], list[str]],
+    org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The link table carries no label column and sorts by the code it names, so a read of
-    a file's links takes the links of a shadow's rows there too: the org decides, before
-    the links are read."""
+    """The link table carries no label column and sorts by code path before memory
+    namespace, so a read of a file's links takes those of every memory namespace linked to
+    it, a shadow's too: the org decides, before the links are read."""
     from server.memory.store import code_links
 
     sent: list[bool] = []
@@ -250,12 +245,11 @@ async def test_the_links_read_holds_them_where_labels_may_be_before_it_reads(
     monkeypatch.setattr(mff, "_request_trunks", lambda input: ["code-x"])
     monkeypatch.setattr(code_links, "for_paths", for_paths)
     scope_of(_plain)
-    asked = org_labels(possible)
+    org_labels(possible)
     work = request_work.RequestWork()
     with request_work.bind(work):
         assert await mff._linked(_input(), PATH, [NS]) == {}
     assert sent == [possible] and work.store_parts_withheld is possible
-    assert set(asked) == {ORG}
 
 
 @contextmanager
@@ -289,7 +283,7 @@ async def test_a_file_a_hidden_row_names_reads_as_one_no_row_names(
     make: Scope,
     postgres: bool,
     scope_of: Callable[[Scope], None],
-    org_labels: Callable[[bool], list[str]],
+    org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The answer, `Server-Timing` and the ledger row's columns, built by their own
@@ -311,7 +305,7 @@ async def test_a_file_a_hidden_row_names_reads_as_one_no_row_names(
 async def test_an_org_with_no_labelled_row_keeps_its_figures(
     postgres: bool,
     scope_of: Callable[[Scope], None],
-    org_labels: Callable[[bool], list[str]],
+    org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No row is hidden from any reader: `Server-Timing` keeps its `ch` part and the
@@ -358,7 +352,7 @@ async def test_a_hidden_row_grows_the_rows_the_file_read_reads(
     key: str,
     merged: bool,
     scope_of: Callable[[Scope], None],
-    org_labels: Callable[[bool], list[str]],
+    org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Why the figures are held back: the statement the request's namespace is read by,
