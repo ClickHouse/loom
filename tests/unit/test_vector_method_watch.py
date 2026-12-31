@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -1335,6 +1336,20 @@ def test_the_gauge_levels_lapse_once_no_pass_completes(
     assert found is not None and found.share["memory", "codes_first"] == 0.92
     later = found.at + thresholds.FRESH_S
     monkeypatch.setattr(thresholds.time, "monotonic", lambda: later)
+    assert thresholds.levels() is None
+
+
+def test_gauge_levels_expire_at_the_deadline_on_a_fractional_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Subtracting this start from its deadline rounds down by one tick.
+    levels = thresholds.Levels({}, {}, {}, at=512.1)
+    monkeypatch.setattr(thresholds, "_levels", levels)
+    deadline = levels.at + thresholds.FRESH_S
+    now = math.nextafter(deadline, -math.inf)
+    monkeypatch.setattr(thresholds.time, "monotonic", lambda: now)
+    assert thresholds.levels() is levels
+    now = deadline
     assert thresholds.levels() is None
 
 

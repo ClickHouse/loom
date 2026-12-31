@@ -99,4 +99,4 @@ def record_levels(levels: Levels | None) -> None:
 def levels() -> Levels | None:
     """The levels of this process's last pass, while it completed one within `FRESH_S`."""
     found = _levels
-    return found if found is not None and time.monotonic() - found.at < FRESH_S else None
+    return found if found is not None and time.monotonic() < found.at + FRESH_S else None
