@@ -178,8 +178,8 @@ async def _why(org: str, ns: str, rows: Sequence[dict[str, Any]]) -> _Why:
     with source copies one sources read and one exclusion-lists read, and one retirement
     read when a copy has no event of its own. The events are read under `ns`, where a
     delete files its row whichever name the document is stored under; that row names no
-    stored name, so of two such rows on the page the older answers no event that came at
-    or after the newer's deletion (`_later_events_left_out`)."""
+    stored name, so of two such rows on the page the older answers no event of a later
+    removal of the newer (`_later_events_left_out`)."""
     if not rows:
         return _Why({}, frozenset(), {}, (), {})
     by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -232,10 +232,13 @@ def _later_events_left_out(
     rows: Sequence[Mapping[str, Any]], events: Mapping[tuple[str, str], RemovalEvent]
 ) -> dict[tuple[str, str], RemovalEvent]:
     """`events` without the event of the older of two rows at one address on the page, a
-    target's and a shadow's, when that event came at or after the newer row's deletion: a
-    delete's audit row names no stored name, so the older row's newest event can be the
-    newer row's own delete (`deletions.removal_events`), and the older row answers no
-    person rather than the wrong one. Only the page's rows are compared, so a row the
+    target's and a shadow's, when that event came at or after the newer row's deletion and
+    more than `RETIREMENT_MATCH` after the older row's own: a delete's audit row names no
+    stored name, so the older row's newest event can be a later removal of the newer row
+    (`deletions.removal_events`), and the older row answers no person rather than the
+    wrong one. One call that removed both rows stamps its row just after both tombstones,
+    so both name its person; two removals within that minute name the newer row's person
+    on both. Only the page's rows are compared, both served to the caller, so a row the
     caller is not served changes no answer."""
     by_uri: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for r in rows:
@@ -245,7 +248,11 @@ def _later_events_left_out(
         ordered = sorted(same, key=lambda r: r["deleted_at"])
         for older, newer in itertools.pairwise(ordered):
             event = out.get(_stored_at(older))
-            if event is not None and event.ts >= newer["deleted_at"]:
+            if (
+                event is not None
+                and event.ts >= newer["deleted_at"]
+                and event.ts > older["deleted_at"] + RETIREMENT_MATCH
+            ):
                 del out[_stored_at(older)]
     return out
 

@@ -13008,17 +13008,15 @@ document removed for privacy is not listed, one stored in the namespace's derive
 included, whose privacy record is filed under the shadow's name. It combines with no
 filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
 `filter_combination`). Each row carries `deleted_at`; `deleted_by`, the person whose
-delete, move, exclusion or source removal deleted it, answered to the namespace's writers
-('' for other callers and for a sync's own delete, and for the older of a document
-deleted in the namespace and one deleted in its derived shadow at the same address, both
-on the page, where the delete found for it came at or after the newer one's deletion,
-since a delete's record does not say which of the two it removed); `deleted_source`; `moved_to`, for a moved document the namespace it
-went to when the caller reads it; `decisions_retired`, the decisions the cascade
-retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
-the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
-`decisions_of` counts them, and none for a document deleted in its namespace's derived
-shadow, from which no decision is mined; and `deleted_reason`, the first that holds:
+delete, move, exclusion or source removal deleted it, answered to the namespace's
+writers ('' for other callers and for a sync's own delete); `deleted_source`;
+`moved_to`, for a moved document the namespace it went to when the caller reads it;
+`decisions_retired`, the decisions the cascade retired for it; of those and the ones it
+has not retired yet, `decisions_restorable`, the ones a restore now brings back, with
+`decisions_restorable_until` and `decisions_restorable_ids` (at most 50), each over the
+decisions the caller can read as `decisions_of` counts them, and none for a document
+deleted in its namespace's derived shadow, from which no decision is mined; and
+`deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -13029,6 +13027,15 @@ shadow, from which no decision is mined; and `deleted_reason`, the first that ho
 | `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
+
+A document deleted in the namespace and one deleted in its derived shadow at the same
+address each take the delete or move found from their own deletion. A delete's record
+does not say which of the two it removed, so when both are on one page and the one found
+for the older came at or after the newer one's deletion and more than a minute after its
+own, the older names no one in `deleted_by`, and its `deleted_reason` is what else the
+page reads for it, `""` for a document of no source. One delete that removed both names
+its person on both, and two removals within a minute name the newer one's person on
+both.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command

@@ -408,9 +408,10 @@ async def test_a_target_row_and_a_shadow_row_at_one_address_each_take_their_own_
 ) -> None:
     """A document moved from the target to `ops`, and one deleted by a person from its
     derived shadow an hour later, at the same address: the target's row is `moved` and the
-    shadow's names the person whose delete removed it. Fails when the events are read or
-    keyed by the address alone: both rows take the move, read from the target's deletion
-    time, which the shadow's own time is past."""
+    shadow's names the person whose delete removed it. Fails when the events are read
+    once for the address, at the older row's time: both rows take the move, which the
+    shadow's own time is past; and when they are read for each name but keyed by the
+    address: the shadow's read, the last, gives both rows bo's delete."""
     at = AT.replace(tzinfo=UTC)
     later = at + timedelta(hours=1)
     _audited(
@@ -435,7 +436,7 @@ async def test_the_older_of_two_deletes_at_one_address_names_no_one(
     target an hour later, at the same address: the shadow's row, read from its own time,
     finds ana's delete as the newest, which came at the target's deletion, so it names no
     one rather than ana; the target's names ana. Fails when the older row keeps an event
-    at or after the newer row's deletion."""
+    of a later removal of the newer row."""
     at = AT.replace(tzinfo=UTC)
     earlier = at - timedelta(hours=1)
     _audited(
@@ -450,6 +451,21 @@ async def test_the_older_of_two_deletes_at_one_address_names_no_one(
     target, shadow = rows["eng"], rows[SHADOW]
     assert (target["deleted_reason"], target["deleted_by"]) == ("person", "human:ana")
     assert (shadow["deleted_reason"], shadow["deleted_by"]) == ("", "")
+
+
+async def test_one_delete_of_both_rows_at_one_address_names_its_person_on_both(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One `knowledge.delete` by ana that removed the target's document and the shadow's at
+    one address, both tombstoned at its time, with its one audit row stamped then: both
+    rows name ana. Fails when the older row drops an event that came at the newer row's
+    deletion but within `RETIREMENT_MATCH` of its own, which is the same call's."""
+    at = AT.replace(tzinfo=UTC)
+    _audited(monkeypatch, [("q4.md", RemovalEvent("knowledge.delete", "human:ana", at))])
+    world.rows = [doc("q4.md"), doc("q4.md", namespace=SHADOW)]
+    rows = {r["namespace"]: r for r in (await world.page()).rows}
+    named = {ns: (r["deleted_reason"], r["deleted_by"]) for ns, r in rows.items()}
+    assert named == {"eng": ("person", "human:ana"), SHADOW: ("person", "human:ana")}
 
 
 async def test_a_shadow_row_at_a_target_rows_address_takes_none_of_its_retention(
