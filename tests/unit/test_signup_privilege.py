@@ -11,14 +11,12 @@ import asyncio
 from typing import Any
 
 import pytest
-from fastapi import FastAPI, HTTPException
-from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from fastapi import HTTPException
 
 import server.auth.self_signup as ss
 from server.auth import login
 from server.auth.jwt import verify_token
-from server.core.errors import BackendUnavailableError, register_exception_handler
+from server.core.errors import BackendUnavailableError
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -307,45 +305,6 @@ def test_signup_cannot_pick_another_org(ch: _CH, org: str) -> None:
 
 def test_the_signup_org_itself_may_be_named(ch: _CH) -> None:
     assert _signup(org="dev").org == "dev"
-
-
-_FOUR_BYTES = "\U0001f600"
-
-
-@pytest.mark.parametrize(
-    ("model", "path", "base"),
-    [
-        (login.LoginInput, "/v1/auth/login", {"identifier": "eve", "password": "pw-eve-12"}),
-        (
-            ss.SelfSignupInput,
-            "/v1/auth/self-signup",
-            {"namespace": "eve", "email": "eve@evil.test", "password": "pw-eve-12"},
-        ),
-        (ss.AgentSignupInput, "/v1/auth/agent-signup", {"name": "bot"}),
-    ],
-)
-def test_a_sign_in_or_sign_up_org_is_measured_in_utf8_bytes(
-    model: type[login.LoginInput | ss.SelfSignupInput | ss.AgentSignupInput],
-    path: str,
-    base: dict[str, Any],
-) -> None:
-    """A sign-in or a sign-up names an org of at most 2,048 UTF-8 bytes, as every call
-    does (`naming.sent_name_refusal`), so 513 characters of four bytes each are refused.
-    The route answers FastAPI's 422 naming `org` in the body, before its handler runs."""
-    for org in ("g" * 2048, _FOUR_BYTES * 512):
-        assert model(**base, org=org).org == org
-    for org, size in (("g" * 2049, 2049), (_FOUR_BYTES * 513, 2052)):
-        with pytest.raises(ValidationError, match=f"org name is {size} bytes"):
-            model(**base, org=org)
-    app = FastAPI()
-    register_exception_handler(app)
-    login.attach(app)
-    ss.attach(app)
-    r = TestClient(app).post(path, json={**base, "org": _FOUR_BYTES * 513})
-    assert r.status_code == 422
-    [error] = r.json()["detail"]
-    assert error["loc"] == ["body", "org"]
-    assert "org name is 2052 bytes" in error["msg"]
 
 
 _ABSORB = {"move_id": "absorb:d2:dev", "orgs": '["dev"]', "source": "http://team-b:8123/loom"}

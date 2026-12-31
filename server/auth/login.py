@@ -34,6 +34,7 @@ from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL, is_unclaimed
 from server.auth.passwords import hash_password, verify_password_off_loop
 from server.core import pg, pg_registry, write_deadline
+from server.core.cell import ORG_MAX_BYTES
 from server.core.ch import get_client, own_write_reads
 from server.core.naming import sent_name_refusal
 from server.core.principals import subject_refusal
@@ -52,8 +53,13 @@ def _org_within_bound(org: str) -> str:
 
 
 # An org a sign-in or a sign-up sends, measured as every call's org is: at most
-# `cell.ORG_MAX_BYTES` UTF-8 bytes. A longer one is refused with the body (422).
-SentOrg = Annotated[str, AfterValidator(_org_within_bound)]
+# `cell.ORG_MAX_BYTES` UTF-8 bytes. A longer one is refused with the body (422). JSON Schema
+# has no byte bound, so the OpenAPI document carries the character bound it implies.
+SentOrg = Annotated[
+    str,
+    AfterValidator(_org_within_bound),
+    Field(json_schema_extra={"maxLength": ORG_MAX_BYTES}),
+]
 
 
 # Credentials are `repr=False`: a model that reaches a log line or a
