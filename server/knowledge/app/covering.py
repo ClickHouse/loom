@@ -753,8 +753,9 @@ def _item(v: CoveringRowView) -> Key:
 def _named(masking: field_masking.PageMasking | None, key: Key, location: str) -> str:
     """`location` as a line composed around it names a section to the request: read as a
     text that spells cleaned headings under the item stored at `key`, past the words that
-    name a copied repository's file by its field. The line itself is read by whole words,
-    as the words Loom adds to it and the markers of a fence spell no heading."""
+    name a copied repository's file by its field. The line itself is read as one text by
+    whole words, with the marker words of its `data` blocks left as composed
+    (`ItemMasking.composed`), as the words Loom adds to it spell no heading."""
     if masking is None:
         return location
     # Loom's words for a copied repository's file spell no heading; `Noted.line` reads them.
@@ -762,26 +763,49 @@ def _named(masking: field_masking.PageMasking | None, key: Key, location: str) -
     return words + masking.text(key, location[len(words) :], cleaned=True)
 
 
+class _Called(NamedTuple):
+    """What the call of a pointer names, each as the request reads it."""
+
+    namespace: str
+    source_uri: str
+    section_path: tuple[str, ...]
+
+
 def _masked_lines(
     masking: field_masking.PageMasking, v: CoveringRowView, location: str
 ) -> HookLines:
-    """The row's lines masked under its item, composed around `location`, the row's as
-    the request reads it (`_named`), and around the section path the call of a pointer
-    names, each heading read the same way; then each line by whole words."""
-    key = _item(v)
-    # A repository document's pointer names its location and no section path.
-    called = v.noted.owner.kind != "repository"
-    path = [masking.text(key, p, cleaned=True) for p in v.out.section_path] if called else None
-    h = _hook_lines(v, location, path)
-    return HookLines(*(masking.text(key, x) for x in (h.line, h.short_line, h.pointer, h.note)))
+    """The row's lines masked under its item, each read once: composed around `location`,
+    the row's as the request reads it (`_named`), then read as one text by whole words,
+    with the marker words of its `data` blocks left as composed (`ItemMasking.composed`).
+    The call of a pointer is not read so: it is composed from its namespace and its
+    address, each read by whole words, and from the headings of its section path, each
+    read as a text that spells cleaned headings, so its operation, its argument names and
+    its JSON stand as composed; the call of an item whose values could not all be read is
+    read as the other lines are, MASKED whole."""
+    key, o = _item(v), v.out
+    called = None
+    # A repository document's pointer names its location, and is a line like the others;
+    # so is the pointer of an item whose values could not all be read.
+    if v.noted.owner.kind != "repository" and not masking.reads_whole(key):
+        path = tuple(masking.text(key, p, cleaned=True) for p in o.section_path)
+        called = _Called(masking.text(key, o.namespace), masking.text(key, o.source_uri), path)
+    h = _hook_lines(v, location, called)
+    line, short, note = (
+        masking.text(key, x, composed=True) for x in (h.line, h.short_line, h.note)
+    )
+    pointer = masking.text(key, h.pointer, composed=True) if called is None else h.pointer
+    return HookLines(line, short, pointer, note)
 
 
 def _hook_lines(
-    v: CoveringRowView, location: str | None = None, section_path: Sequence[str] | None = None
+    v: CoveringRowView, location: str | None = None, called: _Called | None = None
 ) -> HookLines:
-    """The row's lines, composed around its location and section path, or around
-    `location` and `section_path` where given: the two as the request reads them."""
+    """The row's lines, composed around its location and around the namespace, the
+    address and the section path the call of its pointer names, or around `location`
+    and `called` where given: each as the request reads it."""
     o = v.out
+    if called is None:
+        called = _Called(o.namespace, o.source_uri, tuple(o.section_path))
     lines = mark_notes.hook_row_lines(
         HookRow(
             location=o.location if location is None else location,
@@ -790,9 +814,9 @@ def _hook_lines(
             anchor_kind=o.anchor.kind,
             anchor_declared=o.anchor.declared,
             actor=v.actor,
-            namespace=o.namespace,
-            source_uri=o.source_uri,
-            section_path=tuple(o.section_path if section_path is None else section_path),
+            namespace=called.namespace,
+            source_uri=called.source_uri,
+            section_path=called.section_path,
             # The note quotes a decision's text fenced on the line.
             served=tuple(mark_notes.fenced_decisions(m) for m in v.served),
             checks=v.checks,
@@ -1359,7 +1383,10 @@ async def hook_documents(
         text = shown.noted.text(text)
         if masking is not None:
             before, key = masking.counts(), _item(shown)
-            text, label = masking.text(key, text), masking.text(key, label)
+            # A text Loom fenced holds the two markers of its block and no other; any
+            # other text holds no marker of Loom's and is read whole.
+            text = masking.text(key, text, composed=shown.noted.fences)
+            label = masking.text(key, label, composed=True)
             replaced.text = masking.counts() - before
     marks = _mark_rows(marked, read, masking, replaced)
     for symbol, rows in described:
@@ -1373,10 +1400,16 @@ async def hook_documents(
         budget=token_budget,
     )
     if masking is not None:
-        # The fields the lines leave out, a mark's checkout lines among them. The checkout
-        # path is the row's address, which `source_uri` serves as it stands.
+        # The fields beside the lines, a mark's checkout lines among them. Each line was
+        # read where it was composed: a second read would replace the words the first
+        # kept. The checkout path is the row's address, which `source_uri` serves as it
+        # stands.
         for row in part.rows:
-            masking.model((row.namespace, row.source_uri), row, skip=("local_path",))
+            masking.model(
+                (row.namespace, row.source_uri),
+                row,
+                skip=("local_path", "line", "short_line", "pointer", "note", "substituted", "text"),
+            )
         masking.record("for_file", left_out=replaced.left_out(part, text_at))
     return replace(
         part,
