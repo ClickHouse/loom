@@ -374,6 +374,7 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "stored": {},
         "orphans": [],
         "episodes_deleted": [],
+        "drafts": {},
     }
     seen["keys"] = _Keys({}, seen["order"])
 
@@ -427,6 +428,10 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def delete_episodes(org: str, ns: str, keys: Any) -> None:
         seen["episodes_deleted"].append(list(keys))
 
+    async def reached_drafts(org: str, ns: str, *_: Any) -> dict[str, list[str]]:
+        seen["order"].append(f"drafts:{ns}")
+        return dict(seen["drafts"].get(ns, {}))
+
     async def request_purge(spec: Any, org: str, ns: str, **_: Any) -> None:
         # Both memory indexes hold copies of the reached rows: each takes one request.
         if spec is MEMORY_CHUNK_INDEX:
@@ -445,6 +450,7 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "stored_versions", stored_versions)
     monkeypatch.setattr(steps_labels, "reached_episodes", reached_episodes)
     monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes)
+    monkeypatch.setattr(steps_labels, "reached_drafts", reached_drafts)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     monkeypatch.setattr(hold_waits, "record_waits", record_waits)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -536,6 +542,28 @@ async def test_a_shadows_episodes_go_after_its_documents_and_a_held_addresss_sta
     # One read of the holds for the documents, one for the episodes' addresses.
     assert erased["hold_reads"][-1] == ["doc-gone", "doc-held", "doc-kept"]
     assert detail["label_outside"] == 0
+
+
+async def test_each_reached_draft_goes_whole_but_at_a_held_address_and_is_counted_erased(
+    erased: dict[str, Any],
+) -> None:
+    """A draft with a reached version goes whole, by its id, in every reached namespace,
+    after the head and derived rows and before the documents; one at an address a hold
+    covers stays and is not counted erased. Fails when the step leaves a reached draft,
+    whose text and the erased incarnation's removal its publish would store."""
+    erased["held"] = {"doc-held": (3,), "held.md": (1,)}
+    erased["drafts"] = {"d": {"a.md": ["d-1", "d-2"], "held.md": ["d-3"]}}
+    n, _detail = await _step("org")
+    drafts = [(w, p) for t, w, p in erased["deletes"] if t == steps_labels.DRAFTS]
+    by_id = f"{steps_labels.NS_EQ} AND draft_id IN {{ids:Array(UUID)}}"
+    assert drafts == [(by_id, {"ns": "d", "ids": ["d-1", "d-2"]})]
+    assert erased["hold_reads"][-1] == ["a.md", "held.md"]
+    order = erased["order"]
+    first_reach = min(i for i, t in enumerate(order) if t in steps_labels.REACH_TABLES)
+    assert first_reach < order.index("drafts:c~derived") < order.index("documents")
+    assert order.index("documents") < order.index("drafts:d")
+    # the reached rows of every table and the documents, as without drafts, and one delete
+    assert n == 2 * len(steps_labels.REACH_TABLES) + 2 + 1
 
 
 async def test_a_key_whose_latest_version_is_reached_goes_whole_with_its_history_and_copies(
@@ -1517,8 +1545,9 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     monkeypatch.setattr(steps_pg, "delete_pg_reached", delete_pg_reached)
     await _step({"c~derived": [7]})
     order = erased["order"]
-    assert order[0] == "pg:c~derived" and order[-2:] == ["documents", "episodes:c~derived"]
-    assert set(order[1:-2]) == set(steps_labels.REACH_TABLES)
+    assert order[0] == "pg:c~derived"
+    assert order[-3:] == ["drafts:c~derived", "documents", "episodes:c~derived"]
+    assert set(order[1:-3]) == set(steps_labels.REACH_TABLES)
 
 
 def _sort_keys() -> dict[str, list[str]]:

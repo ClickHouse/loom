@@ -202,6 +202,35 @@ async def test_knowledge_list_serves_no_draft_its_label_hides_nor_selects_its_do
         assert labelled == ([("a.md", "open")], [["a.md", "b.md"], ["a.md", "b.md"]])
 
 
+@pytest.mark.document_drafts
+@needs_clickhouse
+async def test_a_draft_at_an_address_whose_row_is_hidden_takes_no_place_under_the_list_limit(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A draft that records a label the reader holds, at an address whose newest row
+    carries ENTRY, is left out of the listing's read itself, as the address answers as
+    missing: under a limit of one it would otherwise take the place of the draft served."""
+    monkeypatch.setattr(domain, "DRAFTS_LISTED_MAX", 1)
+    hidden_head = (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
+        f" revision, reach_removed) VALUES ('{ORG}', '{NS}', 'h.md', 'text', [], 7, 2,"
+        f" ['{ENTRY}'])"
+    )
+    kept = (*_WORLD, hidden_head, _SERVED)
+    answers = []
+    worlds = (
+        _kept(tmp_path / "with", *kept, _draft(HIDDEN, "h.md")),
+        _kept(tmp_path / "without", *kept),
+    )
+    for ch in worlds:
+        _on(monkeypatch, ch)
+        drafts = await app.listed(ORG, actor=AGENT, mine=[NS], writer_namespaces=[NS])
+        answers.append([(d.source_uri, d.state) for d in drafts])
+    labelled, without = answers
+    assert without == [("b.md", "open")]
+    assert labelled == (without if unheld else [("h.md", "open")])
+
+
 def _row(uri: str = "a.md", *, revision: int = 2) -> DocumentRow:
     """The live row at `uri`, carrying no removal."""
     return DocumentRow(
@@ -473,9 +502,11 @@ def test_a_draft_is_served_by_its_recorded_label_else_by_the_address_it_still_ho
 async def test_on_the_real_tables_an_erasure_takes_each_reached_draft_whole_but_a_held_ones(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An erasure of the label namespace `r` reaches a draft whose newest or older version
-    carries a removal naming it: every version of each goes, but those at an address a
-    hold covers, which stay uncounted; a draft that carries no such removal stays."""
+    """An erasure of the label namespace `r` reaches a draft with a version that carries a
+    removal naming it: every stored version of each goes, an older one that carries none
+    too, but at an address a hold covers, which stays uncounted; a draft that carries no
+    such removal stays. A merge may have kept a draft's newest version alone: the count is
+    of the versions stored."""
     from server.erasure.app import label_reach
     from server.erasure.store import steps_labels
     from server.knowledge.app import legal_holds
@@ -490,19 +521,21 @@ async def test_on_the_real_tables_an_erasure_takes_each_reached_draft_whole_but_
             " 'computed')"
         )
 
-    newest, older, held, plain = (f"00000000-0000-4000-8000-00000000001{i}" for i in range(4))
+    reached_ids = [f"00000000-0000-4000-8000-00000000001{i}" for i in range(2)]
+    held, plain = (f"00000000-0000-4000-8000-00000000002{i}" for i in range(2))
     ch = KeptCH(
         tmp_path,
         ddl("document_drafts"),
-        version(newest, "a.md", 1, ()),
-        version(newest, "a.md", 2, (ENTRY,)),
-        version(older, "b.md", 1, (ENTRY,)),
-        version(older, "b.md", 2, ()),  # its next version leaves the removal: still reached
+        version(reached_ids[0], "a.md", 1, ()),
+        version(reached_ids[0], "a.md", 2, (ENTRY,)),
+        version(reached_ids[1], "b.md", 1, (ENTRY,)),
         version(held, "held.md", 1, (ENTRY,)),
         version(plain, "c.md", 1, ("s#0:default_label",)),
     )
 
-    async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, **_: Any) -> int:
+    async def delete_scoped(
+        table: str, *, org: str, scope_where: str, params: Any, **_: Any
+    ) -> int:
         where = f"org = {{org:String}} AND {scope_where}"
         (row,) = await ch.query_all(
             f"SELECT count() AS n FROM {table} WHERE {where}", {"org": org, **params}
@@ -520,12 +553,16 @@ async def test_on_the_real_tables_an_erasure_takes_each_reached_draft_whole_but_
     monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     reached = labels.Reached((), (ENTRY,))
+    (stored,) = await ch.query_all(
+        "SELECT count() AS n FROM loom.document_drafts WHERE draft_id IN {ids:Array(UUID)}",
+        {"ids": reached_ids},
+    )
     erased = await label_reach._erase_drafts(ORG, NS, reached, [0])
     left = await ch.query_all(
         "SELECT toString(draft_id) AS d, count() AS n FROM loom.document_drafts"
         " GROUP BY d ORDER BY d"
     )
-    assert erased == 4
+    assert erased == int(stored["n"]) > 0
     assert {r["d"]: int(r["n"]) for r in left} == {held: 1, plain: 1}
     # A plan that admits no row of the namespace's own label takes none.
     assert await steps_labels.reached_drafts(ORG, NS, (), (ENTRY,), [7], ch=ch) == {}

@@ -784,10 +784,11 @@ of a document head applies `admits` to the row it returns, and a read of heads w
 a head the condition hides, so a hidden document answers as missing, at every time, and
 none of its drafts is served or counted. A count or list of open drafts judges each draft
 against every head, and leaves out the drafts at an address whose newest row the condition
-hides. An org-wide read never serves a shadow row; a member reads a labelled row by naming
-its namespace. A result kept for later requests, such as a repository's document listing,
-is kept and served only while the request reads the plain filter (`LabelScope.plain`), so
-one reader's rows never serve another. A count kept once per namespace for all its readers,
+hides, and those whose own label it hides ([a draft's own label](#a-drafts-own-label)). An
+org-wide read never serves a shadow row; a member reads a labelled row by naming its
+namespace. A result kept for later requests, such as a repository's document listing, is
+kept and served only while the request reads the plain filter (`LabelScope.plain`), so one
+reader's rows never serve another. A count kept once per namespace for all its readers,
 such as the document sets of a catalogue card, counts only rows that carry no entry, with
 `empty(reach_removed)` in every org, one with no removal entry too: an entry can lapse
 while the count is kept, and the count would then hold a row that a reader who does not
@@ -3597,8 +3598,33 @@ no label of its own, either kind, carries the address's row's label alone, and l
 the draft's hash once the draft is outdated: the draft was written over a revision the
 address no longer holds, whose label may carry a removal the row there now lacks, and a
 merge of `loom.documents` keeps a document's newest version alone, so no read is sure to
-find that revision's row. The erasure of a label namespace leaves drafts
-([erasure](#erasure)).
+find that revision's row. The erasure of a label namespace takes each draft with a version
+that carries its removal ([erasure](#erasure)).
+
+#### A draft's own label
+
+A draft is served by the label it records beside its address's newest row
+(`drafts.label_served`): one that records its author's label (`computed`) only to a reader
+that label admits, since its text holds what its author read, and that label holds the
+removals of the row it was written over (`labels.revised`). One that records no label of
+its own (`carried`, and `''` from a build that records none) is judged by the address's row
+while the address still holds what it was written over (`drafts.holds_base`), which is
+then that row; once it no longer does, the row there may lack a removal of the row it was
+written over, so the draft is served only to a reader whose scope leaves out no row of its
+namespace. A draft a reader is not served is not there for them: `knowledge.get` serves no
+`draft`, `your_draft` or `drafts` entry of it, `knowledge.list` lists none of it and its
+`has_open_draft` and `my_drafts` filters select no document by it, the counts of waiting
+drafts (`document_drafts.open_counts`, the worklist, the review queue and the namespace
+badges) and their listing (`open_rows`) leave it out, and `knowledge.draft_decide` answers
+it as a missing draft, before it decides anything and again under the claim
+(`drafts._hidden_from`), as it answers a draft at an address whose live row the reader is
+not served. Each statement leaves such a draft out itself (`document_drafts._served`,
+`_RECORDED`), so it takes no place under a limit, and a request that may leave one out
+holds its store figures back (`request_work.withhold_store_parts_under`). A deleted row at
+the address is not judged by a decision: its publish decides over it as the person's own
+write would (`writes._publish_under_claim`). The counts a write charges its draft limits
+with, and the drafts a write builds on or outdates, read every draft, as the write reads
+every row it replaces.
 
 ### Reading a shadow
 
@@ -7173,14 +7199,16 @@ are one step. The step `label_reached.erase`, right after `namespace_incarnation
 first deletes the admitted Postgres heads under its authority, each with every revision
 (`steps_pg.delete_pg_reached`), whose delete waits out every publisher that may still land
 a copy in ClickHouse. It then deletes the admitted rows from every table that carries the
-label columns but the document drafts (`steps_labels.REACH_TABLES`), and a key whose
-latest version is admitted goes whole, every version in its head, history and dependent
-tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached version
-alone would serve an older one again. A draft held in another namespace whose label
-carries a removal of the erased name stays with its text, which that namespace's draft
-reads serve by the row of its document; its publish stores the removal of the erased
-incarnation, which no reader holds, so the published row is served to no reader, and a
-later erasure of the name reaches it. A skill, whose reads fold every act and hide the
+label columns but the document tables and drafts (`steps_labels.REACH_TABLES`), and a key
+whose latest version is admitted goes whole, every version in its head, history and
+dependent tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the reached
+version alone would serve an older one again. Each document draft with an admitted version
+goes whole, every version (`steps_labels.reached_drafts`, `delete_drafts`), since a draft's
+next version keeps the removals of the one it builds on, as its text keeps what that
+version drew on, and its publish would store the erased incarnation's removal on a
+document. A draft at an address a hold covers stays, neither taken nor counted, as a held
+document keeps its drafts: the entry it carries names an erased incarnation, which lapsed
+for every reader, so no read serves it, and a later erasure of the name takes it. A skill, whose reads fold every act and hide the
 skill while one act is hidden, goes whole once the plan admits one of its acts and leaves
 none of those the erasure reaches. A key whose latest version the plan leaves keeps it:
 its admitted older versions go from ClickHouse, while a Postgres head keeps every

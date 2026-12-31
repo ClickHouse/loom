@@ -31278,7 +31278,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_scope_bounds.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1158. **A write held as a draft over a document its writer is not served is decided as at
+1190. **A write held as a draft over a document its writer is not served is decided as at
       an address that holds nothing and removes a live one before the draft is written**
       (no migration, no setting, no stored form, no wire field;
       `writes._draft_under_claim`, `writes._refuse_draft_held`,
@@ -31304,7 +31304,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_hidden_head_draft_work.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1159. **A draft records what its author's write decided about its address, and its publish
+1191. **A draft records what its author's write decided about its address, and its publish
       decides over the address from that record** (`541_document_draft_address.sql`;
       `DraftRow.unserved_version`, `DraftRow.beside_version`; `drafts.DraftBatch.store`,
       `writes._publish_under_claim`; no setting, no wire field). The migration adds
@@ -31336,7 +31336,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hidden_head_draft_publish.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1160. **A draft records the label its author's write computed, and its publish stores it**
+1192. **A draft records the label its author's write computed, and its publish stores it**
       (`543_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
       `drafts.publish_label`, `drafts._publishable`, `label_sets.CARRYING_TABLES`; no
       setting, no wire field). The migration adds the head columns of `loom.documents`
@@ -31374,6 +31374,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the drafts N wrote under its own rule; no operator step is needed.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
+
+1193. **A draft is served by the label it records, and an erasure of a label namespace takes
+      each draft that carries its removal** (no migration; `drafts.label_served`,
+      `document_drafts._served`, `drafts._hidden_from`, `label_reach._erase_drafts`,
+      `steps_labels.reached_drafts`; no setting, no wire field). N serves a draft that
+      records its author's label (`computed`) only to a reader that label admits, in
+      `knowledge.get`, `knowledge.list` (its drafts and its `has_open_draft` and
+      `my_drafts` filters), the counts and listings of waiting drafts and
+      `knowledge.draft_decide`, which answers 404 for a draft its person is not served or
+      one at an address whose live row they are not served. N serves a draft that records
+      no label of its own by the address's row while the address holds its base, and once
+      it no longer does only to a reader whose scope leaves out no row of the namespace.
+      N-1 judges every draft by the address's newest row alone and decides any draft its
+      writer gate lets through, so while both run a reader whose labels leave out a
+      draft's label is served it, counts it and may decide it on N-1 and not on N; a reader
+      whose scope leaves out no row of the namespace gets the same answer from both. N's
+      erasure of a label namespace deletes, every version, each draft of a reached
+      namespace with a version that carries a removal of the erased name and that its plan
+      admits, but at an address a hold covers, and counts the reached drafts its plan
+      leaves in `derived_outside_scope`; a step N-1 runs leaves those drafts and counts
+      none. A draft so left carries an entry of the erased incarnation, which lapsed for
+      every reader, so N serves it to no reader, while N-1 serves it by its address; a
+      later erasure of the name on N takes it. Both builds read and write the same rows. A
+      rollback needs no step: N-1 serves drafts by their address again.
+      `tests/unit/test_draft_reads_own_label.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

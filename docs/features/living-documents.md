@@ -1741,7 +1741,13 @@ When the drafts cannot be read, the document is still served, the three fields a
 and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
 `knowledge.get` answers as missing, because nobody verified its connection in time, serves
 no drafts either: `knowledge.list`, the worklist, the weekly reminder and
-`namespace.list_mine`'s review counts list or count none of its drafts.
+`namespace.list_mine`'s review counts list or count none of its drafts. A draft carries the
+label of what its author read, and a reader that label leaves out is served none of it:
+`knowledge.get`, `knowledge.list`, the worklist and the review counts serve, list and count
+it as one that does not exist, and `knowledge.draft_decide` answers 404 for it. A draft written by a release that records no
+such label is judged by the document while it is still on its revision, and once outdated
+is served only to a reader whose labels hide no document of the namespace
+([a draft's own label](../architecture/labels.md#a-drafts-own-label)).
 `knowledge.list` `has_open_draft: true` keeps the documents with an open draft in the
 namespaces you write, and `my_drafts: true` those you hold a draft of; either answers
 the drafts in `drafts`, and neither combines with `delimiter`.

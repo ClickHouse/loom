@@ -196,9 +196,7 @@ async def _erase(
     return rows + drafted + taken, waiting
 
 
-async def _erase_drafts(
-    org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None
-) -> int:
+async def _erase_drafts(org: str, n: str, r: labels.Reached, admitted: Sequence[int] | None) -> int:
     """The document drafts of `n` with a version `r` reaches that `admitted` admits, each
     whole (`steps_labels.delete_drafts`): a draft's next version keeps the removals of the
     version it builds on (`drafts.drafted_label`), as its text keeps what that version

@@ -1169,7 +1169,12 @@ writer) records none (`carried`), and its publish keeps the label of the row it 
 on, as that writer's own write does. A draft that records no label is refused 409
 `draft_label_unknown` unless the live revision already holds it (`draft_live`); a reject
 still decides it, and its author's write of the same text stores a version that records
-the label.
+the label. A person is served a draft, and decides it, only as its reads serve it: one
+whose label scope the draft's recorded label leaves out, or who is not served the
+address's live row, is answered 404 as for a missing draft, before anything is decided
+and again under the claim; one that records no label of its own and no longer holds its
+base is served only to a person whose scope leaves out no row of the namespace
+([a draft's own label](labels.md#a-drafts-own-label)).
 
 **A draft's links.** The publish's write carries the draft's `derived_from` and its
 `replaces` but the frontmatter entries a new address's draft stored, which the parse
@@ -1259,8 +1264,10 @@ ClickHouse's `loom.documents`, as are the counts behind the limits and `has_open
 under the Postgres memory authority they trail a commit by its publication, which the
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a
 namespace and for a user who wrote, decided or authorized it (`document_drafts.delete`,
-predicate `DRAFT_PERSON`); `loom erasure-re-verify` deletes the versions written before
-a completed erasure's census. A user erasure's `document_people.scrub` rewrites the
+predicate `DRAFT_PERSON`), and for a label namespace each draft in another namespace with
+a version that carries its removal, but at an address a hold covers
+([labels](labels.md#erasure)); `loom erasure-re-verify` deletes the versions written
+before a completed erasure's census. A user erasure's `document_people.scrub` rewrites the
 documents other people wrote that name the user as `published_by`, `protected_by` or
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows

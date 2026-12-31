@@ -178,9 +178,7 @@ def _recorded(params: dict[str, Any], scope: label_scope.LabelScope, prefix: str
     return _RECORDED.format(condition=label_scope.namespaces_sql(scope, params, prefix=prefix))
 
 
-async def _judged(
-    params: dict[str, Any], org: str, namespaces: Sequence[str]
-) -> _Judged | None:
+async def _judged(params: dict[str, Any], org: str, namespaces: Sequence[str]) -> _Judged | None:
     """The reader's label conditions over `namespaces` for `_effective_open`, their values
     set in `params`; None while they leave no row of them out, so no draft is held back.
     The request's store figures are held back by the scope first
@@ -192,53 +190,75 @@ async def _judged(
     return _Judged(label_scope.namespaces_sql(scope, params), _recorded(params, scope, "dl"))
 
 
-def _served(
+def _serving(
     params: dict[str, Any],
     scope: label_scope.LabelScope,
     namespaces: Sequence[str],
-    *,
-    org: str,
-    nss: str,
-    kept: str,
     prefix: str,
+    *,
     addresses_judged: bool = True,
-) -> str:
-    """' AND …' keeping, of a FINAL read of the drafts of the namespaces `{nss}` that
-    `kept` keeps (the read's own terms, each with its leading ` AND`), the drafts a reader
-    under `scope` is served, as `drafts.label_served` judges each with its head: a draft
-    that records its label (`computed`) by that label (`_RECORDED`); one that records none
-    of its own while its address still holds what it was written over (`drafts.holds_base`,
-    by the live heads ClickHouse holds), and otherwise only in a namespace the scope leaves
-    no row out of. With `addresses_judged`, a draft at an address whose newest row, a
-    deleted one included, the scope's condition leaves out is not served either, as
-    `documents.label_hidden` answers it; a list of documents, which takes the condition
-    itself, passes False. '' while the scope leaves no row of `namespaces` out: every
-    draft is served. Its values are set in `params` under `prefix`."""
+) -> _Judged | None:
+    """The conditions `_served` keeps the drafts of `namespaces` a reader under `scope` is
+    served by, their values set in `params` under `prefix`: the namespaces the scope
+    leaves a row out of (`{prefix}_lo`), the condition over a draft's recorded label
+    (`_RECORDED`) and, with `addresses_judged`, the condition over the address's newest
+    row; a list of documents, which takes that condition itself, passes False. None while
+    the scope leaves no row of `namespaces` out: every draft is served."""
     left_out = sorted({ns for ns in namespaces if scope.leaves_out(ns)})
     if not left_out:
-        return ""
+        return None
     params[f"{prefix}_lo"] = left_out
-    in_namespaces = f"org = {{{org}:String}} AND namespace IN {{{nss}:Array(String)}}"
-    addresses = (
-        "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_drafts"
-        f" WHERE {in_namespaces}{kept})"
+    documents = (
+        label_scope.namespaces_sql(scope, params, prefix=f"{prefix}_d")
+        if addresses_judged
+        else None
     )
-    heads = f"FROM loom.documents FINAL WHERE {in_namespaces} AND {addresses}"
-    live = f"{heads} AND superseded_at IS NULL"
+    return _Judged(documents, _recorded(params, scope, f"{prefix}_r"))
+
+
+# What `_served` reads of each head at a draft's address, as codes beside its address: a
+# live head its revision and `_LIVE`, a deleted one nothing; with the condition, a head it
+# leaves out `_HIDDEN` alone. One read, one set, which each of the statement's tests asks.
+_HIDDEN, _LIVE = "toInt64(-1)", "toInt64(-2)"
+_LIVE_CODES = f"if(superseded_at IS NULL, [{_LIVE}, toInt64(revision)], [])"
+
+
+def _served(judged: _Judged | None, *, org: str, nss: str, kept: str, prefix: str) -> str:
+    """' AND …' keeping, of a FINAL read of the drafts of the namespaces `{nss}` that
+    `kept` keeps (the read's own terms, each with its leading ` AND`), the drafts a reader
+    is served under `judged` (`_serving`, under the same `prefix`), as `drafts.label_served`
+    judges each with its head: a draft that records its label (`computed`) by that label
+    (`_RECORDED`); one that records none of its own while its address still holds what it
+    was written over (`drafts.holds_base`, by the live heads ClickHouse holds), and
+    otherwise only in a namespace the scope leaves no row out of. With `judged.documents`,
+    a draft at an address whose newest row, a deleted one included, the condition leaves
+    out is not served either, as `documents.label_hidden` answers it. The heads at the
+    addresses are read once (`_LIVE_CODES`); without the condition only those of the
+    drafts that record no label, which alone need them. '' for no `judged`."""
+    if judged is None:
+        return ""
+    in_namespaces = f"org = {{{org}:String}} AND namespace IN {{{nss}:Array(String)}}"
+    drafted = f"SELECT namespace, source_uri FROM loom.document_drafts WHERE {in_namespaces}{kept}"
+    codes = _LIVE_CODES
+    if judged.documents is None:
+        drafted += " AND label_recorded != 'computed'"
+    else:
+        codes = f"if(NOT {judged.documents}, [{_HIDDEN}], {_LIVE_CODES})"
+    heads = (
+        f"(SELECT namespace, source_uri, arrayJoin({codes}) FROM loom.documents FINAL"
+        f" WHERE {in_namespaces} AND (namespace, source_uri) IN ({drafted}))"
+    )
     holds = (
         f"if(base_revision = 0 AND (notEmpty(replaces) OR agent = '{CODE_DRAFT_AGENT}'),"
-        f" (namespace, source_uri) NOT IN (SELECT namespace, source_uri {live}),"
-        f" (namespace, source_uri, base_revision) IN (SELECT namespace, source_uri, revision"
-        f" {live}))"
+        f" (namespace, source_uri, {_LIVE}) NOT IN {heads},"
+        f" (namespace, source_uri, toInt64(base_revision)) IN {heads})"
     )
     term = (
-        f" AND {_recorded(params, scope, f'{prefix}_r')} AND (label_recorded = 'computed'"
+        f" AND {judged.recorded} AND (label_recorded = 'computed'"
         f" OR NOT has({{{prefix}_lo:Array(String)}}, namespace) OR {holds})"
     )
-    if addresses_judged:
-        condition = label_scope.namespaces_sql(scope, params, prefix=f"{prefix}_d")
-        term += f" AND (namespace, source_uri) NOT IN (SELECT namespace, source_uri {heads}"
-        term += f" AND NOT {condition})"
+    if judged.documents is not None:
+        term += f" AND (namespace, source_uri, {_HIDDEN}) NOT IN {heads}"
     return term
 
 
@@ -548,19 +568,14 @@ def actor_keys_term(
     late is one of a draft still that late. Otherwise each draft is judged by its newest
     version, read under FINAL, the actor bloom index narrowing the keys first."""
     params |= {"dorg": org, "mns": sorted(set(namespaces)), "dactor": actor, "dsince": since}
-    mine = (
-        "org = {dorg:String} AND namespace IN {mns:Array(String)} AND actor = {dactor:String}"
-    )
+    mine = "org = {dorg:String} AND namespace IN {mns:Array(String)} AND actor = {dactor:String}"
     late = " AND updated_at >= {dsince:DateTime64(3)}"
     served = _served(
-        params,
-        scope,
-        namespaces,
+        _serving(params, scope, namespaces, "dm", addresses_judged=False),
         org="dorg",
         nss="mns",
         kept=f" AND actor = {{dactor:String}}{late}",
         prefix="dm",
-        addresses_judged=False,
     )
     if not served:
         return (
@@ -613,9 +628,7 @@ async def of_actor(
     prefixes = _prefix_term(params, uri_prefixes) + excluded_sql(params, exclude)
     late = f" AND updated_at >= {{since:DateTime64(3)}}{prefixes}"
     served = _served(
-        params,
-        scope,
-        namespaces,
+        _serving(params, scope, namespaces, "da"),
         org="org",
         nss="nss",
         kept=f" AND actor = {{actor:String}}{late}",
@@ -653,7 +666,8 @@ async def of_namespaces(
     params["n"] = limit
     prefixes = _prefix_term(params, uri_prefixes) + excluded_sql(params, exclude)
     kept = f" AND (state = 'open' OR updated_at >= {{since:DateTime64(3)}}){prefixes}"
-    served = _served(params, scope, namespaces, org="org", nss="nss", kept=kept, prefix="dn")
+    judged = _serving(params, scope, namespaces, "dn")
+    served = _served(judged, org="org", nss="nss", kept=kept, prefix="dn")
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_LIGHT} FROM {TABLE} FINAL"
         f" WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}{kept}{served}"

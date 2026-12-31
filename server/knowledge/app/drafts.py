@@ -572,7 +572,7 @@ async def _dry_run(
     writer = stamp["actor"]
     channel = client_channel.resolve(None, actor=writer)
     try:
-        wave = await anchoring.WaveReads.read([(org, namespace, source_uri)])
+        wave = await anchoring.WaveReads.read([(org, namespace, source_uri)], answers=False)
         if hidden:
             wave = anchoring.WaveReads({}, {}, links_open=wave.links_open)
         plan = await anchoring.plan_revision(
@@ -1588,9 +1588,7 @@ async def _narrowed(input: KnowledgeDraftDecideInput) -> label_scope.LabelScope 
     return scope if scope.leaves_out(input.namespace) else None
 
 
-def _hidden_from(
-    scope: label_scope.LabelScope, draft: DraftRow, prior: DocumentRow | None
-) -> bool:
+def _hidden_from(scope: label_scope.LabelScope, draft: DraftRow, prior: DocumentRow | None) -> bool:
     """Whether a person under `scope` is not served `draft` at an address whose newest row
     is `prior`: a live row their condition leaves out, whose revision the decision would
     name, or a draft they are not served against it (`drafts.label_served`). A deleted
