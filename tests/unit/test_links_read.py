@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -27,7 +27,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import ch, label_scope, naming, per_item_scope, pg, request_work
 from server.core.label_scope import ItemRef, LabelScope, Removal
-from server.core.naming import RESERVED_REFUSED, is_reserved_name, shadow_of, target_of
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, is_shadow, shadow_of, target_of
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import (
@@ -52,9 +52,11 @@ from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import DocIdentity, DocRow, EpisodeLabel, OpenRead
 from server.knowledge.store.documents import PageDocument
+from server.memory.app import run_reads
 from server.observability import degradations
 from server.observability.event_args import request_work_columns
 from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as
@@ -66,6 +68,8 @@ HIDDEN = (SECRET, "salaries/2026.md", "Salary bands 2026")  # what no answer may
 AT = datetime(2026, 12, 1, 9, 0)
 # The checks of which documents the caller may know of, before the reader fixture stands in.
 _READABLE, _READABLE_ROWS = link_targets.readable, link_targets.readable_rows
+# What `documents.label_judged` answers: the rows it keeps by address, and the hidden ones.
+_LabelJudged = tuple[dict[str, dict[str, Any]], set[str]]
 
 
 def _edge(
@@ -888,10 +892,10 @@ async def test_a_replacer_a_label_hides_leaves_the_answer_and_figures_of_none(
     judged: list[str] = []
     titled: list[tuple[str, str]] = []
 
-    async def label_hidden(org: str, namespace: str, uris: Any, **_: object) -> set[str]:
+    async def label_judged(org: str, namespace: str, uris: Any, **_: object) -> _LabelJudged:
         _statement()
         judged.append(namespace)
-        return {u for u in uris if (namespace, u) == hidden}
+        return {}, {u for u in uris if (namespace, u) == hidden}
 
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
         n = len(addresses)
@@ -899,15 +903,16 @@ async def test_a_replacer_a_label_hides_leaves_the_answer_and_figures_of_none(
         titled.extend(addresses)
         return [_title_row(a, f"Title of {a[1]}") for a in addresses if a != hidden]
 
-    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    monkeypatch.setattr(documents, "label_judged", label_judged)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     declared = {PAGE: [_edge("src", OPEN_SRC)]}
     replaces = _edge("new", PAGE, hidden, kind="replaces")
 
-    without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
-    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+    without = await left(_collected(PageLinks(declared)))
+    got = await left(_collected(PageLinks(declared, [replaces])))
 
     assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+    assert got.answer[1] == request_work.Served()  # nothing on the run's record
     assert judged == [hidden[0]]
     assert titled == [OPEN_SRC, OPEN_SRC]  # each read titles the page's source alone
 
@@ -1142,7 +1147,7 @@ def _labels(
     # leaves alone (`test_knowledge_search_evidence._search`).
     store = SimpleNamespace(
         page_documents=page_documents,
-        label_hidden=lambda *a, **k: documents.label_hidden(*a, **k),
+        label_judged=lambda *a, **k: documents.label_judged(*a, **k),
     )
     monkeypatch.setattr(links_read, "documents", store)
     items = (
@@ -1277,6 +1282,233 @@ async def test_a_replacer_the_reader_reads_notes_its_namespaces_label_scope(
     assert got.audit == [(ORG, NS), (ORG, LEGAL), (ORG, OPS)]
     assert got.checks == {(ORG, NS): viewer, (ORG, LEGAL): viewer, (ORG, OPS): viewer}
     assert got.served.admitted == {f"{OPS}~derived": {7}}
+
+
+def _held_shadow_rows(
+    *found: tuple[str, str], sets: dict[tuple[str, str], int] | None = None
+) -> Callable[..., Awaitable[_LabelJudged]]:
+    """`documents.label_judged` for an operator who holds every label set: a derived
+    shadow's row among `found` is kept at version 1 with its label columns (set 7, or its
+    set in `sets`), and no source is hidden."""
+
+    async def label_judged(org: str, namespace: str, uris: Any, **_: object) -> _LabelJudged:
+        if not is_shadow(namespace):
+            return {}, set()  # the condition leaves no row of a target out: nothing is read
+        return {
+            u: {
+                "source_uri": u,
+                "version": 1,
+                "label_set_id": (sets or {}).get((namespace, u), 7),
+                "reach_removed": [],
+            }
+            for u in uris
+            if (namespace, u) in found
+        }, set()
+
+    return label_judged
+
+
+def _collected(links: PageLinks) -> Callable[[], Awaitable[Any]]:
+    """`links_read.serve` of `links`, with what it notes on the run's record."""
+
+    async def call() -> tuple[ServedLinks, request_work.Served]:
+        with request_work.collect_served() as served:
+            return await links_read.serve(ORG, links), served
+
+    return call
+
+
+def _replaced_by(replacer: tuple[str, str]) -> Callable[[], Awaitable[Any]]:
+    """A read of PAGE, which `replacer` replaces, with what it notes on the run's record."""
+    return _collected(
+        PageLinks({PAGE: [_edge("src", OPEN_SRC)]}, [_edge("new", PAGE, replacer, kind="replaces")])
+    )
+
+
+async def test_a_shadow_replacer_whose_set_the_reader_holds_is_served_as_one_of_its_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replacer stored in the shadow of `ops`, under a set the operator holds,
+    is judged by the address it is stored at, which the gate refuses every caller: a read
+    of PAGE would serve it as `readable: false`, with no address or title, where a
+    replacer stored in `ops` itself is served by both, and its check would note nothing.
+    It is served as that one is, under `ops`, its check notes the `ops` pair for the
+    `namespace.platform_access` audit row and the recorded check, as for that one, and the
+    run's record takes the shadow row's label set beside the reply's own rows."""
+    shadow, plain = (f"{OPS}~derived", "kb/new.md"), (OPS, "kb/new.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
+
+    want = await left(_replaced_by(plain))
+    got = await left(_replaced_by(shadow))
+
+    (served, record), (plain_served, _) = got.answer, want.answer
+    assert served.replacer_of_edge["new"] == ServedReplacer(
+        True, OPS, "kb/new.md", "ops/kb/new.md", "Title of kb/new.md"
+    )
+    assert served == plain_served and got.notes() == want.notes()
+    assert (ORG, OPS) in got.audit and (ORG, OPS) in got.checks
+    assert (record.aside, record.namespaces) == ({OPS}, set())
+    assert (record.label_sets, record.fallback_shadows) == ({(shadow[0], 7)}, set())
+
+
+async def test_a_shadow_replacer_in_the_replaced_documents_shadow_shows_no_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A history of a kept document stored in `docs~derived` reads the edges naming it
+    under that name: a replacer stored in the same shadow is named by its address alone,
+    as one in the replaced document's namespace is."""
+    shadow = f"{NS}~derived"
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows((shadow, "kb/new.md")))
+    edge = _edge("new", (shadow, PAGE[1]), (shadow, "kb/new.md"), kind="replaces")
+
+    got = await left(_collected(PageLinks({}, [edge])))
+
+    served, _ = got.answer
+    assert served.replacer_of_edge["new"] == ServedReplacer(
+        True, NS, "kb/new.md", "kb/new.md", "Title of kb/new.md"
+    )
+
+
+async def test_a_shadow_replacer_leaves_a_reply_that_noted_no_row_its_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow replacer is noted as one of the reply's own rows: the history
+    of a document of `docs` (`knowledge.inspect`, whose handler notes no row), whose label
+    scope let in set 9 of `docs~derived`, names a replacer stored in `ops~derived` under
+    set 7. Noted as the reply's own, `ops` would stand for every row the reply served, and
+    the record would take set 7 alone, losing set 9 of the document it served. Noted beside
+    the reply's own rows, the record still takes its fallback, every set the request's
+    label scopes let in, with `ops` and set 7."""
+    shadow = (f"{OPS}~derived", "kb/new.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
+    recorded: list[tuple[set[str], request_work.Served]] = []
+
+    async def record(rec: object, names: set[str], served: request_work.Served, **_: Any) -> None:
+        recorded.append((names, served))
+
+    monkeypatch.setattr(run_reads, "_record", record)
+    links = PageLinks({}, [_edge("new", PAGE, shadow, kind="replaces")])
+
+    async def inspect() -> None:
+        with request_work.collect_served() as served:
+            request_work.note_admitted({f"{NS}~derived": (9,)}, {})  # the document's scope
+            await links_read.serve(ORG, links)
+        rec = cast(run_reads.Recording, None)  # the patched `_record` reads none of it
+        await run_reads.record_reply(rec, OPERATIONS_BY_NAME["knowledge.inspect"], NS, served)
+
+    await left(inspect)
+
+    ((names, served),) = recorded
+    assert served.fallback_shadows == {f"{NS}~derived"}  # set 9 of the document served
+    assert served.label_sets == {(shadow[0], 7)}
+    assert names == {NS, OPS} and served.namespaces == set()
+
+
+async def test_a_revision_between_the_label_check_and_the_titles_read_is_noted_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revision of the replacer stored between its label check and its titles read is
+    served by its title, so the set the label check read is not the served row's: the
+    replacer is noted without label columns, and the record takes every set the request
+    reads in the shadow rather than one the reply did not serve. Under the label scope
+    loader the titles read lets in set 7 of `ops~derived`, the set the operator holds of
+    the two there, so the fallback records it."""
+    shadow = (f"{OPS}~derived", "kb/new.md")
+    left = _labels(monkeypatch, legal="platform")
+
+    async def newest(org: str, namespace: str, uris: Any, *_: object) -> dict[str, Any]:
+        row = {"version": 1, "superseded_at": None, "label_set_id": 7, "reach_removed": []}
+        return {u: {**row, "source_uri": u, "input_namespaces": []} for u in uris}
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        await label_scope.where_stored({}, org=org, stored=[ns for ns, _ in addresses])
+        return [{**_title_row(a, f"Title of {a[1]}"), "version": 2} for a in addresses]
+
+    monkeypatch.setattr(documents, "_newest", newest)
+    monkeypatch.setattr(links_read.documents, "page_documents", page_documents)
+
+    got = await left(_replaced_by(shadow))
+
+    served, record = got.answer
+    assert served.replacer_of_edge["new"].title == "Title of kb/new.md"
+    assert (record.label_sets, record.fallback_shadows) == (set(), {shadow[0]})
+    assert record.admitted == {shadow[0]: {7}}
+
+
+@pytest.mark.parametrize("how", ["withheld", "cut"])
+async def test_a_kept_shadow_replacer_the_reader_does_not_reach_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """A replacer stored in the shadow of `ops` under a set the operator holds, at an
+    address of `ops` withheld from reads, or in `ops` when the request's audience cuts it,
+    is one the reader does not reach through its target: it is served `readable: false`,
+    with no address or title, and the run's record takes nothing of it."""
+    shadow = (f"{OPS}~derived", "kb/new.md")
+    withheld = {(OPS, "kb/new.md")} if how == "withheld" else set()
+    cut = frozenset({OPS}) if how == "cut" else frozenset()
+    left = _gate(monkeypatch, withheld=withheld, cut=cut)
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(shadow))
+
+    got = await left(_replaced_by(shadow))
+
+    served, record = got.answer
+    assert served.replacer_of_edge["new"] == ServedReplacer(False)
+    assert served.replaced_by[PAGE] == ServedReplacer(False)
+    assert record == request_work.Served()
+
+
+async def test_a_shadow_replacer_with_no_row_to_judge_stays_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replacer whose edge names an address in the shadow of `ops` where the label check
+    finds no row is not one the label condition admitted, so the reach of `ops` is not
+    asked for it: it is served `readable: false`, only PAGE's source has its namespace
+    checked, and the run's record takes nothing of it."""
+    shadow = (f"{OPS}~derived", "kb/gone.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows())
+
+    got = await left(_replaced_by(shadow))
+
+    served, record = got.answer
+    assert served.replacer_of_edge["new"] == ServedReplacer(False)
+    assert (got.audit, got.withheld_reads) == ([(ORG, NS)], [NS])
+    assert record == request_work.Served()
+
+
+@pytest.mark.document_anchors  # the real `links_read.replacers`
+async def test_a_list_rows_replacer_is_the_only_one_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list row serves one replacer of its document, the one it ranks first: two
+    replacers the operator reads, in `ops~derived` under set 7 at a newer edge and under
+    set 8 at an older one, replace PAGE, and the record takes the served one's set alone.
+    A read that serves no `replaced` close builds no edge's replacer."""
+    new, old = (f"{OPS}~derived", "kb/new.md"), (f"{OPS}~derived", "kb/old.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    monkeypatch.setattr(documents, "label_judged", _held_shadow_rows(new, old, sets={old: 8}))
+    edges = [
+        cast(LinkRow, {**_edge("new", PAGE, new, kind="replaces"), "version": 2}),
+        cast(LinkRow, {**_edge("old", PAGE, old, kind="replaces"), "version": 1}),
+    ]
+
+    async def naming(org: str, docs: Any, **_: Any) -> list[LinkRow]:
+        return edges
+
+    monkeypatch.setattr(document_links, "naming", naming)
+
+    async def listed() -> tuple[Any, request_work.Served]:
+        with request_work.collect_served() as served:
+            return await links_read.replacers(ORG, [PAGE]), served
+
+    got = await left(listed)
+
+    replacers, record = got.answer
+    assert replacers[PAGE].source_uri == "kb/new.md"
+    assert record.label_sets == {(new[0], 7)}
 
 
 @pytest.mark.parametrize("mirrored", ["read", "unread"])

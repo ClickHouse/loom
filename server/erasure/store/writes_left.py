@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED
 from server.core.pg_registry import folded, folded_or_wide
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, USER
@@ -60,18 +60,25 @@ async def memories_written_left(
     spellings: list[str],
     *,
     shown: Shown,
+    label: label_scope.LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[list[tuple[str, int]], bool]:
     """(namespace, memories) for each namespace `shown` shows that holds a memory the user
     (`spellings`, lower-cased) or a token they made wrote and filed under another user id,
     deleted ones included, by name, at most `NAMESPACES_MAX`; and whether more namespaces
-    hold one. Under the Postgres authority its heads and token rows are read, so a write
+    hold one. Under `label`, the caller's org-wide label scope, a row a lapsed removal
+    hides from the caller is not counted (None: every row, for a caller from whom no row
+    is hidden). Under the Postgres authority its heads and token rows are read, so a write
     ClickHouse has not received is counted."""
     if pg.enabled():
-        rows = await _pg_counts(org, user_id, spellings, shown)
+        rows = await _pg_counts(org, user_id, spellings, shown, label)
     else:
         ch = ch or _default_client()
         shown_sql, shown_params = shown.clause()
+        if label is not None:
+            shown_sql += " AND " + label_scope.namespaces_sql(
+                label, shown_params, prefix="wl", table="loom.memory"
+            )
         rows = await ch.query_all(
             f"""
             SELECT namespace, count() AS n
@@ -106,7 +113,11 @@ _KIND_PREFIXES = ("", HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
 
 
 async def _pg_counts(
-    org: str, user_id: str, spellings: list[str], shown: Shown
+    org: str,
+    user_id: str,
+    spellings: list[str],
+    shown: Shown,
+    label: label_scope.LabelScope | None,
 ) -> list[dict[str, Any]]:
     if pg.unstorable((org, user_id)):
         return []
@@ -131,20 +142,20 @@ async def _pg_counts(
         )
         wanted, made = set(held), set(tokens)
         mine = [r["writer"] for r in wide if _wrote(r["writer"], wanted, made)]
-    shown_sql, shown_args = shown.pg_clause(7)
+    args: list[Any] = [org, user_id, held, tokens, mine, NAMESPACES_MAX + 1]
+    shown_sql, shown_args = shown.pg_clause(len(args) + 1)
+    args += shown_args
+    if label is not None:
+        shown_sql += " AND " + label_scope.pg_namespaces(
+            label, label_scope.binder(args), table="loom.memory"
+        )
     rows = await pg.fetch(
         "SELECT namespace, count(*) AS n FROM loom.memory_current "
         "WHERE org = $1 AND user_id <> $2 "
         f"AND ({pg_names_user(HEAD_WRITER, '$3')} OR {folded(HEAD_WRITER)} = ANY($4::text[]) "
         f"OR {HEAD_WRITER} = ANY($5::text[])){shown_sql} "
         "GROUP BY namespace ORDER BY namespace LIMIT $6",
-        org,
-        user_id,
-        held,
-        tokens,
-        mine,
-        NAMESPACES_MAX + 1,
-        *shown_args,
+        *args,
     )
     return [dict(r) for r in rows]
 
