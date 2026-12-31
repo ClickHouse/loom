@@ -21,6 +21,9 @@ writer lease of the namespace:
    active hold keeps, one statement per writer bucket, and marks the namespace for the
    recount (`apply_rule`).
 
+Steps 1 and 3 reach the source copy of the namespace's flipped move too, until its drop
+(docs/architecture/content-shards.md#moving-a-namespace).
+
 The release leg (`release_holds`, from the source governance worker) applies the rule again
 for each hold let go, then deletes its key and the source keys under it; the user erasures a
 hold kept a document from run once no active hold names it (`content_erasure.finish_waits`).
@@ -42,6 +45,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.core import content_directory, content_placement, leases, pg
+from server.core.ch_errors import is_throw_if_refusal
 from server.core.content_directory import Entry
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.listed_names import quoted_name
@@ -61,7 +65,7 @@ from server.knowledge.domain.legal_holds import (
     held_set_in,
     hold_from_row,
 )
-from server.knowledge.store import hold_keys, pg_legal_holds, source_keys
+from server.knowledge.store import content_moves, hold_keys, pg_legal_holds, source_keys
 from server.knowledge.store import shard_holds as store
 from server.knowledge.store.content_postings import mark_recount
 from server.knowledge.store.hold_keys import KeptKey
@@ -156,8 +160,11 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
     key, made where the hold has none. The rows go through the namespace's writer under the
     step's writer leases `held` (`content_writer.write_as_operation`), so they reach the
     batch log a restore replays; then they are read back under sequential consistency:
-    BackendUnavailableError when one is refused or missing, so no key is deleted. A version
-    whose source key no hold keeps gets no row, and the rule erases it. The rows written."""
+    BackendUnavailableError when one is refused or missing, so no key is deleted. The
+    writer sends them on the source copy of the namespace's flipped move too, until its
+    drop, ahead of the namespace's own (`content_writer._send_to_source_copies`), so that
+    copy lacks none the namespace's shards hold when the rule runs there. A version whose
+    source key no hold keeps gets no row, and the rule erases it. The rows written."""
     if not holds.shard.doc_holds:
         return 0
     async with pg.transaction() as conn:
@@ -265,8 +272,9 @@ async def rewrap(conn: Any, entry: Entry, holds: Holds, kept: Sequence[KeptKey])
 async def apply_rule(entry: Entry, holds: Holds) -> int:
     """The hold rule on every writer bucket of `entry`: an `erased` head for each version
     whose sealing key is gone and that no active hold of `holds` keeps, then the recount
-    mark of each shard, since the heads carry no count correction. The caller holds every
-    writer lease of the namespace. The heads written."""
+    mark of each shard, since the heads carry no count correction. The source copy of the
+    namespace's flipped move takes the rule too until its drop (`_rule_on_source_copy`).
+    The caller holds every writer lease of the namespace. The heads written."""
     sql, params = await _rule(entry, holds, content_placement.head_guard(entry, erasure=True))
     written = 0
     for shard_id in entry.shard_ids():
@@ -274,6 +282,35 @@ async def apply_rule(entry: Entry, holds: Holds) -> int:
         for bucket in entry.buckets_on(shard_id):
             bounds = bucket_params(bucket, entry.writer_buckets)
             written += await store.apply_rule(c, sql, {**params, **bounds})
+        await mark_recount(
+            c, org_id=entry.org_id, ns_id=entry.ns_id, org=entry.org, namespace=entry.namespace
+        )
+    for shard_id in await content_moves.draining(entry.org, entry.namespace, entry.ns_id):
+        written += await _rule_on_source_copy(entry, shard_id, sql, params)
+    return written
+
+
+async def _rule_on_source_copy(
+    entry: Entry, shard_id: int, sql: str, params: dict[str, Any]
+) -> int:
+    """The hold rule `sql` on every writer bucket of the source copy on `shard_id` of
+    `entry`'s flipped move, which holds them all, as on the namespace's shards: the copy
+    holds the step's kept keys (`write_held_keys`), and it serves again if a restore of the
+    target sets the namespace back. A copy whose guard refuses the rule because its drop
+    began is left (`content_writer.refuse_unless_drop_began`), and the recount mark goes
+    only where a head went, so none lands on a copy being dropped. The heads written."""
+    c = await content_directory.writer_client(shard_id)
+    written = 0
+    try:
+        for bucket in range(entry.writer_buckets):
+            bounds = bucket_params(bucket, entry.writer_buckets)
+            written += await store.apply_rule(c, sql, {**params, **bounds})
+    except Exception as e:
+        if is_throw_if_refusal(e, content_placement.GUARD_MESSAGE):
+            await content_writer.refuse_unless_drop_began(c, entry, shard_id)
+            return written
+        raise
+    if written:
         await mark_recount(
             c, org_id=entry.org_id, ns_id=entry.ns_id, org=entry.org, namespace=entry.namespace
         )
@@ -342,7 +379,9 @@ def wait_row(
 class Released:
     """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
     erasure waits it finished, holds or namespaces it left for unread holds, and whether it
-    stopped with work left."""
+    left work a pass could do at once (`left`): a full page of holds let go, which more may
+    follow, or holds or waits past its stop time. A hold on a namespace that is not active,
+    and a failure, are left for a later pass and do not set it."""
 
     holds: int = 0
     erased: int = 0
@@ -366,10 +405,10 @@ class Released:
 
 async def release_holds(result: Released, stop_at: float) -> None:
     """For each hold let go, until `stop_at` (monotonic): the rule on every content
-    namespace it covered, then its keys deleted. A hold whose release fails is noted on the
-    pass, except where a namespace's holds cannot be read (counted `unreadable`), and keeps
-    its key, so a later pass reads it again. A pass reads one page of the holds let go from
-    a random start, which keeps holds that stay in place from filling every page."""
+    namespace it covered, then its keys deleted. A hold whose release fails keeps its key,
+    so a later pass reads it again; it is noted on the pass, or counted `unreadable` where a
+    namespace's holds cannot be read. A pass reads one page of the holds let go from a
+    random start, which keeps holds that stay in place from filling every page."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))
@@ -399,10 +438,10 @@ async def _covered(org: str, owner: str) -> list[Entry]:
 async def _let_go(org: str, owner: str, hold_no: int, result: Released) -> None:
     """Apply the rule on each content namespace the hold `hold_no` of `owner` covered, under
     its writer leases, then delete the hold's key and the source keys under it. A namespace
-    being moved, restored or dropped leaves the hold for a later pass."""
+    being moved, restored or dropped leaves the hold, with its key, for a later pass: no
+    pass can release it before the namespace is active, so it is not counted in `left`."""
     for entry in await _covered(org, owner):
         if entry.state != "active":
-            result.left = True
             return
         async with content_writer.operation_leases(
             org, entry.namespace, range(entry.writer_buckets), entry=entry

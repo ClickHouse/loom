@@ -34,10 +34,13 @@ class BulkVerdictPlan:
         # (new memory_id, new key, replaced peers) per templated substitution.
         self.refines: list[tuple[str, str, list[Any]]] = []
         self.refined: list[str] = []
-        self.reinforce_ids: list[str] = []
-        # id() of a merged row -> the stored row it merged into. By row, not key: a key
-        # written twice can merge twice.
-        self.merged_into: dict[int, str] = {}
+        # The rows merges reinforce, each (the name it is stored in, its memory id): a
+        # labelled entry can merge into a row of the derived shadow, and a kept version
+        # there keeps the id of the shared row beside it.
+        self.reinforced: list[tuple[str, str]] = []
+        # id() of a merged row -> the stored row it merged into, as `reinforced` names it.
+        # By row, not key: a key written twice can merge twice.
+        self.merged_into: dict[int, tuple[str, str]] = {}
         self.unchecked: int = 0
 
     def add_refine(self, row: dict[str, Any], key: str, refined: list[Any]) -> None:
@@ -114,8 +117,9 @@ def _fold_verdict(
         drop.add(idx)
         plan.merged.append(key)
         if getattr(v, "existing_memory_id", ""):
-            plan.reinforce_ids.append(str(v.existing_memory_id))
-            plan.merged_into[id(row)] = str(v.existing_memory_id)
+            into = (str(v.existing_namespace), str(v.existing_memory_id))
+            plan.reinforced.append(into)
+            plan.merged_into[id(row)] = into
     elif verdict == "rejected":
         drop.add(idx)
         plan.rejected_pinned.append(key)

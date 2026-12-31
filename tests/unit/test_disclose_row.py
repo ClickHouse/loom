@@ -379,7 +379,19 @@ def test_a_keyed_confirm_sent_again_reaches_the_handler_again(
         session_content=False,
     )
     assert op.handler is handle_memory_update_by_id
-    wired = wire(monkeypatch, [op])
+    from server.observability import events
+    from server.transport import http
+
+    committed: list[Any] = []
+
+    async def write(event: Any) -> None:
+        committed.append(event)
+
+    # A disclosure serves mirrored items. Keep the required ledger write in the request tail.
+    emit = http._emit_event
+    wired = wire(monkeypatch, [op], tail=True)
+    monkeypatch.setattr(http, "_emit_event", emit)
+    monkeypatch.setattr(events, "write_marked_request_event", write)
     body = {
         "org": "o",
         "memory_id": "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10",
@@ -393,6 +405,8 @@ def test_a_keyed_confirm_sent_again_reaches_the_handler_again(
     assert first.json()["updated"] is True and again.json()["updated"] is True
     assert "X-Idempotent-Replay" not in first.headers
     assert "X-Idempotent-Replay" not in again.headers
+    assert first.json()["mirrored"] is True and again.json()["mirrored"] is True
+    assert [event.mirror_marked for event in committed] == [True, True]
     assert wired.stored == {}
     assert kept["decided"] == [False, False] and kept["written"] == ["t", "t"]
     assert kept["recorded"] == [("m2", 41), ("m2", 41)]

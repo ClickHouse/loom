@@ -86,7 +86,7 @@ def test_capture_keeps_the_table_window_in_both_orders(
 def test_a_repeated_capture_and_a_recreated_key_can_share_a_batch(
     admin: httpx.Client, ns: str
 ) -> None:
-    _set(admin, ns, "old", "Old note.")
+    _set(admin, ns, "old", "Old note.", labels=[])
     removed = _post(admin, "memory.delete", _ident(ns, memory_key="old"))
     assert removed.status_code == 200, removed.text
     assert not _post(admin, "memory.get", _ident(ns, memory_key="old")).json()["found"]
@@ -99,9 +99,10 @@ def test_a_repeated_capture_and_a_recreated_key_can_share_a_batch(
             "memory_key": key,
             "memory_type": "episodic",
             "value": prior["value"],
+            "derived_from": [f"memory:{ns}/{key}"],
             "sensitivity": "low",
         },
-        {"memory_key": "old", "memory_type": "episodic", "value": "Fresh note."},
+        {"memory_key": "old", "memory_type": "episodic", "value": "Fresh note.", "labels": []},
     ]
     reply = _post(admin, "memory.bulk_set", _ident(ns, entries=entries))
     assert reply.status_code == 200, reply.text

@@ -172,7 +172,7 @@ from server.memory.store import worklist as store
 from server.memory.store.curator import SCAN_CAP
 from server.memory.store.lifecycle import served_rows
 from server.memory.store.reads import kind_state_heads
-from server.memory.store.rows import version_time
+from server.memory.store.rows import key_in_namespace, version_time
 from server.observability import degradations
 from server.settings import settings
 from server.tasks.app.questions import open_questions_for
@@ -625,28 +625,25 @@ def _unavailable(kind: Kind, error: Exception) -> NotListed:
     return NotListed(kind.kind, "unavailable", kind.listing_role, code)
 
 
-# A row of the changed-evidence kind: the name it is stored under and its id, or '' and
-# its id for every stored row of the id (a decision's lineage, which its key's rows share).
-_Evidence = dict[tuple[str, str], str]
-
-
 async def _changed_evidence(
     kind: Kind, org: str, namespace: str
-) -> tuple[_Evidence, bool] | NotListed:
-    """The served facts whose cited document changed or is gone, each (stored name, id)
-    with the citing rule's code, and whether the rule's scan stopped at its cap; or the
-    kind as unavailable when that read fails. Which fact is stale is the citing rule's
-    alone."""
+) -> tuple[dict[store.EvidenceRow, str], bool] | NotListed:
+    """The served facts whose cited document changed or is gone, each row with the citing
+    rule's code, and whether the rule's scan stopped at its cap; or the kind as
+    unavailable when that read fails. Which fact is stale is the citing rule's alone."""
     try:
         findings, cut = await stale_citing(org, namespace, SCAN_CAP)
     except Exception as e:  # noqa: BLE001 — a failed citing read must not hide the other kinds
         return _unavailable(kind, e)
-    return {(f.namespace, f.memory_id): f.code for f in findings}, cut
-
-
-def _evidence_state(evidence: _Evidence, namespace: str, memory_id: str) -> str:
-    """The citing rule's code for the row stored under `namespace` with `memory_id`."""
-    return evidence.get((namespace, memory_id)) or evidence.get(("", memory_id), "")
+    # Restoring a copy can give a second key the same id. Keep the stored
+    # namespace too, since a labelled row can live in a shadow.
+    evidence: dict[store.EvidenceRow, str] = {}
+    for finding in findings:
+        if finding.at_key is None or finding.stored_namespace is None:
+            cut = True
+            continue
+        evidence[(finding.memory_id, finding.stored_namespace, *finding.at_key)] = finding.code
+    return evidence, cut
 
 
 async def _rows(
@@ -656,15 +653,14 @@ async def _rows(
     limit: int,
     scope: ReadFilters,
     listed: frozenset[str],
-    evidence: _Evidence,
+    evidence: dict[store.EvidenceRow, str],
     count_conflicts: bool,
 ) -> tuple[dict[str, int], list[Listed], int]:
     """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
     under the limit and, when `count_conflicts` asks while a conflicted row waits, the open
     conflicts as `conflicts.list` counts them (else 0). `evidence` holds the rows of the
-    changed-evidence kind by stored name and id, each with the state its item carries.
-    The proposals are those `memory.proposals` lists the caller
-    (`capture_review.visible_to`)."""
+    changed-evidence kind by id and key, each with the state its item carries. The proposals are
+    those `memory.proposals` lists the caller (`capture_review.visible_to`)."""
     # Whose captures the caller is shown among the proposals, read once for both
     # statements.
     visible_to = await capture_review.visible_to(org, namespace)
@@ -690,13 +686,12 @@ async def _rows(
     # version leaves the list and stays in its kind's count. Each row is checked under the
     # namespace it is stored in, a labelled row's derived shadow.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
-    # The target's ledger: an outcome addressed to the namespace (`memory.outcome`,
-    # `run.complete`) records its `used` and `harm` there under the row's id, a row of the
-    # derived shadow too.
-    totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
+    # Each row's `used` and `harm`: the credits recorded under its id and the name it is
+    # stored in.
+    credited = await usage.usage_totals_of(org, [(str(r["namespace"]), str(r["id"])) for r in kept])
     items: list[Listed] = []
     for r in kept:
-        used, harm, _ = totals_by_id.get(str(r["id"]), (0, 0, 0))
+        used, harm, _ = credited.get((str(r["namespace"]), str(r["id"])), (0, 0, 0))
         items.append(
             Listed(
                 kind=str(r["kind"]),
@@ -718,7 +713,7 @@ async def _rows(
                 used_count=used,
                 harm_count=harm,
                 state=(
-                    _evidence_state(evidence, str(r["namespace"]), str(r["id"]))
+                    evidence.get((str(r["id"]), str(r["namespace"]), *key_in_namespace(r)), "")
                     if r["kind"] == EVIDENCE_CHANGED
                     else ""
                 ),
@@ -920,7 +915,7 @@ async def waiting(
     # at a time. The citing read runs whenever its kind is counted: the kind's total
     # needs it. A failed row statement fails the call before any lister reads.
     read: dict[str, _Read | NotListed] = {}
-    evidence: _Evidence = {}
+    evidence: dict[store.EvidenceRow, str] = {}
     # Whether the citing rule's scan stopped at its cap.
     cut = False
     citing = next((k for k in readable if k.kind == EVIDENCE_CHANGED), None)

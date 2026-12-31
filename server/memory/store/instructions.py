@@ -41,9 +41,9 @@ log = logging.getLogger(__name__)
 
 TABLE = "loom.memory_instruction_refs"
 
-# Rows `refs_for_repo` reads for one repository: far above any real repository, and a
-# bound on a read every sync and every hide of the repository makes.
-REFS_PER_REPO = 5_000
+# Refs `refs_for_repo` keeps of one repository under one name: far above any real
+# repository, and a bound on a read every sync, plan and hide of the repository makes.
+REFS_PER_NAMESPACE = 5_000
 
 
 class LocateTooBroad(Exception):
@@ -108,7 +108,8 @@ class MemoryRef:
 
 
 # The namespaces by their names before the versions are resolved, and the whole label
-# condition on the newest tagged version, in HAVING, with the label columns it tests.
+# condition on the newest tagged version, in HAVING, with the label columns and the writer
+# it tests.
 _LOCATE_SQL = """
 SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(memory_id, version)             AS head_id,
@@ -117,7 +118,7 @@ SELECT namespace, agent, user_id, session_id, memory_key,
        argMax(tombstoned_at IS NULL, version) AS head_live,
        argMax(pinned, version)                AS head_pinned,
        argMax(reinforcement_count, version)   AS head_reinforcement,
-       max(updated_at)                        AS last_updated/*newest_label*/
+       max(updated_at)                        AS last_updated/*newest_label*//*newest_writer*/
 FROM loom.memory
 WHERE org = {{org:String}}
   AND /*key*/
@@ -152,7 +153,9 @@ async def locate_repo_keys(
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
-    sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     rows = await _query_located(sql, params, ch)
     return [
         Located(
@@ -278,34 +281,84 @@ async def _query_located(
         raise
 
 
-# In sort-key order, so a cut past the cap is the same rows every time, and each namespace
-# that keeps any row keeps its watermark (the all-zero memory id sorts first).
+# The refs of the names a caller reads, in sort-key order and at most `cap` a name
+# (`LIMIT BY`), so no name's refs push another's out of the read, a cut past the cap is
+# the same rows every time, and a name that keeps any row keeps its watermark (the
+# all-zero memory id sorts first). `{of_ids}` adds the refs of every other name whose
+# memory id starts with one of the ids a sync names, and `{ids_first}` sorts those refs
+# first within each name, so the cut keeps them (the sync names the all-zero id too, so a
+# watermark still comes first); `{scope}` binds a narrowed read scope. Every version of a
+# ref copies its memory's user and session, so that filter keeps the same rows whether
+# ClickHouse applies it before `FINAL` merges the versions or after.
 _REFS_FOR_REPO_SQL = """
 SELECT namespace, memory_id, agent, user_id, session_id, memory_key, repo_name, path,
        content_sha8, state, declined_sha8, loaded_by, commit, committed_at, version
 FROM loom.memory_instruction_refs FINAL
-WHERE org = {org:String} AND repo_id = {repo:String}
-ORDER BY namespace, memory_id
-LIMIT {cap:UInt32}
+WHERE org = {{org:String}} AND repo_id = {{repo:String}}
+  AND (namespace IN {{names:Array(String)}}{of_ids}){scope}
+ORDER BY namespace{ids_first}, memory_id
+LIMIT {{cap:UInt32}} BY namespace
 """
+_REFS_OF_IDS = " OR substring(toString(memory_id), 1, 13) IN {ids:Array(String)}"
+_IDS_FIRST = ", substring(toString(memory_id), 1, 13) NOT IN {ids:Array(String)}"
+
+
+@dataclass(frozen=True, slots=True)
+class RepoRefs:
+    """A repository's refs as `refs_for_repo` reads them, keyed by (namespace, memory_id),
+    and the names that hold more than `REFS_PER_NAMESPACE`: of each, only the refs of the
+    ids asked for and its first others in memory-id order, `REFS_PER_NAMESPACE` in all,
+    are in `refs`."""
+
+    refs: dict[tuple[str, str], RefRow]
+    over: frozenset[str] = frozenset()
 
 
 async def refs_for_repo(
-    org: str, repo_id: str, *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], RefRow]:
-    """Every ref of the repository, watermark rows included, keyed by (namespace,
-    memory_id). A key-prefix read under `FINAL`. Past `REFS_PER_REPO` rows only the first
-    `REFS_PER_REPO` in sort-key order are returned: a sync then misses some, and the hide
-    serves their memories, the safe direction."""
-    rows = await (ch or _default_client()).query_all(
-        _REFS_FOR_REPO_SQL, {"org": org, "repo": repo_id, "cap": REFS_PER_REPO + 1}
+    org: str,
+    repo_id: str,
+    names: Collection[str],
+    *,
+    ids: Collection[str] = (),
+    scope: ReadFilters | None = None,
+    ch: _CHClient | None = None,
+) -> RepoRefs:
+    """Every ref of the repository under `names`, watermark rows included, and with `ids`
+    (each the first 13 characters of a memory id's text, `uuid_prefix`) the refs of every
+    other name whose memory id starts with one of them. Under `scope` only the refs of
+    rows it reads (`read_scope.scope_and`), so a narrowed scope leaves out watermark rows.
+    A key-prefix read under `FINAL` when no id is given; with ids it reads the
+    repository's whole range. Each name keeps at most `REFS_PER_NAMESPACE` refs, whatever
+    another name holds, and one past it is named in `over`: the caller decides what an
+    answer past the cap is. The refs of `ids` come first in each name, so the cut drops
+    none of them while they number fewer than the cap. No names and no ids read nothing."""
+    if not names and not ids:
+        return RepoRefs({})
+    params: dict[str, Any] = {
+        "org": org,
+        "repo": repo_id,
+        "names": sorted(set(names)),
+        "cap": REFS_PER_NAMESPACE + 1,
+    }
+    if ids:
+        params["ids"] = sorted(set(ids))
+    sql = _REFS_FOR_REPO_SQL.format(
+        of_ids=_REFS_OF_IDS if ids else "",
+        ids_first=_IDS_FIRST if ids else "",
+        scope=scope_and(scope, params) if scope is not None else "",
     )
-    if len(rows) > REFS_PER_REPO:
-        rows = rows[:REFS_PER_REPO]
-        log.warning("instruction refs: repository %s holds more than %d", repo_id, REFS_PER_REPO)
-    refs = (
-        RefRow(
-            namespace=str(r["namespace"]),
+    rows = await (ch or _default_client()).query_all(sql, params)
+    kept: dict[str, int] = {}
+    over: set[str] = set()
+    refs: dict[tuple[str, str], RefRow] = {}
+    for r in rows:
+        namespace = str(r["namespace"])
+        kept[namespace] = kept.get(namespace, 0) + 1
+        if kept[namespace] > REFS_PER_NAMESPACE:
+            over.add(namespace)
+            continue
+        ref = RefRow(
+            namespace=namespace,
             memory_id=str(r["memory_id"]),
             agent=str(r["agent"]),
             user_id=str(r["user_id"]),
@@ -321,9 +374,14 @@ async def refs_for_repo(
             committed_at=int(r["committed_at"]),
             version=int(r["version"]),
         )
-        for r in rows
-    )
-    return {ref.key: ref for ref in refs}
+        refs[ref.key] = ref
+    if over:
+        log.warning(
+            "instruction refs: repository %s holds more than %d under a name",
+            repo_id,
+            REFS_PER_NAMESPACE,
+        )
+    return RepoRefs(refs, frozenset(over))
 
 
 def _moved_sql(refs: str) -> str:

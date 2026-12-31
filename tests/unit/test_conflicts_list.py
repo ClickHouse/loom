@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
@@ -21,19 +22,20 @@ from server.memory.app import conflicts_ops
 from server.memory.app.decision_trust import PEOPLE_WIRE
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import conflicts as conflicts_repo
+from server.memory.store.reads import LiveHead
 from tests.unit.test_decision_trust import _classed_record, _minute
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 from tests.unit.test_decision_trust import records as records  # the fixture
 
 
 def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str, Any]:
-    """One row as the store returns it: `value` None for a high row and for a row its
-    fetch did not return."""
+    """One row as the store returns it, stored in the namespace `n`: `value` None for a
+    high row and for a row its fetch did not return."""
     return {
+        "namespace": "n",
         "memory_id": f"m{version}",
         "memory_key": f"decision/{version}",
         "memory_type": "fact",
-        "namespace": "n",
         "value": value,
         "version": version,
         "pinned": False,
@@ -199,10 +201,10 @@ async def test_conflicts_list_projects_persisted_capture_origin(
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return [
             {
+                "namespace": "n",
                 "memory_id": "m1",
                 "memory_key": "decision",
                 "memory_type": "fact",
-                "namespace": "n",
                 "value": '"the build is green"',
                 "version": 7,
                 "pinned": False,
@@ -389,27 +391,6 @@ async def test_a_row_keeps_its_class_when_the_people_read_fails(
     assert served["source_class"] == "external" and "owner" not in served
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("reads")
-async def test_a_labelled_decision_takes_the_record_stored_beside_it(
-    monkeypatch: pytest.MonkeyPatch,
-    records: SimpleNamespace,
-) -> None:
-    """A conflicted decision stored in the derived shadow is read under that name, so its
-    people and class come from the record stored there, not from a record of the target
-    at the same writer and key. Fails when the page names every row by the namespace the
-    call asked for."""
-    row = {**_located(3, '"Ship on Friday"'), "memory_type": "decision", **WRITER}
-    row["namespace"] = "n~derived"
-    records.by_ns = {
-        "n": [_classed_record(row, "external")],
-        "n~derived": [_classed_record(row, "imported")],
-    }
-    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump()["rows"]
-    assert served["source_class"] == "imported"
-    assert [ns for ns, _keys in records.calls] == ["n~derived"]
-
-
 # ------------------------------------------------- a high decision among the rows
 
 MINED = {"agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}
@@ -483,43 +464,33 @@ async def test_a_decision_that_is_not_high_is_listed_with_its_people_and_check_f
 
 
 @pytest.mark.asyncio
-async def test_a_kept_version_of_a_mined_decision_takes_its_lineage_from_the_target(
+async def test_a_kept_version_of_a_mined_decision_takes_its_lineage_beside_its_shared_row(
     monkeypatch: pytest.MonkeyPatch,
     reads: SimpleNamespace,
     records: SimpleNamespace,
 ) -> None:
     """A person's kept version of a mined meeting decision is stored in the derived shadow
-    under the shared row's identity and id, and its lineage edges stay under the target,
-    where the extractor mined it. The caller is served the shared row too, so the listing
-    reads the edges there and the record under the shadow, and the kept version is served
-    its meeting origin, its check flag and its people. Fails when the edges are read under
-    the shadow's name, which holds none: within the listing's 40 ms no fallback runs, and
-    the row takes no trust field and no people."""
+    under the shared row's identity and id, and its lineage edges stay under the namespace,
+    where the extractor mined it. A listed row carries no label entries, so the listing
+    tells it a kept version by its own head. While the caller is served the shared row, the
+    kept version is served its meeting origin, its check flag and its people; beside no
+    shared row it takes no trust field, as a mined decision whose edges were not read within
+    the listing's 40 ms. Fails when the kept version takes the namespace's lineage whatever
+    the shared row's reach, or never."""
     row = _conflicted(reads, records, "")
     row["namespace"] = "n~derived"
-    records.by_ns = {"n~derived": records.by_ns["n"]}
-    shared = ("o", "n", row["agent"], row["user_id"], row["session_id"], row["memory_key"])
-    reads.shared[shared] = row["memory_id"]
+    identity = (row["agent"], row["user_id"], row["session_id"], row["memory_key"])
+    kept = (label_scope.kept_entry("ann"),)
+    reads.shared[("o", "n~derived", *identity)] = LiveHead(row["memory_id"], kept)
+    reads.shared[("o", "n", *identity)] = LiveHead(row["memory_id"], ())
     (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
     assert served["origin"] == "meeting"
     assert [f["text"] for f in served["check_flags"]] == ["18"]
     assert (served["decision_maker"], served["source_class"]) == ("Ana Ruiz", "external")
-
-
-@pytest.mark.asyncio
-async def test_a_decisions_records_are_read_without_requested_versions(
-    monkeypatch: pytest.MonkeyPatch,
-    reads: SimpleNamespace,
-    records: SimpleNamespace,
-) -> None:
-    """The listing reads no version an open publication request lets in, so it asks its
-    decisions' records read for none either (`requested=False`), which a read of the
-    shadow's records then sends with no read of the live heads for such a version
-    (`test_worklist_stored_rows.py` checks that statement). Fails when the listing's trust
-    read asks for the records with the requested versions."""
-    row = _conflicted(reads, records, "")
-    await _listed(monkeypatch, [row], 1)
-    assert [kw.get("requested") for kw in records.kwargs] == [False]
+    del reads.shared[("o", "n", *identity)]
+    (served,) = (await _listed(monkeypatch, [row], 1)).model_dump(mode="json")["rows"]
+    fields = ("origin", "check_flags", "decision_maker")
+    assert {f: served.get(f) for f in fields} == dict.fromkeys(fields)
 
 
 # ---------------------------------------------------------------- rows over MCP

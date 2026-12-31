@@ -43,7 +43,7 @@ from typing import Final, NamedTuple
 
 from server.auth.authz import Role
 from server.auth.context import current_auth
-from server.core import cut_deadline
+from server.core import cut_deadline, tenant_pool
 from server.core.ch import plain_reads, set_query_tag, set_quota_key, statement_timeout
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
@@ -260,7 +260,10 @@ async def _refresh(key: tuple[str, str]) -> None:
     from server.auth.context import org_quota_key
 
     set_query_tag("memory.names_replaced")
+    # The org's work, as a call's own statement is: its quota key and its key in the pools'
+    # tenant reserve.
     set_quota_key(org_quota_key(key[0]))
+    tenant_pool.set_key(key[0])
     try:
         with statement_timeout(STATEMENT_S):
             await _build(key)
@@ -366,7 +369,7 @@ async def _judge(org: str, namespace: str, rows: Sequence[ReplacedRow]) -> dict[
     read = await upstream.read_keys(org, namespace, keys, scope=WHOLE_NAMESPACE)
     lagging = upstream.lagging_ids(read.versions, read.heads)
     # On the clock of `still_changed`: a redaction replaces no text.
-    at_key = {key: upstream.key_rows(read, key, redactions=False) for key in keys}
+    at_key = {key: upstream.key_rows(read, key, now=now, redactions=False) for key in keys}
     histories = {
         (row.key, row.memory_id): states
         for row in rows

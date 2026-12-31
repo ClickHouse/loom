@@ -383,8 +383,11 @@ def test_context_pack_searches_a_whole_pasted_issue(monkeypatch: pytest.MonkeyPa
     assert len(CodeContextPackInput(task="x" * (QUERY_MAX_CHARS + 1)).task) == QUERY_MAX_CHARS
 
 
-def test_context_pack_task_with_no_hits_falls_back_to_the_map(
+@pytest.mark.parametrize(("task", "searches"), [("zzz", 1), ("Where does this project start?", 0)])
+def test_context_pack_returns_the_map_for_empty_search_or_repository_question(
     monkeypatch: pytest.MonkeyPatch,
+    task: str,
+    searches: int,
 ) -> None:
     from server.code.api.models_context import CodeContextPackInput
     from server.code.app import context as hc
@@ -392,7 +395,10 @@ def test_context_pack_task_with_no_hits_falls_back_to_the_map(
 
     _code_settings(monkeypatch)
 
+    seen: list[str] = []
+
     async def search(inp):
+        seen.append(inp.query)
         return _Found([])
 
     async def render_map(repo, org, ns, prefix, budget):
@@ -405,8 +411,9 @@ def test_context_pack_task_with_no_hits_falls_back_to_the_map(
     monkeypatch.setattr(hc, "_render_map", render_map)
     monkeypatch.setattr(hc, "_with_repo_docs", docs)
     monkeypatch.setattr(hc, "schedule_code_trace", lambda **k: None)
-    out = asyncio.run(hc.handle_code_context_pack(CodeContextPackInput(task="zzz")))
-    assert out.source == "orientation" and out.context == "# Repo map"
+    out = asyncio.run(hc.handle_code_context_pack(CodeContextPackInput(task=task)))
+    assert seen == [task] * searches
+    assert out.source == "orientation" and out.context == "Indexed commit abc123\n# Repo map"
 
 
 # ------------------------------------------------------------ the map

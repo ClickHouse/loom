@@ -40,12 +40,13 @@ from server.knowledge.domain.content_holds import (
 )
 from server.knowledge.domain.legal_holds import MAX_ACTIVE_HOLDS, HeldSet, Hold, Target
 from server.knowledge.domain.sources import source_tag
-from server.knowledge.store import hold_keys, pg_legal_holds
+from server.knowledge.store import content_moves, hold_keys, pg_legal_holds
 from server.knowledge.store import shard_holds as shard_store
 from server.knowledge.workers import source_governance
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit import clickhouse_local
+from tests.unit.ch_fake import server_error
 
 TEAM = Entry("acme", "team", 7, 11, (ShardRange(0, 0, 1),), "active", 1, 2)
 MIRROR = Entry("acme", "acl-" + "a" * 24, 7, 12, (ShardRange(0, 0, 1),), "active", 1, 1)
@@ -241,39 +242,59 @@ async def test_the_release_leg_reaches_content_shards_under_the_postgres_authori
     assert ran == ["holds", "waits"] and (done.holds, done.waits, done.left) == (1, 2, False)
 
 
-async def test_a_content_release_that_fails_is_noted_and_left_for_the_next_pass(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failing", ["holds", "waits"])
+async def test_a_content_release_step_that_fails_is_noted_and_adds_no_work_left(
+    monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
+    """Fails when a failure that stops a step counts as work the pass left, which marks the
+    pass behind for as long as the failure lasts: the failure is noted, and `left` is what
+    the steps before it set, a page of holds let go with more to read here."""
     noted: list[str] = []
 
     async def release_holds(result: content_holds.Released, stop_at: float) -> None:
-        raise ConnectionError("postgres is gone")
+        if failing == "holds":
+            raise ConnectionError("postgres is gone")
+        result.left = True
+
+    async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
+        raise ConnectionError("the directory is gone")
 
     monkeypatch.setattr(content_holds, "release_holds", release_holds)
+    monkeypatch.setattr(content_erasure, "finish_waits", finish_waits)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
     done = await source_governance._content_holds_leg(stop_at=1e18)
-    assert done.left and noted == ["content legal holds"]
+    assert done.left == (failing == "waits") and noted == ["content legal holds"]
 
 
-async def test_a_hold_let_go_on_a_namespace_being_moved_waits_for_a_later_pass(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("state", ["moving", "restoring", "dropping"])
+async def test_a_hold_let_go_on_a_namespace_that_is_not_active_keeps_its_key_and_is_no_work_left(
+    monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    moving = Entry(**{**TEAM.__dict__, "state": "moving"})
+    """Fails when a hold whose namespace is being moved, restored or dropped counts as work
+    the pass left, which marks the pass behind for as long as the namespace stays so: the
+    hold keeps its key, its rule runs on nothing, and `left` stays unset."""
+    waiting = Entry(**{**TEAM.__dict__, "state": state})
 
     async def covered(org: str, owner: str) -> list[Entry]:
-        return [moving]
+        return [waiting]
 
     @contextlib.asynccontextmanager
     async def transaction() -> AsyncIterator[Any]:
-        raise AssertionError("no key is deleted while a namespace it covered is moving")
+        raise AssertionError("no key is deleted while a namespace it covered is not active")
+        yield
+
+    @contextlib.asynccontextmanager
+    async def operation_leases(*_args: Any, **_kw: Any) -> AsyncIterator[Any]:
+        raise AssertionError("no rule runs on a namespace that is not active")
         yield
 
     monkeypatch.setattr(content_holds, "_covered", covered)
     monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(content_writer, "operation_leases", operation_leases)
     result = content_holds.Released()
     await content_holds._let_go("acme", "team", 1, result)
-    assert result.left and result.holds == 0
+    assert (result.left, result.holds, result.erased) == (False, 0, 0) and not result.any()
 
 
 class _LetGo:
@@ -580,6 +601,70 @@ async def test_a_restore_applies_the_rule_unguarded_to_its_buckets_where_a_hold_
     ]
 
 
+@pytest.mark.parametrize("state", ["draining", "dropping", "active"])
+async def test_the_rule_writes_on_every_bucket_of_a_flipped_moves_source_copy_until_its_drop(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Fails when the rule skips the source copy a flipped move keeps until its drop, which
+    then keeps the versions the rule ends on the target, plaintext vectors and postings
+    among them, until an operator's next move run; when that copy takes only the buckets
+    the directory row places on it, though it holds them all; when a refusal there because
+    its drop began fails the step, or marks the copy for a recount; or when a refusal on a
+    copy whose `draining` row never landed passes."""
+    calls: list[tuple[Any, ...]] = []
+
+    async def rule(*_a: Any) -> tuple[str, dict[str, Any]]:
+        return "sql", {}
+
+    async def writer_client(shard_id: int) -> str:
+        return f"shard{shard_id}"
+
+    async def apply_rule(c: Any, sql: str, params: dict[str, Any]) -> int:
+        if c == "shard5" and state != "draining":
+            raise server_error(f"{content_placement.GUARD_MESSAGE}: while executing throwIf")
+        calls.append(("rule", c, params["first"]))
+        return 1
+
+    async def mark_recount(c: Any, **_kw: Any) -> None:
+        calls.append(("recount", c))
+
+    async def draining(_org: str, _ns: str, ns_id: int) -> list[int]:
+        assert ns_id == TEAM.ns_id
+        return [5]
+
+    async def rows(c: Any, org_id: int, ns_ids: Any) -> dict[int, content_placement.Placed]:
+        assert (c, org_id, list(ns_ids)) == ("shard5", 7, [11])
+        return {11: content_placement.Placed(7, 11, 2, state, 0, "acme", "team")}
+
+    monkeypatch.setattr(content_holds, "_rule", rule)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(shard_store, "apply_rule", apply_rule)
+    monkeypatch.setattr(content_holds, "mark_recount", mark_recount)
+    monkeypatch.setattr(content_moves, "draining", draining)
+    monkeypatch.setattr(content_placement, "rows", rows)
+    holds = content_holds.Holds("team", (1,), NO_HOLDS)
+    first, _ = bucket_range(0, TEAM.writer_buckets)
+    second, _ = bucket_range(1, TEAM.writer_buckets)
+    # The directory row places bucket 0 alone on shard 1.
+    on_target = [("rule", "shard1", first), ("recount", "shard1")]
+    if state == "active":
+        with pytest.raises(BackendUnavailableError, match="shard 5 refused"):
+            await content_holds.apply_rule(TEAM, holds)
+        assert calls == on_target
+        return
+    written = await content_holds.apply_rule(TEAM, holds)
+    if state == "dropping":
+        assert written == 1 and calls == on_target
+        return
+    assert written == 3
+    assert calls == [
+        *on_target,
+        ("rule", "shard5", first),
+        ("rule", "shard5", second),
+        ("recount", "shard5"),
+    ]
+
+
 # -- more targets than one field carries ---------------------------------------------------
 
 
@@ -768,6 +853,59 @@ async def test_a_finished_wait_leaves_by_key_a_page_at_a_time() -> None:
     c = _Shard(keys)
     assert await shard_store.forget_done(c, NOW, 2) == 5  # type: ignore[arg-type]
     assert c.deleted == [keys[0:2], keys[2:4], keys[4:5]]
+
+
+# A shard orders a UUID by its second half first: the first id sorts before the second
+# there, and after it in Python.
+_EARLY = uuid.UUID("ffffffff-ffff-ffff-0000-000000000000")
+_LATE = uuid.UUID("00000000-0000-0000-ffff-ffffffffffff")
+
+
+def _wait_values(ns_id: int, key: tuple[int, uuid.UUID, bytes], done: int) -> str:
+    hold, erasure, doc_key = key
+    return (
+        f"(7, {ns_id}, {hold}, '{erasure}', unhex('{doc_key.hex()}'), {done}, 'acme', 'ann', "
+        f"toDateTime64({1 + done}, 3))"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_waits_reads_draw_a_wait_of_each_namespace_and_stop_at_a_key(
+    tmp_path: Path,
+) -> None:
+    """On a shard's `hold_waits` table: the namespaces read counts each namespace's waiting
+    rows and names one of them, another under another salt, a done row outranking its wait;
+    the page read past one key and up to another splits a namespace's waits in the shard's
+    key order, which is not Python's for the erasure ids."""
+    c = clickhouse_local.KeptCH(tmp_path, _shard_table("hold_waits"))
+    keys = [(h, e, bytes([n]) * 16) for h in (1, 2) for e in (_EARLY, _LATE) for n in (1, 2, 3)]
+    held = [k for k in keys if k[0] == 2]
+    # The team's twelve rows wait; the lab's six of hold 1 are done.
+    rows = [_wait_values(ns_id, k, 0) for ns_id in (11, 21) for k in keys]
+    rows += [_wait_values(21, k, 1) for k in keys if k not in held]
+    c.create(
+        "INSERT INTO hold_waits (org_id, ns_id, hold, erasure, doc_key, done, org, user_id, "
+        "ins_time) VALUES " + ", ".join(rows)
+    )
+
+    drawn = set()
+    for salt in range(4):
+        team, lab = await shard_store.waiting_namespaces(c, salt)
+        assert (team.org_id, team.ns_id, team.org, team.count) == (7, 11, "acme", 12)
+        assert (lab.org_id, lab.ns_id, lab.org, lab.count) == (7, 21, "acme", 6)
+        assert team.drawn in keys and lab.drawn in held
+        drawn.add(team.drawn)
+    assert len(drawn) > 1
+
+    async def read(after: Any, upto: Any, limit: int = 100) -> list[tuple[int, uuid.UUID, bytes]]:
+        waits = await shard_store.waiting(c, 7, 11, limit, after=after, upto=upto)
+        assert {w.user_id for w in waits} <= {"ann"}
+        return [(w.hold, w.erasure, w.doc_key) for w in waits]
+
+    start, end = shard_store.WAIT_START, shard_store.WAIT_END
+    assert await read(start, end) == keys and sorted(keys) != keys
+    assert await read(keys[4], end) == keys[5:] and await read(start, keys[4]) == keys[:5]
+    assert await read(keys[4], end, 3) == keys[5:8]
 
 
 # -- a version a document hold keeps -------------------------------------------------------

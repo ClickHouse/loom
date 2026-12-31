@@ -336,7 +336,9 @@ KINDS: tuple[Kind, ...] = (
             "part in the item. A decision stops counting once its own row names another "
             "owner, or once it is superseded, rejected, deleted, expired or past its "
             "stated validity, or its outcome is known; a decision of the same key another "
-            "writer records is a row of its own and leaves it counted."
+            "writer records is a row of its own and leaves it counted. A decision a "
+            "labelled write stored in the namespace's derived shadow is not counted: "
+            "decision.review corrects no decision stored there."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.

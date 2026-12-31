@@ -93,9 +93,14 @@ class Census(NamedTuple):
     tombstones: set[tuple[str, str]]
 
 
+# The stamp `memory_chunks.tombstone` sends on the chunks it then deletes.
+CHUNK_TOMBSTONES = {("server/erasure/store/steps_memory.py", "tombstone_memory_chunks_by_user")}
+
 TABLES = {
     "loom.memory_embeddings": Census("memory_vectors.drop", SAGA, PURGED, TOMBSTONES),
-    "loom.memory_chunks": Census("memory_chunk_vectors.drop", CHUNK_SAGA, CHUNK_PURGED, set()),
+    "loom.memory_chunks": Census(
+        "memory_chunk_vectors.drop", CHUNK_SAGA, CHUNK_PURGED, CHUNK_TOMBSTONES
+    ),
 }
 
 _HELPERS = {"tombstone_scoped", "delete_scoped", "count_then_mutate", "_tombstone_where"}

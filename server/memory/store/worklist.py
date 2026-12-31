@@ -11,7 +11,7 @@ caller's own rows of a set read on its own rows wait there too. A version an ope
 publication request names waits in the review kinds, as that count counts it; the kinds
 that report on the namespace's rows (`UNREQUESTED_KINDS`) and the served reads take the
 condition without the requested versions. The rows of the changed-evidence kind are those
-the caller names, each by the name it is stored under and its id, or by its id alone.
+the caller names by id, stored namespace and key.
 """
 
 from __future__ import annotations
@@ -31,9 +31,12 @@ from server.memory.domain.trust import STALE_SQL
 from server.memory.domain.worklist import DUPLICATE, EVIDENCE_CHANGED
 from server.memory.store.served import by_key_sql
 
+# The id, stored namespace and key of the fact the citing rule checked.
+EvidenceRow = tuple[str, str, str, str, str, str]
+
 # Kind → the predicate over a live `loom.memory` row that puts it in the kind. The names
 # and their order are those of the `row` kinds of `server.memory.domain.worklist.KINDS`,
-# without `EVIDENCE_CHANGED`: its predicate names the ids a call gives (`_statement`).
+# without `EVIDENCE_CHANGED`: its predicate names the rows a call gives (`_statement`).
 # The conflict and proposal predicates are those of the Review queue's count
 # (`conflicts.count_review`); the conflict kind counts rows, as its `total` does, and a
 # proposal another writer captured is left out where the caller sees only its own
@@ -47,13 +50,12 @@ KIND_SQL: dict[str, str] = {
     DUPLICATE: DUPLICATE_SQL,
 }
 
-# A verification gone stale, a stored duplicate and a fact whose cited document changed
-# are read as `namespace.validate`'s checks, `memory.dedup_list` and the curator's citing
-# rule read them, with no version an open publication request lets in
-# (`label_scope.without_requested`): a holder acts on such a version through its
+# A verification gone stale and a stored duplicate are read as `namespace.validate`'s
+# checks and `memory.dedup_list` read them, with no version an open publication request
+# lets in (`label_scope.without_requested`): a holder acts on such a version through its
 # `publication_requested` entry. The conflict and proposal kinds count what the Review
 # queue counts, a requested proposal among them.
-UNREQUESTED_KINDS = ("stale_verification", DUPLICATE, EVIDENCE_CHANGED)
+UNREQUESTED_KINDS = ("stale_verification", DUPLICATE)
 
 
 def _statement(
@@ -65,21 +67,13 @@ def _statement(
     own_captures: bool = False,
 ) -> str:
     """The ranking statement over the rows `label`'s namespace condition keeps, its values
-    bound in `params`. `evidence` names the bound lists that make the changed-evidence
-    kind: of (stored name, id) pairs (`evidence_rows_<n>`) or of ids alone
-    (`evidence_ids_<n>`); with none the statement leaves the kind out. `own_captures`
+    bound in `params`. `evidence` names the bound lists of identities that make the
+    changed-evidence kind; with none the statement leaves the kind out. `own_captures`
     leaves out the proposals another actor captured, as `memory.proposals` does outside
     the caller's own namespace: the bound `viewer` is the actor whose captures stay."""
     predicates = dict(KIND_SQL)
     if own_captures:
         predicates["proposal"] += f" AND {VISIBLE_PROPOSAL_SQL}"
-    if evidence:
-        predicates[EVIDENCE_CHANGED] = " OR ".join(
-            f"(namespace, memory_id) IN {{{name}:Array(Tuple(String, UUID))}}"
-            if name.startswith("evidence_rows_")
-            else f"memory_id IN {{{name}:Array(UUID)}}"
-            for name in evidence
-        )
     unrequested_label = label_scope.without_requested(label)
     # A row the caller reads only through an open publication request, which the reads
     # beside this one take no field for.
@@ -91,8 +85,13 @@ def _statement(
         )
         requested_only = f"NOT ({unrequested})"
         for kind in UNREQUESTED_KINDS:
-            if kind in predicates:
-                predicates[kind] = f"({predicates[kind]}) AND {unrequested}"
+            predicates[kind] = f"({predicates[kind]}) AND {unrequested}"
+    if evidence:
+        predicates[EVIDENCE_CHANGED] = " OR ".join(
+            "(memory_id, namespace, agent, user_id, session_id, memory_key) IN "
+            f"{{{name}:Array(Tuple(UUID, String, String, String, String, String))}}"
+            for name in evidence
+        )
     kinds = ", ".join(f"if({predicate}, '{kind}', '')" for kind, predicate in predicates.items())
     # Each predicate in its own parentheses: one may hold an OR of its own.
     waiting = " OR ".join(f"({predicate})" for predicate in predicates.values())
@@ -138,7 +137,7 @@ async def ranked(
     limit: int,
     *,
     scope: ReadFilters,
-    evidence_rows: Sequence[tuple[str, str]] | None = None,
+    evidence_rows: Sequence[EvidenceRow] | None = None,
     visible_to: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -152,9 +151,8 @@ async def ranked(
     names the target. `requested_only` marks a version the caller reads only through an
     open publication request, which a review kind lists. `scope` bounds both reads of
     `loom.memory`: the waiting rows and the copies whose served reads are summed.
-    `evidence_rows` are the rows of the changed-evidence kind, each as (the name it is
-    stored under, its id), or ('', its id) for every stored row of the id; with none, the
-    kind has no row. They are bound in lists that each fit one form field. `visible_to` is
+    `evidence_rows` are the rows of the changed-evidence kind; with none, the kind has no
+    row. They are bound in lists that each fit one form field. `visible_to` is
     `capture_review.visible_to`: None counts every proposal, else the proposals another
     actor captured are left out and the captures of `visible_to` kept."""
     params: dict[str, Any] = {"org": org, "since": since, "lim": int(limit)}
@@ -162,15 +160,9 @@ async def ranked(
     if visible_to is not None:
         params["viewer"] = visible_to
     evidence = []
-    # Each row once, in the order given.
-    stored = list(dict.fromkeys((ns, mid) for ns, mid in evidence_rows or () if ns))
-    for n, part in enumerate(chunks(stored)):
+    for n, part in enumerate(chunks(list(evidence_rows or ()))):
         evidence.append(f"evidence_rows_{n}")
         params[evidence[-1]] = part
-    by_id = list(dict.fromkeys(mid for ns, mid in evidence_rows or () if not ns))
-    for n, ids in enumerate(chunks(by_id)):
-        evidence.append(f"evidence_ids_{n}")
-        params[evidence[-1]] = ids
     rows = await (ch or _default_client()).query_all(
         _statement(
             label, params, scope_and(scope, params), evidence, own_captures=visible_to is not None

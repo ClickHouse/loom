@@ -51,6 +51,151 @@
       "docs": false
     },
     {
+      "query": "[CI crash] Parser aborts when opening an empty archive",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "[ci failure] Record decoder stops before the last field",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "The uploader retries locally but stops in CI. Which delay does the client use?",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "Writing locally works. Which check is different in CI?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "The uploader works locally but fails in CI. Which job sends the request?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "The uploader works locally but fails in CI. Where is the timeout documented?",
+      "tests": false,
+      "docs": true
+    },
+    {
+      "query": "The uploader works locally but fails in CI. How does CI select a builder?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI crash] Which step reads the archive?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI crash] Which fixture owns the archive?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] What sends parseCIReport?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Where do we collect the logs?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] CI_UPLOAD stopped working",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Where do we configure the self-hosted runners?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI failure] Where are our pipelines defined?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI failure] Which two suites cover uploads?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI failure] Why does Jest skip these specs?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Why does unittest skip the upload?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Why is conftest.py not loaded?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "Uploads pass locally but fail in CI. Why is conftest.py ignored?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Why is payment.servertest.ts skipped?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Who runs payment.clienttest.ts?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Why is the latest payment missing?",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Why does _CI stay unset?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI crash] What does the CI_ prefix control?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Circular allocation stops abruptly",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "[CI error] Uploads pass on explicit credentials",
+      "tests": false,
+      "docs": false
+    },
+    {
+      "query": "Run this locally and in CI. Which endpoint is used?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "Which feature runs locally and in CI. Where does the output go?",
+      "tests": true,
+      "docs": false
+    },
+    {
+      "query": "How does CI skip jobs for changed files?",
+      "tests": true,
+      "docs": false
+    },
+    {
       "query": "where is the changelog entry for the retry change",
       "tests": false,
       "docs": true

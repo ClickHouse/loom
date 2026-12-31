@@ -68,7 +68,7 @@ class _Owed:
 
     def answered_at_commit(self, lease_s: float = 30) -> None:
         """A write of this task that answered at its commit, its lease `lease_s` long."""
-        pg_publish._own_write.set((_SEQS, time.monotonic() + lease_s))
+        pg_publish._own_write.set((_SEQS, time.monotonic() + lease_s, 0.0))
 
 
 @pytest.fixture

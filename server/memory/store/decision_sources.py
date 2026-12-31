@@ -962,8 +962,7 @@ async def kept_edges(
 ) -> list[LineageEdge]:
     """The namespace's kept edges of served rows, newest first: own edges only, since a
     kept edge whose row a person deleted is no finding and an earlier edge names a row no
-    read serves. A report on the namespace's rows, so a row only an open publication
-    request lets in is no served row here (`label_scope.without_requested`)."""
+    read serves."""
     params: dict[str, Any] = {"org": org, "decidable": list(DECIDABLE_STATUSES), "limit": limit}
     sql = f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
         WHERE {_EDGE_PREFIX} AND state = 'kept'

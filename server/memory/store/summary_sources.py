@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from server.core import label_scope, lease_writes, pg, pg_lease, rmt_carry
+from server.core import label_scope, lease_writes, pg, pg_lease, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
@@ -72,7 +72,14 @@ async def _source_heads(
     namespace: str,
     durable: bool = False,
     conn: Any = None,
+    judged_under: LabelScope | None = None,
 ) -> dict[IdentityKey, MemoryRow]:
+    """The current head of each source key of `rows`' complete digests, whatever any label
+    scope admits. A reader that judges them by its scope passes it as `judged_under`, which
+    decides the request's store figures under either authority, as
+    `memory_rows_by_identity_keys` decides them (`request_work.withhold_store_parts_under`,
+    or the org check alone without a scope). A read on a transaction's connection (`conn`)
+    follows the read before it that decided (`_send_delivered`)."""
     candidates = [r for r in rows if _complete(r)]
     keys = sorted(
         {(org, namespace, *_identity(r), key) for r in candidates for key in r["derived_from"]}
@@ -85,10 +92,16 @@ async def _source_heads(
         if conn is not None:
             found = await pg_memory.heads_on_connection(conn, keys, lock=True, max_value_chars=cap)
         else:
+            if judged_under is None:
+                await request_work.withhold_store_parts_in(org)
+            else:
+                await request_work.withhold_store_parts_under(org, judged_under)
             found = await pg_memory.heads_by_keys(keys, durable=durable, max_value_chars=cap)
         return {key: _hydrate(row) for key, row in found.items()}
     with sequential_reads():
-        return await memory_rows_by_identity_keys(keys, ch=ch, sequential=True, max_value_chars=cap)
+        return await memory_rows_by_identity_keys(
+            keys, ch=ch, sequential=True, max_value_chars=cap, judged_under=judged_under
+        )
 
 
 def _usable(source: MemoryRow, scope: LabelScope | None) -> bool:
@@ -154,7 +167,7 @@ async def current_summary_sources(
     `external` head no attestation covers (`repeats_unattested_external`)."""
     if not rows:
         return []
-    heads = await _source_heads(ch, rows, org=org, namespace=namespace)
+    heads = await _source_heads(ch, rows, org=org, namespace=namespace, judged_under=scope)
     verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule, scope=scope)
     if not verified:
         return []

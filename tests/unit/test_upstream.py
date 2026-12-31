@@ -28,6 +28,7 @@ from server.memory.domain.upstream import (
     merge_change_reads,
     reference_time,
     rows_at,
+    standing_lines,
     state_run_start,
     version_ref,
 )
@@ -198,6 +199,114 @@ def test_a_cut_history_answers_unknown() -> None:
     assert changes(EDGE, at(0), by_id, SameClaims(), NOW, cut={"up"}) is None
     # a cut reaching below the reference time still reads its state there
     assert changes(EDGE, at(10), by_id, SameClaims(), NOW, cut={"up"}) == []
+
+
+# --- each name's line: a stated end or expiry passes ---------------------------------
+
+# A namespace and its derived shadow: a kept version there holds the shared row's id.
+SHARED_NAME, KEPT_NAME = "team", "team~derived"
+
+
+def stamp(when: datetime) -> int:
+    """The version stamp of `when`: epoch nanoseconds, a whole microsecond."""
+    return (when - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1) * 1000
+
+
+def lines(now: datetime, *versions: Version) -> dict[str, list[Version]]:
+    """`versions` as the rule runs them at `now`: each name's line ended under its own
+    name alone, by id."""
+    return rows(*standing_lines(versions, now))
+
+
+def test_an_end_on_a_name_s_newest_version_hands_the_row_to_the_other_alive_line() -> None:
+    shared = v(-30, namespace=SHARED_NAME)
+    kept = v(-20, "h2", namespace=KEPT_NAME, valid_to=at(10), actor="human:bob")
+    (row,) = lines(NOW, shared, kept).values()
+    copy = row[-1]
+    assert (
+        copy.namespace,
+        copy.version,
+        copy.stamped_at,
+        copy.actor,
+        copy.text_of,
+        copy.lapse,
+    ) == (SHARED_NAME, stamp(at(10)), at(10), "", shared, True)
+    found = changes(EDGE, at(0), {"up": row}, SameClaims(), NOW)
+    assert kinds(found) == [("revised", at(10))]
+    assert found and found[0].changed_by == "" and version_ref(found[0].row) == version_ref(shared)
+
+
+def test_an_end_not_passed_or_beside_no_alive_line_leaves_the_row_as_it_is() -> None:
+    shared = v(-30, namespace=SHARED_NAME)
+    kept = v(-20, "h2", namespace=KEPT_NAME, valid_to=at(10))
+    assert standing_lines([shared, kept], at(5)) == [shared, kept]
+    ended = v(-30, namespace=SHARED_NAME, valid_to=at(5))
+    assert standing_lines([ended, kept], NOW) == [ended, kept]
+    (row,) = lines(NOW, ended, kept).values()
+    assert kinds(changes(EDGE, at(0), {"up": row}, SameClaims(), NOW)) == [("expired", at(10))]
+
+
+def test_a_version_stored_past_its_end_hands_the_row_over_at_its_stamp() -> None:
+    shared = v(-30, namespace=SHARED_NAME)
+    kept = v(-20, "h2", namespace=KEPT_NAME, valid_to=at(-25))
+    *_, copy = standing_lines([shared, kept], NOW)
+    assert (copy.version, copy.stamped_at, copy.text_of) == (kept.version + 1, at(-20), shared)
+    (row,) = lines(NOW, shared, kept).values()
+    assert changes(EDGE, at(0), {"up": row}, SameClaims(), NOW) == []
+
+
+@pytest.mark.parametrize("past", [0, 500])
+def test_an_end_at_the_next_version_s_stamp_is_judged_once_that_version_landed(past: int) -> None:
+    """The shared version is deleted at the kept version's end, numbered at it or later in
+    its microsecond: no copy goes between them, numbered at or above the delete's, and
+    the row leaves at the end whatever the delete's number."""
+    shared = v(-30, namespace=SHARED_NAME)
+    kept = v(-20, "h2", namespace=KEPT_NAME, valid_to=at(10))
+    gone = v(10, tombstoned_at=at(10), namespace=SHARED_NAME, version=stamp(at(10)) + past)
+    judged = standing_lines([shared, kept, gone], NOW)
+    assert judged == [shared, kept, gone]
+    assert kinds(changes(EDGE, at(0), rows(*judged), SameClaims(), NOW)) == [("expired", at(10))]
+
+
+@pytest.mark.parametrize("swept", [KEPT_NAME, SHARED_NAME])
+def test_the_sweep_s_marker_that_takes_the_row_reads_as_its_expiry(swept: str) -> None:
+    """The kept version is the newer. Its expiry hands the row to the shared version and
+    the sweep then stores its marker; or the shared version's expiry passes while the kept
+    one is served, and the sweep stores the shared version's marker, newer than both. A
+    reader of both names is served the marker from then on, so the row leaves there, by
+    its expiry's sweep."""
+    ends = {"expires_at": at(10), "on_expire": "anonymize"}
+    shared = v(-30, namespace=SHARED_NAME, **(ends if swept == SHARED_NAME else {}))
+    kept = v(-20, "h2", namespace=KEPT_NAME, **(ends if swept == KEPT_NAME else {}))
+    marker = v(
+        30,
+        ANONYMIZED_SHA,
+        namespace=swept,
+        redaction_reason="expired:anonymize",
+        redacted_at=at(30),
+    )
+    (row,) = lines(NOW, shared, kept, marker).values()
+    assert kinds(changes(EDGE, at(0), {"up": row}, SameClaims(), NOW)) == [("expired", at(30))]
+
+
+@pytest.mark.parametrize("ended", ["expires_at", "valid_to", ""])
+def test_only_a_delete_after_an_expiry_is_marked_as_the_lapse_it_follows(ended: str) -> None:
+    """The kept version, the newer, is deleted at 20 beside the alive shared version: after
+    its expiry at 10, as the expiry sweep does; after its stated end at 10, which the sweep
+    never acts on, so its holder deleted it; or while it is live. Fails when the sweep's
+    tombstone reads as a person's act (`lapse` unset), where a dependent's own claim then
+    restarts where nobody acted, or when the holder's delete reads as a lapse, which then
+    settles nothing."""
+    ends = {ended: at(10)} if ended else {}
+    shared = v(-30, namespace=SHARED_NAME)
+    kept = v(-20, "h2", namespace=KEPT_NAME, **ends)
+    gone = v(20, "h2", namespace=KEPT_NAME, tombstoned_at=at(20))
+    copies = [c for c in standing_lines([shared, kept, gone], NOW) if c.text_of is not None]
+    assert [(c.stamped_at, c.text_of, c.lapse) for c in copies] == {
+        "expires_at": [(at(10), shared, True), (at(20), shared, True)],
+        "valid_to": [(at(10), shared, True), (at(20), shared, False)],
+        "": [(at(20), shared, False)],
+    }[ended]
 
 
 # --- the dependent side: what moves the reference time --------------------------------

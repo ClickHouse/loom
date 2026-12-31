@@ -20,6 +20,7 @@ from server.code.domain.repo_groups import GroupRecord, refusal_text
 from server.code.domain.scope import current_code_scope
 from server.code.store import repo_groups as store
 from server.core import request_work
+from server.core.ch import uncounted_in_request
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -39,13 +40,16 @@ def org_of(org: str) -> str:
 
 
 async def org_groups(org: str) -> tuple[GroupRecord, ...]:
-    """The org's live groups, in name order, as cached for up to 30 s."""
+    """The org's live groups, in name order, as cached for up to 30 s. The read is of
+    every group of the org, so it is the request's private work
+    (`ch.uncounted_in_request`)."""
     hit = _ORG_GROUPS.get(org)
     if hit is None:
         # Counted from before the read, so a fill that spans an edit keeps the old list
         # for at most 30 s.
         started = time.monotonic()
-        hit = tuple(await store.groups_of_org(org))
+        with uncounted_in_request():
+            hit = tuple(await store.groups_of_org(org))
         _ORG_GROUPS.put(org, hit, started=started)
     return hit
 

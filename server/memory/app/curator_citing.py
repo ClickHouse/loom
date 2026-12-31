@@ -19,13 +19,6 @@ documents, without a title or text; and the kept lineage edges of the namespace'
 served decisions. A namespace with no such fact issues the first and the last read
 alone. Nothing is written, and a failed read is raised, copy stamps that cannot
 be read among them: the caller decides what to show.
-
-The reads report on the namespace's rows, so they read no version an open publication
-request lets in. A fact is judged by the citations of the row stored under its own name,
-and its finding names that name: a person's kept version in the derived shadow shares the
-shared row's id, and each is judged on its own references. A decision's kept edge is a
-finding of its id alone, beside any finding of one of its stored rows, since every stored
-row of the id rests on it.
 """
 
 from __future__ import annotations
@@ -38,19 +31,19 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import decision_sources
+from server.memory.store.rows import KeyInNamespace, key_in_namespace
 
 
 @dataclass(frozen=True, slots=True)
 class CitingFinding:
-    """A fact whose source document changed or is gone: the code, and the document.
-    `namespace` is the name the judged row is stored in, a labelled row's derived shadow,
-    where a person's kept version shares the shared row's id; '' for a decision's kept
-    edge, which every stored row of its id rests on."""
+    """A fact whose source document changed or is gone: the code, and the document."""
 
     memory_id: str
     code: str
     ref: str
-    namespace: str = ""
+    at_key: KeyInNamespace | None = None
+    version: int | None = None
+    stored_namespace: str | None = None
 
 
 def _definition_state(version: int, head: HeadState | None) -> str:
@@ -78,34 +71,58 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
     heads = await head_states(org, namespace, keys) if keys else {}
     findings = []
     for row in rows:
-        memory_id, stored = str(row["id"]), str(row["namespace"])
+        memory_id = str(row["id"])
         if row["grounding"] != CITED:
             key = str(row["source_resource_id"])
             code = _definition_state(int(row["version"]), heads.get(key))
             if code:
-                findings.append(CitingFinding(memory_id, code, codes.document_ref(key), stored))
+                findings.append(
+                    CitingFinding(
+                        memory_id,
+                        code,
+                        codes.document_ref(key),
+                        key_in_namespace(row),
+                        int(row["version"]),
+                        str(row["namespace"]),
+                    )
+                )
             continue
-        for key, doc_sha256 in cited.get((stored, memory_id), ()):
+        for key, doc_sha256 in cited.get(store.citation_key(row), ()):
             head = heads.get(key)
             live = None if head is None or head.deleted else head.content_sha256
             code = codes.citation_state(doc_sha256, live)
             if code:
                 # A fact is listed once, for its first reference that is stale.
-                findings.append(CitingFinding(memory_id, code, codes.document_ref(key), stored))
+                findings.append(
+                    CitingFinding(
+                        memory_id,
+                        code,
+                        codes.document_ref(key),
+                        key_in_namespace(row),
+                        int(row["version"]),
+                        str(row["namespace"]),
+                    )
+                )
                 break
-    # A kept edge marks every stored row of its id, beside any finding of one of them: a
-    # person's kept version can cite a changed document while the shared row beside it
-    # rests on the edge alone.
-    edged: set[str] = set()
+    listed = {(f.memory_id, f.stored_namespace, f.at_key) for f in findings}
     kept = await decision_sources.kept_edges(org, namespace, cap + 1)
     cut = cut or len(kept) > cap
     for edge in kept[:cap]:
-        if edge.memory_id not in edged:
-            edged.add(edge.memory_id)
+        holder = (edge.memory_id, edge.key[0], edge.key[1:])
+        if holder not in listed:
+            listed.add(holder)
             ref = (
                 codes.document_ref(edge.source_uri)
                 if edge.doc_namespace == namespace
                 else codes.cited_document_ref(edge.doc_namespace, edge.source_uri)
             )
-            findings.append(CitingFinding(edge.memory_id, codes.SOURCE_GONE, ref))
+            findings.append(
+                CitingFinding(
+                    edge.memory_id,
+                    codes.SOURCE_GONE,
+                    ref,
+                    edge.key[1:],
+                    stored_namespace=edge.key[0],
+                )
+            )
     return findings, cut

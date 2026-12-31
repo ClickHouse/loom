@@ -1011,6 +1011,8 @@ def _head(mid: str, text: Any, **fields: Any) -> dict[str, Any]:
         "mid": mid,
         "namespace": "ns",
         "memory_key": f"k/{mid}",
+        "agent": "author",
+        "session_id": "run",
         "user_id": "-",
         "value": json.dumps(text),
         "tags": ["repo:x"],
@@ -1035,7 +1037,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         moved = [
             a for a in world["links"] if a["state"] == "moved" and a["code_namespace"] == "code"
         ]
-        return [{"memory_id": a["memory_id"], "code_namespace": "code"} for a in moved]
+        return [{**a, "stored_namespace": a["namespace"]} for a in moved]
 
     async def memory_heads(org: str, ids: list[str]) -> list[dict[str, Any]]:
         return [h for h in world["heads"] if h["mid"] in ids]
@@ -1058,11 +1060,29 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return world
 
 
+def _holder(head: dict[str, Any]) -> dict[str, Any]:
+    return {k: head[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key")}
+
+
 def _stored(
     world: dict[str, Any], mid: str, text: Any, link: dict | None = None, **head: Any
 ) -> None:
     world["heads"].append(_head(mid, text, **head))
-    world["links"].append((link or RENAMED) | {"memory_id": mid, "inputs_hash": "inputs"})
+    world["links"].append(
+        (link or RENAMED)
+        | {"memory_id": mid, "inputs_hash": "inputs"}
+        | _holder(world["heads"][-1])
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_rename_never_quotes_another_writers_copy(listing: dict) -> None:
+    _stored(listing, "m1", "`read_rows` retries twice.")
+    listing["heads"].append(
+        _head("m1", "`read_rows` retries twice.", agent="another", memory_key="other")
+    )
+    rows = await code_renames.planned("o", "ns")
+    assert [r["memory_key"] for r in rows] == ["k/m1"]
 
 
 @pytest.mark.asyncio
@@ -1207,6 +1227,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         *,
         if_match_sha256: str,
         if_match_files: Any,
+        at_key: Any,
         files: Any = None,
     ) -> MemoryUpdateByIdOutput:
         listing["steps"].append("write")
@@ -1215,6 +1236,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         listing["written"].append(
             {
                 "at": (org, namespace, memory_id),
+                "at_key": at_key,
                 "value": value,
                 "if_match": if_match_sha256,
                 "if_match_files": if_match_files,
@@ -1229,6 +1251,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def get_by_id(memory_id: str, **kw: Any) -> SimpleNamespace:
         listing["steps"].append("read")
+        listing["read_key"] = kw.get("at_key")
         head = {"memory_id": memory_id, "namespace": kw["namespace"], "user_id": "-", "tags": []}
         if not listing["written"]:
             return SimpleNamespace(content_sha256="s", files=[], **head)
@@ -1283,7 +1306,9 @@ async def _revise(world: dict[str, Any], text: Any = TEXT, **head: Any) -> bool:
     namespace, linked by `RENAMED`."""
     link = head.pop("link", RENAMED) | {"memory_id": "m1", "inputs_hash": "inputs"}
     memory = _head("m1", text, **{"namespace": "code"} | head)
-    return await code_renames.revise("o", memory, [link], FILES, code_link_pass.PassResult())
+    return await code_renames.revise(
+        "o", memory, [link | _holder(memory)], FILES, code_link_pass.PassResult()
+    )
 
 
 def _read_back(world: dict[str, Any], link: dict) -> list[tuple[str, str]]:
@@ -1300,10 +1325,20 @@ def _read_back(world: dict[str, Any], link: dict) -> list[tuple[str, str]]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["namespace", "agent", "session_id", "memory_key", "user_id"])
+async def test_a_renamed_link_never_revises_another_copy(writer: dict, changed: str) -> None:
+    head = _head("m1", TEXT, namespace="code")
+    link = RENAMED | {"memory_id": "m1", "inputs_hash": "inputs", **_holder(head), changed: "other"}
+    assert not await code_renames.revise("o", head, [link], FILES, code_link_pass.PassResult())
+    assert writer["written"] == []
+
+
+@pytest.mark.asyncio
 async def test_the_link_pass_writes_the_edits_a_plan_offers(writer: dict) -> None:
     assert await _revise(writer, actor="human:alice", user_id="u1")
     (written,) = writer["written"]
     assert written["at"] == ("o", "code", "m1")
+    assert written["at_key"] == ("author", "u1", "run", "k/m1")
     assert written["value"] == "`fetch_rows` retries twice."
     # over the text it was planned for: refused once the memory moved on
     assert written["if_match"] == served_content_sha256(TEXT)
@@ -1406,7 +1441,11 @@ async def test_a_changed_link_edited_where_it_is_stays_changed_beside_a_rename(
     writer["defs"] = [_d(PATH, NEW), _d("src/io/writer.py", "src.io.writer::Writer::flush")]
     head = _head("m1", "`read_rows` retries and `Writer.flush` runs.", namespace="code")
     assert await code_renames.revise(
-        "o", head, [renamed, edited], FILES, code_link_pass.PassResult()
+        "o",
+        head,
+        [renamed | _holder(head), edited | _holder(head)],
+        FILES,
+        code_link_pass.PassResult(),
     )
     states = {a["qualified_name"]: (a["state"], a["former"]) for a in writer["stored"]}
     assert states == {NEW: ("fresh", []), "src.io.writer::Writer::flush": ("changed", [])}
@@ -1576,7 +1615,11 @@ async def test_a_memory_of_another_namespace_keeps_its_text_and_stays_listed(wri
     assert row["edits"] == [{"start": 1, "end": 10, "old": "read_rows", "new": "fetch_rows"}]
     # the same memory held in the repository's code namespace is revised
     assert await code_renames.revise(
-        "o", head | {"namespace": "code"}, links, FILES, code_link_pass.PassResult()
+        "o",
+        head | {"namespace": "code"},
+        [a | {"namespace": "code"} for a in links],
+        FILES,
+        code_link_pass.PassResult(),
     )
     assert [w["at"] for w in writer["written"]] == [("o", "code", "m1")]
 
@@ -1596,7 +1639,11 @@ async def test_a_repository_indexed_on_two_branches_keeps_its_memories_text(writ
 async def test_links_made_from_an_earlier_text_revise_nothing(writer: dict) -> None:
     link = RENAMED | {"memory_id": "m1", "inputs_hash": "older"}
     assert not await code_renames.revise(
-        "o", _head("m1", TEXT), [link], FILES, code_link_pass.PassResult()
+        "o",
+        _head("m1", TEXT),
+        [link | _holder(_head("m1", TEXT))],
+        FILES,
+        code_link_pass.PassResult(),
     )
     # nor does a memory none of whose links moved
     assert not await _revise(writer, link=_link(PATH, NEW))
@@ -1660,6 +1707,7 @@ async def test_a_revision_that_fails_past_its_commit_is_linked_all_the_same(
     finally:
         pass_context.clear()
     assert writer["steps"] == ["link", "write", "read", "insert"]
+    assert writer["read_key"] == ("author", "-", "run", "k/m1")
     assert _read_back(writer, EDITED) == [("changed", writer["linked"][0]["inputs"])]
     # the pass counts the failed step
     assert ctx.count == 1 and ctx.failures[0][0] == "revise"

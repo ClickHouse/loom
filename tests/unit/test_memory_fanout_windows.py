@@ -17,11 +17,13 @@ from server.memory.app.search import (
     ann_entity_boosts,
     digest_descent,
     key_match,
+    plan,
     side_legs,
     supplemental,
     vector_legs,
 )
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.query_planner import plan_memory_search
 from server.memory.domain.search_types import Looked, SearchHit
 
 
@@ -192,6 +194,37 @@ async def test_a_session_bound_ranks_no_row_by_an_entity_vector_match(monkeypatc
     work, boosts = await ranked()
     assert boosts["ns0"] == pytest.approx(0.4)
     assert work["entity_ann_queries"] == 1 and work["embedding_calls"] == 1
+
+
+@pytest.mark.parametrize("bound", [{"session_id": "s1"}, {"session_ids": ["s1", "s2"]}, {}])
+async def test_the_estimate_counts_the_entity_reads_the_search_runs(monkeypatch, bound) -> None:
+    """`retrieval_cost_estimate` counts an entity vector query and an embedding call per
+    query entity where the search runs them, and none under a session bound, where
+    `retrieval_work` counts none either."""
+
+    class Client:
+        async def query_all(self, sql, *, params):
+            return []
+
+    async def search_one(context, ns):
+        return ns, [_hit(ns)]
+
+    monkeypatch.setattr(ann_entity_boosts, "get_client", Client)
+    monkeypatch.setattr(vector_legs, "_search_one", search_one)
+    ctx = _ctx(**bound)
+    planned = plan_memory_search(
+        current_search_mode="rrf",
+        current_hyde=False,
+        current_include_top_n_unmatched=0,
+        current_rerank="",
+    )
+    _plan, _pool, estimate = plan._size_candidate_pool(ctx.input, planned, ctx, "", [], "", {})
+    await vector_legs._run_vector_legs(ctx, side_legs._launch_entity_boost(ctx))
+    work = ctx.actual_work
+    entity_queries = estimate["vector_queries"] - estimate["namespace_count"]
+    assert entity_queries == work.get("entity_ann_queries", 0) == (0 if bound else 1)
+    # the estimate's first embedding call is the query's own, made before these legs
+    assert estimate["embedding_calls"] - 1 == work["embedding_calls"]
 
 
 async def test_entity_boost_bounds_entities_and_preserves_bound_identity(monkeypatch) -> None:

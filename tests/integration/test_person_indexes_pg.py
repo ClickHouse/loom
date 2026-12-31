@@ -1,7 +1,10 @@
 """Each per-person read of the registry's and the grants' heads stays on its index and under
 BUFFERS shared buffers (the grant map under GRANT_MAP_BUFFERS) however large the org, under
 the custom and the generic plan, on a real Postgres (LOOM_PG_DSN), each test in a database
-of its own."""
+of its own. One read has a form that no index keys, which no case here plans: the read of
+the handles that are a name in any case (`aliases.account_handles`), where another capital
+beyond ASCII than the Kelvin sign lowers into the name. Its statement lowers each handle by
+a translation it binds as parameters, so it reads every row of the org."""
 
 from __future__ import annotations
 
@@ -171,7 +174,7 @@ def _reads(person: str) -> dict[str, Read]:
     """Each per-person read, with the indexes its statements read by."""
     owner, contact = "namespaces_owner_folded", "namespaces_contact_folded"
     active, grants = "namespaces_contact_active", "namespace_grants_by_subject"
-    owners = "namespaces_owner_active"
+    owners, address = "namespaces_owner_active", "namespaces_owner_address"
     return {
         "password sign-in": (lambda: login._head_credentials(person, ORG), {contact}),
         "identity provider sign-in": (
@@ -213,6 +216,12 @@ def _reads(person: str) -> dict[str, Read]:
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
         "aliases": (lambda: aliases.read_aliases(ORG, person, None), {owner, contact}),
+        "account handles": (lambda: aliases.account_handles(ORG, person), {address}),
+        # The handle `_ALIASES` stores with the Kelvin sign, read by a name with a `k`.
+        "account handles of a name with a k": (
+            lambda: aliases.account_handles(ORG, "kate@example.com"),
+            {address},
+        ),
         "grant map": (
             lambda: grant_cache._read(ORG, person),
             {owner, contact, "namespaces_released", grants, *ADDRESSES},

@@ -638,7 +638,7 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
 
     def build_plan(*_: Any) -> Any:
         planned_in.append(threading.current_thread())
-        return SimpleNamespace()
+        return SimpleNamespace(namespaces=[])
 
     async def load_target(ch: Any, orgs: list[str]) -> Any:
         return {}, {}
@@ -754,7 +754,7 @@ async def test_the_plan_reads_every_section_before_any_write() -> None:
     async def nothing(*_: Any) -> Any:
         return {}, {}
 
-    plan = SimpleNamespace(problems=[], digest="d1")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[])
     bundle = SimpleNamespace(
         manifest={"namespaces": {"a": ["n"]}, "source": AT_THIS_VERSION}, arecords=arecords
     )
@@ -3701,7 +3701,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     async def accept(**kw: Any) -> None:
         accepted.append(kw)
 
-    plan = SimpleNamespace(problems=[], digest="d1")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[])
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
     manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}, "source": AT_THIS_VERSION}
     opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))
@@ -4337,6 +4337,65 @@ def test_a_history_bundle_requires_the_revisions_and_names_their_count(tmp_path:
                 next(rows)
 
 
+@pytest.mark.parametrize("with_history", [True, False])
+async def test_the_plan_names_the_count_the_export_wrote_for_its_revision_lists(
+    with_history: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the export counts a memory's earlier revisions under another name than
+    the plan reads, or counts another number than the `revisions` lists it wrote hold: a
+    dry run would name a count the bundle does not carry. Without history the export
+    writes no list and no count, and no plan line names one."""
+    from server.cli import instance_export as exp
+    from server.cli.instance_import import plan_lines
+    from server.core import pg
+
+    # Each namespace's heads with the earlier revisions of each; a shadow's row has none.
+    earlier = {
+        "n": {"twice": 2, "once": 1, "never": 0},
+        "n~derived": {"labelled": 0},
+        "m": {"one": 1},
+        "m~derived": {},
+    }
+
+    async def memory_heads(
+        ch: Any, org: str, ns: str, *, history: bool
+    ) -> AsyncIterator[dict[str, Any]]:
+        assert history == (with_history and ns in ("n", "m"))  # no history of a shadow
+        for key, n in earlier[ns].items():
+            head = {**_head(ns, key), "label_set_id": 7 if ns.endswith("~derived") else 0}
+            yield {**head, "revised": int(n > 0)} if history else head
+
+    async def revisions(ch: Any, org: str, ns: str, head: dict[str, Any]) -> list[dict[str, Any]]:
+        n = earlier[ns][head["memory_key"]]
+        return [{"memory_id": head["memory_id"], "value": f'"{i}"'} for i in range(n)]
+
+    class Source:
+        async def query_all(self, sql: str, **kwargs: Any) -> Any:
+            return [{"label_set_id": 7}]  # the label set of the shadow's row carries no items
+
+    monkeypatch.setattr(exp, "memory_heads", memory_heads)
+    monkeypatch.setattr(exp, "_revisions", revisions)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    w = BundleWriter(tmp_path / "b", with_memory_history=with_history)
+    counts: dict[str, Any] = {}
+    await exp._memories(w, Source(), {"acme": ["n", "m"]}, counts)
+    _finish(w, {"source": AT_THIS_VERSION, "counts": counts})
+    bundle = Bundle.open(w.out)
+    lists = {"n": 0, "m": 0}  # the entries of the lists the bundle holds, by namespace
+    for record in bundle.records("memories"):
+        lists[record["namespace"]] += len(record.get("revisions", ()))
+    counted = bundle.manifest["counts"]["acme"]
+    assert {ns: c["memories"] for ns, c in counted.items()} == {"n": 4, "m": 1}
+    lines = plan_lines(bundle, _plan([]), {"acme": EMPTY})
+    if with_history:
+        assert {ns: c.get("revisions") for ns, c in counted.items()} == lists == {"n": 3, "m": 1}
+        assert lines[0].startswith("This bundle carries 4 earlier memory revision(s). ")
+    else:
+        assert lists == {"n": 0, "m": 0}
+        assert not any("revisions" in c for c in counted.values())
+        assert not any("revision(s)" in line for line in lines)
+
+
 def test_revisions_share_a_key_and_creation_instant_and_keep_version_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4402,7 +4461,7 @@ async def test_revision_export_stops_at_a_hidden_version(
             return [head, {**head, "version": 3}, bad, {**head, "version": 1}]
 
     async def guard(*args: Any) -> past_time.HistoryGuard:
-        key = ("a", "-", "-", "key")
+        key = ("n", ("a", "-", "-", "key"))
         return past_time.HistoryGuard(
             "key",
             frozenset({key}) if reason == "erased" else frozenset(),
@@ -4671,17 +4730,21 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
 
 
 @pytest.mark.deleted_value_check
-async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("published", [True, False])
+async def test_a_merge_writes_as_memory_import_does(
+    monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
     """Every entry checked, oldest first, with no update detection, no reinforcement and
     no pin; an entry admission declines is counted, one a required regression suite of
     the target holds is counted apart from it, and one whose value the target's
     writers deleted is left out, counted, so the fence does not refuse the call. A value
     is read as the server reads it: one stored as raw text, as `namespace.restore` keeps
-    it, is written as that text."""
+    it, is written as that text. A call committed but not yet published counts what it
+    stored as pending, and what it did not store as a published one does."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
-    from server.core.pg_lease import PublicationPending
+    from server.core.pg_lease import PublicationPending, answered
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.api.models_bulk import MAX_BULK_ENTRIES
     from server.memory.app import bulk_set
@@ -4695,13 +4758,14 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             raise PublicationPending()  # committed; its answer is lost
         calls.append((body, kw))
         left_out = ("k-old", "k-held")
-        return SimpleNamespace(
+        out = SimpleNamespace(
             written=[
                 SimpleNamespace(version=int(e.memory_key not in left_out)) for e in body.entries
             ],
             # The target's required suite holds k-held; k-old is close to a pinned row.
             skipped_checks_required=[e for e in body.entries if e.memory_key == "k-held"],
         )
+        return answered(out, None if published else PublicationPending())
 
     def count(d: Any, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n
@@ -4758,11 +4822,11 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
     assert [e.ttl_seconds for e in body.entries] == [3600, None, 1]  # from the write
     assert counts == {
-        "memories": 1,
+        **({"memories": 1} if published else {}),
         "memories_checks_required": 1,
         "memories_not_admitted": 1,
         "memories_the_target_holds": 2,
-        "memories_publication_pending": 1,
+        "memories_publication_pending": 1 if published else 2,
         "memories_forgotten": 1,
     }
 

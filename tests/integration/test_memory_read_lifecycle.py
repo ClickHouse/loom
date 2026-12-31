@@ -150,6 +150,8 @@ async def test_session_summaries_inherit_known_source_state_and_version(
             query_vec=vector,
             embedding_model="fixture-model",
             n=20,
+            session_id=None,
+            session_ids=[],
         )
     finally:
         await ch.disconnect()
@@ -597,6 +599,8 @@ async def test_nearest_stale_summary_does_not_hide_the_next_valid_digest(
             query_vec=query,
             embedding_model="fixture-model",
             n=1,
+            session_id=None,
+            session_ids=[],
         )
     finally:
         await ch.disconnect()
