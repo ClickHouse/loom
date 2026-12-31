@@ -4356,8 +4356,8 @@ person's own call, writes the memory from it.
   their answers leave the store parts out of `Server-Timing`
   (`request_work.withhold_store_parts`). A label erasure judges an ask as such a row too
   ([erasure](labels.md#erasure)), and a decision move that copies an ask into the other
-  store of its collection records the ask's label there first
-  (`decision_moves._carry_ask_labels`).
+  store of its collection records the ask's label there, before the copy and, for an ask
+  filed while the copy ran, right after it (`decision_moves._carry_ask_labels`).
 - **One row a session.** The key is the memory, the change (`fingerprint`: a hash of the
   action and the text with its spacing normalized) and the asker (`requester`: a hash of the
   actor and the session, run or request). Two agents that ask at once insert two rows, so no

@@ -373,7 +373,7 @@ def _sends_content(input: MemoryUpdateInput | MemoryUpdateByIdInput) -> bool:
 async def _label_revision(
     input: MemoryUpdateInput | MemoryUpdateByIdInput,
     existing: MemoryRow,
-    drawn_from: Any = None,
+    drawn_from: Mapping[str, Any] | None = None,
 ) -> None:
     """The label the writer's reads give a revision of `existing` that sends content
     (`write.revision_label`), with the label it was `drawn_from` joined, computed once a
@@ -413,7 +413,7 @@ async def revise_fetched_row(
     *,
     op: str,
     labelled: bool,
-    drawn_from: Any = None,
+    drawn_from: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write of `input` over `existing`, a head its caller read,
     authorized and decided the revision on: the whole revision path (lock, expiry,
@@ -1169,7 +1169,7 @@ async def _update_live_row(
     same_head: bool = False,
     relabel: Mapping[str, Any] | None = None,
     labelled: bool = False,
-    drawn_from: Any = None,
+    drawn_from: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or

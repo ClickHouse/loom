@@ -5116,8 +5116,9 @@ would serve an older one again. A change request's ask goes as a row of its labe
 its label, so a shadow's reach takes the target's asks whose label has a set, and a
 target's those whose label has none; a scoped plan counts those it leaves too. A decision
 move that copies an ask into the other store of its collection records the ask's label
-under that store first (`decision_moves._carry_ask_labels`), so the reach
-finds the copy as it finds the ask. A skill, whose reads fold every act and hide the skill
+under that store before the copy, and that of an ask filed while the copy ran right after
+it (`decision_moves._carry_ask_labels`), so the reach finds each copy as it finds the
+ask. A skill, whose reads fold every act and hide the skill
 while one act is hidden, goes whole once the plan admits one of its acts and leaves none
 of those the erasure reaches. A key whose latest version the plan leaves keeps it: its
 admitted older versions go from ClickHouse, while a Postgres head keeps every revision,

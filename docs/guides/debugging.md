@@ -39,7 +39,9 @@ Database counts are available to a request that can read the whole namespace and
 if the request finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
 outside a private check or a lookup such as `memory.get_by_id` clears the row's namespace to
 report a missing ID. Loom also omits them for `audit.list` when the filters allow
-`memory.sensitive_read`, even if the page is empty.
+`memory.sensitive_read`, even if the page is empty, and always for `memory.change_requests`,
+`namespace.worklist`, `memory.change_request_decide` and `memory.suggest_change`, which read
+asks the caller may not be shown.
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points

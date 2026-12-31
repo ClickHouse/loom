@@ -7,7 +7,7 @@ import dataclasses
 import json
 import logging
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
@@ -844,7 +844,9 @@ def _revision_context(org: str, row: Any) -> labels.WriteContext:
     )
 
 
-async def revision_label(org: str, row: Any, *, drawn_from: Any = None) -> LabelSet:
+async def revision_label(
+    org: str, row: Any, *, drawn_from: Mapping[str, Any] | None = None
+) -> LabelSet:
     """The label the writer's reads give what a revision of `row` in place sends
     (memory.update, memory.update_by_id, memory.amend), computed once, before any lock, as
     memory.set computes a write's (`_rewriter_label`): refused as memory.set refuses it,

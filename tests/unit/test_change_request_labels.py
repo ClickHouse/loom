@@ -63,7 +63,9 @@ from tests.unit.test_labelled_row_rewrites import (
     SHADOW,
     Recorded,
     _accepting,
+    _for_person,
     _live,
+    _person_reads_namespace,
     _run_read,
     _set,
     _signed_in,
@@ -405,6 +407,45 @@ async def test_a_request_on_a_kind_row_its_askers_label_would_store_apart_is_ref
     assert (await _suggest(memory_id)).recorded
 
 
+@pytest.mark.parametrize(
+    ("user_id", "reason", "message"),
+    [
+        ("-", "renamed_readers", write.REVISION_OUTCOME_TEXT),
+        ("u2", "person_entry_user", write.REVISION_PERSON_ENTRY_USER_TEXT),
+    ],
+    ids=["shared", "another-user"],
+)
+async def test_a_request_whose_askers_label_would_change_who_reads_the_row_is_refused(
+    store: MemoryStore,
+    table: KeptCH,
+    recorded: Recorded,
+    monkeypatch: pytest.MonkeyPatch,
+    user_id: str,
+    reason: str,
+    message: str,
+) -> None:
+    """Fails when a bot reading for one person files a request on a protected row that its
+    own memory.update_by_id could not revise: its label's person entry would file a shared
+    row under that person (422 `renamed_readers`), or names another person than the user
+    the row is stored under (422 `person_entry_user`). The request is refused as that write
+    is, with no request or label set stored."""
+    memory_id = await _set(HELD, key=OLD, label=None, user_id=user_id)
+    store.versions[-1]["pinned"] = 1
+    _bot_reads(monkeypatch)
+    _person_reads_namespace(monkeypatch)
+    recorded.labels.clear()
+    with _for_person():
+        with pytest.raises(ValidationError) as refused:
+            await _suggest(memory_id)
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["message"]) == (
+        422,
+        reason,
+        message,
+    )
+    assert (await _rows(table, "requester"), recorded.labels) == ([], [])
+
+
 async def test_a_change_rejected_after_a_labelled_ask_is_new_to_a_reader_its_label_leaves_out(
     store: MemoryStore, table: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -605,47 +646,41 @@ COLLECTION = "c"
 MIRROR = "acl-" + "0" * 24
 
 
-async def test_a_moved_decisions_labelled_ask_is_erased_with_its_label_in_the_mirror(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a narrowing that moves a decision into its collection's mirror copies a
-    labelled ask there without recording its label under the mirror: an erasure of the
-    namespace the label names finds the label sets of each shadow that holds one, so it
-    would take the collection's ask and leave the mirror's copy. The label is recorded
-    under the mirror, with its set's items read in the collection's shadow, before the
-    copy, and the erasure then leaves no ask in either store."""
-    ch = WrittenCH(tmp_path, *(ddl(t) for t in _MOVED_TABLES))
-    monkeypatch.setattr(move_store, "_default_client", lambda: ch)
-    monkeypatch.setattr(change_store, "_default_client", lambda: ch)
-    asked = label_scope.label_identity(("r#5",), 0)
-    row = _ask(COLLECTION, "r1", input_namespaces=["r#5"], label_set_id=asked)
-    await ch.insert(domain.TABLE, [row, _ask(COLLECTION, "r2")])
-    read: list[tuple[str, int]] = []
-    carried: list[tuple[str, LabelSet]] = []
+@dataclasses.dataclass
+class Moved:
+    """A decision move's keyed copy on clickhouse-local: the label sets each shadow holds
+    (`held`), the item reads the move made and the labels it recorded at the target."""
+
+    ch: KeptCH
+    held: dict[str, set[int]]
+    read: list[tuple[str, int]] = dataclasses.field(default_factory=list)
+    carried: list[tuple[str, LabelSet]] = dataclasses.field(default_factory=list)
+
+    def labels(self) -> list[tuple[str, tuple[str, ...], int]]:
+        return [(target, label.entries, label.label_set_id) for target, label in self.carried]
+
+
+@pytest.fixture
+def moved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Moved:
+    """The tables a keyed copy writes, with the label sets of `Moved.held` read through
+    `labels.items_of_set` (LabelStateUnavailable for one the shadow does not hold) and each
+    carried label recorded under its target's shadow."""
+    w = Moved(WrittenCH(tmp_path, *(ddl(t) for t in _MOVED_TABLES)), {})
+    monkeypatch.setattr(move_store, "_default_client", lambda: w.ch)
+    monkeypatch.setattr(change_store, "_default_client", lambda: w.ch)
 
     async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[()]]:
-        read.append((shadow, label_set))
+        w.read.append((shadow, label_set))
+        if label_set not in w.held.get(shadow, ()):
+            raise namespace_labels.LabelStateUnavailable()
         return 0, ()
 
     async def record(org: str, target: str, label: LabelSet, *, actor: str) -> None:
-        carried.append((target, label))
+        w.carried.append((target, label))
+        w.held.setdefault(naming.shadow_of(target), set()).add(label.label_set_id)
 
     monkeypatch.setattr(labels, "items_of_set", items_of_set)
     monkeypatch.setattr(labels, "record_carried", record)
-    await decision_moves._copy_keyed(
-        ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, scope=""
-    )
-    assert read == [(naming.shadow_of(COLLECTION), asked)]
-    assert [(target, label.entries, label.label_set_id) for target, label in carried] == [
-        (MIRROR, ("r#5",), asked)
-    ]
-    copies = "SELECT namespace, requester FROM loom.memory_change_requests ORDER BY namespace"
-    assert len(await ch.query_all(copies)) == 4
-    # The erasure of `r`: each shadow's label sets that name it, the collection's from the
-    # ask's own write, the mirror's from the move.
-    sets = {naming.shadow_of(COLLECTION): {asked}}
-    for target, label in carried:
-        sets.setdefault(naming.shadow_of(target), set()).add(label.label_set_id)
     for name in ("APPENDED", "FAMILIES", "_OUTSIDE_TABLES"):
         monkeypatch.setattr(steps_labels, name, ())
 
@@ -653,9 +688,81 @@ async def test_a_moved_decisions_labelled_ask_is_erased_with_its_label_in_the_mi
         return 0
 
     monkeypatch.setattr(steps_labels, "_untitle_threads", untitled)
-    for shadow, held in sets.items():
+    return w
+
+
+R_SET = label_scope.label_identity(("r#5",), 0)
+_COPIES = (
+    "SELECT namespace, requester FROM loom.memory_change_requests ORDER BY namespace, requester"
+)
+
+
+@pytest.mark.parametrize("filed", ["before", "during"])
+async def test_a_moved_decisions_labelled_ask_is_erased_with_its_label_in_the_mirror(
+    moved: Moved, monkeypatch: pytest.MonkeyPatch, filed: str
+) -> None:
+    """Fails when a narrowing that moves a decision into its collection's mirror copies a
+    labelled ask there without recording its label under the mirror: an erasure of the
+    namespace the label names finds the label sets of each shadow that holds one, so it
+    would take the collection's ask and leave the mirror's copy. The label is recorded
+    under the mirror, with its set's items read in the collection's shadow, before the
+    copy, and for an ask filed while the copy runs (`during`), which takes no lease, once
+    the copy wrote it. The erasure then leaves no ask in either store."""
+    ch = moved.ch
+    moved.held[naming.shadow_of(COLLECTION)] = {R_SET}
+    row = _ask(COLLECTION, "r1", input_namespaces=["r#5"], label_set_id=R_SET)
+    await ch.insert(domain.TABLE, [_ask(COLLECTION, "r2")])
+    if filed == "before":
+        await ch.insert(domain.TABLE, [row])
+    else:
+        copy = move_store.copy_rows
+
+        async def filing(*a: Any, **kw: Any) -> list[str]:
+            await ch.insert(domain.TABLE, [row])
+            return await copy(*a, **kw)
+
+        monkeypatch.setattr(move_store, "copy_rows", filing)
+    await decision_moves._copy_keyed(
+        ORG, OLD, [row["memory_id"]], from_store=COLLECTION, to_store=MIRROR, scope=""
+    )
+    assert moved.read == [(naming.shadow_of(COLLECTION), R_SET)]
+    assert moved.labels() == [(MIRROR, ("r#5",), R_SET)]
+    assert len(await ch.query_all(_COPIES)) == 4
+    # The erasure of `r`: each shadow's label sets that name it, the collection's from the
+    # ask's own write, the mirror's from the move.
+    for shadow, held in moved.held.items():
         await steps_labels.erase_reached(ORG, shadow, sorted(held), [], None, ch=ch)
-    assert await ch.query_all(copies) == [
+    assert await ch.query_all(_COPIES) == [
         {"namespace": MIRROR, "requester": "r2"},
+        {"namespace": COLLECTION, "requester": "r2"},
+    ]
+
+
+async def test_an_ask_filed_on_a_moved_decisions_copy_keeps_the_label_its_write_recorded(
+    moved: Moved,
+) -> None:
+    """Fails when a widening fails over an ask an agent filed in the collection on the copy
+    the move wrote there, whose own write recorded its label under the collection's
+    shadow: the source's shadow holds no such set, so reading its items there finds none,
+    and the move, with every repeat of it, would end `failed`. That ask's label is left as
+    its write recorded it, and the source's ask is carried."""
+    ch = moved.ch
+    q_set = label_scope.label_identity(("q#5",), 0)
+    moved.held |= {naming.shadow_of(MIRROR): {R_SET}, naming.shadow_of(COLLECTION): {q_set}}
+    row = _ask(MIRROR, "r1", input_namespaces=["r#5"], label_set_id=R_SET)
+    there = _ask(COLLECTION, "r2", input_namespaces=["q#5"], label_set_id=q_set)
+    await ch.insert(domain.TABLE, [row, there])
+    await decision_moves._copy_keyed(
+        ORG, OLD, [row["memory_id"]], from_store=MIRROR, to_store=COLLECTION, scope=""
+    )
+    assert moved.labels() == [(COLLECTION, ("r#5",), R_SET)]
+    assert moved.read == [
+        (naming.shadow_of(MIRROR), R_SET),
+        (naming.shadow_of(MIRROR), q_set),
+        (naming.shadow_of(COLLECTION), q_set),
+    ]
+    assert await ch.query_all(_COPIES) == [
+        {"namespace": MIRROR, "requester": "r1"},
+        {"namespace": COLLECTION, "requester": "r1"},
         {"namespace": COLLECTION, "requester": "r2"},
     ]

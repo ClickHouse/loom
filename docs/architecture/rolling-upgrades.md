@@ -28263,28 +28263,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.change_request_decide` differ by build). On N `memory.suggest_change` stores
       with each ask the label the agent's own `memory.update_by_id` of the memory would
       take, with `label_recorded` 1, refused as that write is (422 `label_too_wide`,
-      `renamed_readers` or `person_entry_user`, 503 `derivation_pending`). A reader is shown
-      a change in `memory.change_requests`, `namespace.worklist`, a decision and a refusal's
-      advice only when every ask's label admits them, and an accept joins the last ask's
-      label with the person's and the row's. N-1 reads no ask's label: it would show an
-      ask's text to every reader of the memory and accept it under the person's label alone.
-      So N files an ask whose label names a namespace, a removal or an item only once every
-      live process runs migration 546 (503 `OVERLOADED`, reason `rollout_incomplete`,
-      nothing filed); an ask whose label names nothing is filed at once, and both builds
-      show and accept it alike. An ask N-1 files leaves the label columns at their defaults,
-      `label_recorded` 0: N lists it as N-1 does and refuses its accept, 422
-      `label_not_recorded`, since its text may hold what the memory's readers may not read,
-      and its agent asks again; N-1 still accepts it under the person's label. A user
-      erasure on either build takes the asks of the user it names; N's takes the asks whose
-      label names the user too, and N's label erasure the asks its reach takes. N's decision
-      move records the label of each labelled ask it copies under the other store of the
-      collection; N-1 never moves one, since none is filed while it serves. A rollback below
-      migration 546 is refused by `loom doctor --rollback-to` while any ask, of a change
-      that waits or of one decided, carries a label that names something
-      (`rollback_change_request_labels`): a decision keeps its asks, so only a roll-forward
-      clears the check. `tests/unit/test_change_request_labels.py` and
-      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
-      check this rule.
+      `per_item_label_over_limit`, `derived_from_mirror`, `renamed_readers` or
+      `person_entry_user`, 503 `derivation_pending`). A reader is shown a change in
+      `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice only
+      when every ask's label admits them, and an accept joins the last ask's label with the
+      person's and the row's. N-1 reads no ask's label: it would show an ask's text to every
+      reader of the memory and accept it under the person's label alone. So N files an ask
+      whose label names a namespace, a removal or an item only once every live process runs
+      migration 546 (503 `OVERLOADED`, reason `rollout_incomplete`, nothing filed); an ask
+      whose label names nothing is filed at once, and both builds show and accept it alike.
+      An ask N-1 files leaves the label columns at their defaults, `label_recorded` 0: N
+      lists it as N-1 does and refuses its accept, 422 `label_not_recorded`, since its text
+      may hold what the memory's readers may not read, and its agent asks again; N-1 still
+      accepts it under the person's label. A user erasure on either build takes the asks of
+      the user it names; N's takes the asks whose label names the user too, and N's label
+      erasure the asks its reach takes. N's decision move records the label of each labelled
+      ask it copies under the other store of the collection; N-1 never moves one, since none
+      is filed while it serves. A rollback below migration 546 is refused by
+      `loom doctor --rollback-to` while any ask, of a change that waits or of one decided,
+      carries a label that names something (`rollback_change_request_labels`): a decision
+      keeps its asks, so only a roll-forward clears the check.
+      `tests/unit/test_change_request_labels.py` and `tests/unit/test_doctor_rollback.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
