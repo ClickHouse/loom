@@ -34178,6 +34178,86 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_document_address.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1299. **`/v1/me/sharing-summary` refuses a token that reads below the whole namespace**
+      (no migration, no setting, no wire field; no stored row changes). N answers a token
+      pinned to a user (`read_user_id`), or whose `read_scope` is `own_user` or
+      `own_session`, 403 `AUTH_INSUFFICIENT` with `reason: narrowed` before it reads any
+      call or served row (`me_callers.whole_namespace_caller`). N-1 answers such a token the write, recall and
+      served counts of every user and session in the caller's namespaces, and its ledger
+      row keeps the statement figures of those reads. While both serve, the same request
+      may be answered on N-1 and refused on N. A token that reads the whole namespace, the
+      dashboard's sign-in session among them, is answered the same by both. A rollback
+      needs no step. `tests/unit/test_me_sharing_summary.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1300. **The worklist's walk and `memory.health`'s `upstream_edges` take no edge out of a
+      key whose rows the caller cannot read** (no migration, no setting, no stored form,
+      no wire field; `operator_edges.any_counted_edge`, `window_end`,
+      `counted_edge_window`, `edges_into`, `upstream_worklist._check_bound`). Where a row
+      may be hidden from the request (every namespace of an org that may hold a labelled
+      row), N's check of whether the namespace holds a counted edge, the walk's window
+      bound, a window's edges and the edges into the key `upstream_key` names take only
+      the edges out of a key that holds a live row the request's label condition admits,
+      under the namespace's name or its derived shadow's; N-1 takes every counted edge. So
+      while both serve, by an edge out of a key whose only rows the caller cannot read or
+      does not hold live (a labelled decision or record in the shadow, a row carrying a
+      removal the caller does not hold, a deleted row, or no row), `memory.health` can
+      answer `upstream_edges` true and `upstream_flagged_lower_bound` true on N-1 alone,
+      and `namespace.worklist` can walk on N-1 alone, answer `upstream_changed` capped
+      where that edge's upstream fills a window's prefilter of 2,000 keys, and leave out a
+      note N lists where that upstream displaces another key from it; the two builds can
+      also end a window at different keys. The curator pass counts the kind as the
+      worklist does, with no principal (`finding_counts._waiting`), so a pass on N-1 and
+      one on N can store different `worklist.upstream_changed` counts in the namespace's
+      daily row of `loom.namespace_finding_counts` for the same reasons. Elsewhere N sends
+      the statements N-1 sends. N's judged statements read the namespace's rows under
+      FINAL: about 10,000,000 rows and 200 to 240 ms at 10,000,000 memories, whatever the
+      number of edges, and about 10 ms where the namespace holds no counted edge, where
+      N-1 reads edges alone in about 15 ms. The judged path is chosen per org
+      (`label_scope.may_hold_labelled_rows`), so it applies to every namespace of an org
+      that ever stored a label set or holds a removal entry, whether or not that namespace
+      holds a labelled row. N's `memory.health` times the check, and when it took at least
+      the count's slice answers the floor, `upstream_flagged` 0 with
+      `upstream_flagged_lower_bound` true, without starting the walk; N-1 starts it
+      whenever the budget leaves a slice. The dashboard's poll tick that sends that check
+      also sends `namespace.worklist`'s all-kinds count, which counts `upstream_changed`,
+      so on N it pays the check and, where the namespace holds a counted edge, at least
+      one judged window read. N sends the check within what is left of the op's budget
+      less the margin the reads after it keep, and a check cut short answers
+      `upstream_edges` null with `upstream_unavailable` in `memory.health` and the kind
+      unavailable in `namespace.worklist`, where N-1 ran it to its class bound; a
+      `memory.health` call with no budget left for the check answers null on N where N-1
+      answered a floor. In an org that may hold a labelled row N also holds the request's
+      store figures back for the check (`request_work.withhold_store_parts_under`), as
+      both builds do for the walk's reads. Under the Postgres authority N judges
+      ClickHouse's copy, so on N a row whose head took a removal or moved into the shadow
+      still counts until its revision is published. The only row either build writes that
+      can differ is the pass's stored count, so a rollback needs no step, and the upgrade
+      needs no operator step. `tests/unit/test_operator_edges_reads.py`,
+      `tests/unit/test_upstream_worklist.py`, `tests/unit/test_upstream_name_lists.py` and
+      `tests/unit/test_event_ref_reads.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1301. **`stewardship.get`, `stewardship.assign` and `stewardship.review` hold the
+      request's store figures back before they read their target's rows** (no migration,
+      no setting, no stored form, no wire field; `stewardship._target_events` calls
+      `request_work.withhold_store_parts_under` with the request's scope of the namespace
+      before `store.target_events`). N holds back the statement count, rows and bytes read
+      of each call of the three ops under a scope whose condition reads a label column,
+      and under the plain filter in an org that may hold a labelled row: a call on a key
+      nobody assigned, one on the namespace target and an assign that names nobody among
+      them, which read no head that holds them back. Its `Server-Timing` carries no `ch`
+      or `pg` part and its ledger row no `out_ch_statements`, `out_ch_read_rows`,
+      `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+      `out_pg_elapsed_ms` or `out_pg_wait_ms`. In an org that holds no labelled row N
+      holds nothing back. N-1 counts the figures of such a call, so while both builds
+      serve, the figures N-1 reports for a key nobody assigned still differ from those of
+      an assigned target whose head the caller may not read, and grow with the rows of a
+      hidden target sorted beside the target's. Both builds answer the same body and write
+      the same rows. A rollback needs no step.
+      `tests/unit/test_stewardship_target_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 1299. **`knowledge.source.list` counts `held_now` for a namespace admin alone** (no
       migration, no setting, no stored form; the field's answer changes;
       `sources._count_held` asks `_WorkerViewer.admin_in` before it loads the scope). On N,
