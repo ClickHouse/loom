@@ -52,6 +52,7 @@ from server.core.errors import (
     LabelTooWideError,
     LoomServerError,
     MemoryMovedError,
+    NotFoundError,
     PerItemLabelOverLimitError,
     ValidationError,
 )
@@ -4994,6 +4995,66 @@ async def test_an_accept_of_a_decision_its_label_would_store_apart_leaves_the_ch
     assert (said.decided, said.state) == (True, "rejected")
     assert (decided, events) == (["rejected"], ["memory.change_request"])
     assert store.versions == before and not claims.held
+
+
+async def test_an_accept_memory_set_refuses_over_the_version_read_is_passed_on_waiting(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accepted change request that memory.set writes into the shadow, which
+    memory.set refuses 503 while the memory is still the version the person read (a commit
+    contended, not a change since), is answered `MEMORY_MOVED` or not found, though the
+    memory did not move, or settles the change: the 503 is passed on, for a resend to read
+    again, with nothing stored, and the change still waits, as a reject of it after shows."""
+    _accepting(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    head = await _read_head(store, memory_id)
+    decided, events = _asked(monkeypatch, memory_id)
+
+    async def contended(body: MemorySetInput, **_: Any) -> Any:
+        raise ContendedBeforeCommitError(f"{body.memory_key!r} changed while it was revised")
+
+    monkeypatch.setattr(update_mod, "handle_memory_set", contended)
+    before = list(store.versions)
+    decision = ChangeRequestDecideInput(
+        org=ORG,
+        namespace=NS,
+        memory_id=memory_id,
+        fingerprint=ASKED,
+        decision="accept",
+        if_version=int(head.version),
+    )
+    with pytest.raises(LoomServerError) as refused:
+        await change_requests.decide(decision)
+    _refused_contended(refused)
+    assert (store.versions, decided, events) == (before, [], [])
+    claims = memory_claims(monkeypatch)
+    said = await change_requests.decide(decision.model_copy(update={"decision": "reject"}))
+    assert (said.decided, said.state) == (True, "rejected")
+    assert (decided, events) == (["rejected"], ["memory.change_request"])
+    assert store.versions == before and not claims.held
+
+
+async def test_an_accept_whose_memory_was_deleted_since_the_read_answers_not_found(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accepted change request that memory.set writes into the shadow, whose
+    memory another request deleted after the person read it, answers 503 or `MEMORY_MOVED`
+    with no memory to show, or stores the text: memory.set refuses it 503 over the deleted
+    version, which the accept answers as a memory no longer there, not found, with nothing
+    stored."""
+    _accepting(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    (head,) = _live(store, OLD).values()
+    deleted = {
+        **head,
+        "version": int(head["version"]) + 1,
+        "tombstoned_at": datetime.now(UTC).replace(tzinfo=None),
+    }
+    _between_reads(monkeypatch, store, deleted)
+    before = list(store.versions)
+    with pytest.raises(NotFoundError):
+        await _accepted(store, memory_id)
+    assert (store.versions, _live(store, OLD)) == ([*before, deleted], {})
 
 
 def _runs_unread(monkeypatch: pytest.MonkeyPatch) -> None:

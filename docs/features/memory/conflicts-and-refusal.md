@@ -609,8 +609,10 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   `memory.update_by_id` of it would be, and stored or refused as that revision is: what
   their run read is joined with the memory's label. A shared memory whose new label not
   every reader of the namespace reads is written as `memory.set` writes the same text,
-  stored apart under the memory's id, while the memory is still the version they read
-  (409 `MEMORY_MOVED` otherwise). The shared version is retired, so the namespace's
+  stored apart under the memory's id, while the memory is still the version they read:
+  409 `MEMORY_MOVED` for one changed since, and not found for one deleted since, with the
+  request still open; a 503 while it is still that version leaves the request open too,
+  for the accept to be sent again. The shared version is retired, so the namespace's
   readers the new label leaves out no longer read the memory at all. A decision,
   requirement, hypothesis or experiment is refused instead (422 `label_too_wide`, cause
   `record`), since it is kept only in its namespace. A label the memory cannot carry

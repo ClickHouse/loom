@@ -2919,7 +2919,9 @@ of the target whose joined label only the derived shadow carries, it is `memory.
 write there under the row's memory id, held to the version the person read: a write or
 delete since, of the tags or the pin alone included, refuses it 503
 (`write._refuse_moved_revision`), which the accept answers as `MEMORY_MOVED` with the
-memory as it is now. What the requesting agent's run read is not in the label. `memory.apply_everywhere`, its undo included, writes the row's tags less or
+memory as it is now, or not found for a memory deleted since; a 503 over the version they
+read is passed on, for a resend to read again. What the requesting agent's run read is not
+in the label. `memory.apply_everywhere`, its undo included, writes the row's tags less or
 plus its scope and adds no text of its own: as `memory.lock` does, it keeps the row's
 label where the row is stored and reads no run. The decision miner's tag writes (a
 `source-changed` flag, the repository's tag, a rolling copy's window tag) are revisions
