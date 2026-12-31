@@ -3,15 +3,15 @@ version and copy of the extractor's decisions, under every `memory_id` a key eve
 when the document they were mined from is removed for privacy or a speaker is erased.
 
 Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read first,
-each head's label (under the key's other name where the namespace holds none) is filled in
-on its key's edges that record no known label (not for an erasure, whose confirm deletes
-them), and the names only the group's rows hold are pruned from the entity alias map (again
-once its rows are gone); then, inside the rule-256 fence a forget takes
-(`refusals.forget_fence`), the label of each head read again there is recorded over any
-other, then come the Postgres authority's rows (the memory heads, then the record heads and
-the record jobs' copies, each step waiting out the sends it scrubbed), under Postgres the
-wait for the namespace's content sends in flight, and then every other ClickHouse table of
-`DECISION_PURGE_TABLES`; then a residue check, of the Postgres heads too, and only for the
+and the names only the group's rows hold are pruned from the entity alias map (again once
+its rows are gone); then, inside the rule-256 fence a forget takes
+(`refusals.forget_fence`), the heads are read again and each one's label (under the key's
+other name where the namespace holds none) is joined into the label its key's edges record
+(not for an erasure, whose confirm deletes them), then come the Postgres authority's rows
+(the memory heads, then the record heads and the record jobs' copies, each step waiting
+out the sends it scrubbed), under Postgres the wait for the namespace's content sends in
+flight, and then every other ClickHouse table of `DECISION_PURGE_TABLES`; then a residue
+check, of the Postgres heads too, and only for the
 keys with nothing left, once each one's lineage links are deleted under the review lease of
 the row it held (`decision_lineage_links.erase_purged`, which also sends the set of each
 decision that links to it without that link, or with the link naming the namespace that
@@ -88,6 +88,7 @@ from server.memory.domain.decision_people import (
 from server.memory.domain.decision_rederive import stripped
 from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.labels import left_by_a_move
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     ERASURE_CAUSE,
@@ -648,9 +649,8 @@ async def _purge_group(
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema and
-    the tables only a derived row fills. `labels`: the label of each head read before the
-    prune fills the keys' edges that record none, and that of each head read inside the
-    fence is recorded over any other (`_record_labels`). `kept`: the rows at the keys that
+    the tables only a derived row fills. `labels`: the label of each head read inside the
+    fence is recorded on its key's edges (`_record_labels`). `kept`: the rows at the keys that
     stay. `mutations`: the call's rows, each with every id it held, which the group's join
     once its deletes ran, for the call to send their mutations once (`_send_mutations`);
     without it the group sends its own inside its fence, each carrying `tag`. `saga`: the
@@ -692,7 +692,7 @@ async def _purge_group(
         if held_at is not None:
             await _unmoved(identities, held_at)
         if labels:
-            await _relabel(org, identities)
+            await _record_labels(org, identities)
         # A write since the prune, which the fence now holds back, may add a name.
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
@@ -732,8 +732,6 @@ async def _purge_group(
     if held_at is not None:
         # Before the prune too: a group whose heads moved keeps the names they hold.
         await _unmoved(identities, held_at)
-    if labels:
-        await _record_labels(org, await _label_heads(identities, heads), overwrite=False)
     names = await _names_held(org, namespace, identity, parts, ids)
     await _prune_names(org, namespace, names, read)
     if not await _fenced(org, namespace, rows, deletes, waiting="the group"):
@@ -766,23 +764,27 @@ async def _purge_group(
     )
 
 
-async def _record_labels(
-    org: str, heads: Mapping[IdentityKey, MemoryRow], *, overwrite: bool
-) -> None:
-    """Record on the edges of each key whose head the purge read the label that head
-    carries (`lineage.purged_label`), which the key's `deleted` edges keep
-    (`decision_sources.record_purged_labels`). Before the fence (no `overwrite`) only an
-    edge that records no known label is written: another purge call of the key may have
-    read its head since it changed and recorded inside its fence. Inside the fence
-    (`_relabel`) every edge that records another label is, before any delete, so the
-    call that confirms the key, which may find its rows gone, keeps what the last fenced
-    record wrote. Edges that rewrites keep taking from the record raise
+async def _record_labels(org: str, identities: Sequence[IdentityKey]) -> None:
+    """Inside the fence, which holds the keys' writes back until the deletes, and which
+    two purge calls of one key take one at a time (the cascade's and a rederive's take no
+    per-key lock): the heads read, under both names (`_label_heads`), and each one's label
+    (`lineage.purged_label`) recorded on its key's edges, which the key's `deleted` edges
+    keep (`decision_sources.record_purged_labels`). An edge records its label joined with
+    the head's, so no record loosens a known label: a later call's fence finds the rows an
+    earlier call's deletes took gone, and may read a later incarnation, whose id takes no
+    label on the earlier one's edges. A key with no head under either name keeps what was
+    recorded. Edges that rewrites keep taking from the record raise
     PreconditionFailedError, and the group deletes nothing."""
-    await decision_sources.record_purged_labels(
-        org,
-        {ident[1:]: (str(row.memory_id), purged_label(row)) for ident, row in heads.items()},
-        overwrite=overwrite,
-    )
+    with decision_reads():
+        heads = await memory_rows_by_identity_keys(
+            identities, sequential=True, include_tombstoned=True
+        )
+    found = await _label_heads(identities, heads)
+    if found:
+        await decision_sources.record_purged_labels(
+            org,
+            {ident[1:]: (str(row.memory_id), purged_label(row)) for ident, row in found.items()},
+        )
 
 
 async def _label_heads(
@@ -792,8 +794,9 @@ async def _label_heads(
     under the namespace's name (`heads`), or for a key with none there, its newest row
     under the key's other name, where a move stored it. The memory retention window takes
     each row by the window of its own name, so it may remove the tombstone a move left
-    here while the row the move stored stays; that row's label names the other name,
-    which no reader's condition on the namespace's own rows admits."""
+    here while the row the move stored stays. A row there that is itself a move's
+    tombstone (`labels.left_by_a_move`, left by a move back here) stands for no head: the
+    decision's row here is gone, and the tombstone carries no label of it."""
     missing = {other_name(ident): ident for ident in identities if ident not in heads}
     if not missing:
         return dict(heads)
@@ -801,26 +804,8 @@ async def _label_heads(
         elsewhere = await memory_rows_by_identity_keys(
             list(missing), sequential=True, include_tombstoned=True
         )
-    return {**heads, **{missing[other]: row for other, row in elsewhere.items()}}
-
-
-async def _relabel(org: str, identities: Sequence[IdentityKey]) -> None:
-    """Inside the fence, which holds the keys' writes back until the deletes: the heads
-    read again, under both names (`_label_heads`), and each one's label recorded with
-    `overwrite`. That writes the edges of a head that changed since the record before
-    the fence (a move into the shadow leaves a tombstone, which records the key's other
-    name), and those another purge call of the key filled in from an older head before
-    this record. A later call's record before its fence fills only edges that record no
-    known label, so it leaves this one's in place; its own fence, which this one's
-    excludes, finds no head here. A key with no head under either name keeps what was
-    recorded."""
-    with decision_reads():
-        heads = await memory_rows_by_identity_keys(
-            identities, sequential=True, include_tombstoned=True
-        )
-    found = await _label_heads(identities, heads)
-    if found:
-        await _record_labels(org, found, overwrite=True)
+    stored = {missing[o]: row for o, row in elsewhere.items() if not left_by_a_move(row)}
+    return {**heads, **stored}
 
 
 async def _own_ids(
@@ -1152,8 +1137,8 @@ async def _clean(
 
 async def _confirm(org: str, clean: list[MemoryKey], *, cause: str, pass_id: str) -> list[str]:
     """The edges of the keys with nothing left (`_clean`) written `deleted`, each with the
-    label it recorded of its decision (`_record_labels`): no edge reads `deleted` while a
-    row of its key is readable. Answers the keys confirmed."""
+    label its key's edges record of its decision (`_record_labels`): no edge reads
+    `deleted` while a row of its key is readable. Answers the keys confirmed."""
     edges = await decision_sources.edges_of_decisions(org, clean)
     erasure = cause == ERASURE_CAUSE
     todo = [e for es in edges.values() for e in es if erasure or e.state != "deleted"]

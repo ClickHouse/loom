@@ -149,11 +149,12 @@ def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
 def purged_label(head: Any) -> PurgedLabel:
     """What a purged decision's edges record of its label (`PurgedLabel`) from `head`, its
     newest row as the purge reads it, under the namespace's name or, where that holds
-    none, under the key's other name: the name that holds it and its removal entries,
-    which decide the namespace's own rows for a reader. The tombstone a move leaves
-    (`labels.left_by_a_move`) carries no label whatever label the moved row carries, so it
-    records the key's other name, where the move stored the row, with no entry. No
-    reader's condition on the namespace's own rows admits the other name."""
+    none, under the key's other name (never a move's tombstone there): the name that holds
+    it and its removal entries, which decide the namespace's own rows for a reader. The
+    tombstone a move leaves under the namespace's name (`labels.left_by_a_move`) carries no
+    label whatever label the moved row carries, so it records the key's other name, where
+    the move stored the row, with no entry. No reader's condition on the namespace's own
+    rows admits the other name."""
     namespace = str(column(head, "namespace"))
     if left_by_a_move(head):
         return (next(n for n in key_names(namespace) if n != namespace), ())
@@ -161,11 +162,12 @@ def purged_label(head: Any) -> PurgedLabel:
 
 
 def joined_label(labels: Iterable[PurgedLabel], namespace: str) -> PurgedLabel:
-    """One label for `labels`, those the edges of `namespace` record of one decision, that
-    admits a reader only where each of them does: a label not known says nothing and is
-    left out, one that names another namespace (no reader's condition on `namespace`'s own
-    rows admits it) stands for them all, and otherwise `namespace` carries every removal
-    entry of them. UNKNOWN_LABEL when none is known."""
+    """One label for `labels`, labels of one decision of `namespace` (those its edges
+    record, or one edge's and its head's), that admits a reader only where each of them
+    does: a label not known says nothing and is left out, one that names another namespace
+    (no reader's condition on `namespace`'s own rows admits it) stands for them all, and
+    otherwise `namespace` carries every removal entry of them. UNKNOWN_LABEL when none is
+    known."""
     known = sorted({label for label in labels if label != UNKNOWN_LABEL})
     elsewhere = [label for label in known if label[0] != namespace]
     if elsewhere:

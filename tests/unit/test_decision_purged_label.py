@@ -2,9 +2,9 @@
 cascade's counts judge its `deleted` edge by once its rows are gone
 (`decision_sources.record_purged_labels`, `set_edge_state(..., recorded_label=True)`).
 
-The purge records the label of the head it reads on each edge of the key, before its fence
-and again inside it, reads the edges back and writes again those a rewrite took between its
-read and its write. Its confirming `deleted` write keeps one label per key and document
+The purge records the label of each head it reads inside its fence on the edges of its key,
+joined with the label each edge records, so no record loosens a known label; it reads the
+edges back and writes again those a rewrite took between its read and its write. Its confirming `deleted` write keeps one label per key and document
 namespace: the labels the key's edges record, joined into the one that admits a reader only
 where each of them does. Every other rewrite of an edge keeps the label recorded, and
 `loom reconcile` reads the removal entries a recorded label carries.
@@ -153,7 +153,7 @@ async def test_a_purge_records_each_head_s_label_and_its_deleted_edge_keeps_it(
         moved.key: (moved.memory_id, MOVED),
         gone.key: (gone.memory_id, (NS, ())),
     }
-    await store.record_purged_labels(ORG, heads, overwrite=True, ch=ch)
+    await store.record_purged_labels(ORG, heads, ch=ch)
     recorded = await _labels_of(ch)
     assert recorded == {
         ("decision:plain", "plain.md"): ("live", (NS, ()), 2),
@@ -163,7 +163,7 @@ async def test_a_purge_records_each_head_s_label_and_its_deleted_edge_keeps_it(
         ("decision:other", "other.md"): ("live", ("", ()), 1),
         ("decision:gone", ""): ("deleted", ("", ()), 1),
     }
-    await store.record_purged_labels(ORG, heads, overwrite=True, ch=ch)
+    await store.record_purged_labels(ORG, heads, ch=ch)
     assert await _labels_of(ch) == recorded
 
     keys = [e.key for e in (plain, removed, moved)]
@@ -190,6 +190,39 @@ async def test_a_purge_records_each_head_s_label_and_its_deleted_edge_keeps_it(
     assert (await decision_lineage.cascade_counts(ORG, NS)).deleted == 4
     _install(monkeypatch, LabelScope(targets=(NS,)), False)
     assert (await decision_lineage.cascade_counts(ORG, NS)).deleted == 5
+
+
+async def test_a_record_never_loosens_a_known_label(tmp_path: Path) -> None:
+    """Fails when a record writes a head's label over a known one that admits fewer
+    readers, or the label not known of an earlier incarnation's edge over a known one: a
+    later purge call of the key, whose head no longer shows what an earlier call's fence
+    recorded, would widen the count. Each edge records its label joined with the one it
+    takes: removal entries add up, the key's other name stays, an earlier incarnation's
+    known label stays, and a label not known takes the head's."""
+    removed = _edge("decision:removed", 1, "removed.md")
+    moved = _edge("decision:moved", 2, "moved.md")
+    earlier = dataclasses.replace(moved, source_uri="old.md", memory_id=_id(20))
+    blank = _edge("decision:blank", 3, "blank.md")
+    ch = await _world(
+        tmp_path,
+        _stored(removed, label=(NS, (LAPSED,))),
+        _stored(moved, label=MOVED),
+        _stored(earlier, label=(NS, ())),
+        _stored(blank),
+    )
+    other = "r#1:default_label"
+    heads = {
+        removed.key: (removed.memory_id, (NS, (other,))),
+        moved.key: (moved.memory_id, (NS, ())),
+        blank.key: (blank.memory_id, (NS, (other,))),
+    }
+    await store.record_purged_labels(ORG, heads, ch=ch)
+    assert await _labels_of(ch) == {
+        ("decision:removed", "removed.md"): ("live", (NS, (LAPSED, other)), 2),
+        ("decision:moved", "moved.md"): ("live", MOVED, 1),
+        ("decision:moved", "old.md"): ("live", (NS, ()), 1),
+        ("decision:blank", "blank.md"): ("live", (NS, (other,)), 2),
+    }
 
 
 class _Racing(KeptCH):
@@ -232,7 +265,7 @@ async def test_a_record_writes_again_an_edge_a_rewrite_took_from_it(tmp_path: Pa
     a caller who reads every row of the namespace but not the shadow's set would count it.
     The edge is read back and written again from its new head."""
     ch, a = await _raced(tmp_path, times=1)
-    await store.record_purged_labels(ORG, {a.key: (a.memory_id, MOVED)}, overwrite=True, ch=ch)
+    await store.record_purged_labels(ORG, {a.key: (a.memory_id, MOVED)}, ch=ch)
     assert ch.records == 2
     assert await _labels_of(ch) == {
         ("decision:a", "a.md"): ("retired", MOVED, 3),
@@ -253,21 +286,31 @@ async def test_a_record_that_rewrites_keep_taking_stops_the_purge(tmp_path: Path
     before its deletes."""
     ch, a = await _raced(tmp_path, times=store._RECORD_ROUNDS)
     with pytest.raises(PreconditionFailedError):
-        await store.record_purged_labels(ORG, {a.key: (a.memory_id, MOVED)}, overwrite=True, ch=ch)
+        await store.record_purged_labels(ORG, {a.key: (a.memory_id, MOVED)}, ch=ch)
     assert ch.records == store._RECORD_ROUNDS
     assert (await _labels_of(ch))[("decision:a", "a.md")][1] == (NS, ())
 
 
 def _head(edge: LineageEdge, namespace: str = NS, **over: Any) -> Any:
     """`edge`'s decision row as the purge reads its head: a plain row under `namespace`."""
-    row = {"tombstoned_at": None, "source_trace": "", "reach_removed": [], **over}
-    return SimpleNamespace(namespace=namespace, memory_id=edge.memory_id, **row)
+    row = {
+        "memory_id": edge.memory_id,
+        "tombstoned_at": None,
+        "source_trace": "",
+        "reach_removed": [],
+        **over,
+    }
+    return SimpleNamespace(namespace=namespace, **row)
 
 
-def _tombstone(edge: LineageEdge) -> Any:
-    """The tombstone a move into the shadow left of `edge`'s decision under `NS`."""
+def _tombstone(edge: LineageEdge, namespace: str = NS) -> Any:
+    """The tombstone a move left of `edge`'s decision under `namespace`: under `NS` a move
+    into the shadow's, under the shadow's name a move back into `NS`'s."""
     return _head(
-        edge, tombstoned_at=datetime(2026, 1, 2, tzinfo=UTC), source_trace=SUPERSEDED_TRACE
+        edge,
+        namespace,
+        tombstoned_at=datetime(2026, 1, 2, tzinfo=UTC),
+        source_trace=SUPERSEDED_TRACE,
     )
 
 
@@ -292,59 +335,46 @@ async def _purged_world(
     return ch, a, (ORG, *a.key)
 
 
+# A caller who reads every row of `NS` but no set of the shadow, and one who lacks
+# `LAPSED`, whose scope leaves rows out.
+READS_EVERY_ROW = LabelScope(targets=(NS,))
+LACKS_LAPSED = LabelScope(targets=(NS,), unheld={NS: (LAPSED,)})
+
+
 async def _confirmed(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, edge: LineageEdge
+    ch: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    edge: LineageEdge,
+    scope: LabelScope = READS_EVERY_ROW,
 ) -> tuple[PurgedLabel, int]:
     """The purge's confirm over `edge`'s decision: the label its `deleted` row keeps, and
-    the `deleted` count of a caller who reads every row of `NS` but no set of the shadow,
-    in an org that may hold a labelled row."""
+    the `deleted` count of a caller with `scope`, in an org that may hold a labelled
+    row."""
     edges = (await store.edges_of_decisions(ORG, [edge.key], ch=ch))[edge.key]
     written = await store.set_edge_state(
         edges, state="deleted", cause="retention", recorded_label=True, ch=ch
     )
     assert written == len(edges)
-    _install(monkeypatch, LabelScope(targets=(NS,)), True)
+    _install(monkeypatch, scope, True)
     (label,) = (await _deleted_labels(ch)).values()
     return label, (await decision_lineage.cascade_counts(ORG, NS)).deleted
 
 
-async def test_a_purge_s_fence_records_over_a_label_another_call_filled_in_from_an_older_head(
+async def test_a_purge_s_fence_records_a_move_s_label_over_the_plain_label_an_earlier_call_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two purge calls of one key overlap (the cascade's and a rederive's): call B read
-    the plain head before a move into the shadow, and fills the plain label in before call
-    A, which reads the move's tombstone, records anything. A's record before its fence
-    fills only edges that record no known label, so it writes nothing. Fails when A's
-    record inside its fence, whose head read still finds the tombstone, does not write
-    the key's other name over the plain label: its confirm would keep the plain label,
-    and a caller who reads every row of the namespace but not the shadow's set would
-    count the decision."""
+    """An earlier purge call's fence read the plain head and recorded its label, and its
+    deletes failed after the record; the decision then moved into
+    the shadow, which left the plain tombstone under `NS`. Fails when this call's fence,
+    which reads the tombstone, keeps the plain label: its confirm would keep it, and a
+    caller who reads every row of the namespace but not the shadow's set would count the
+    decision. The key's other name joined with the plain label is the other name."""
     ch, a, ident = await _purged_world(tmp_path, monkeypatch)
-    tombstone = _tombstone(a)
-    await decision_purge._record_labels(ORG, {ident: _head(a)}, overwrite=False)  # B
-    await decision_purge._record_labels(ORG, {ident: tombstone}, overwrite=False)  # A
+    _answering(monkeypatch, {ident: _head(a)})
+    await decision_purge._record_labels(ORG, [ident])  # the earlier call
     assert {label for _, label, _ in (await _labels_of(ch)).values()} == {(NS, ())}
-    _answering(monkeypatch, {ident: tombstone})
-    await decision_purge._relabel(ORG, [ident])  # A, inside its fence
-    assert await _confirmed(ch, monkeypatch, a) == (MOVED, 0)
-
-
-async def test_a_purge_s_record_before_its_fence_leaves_a_label_another_call_s_fence_wrote(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Call A reads the move's tombstone, records the key's other name before and inside
-    its fence; call B, which read the plain head before the move and was slower to reach
-    its record, records after A's fence did and before A's confirm. Fails when B's record
-    writes the plain label over A's: A's confirm would keep it, and a caller who reads
-    every row of the namespace but not the shadow's set would count the decision. B's
-    record fills only edges that record no known label."""
-    ch, a, ident = await _purged_world(tmp_path, monkeypatch)
-    tombstone = _tombstone(a)
-    _answering(monkeypatch, {ident: tombstone})
-    await decision_purge._record_labels(ORG, {ident: tombstone}, overwrite=False)  # A
-    await decision_purge._relabel(ORG, [ident])  # A, inside its fence
-    await decision_purge._record_labels(ORG, {ident: _head(a)}, overwrite=False)  # B, late
-    assert {label for _, label, _ in (await _labels_of(ch)).values()} == {MOVED}
+    _answering(monkeypatch, {ident: _tombstone(a)})
+    await decision_purge._record_labels(ORG, [ident])
     assert await _confirmed(ch, monkeypatch, a) == (MOVED, 0)
 
 
@@ -361,7 +391,61 @@ async def test_a_purge_records_the_label_of_a_row_the_retention_window_left_unde
     stored = _head(a, namespace=SHADOW)
     other = (ORG, SHADOW, *a.key[1:])
     _answering(monkeypatch, {other: stored})
-    await decision_purge._relabel(ORG, [ident])
+    await decision_purge._record_labels(ORG, [ident])
+    assert await _confirmed(ch, monkeypatch, a) == (MOVED, 0)
+
+
+async def test_a_move_s_tombstone_under_the_other_name_records_nothing_over_a_recorded_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision moved from the shadow back into `NS`, which left a tombstone under the
+    shadow's name, and its row there carries `LAPSED`. A purge call's fence records that
+    label; the rows under `NS` are gone and the call does not confirm. The next call finds
+    no head under `NS` and only the move's tombstone under the other name. Fails when that
+    call records the tombstone's label, `NS` with no entry, over `LAPSED`'s: its confirm
+    would keep it, and a caller who lacks `LAPSED` would count the decision. A move's
+    tombstone under the other name stands for no head, and no record loosens a known
+    label."""
+    ch, a, ident = await _purged_world(tmp_path, monkeypatch)
+    _answering(monkeypatch, {ident: _head(a, reach_removed=[LAPSED])})
+    await decision_purge._record_labels(ORG, [ident])  # the first call, inside its fence
+    _answering(monkeypatch, {(ORG, SHADOW, *a.key[1:]): _tombstone(a, SHADOW)})
+    await decision_purge._record_labels(ORG, [ident])  # the next call, inside its fence
+    assert await _confirmed(ch, monkeypatch, a, LACKS_LAPSED) == ((NS, (LAPSED,)), 0)
+
+
+async def test_a_move_s_tombstone_the_retention_window_left_under_the_other_name_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision moved from the shadow back into `NS`, and its row there carries
+    `LAPSED`. The memory retention window takes each row by the window of its own name, so
+    it removed that row while the tombstone the move left under the shadow's name stays.
+    Fails when the purge, finding no head under `NS`, records the tombstone's label, `NS`
+    with no entry: a caller who lacks `LAPSED` would count the decision, which the label
+    not known counts for no such caller."""
+    ch, a, ident = await _purged_world(tmp_path, monkeypatch)
+    _answering(monkeypatch, {(ORG, SHADOW, *a.key[1:]): _tombstone(a, SHADOW)})
+    await decision_purge._record_labels(ORG, [ident])
+    assert await _confirmed(ch, monkeypatch, a, LACKS_LAPSED) == (("", ()), 0)
+
+
+@pytest.mark.parametrize("namespace", [NS, SHADOW], ids=["here", "under the other name"])
+async def test_a_later_incarnation_leaves_the_label_an_earlier_call_s_fence_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str
+) -> None:
+    """A purge call's fence reads the tombstone a move into the shadow left and records
+    the key's other name; its deletes take the rows under `NS` and it does not confirm. A
+    later write stores the key again under a new id, here or in the shadow, and the next
+    call's fence reads that head. Fails when that call records the label not known, as of
+    an earlier incarnation's edge, over the other name: its confirm would keep it, and a
+    caller who reads every row of `NS` but not the shadow's set would count the decision.
+    No record loosens a known label."""
+    ch, a, ident = await _purged_world(tmp_path, monkeypatch)
+    _answering(monkeypatch, {ident: _tombstone(a)})
+    await decision_purge._record_labels(ORG, [ident])  # the first call, inside its fence
+    later = _head(a, namespace, memory_id=_id(2))
+    _answering(monkeypatch, {(ORG, namespace, *a.key[1:]): later})
+    await decision_purge._record_labels(ORG, [ident])  # the next call, inside its fence
     assert await _confirmed(ch, monkeypatch, a) == (MOVED, 0)
 
 
@@ -387,7 +471,7 @@ async def test_a_record_s_write_reads_the_version_its_read_answered(tmp_path: Pa
     a = _edge("decision:a", 1, "a.md")
     ch = _Sequential(tmp_path, ddl("decision_sources"), ddl("memory"))
     await ch.insert(store.TABLE, [_stored(a)])
-    await store.record_purged_labels(ORG, {a.key: (a.memory_id, (NS, ()))}, overwrite=True, ch=ch)
+    await store.record_purged_labels(ORG, {a.key: (a.memory_id, (NS, ()))}, ch=ch)
     assert ch.sequential == [True]
     assert (await _labels_of(ch))[("decision:a", "a.md")][1] == (NS, ())
 
@@ -438,9 +522,7 @@ async def test_a_purge_s_deleted_row_keeps_one_label_whatever_its_edges_versions
     earlier incarnation's edge cites records none."""
     a = _edge("decision:a", 1, "a.md")
     ch = await _world(tmp_path, _stored(a))
-    await store.record_purged_labels(
-        ORG, {a.key: (a.memory_id, (NS, (LAPSED,)))}, overwrite=True, ch=ch
-    )
+    await store.record_purged_labels(ORG, {a.key: (a.memory_id, (NS, (LAPSED,)))}, ch=ch)
     # Written after the record, at higher versions, so they record no label: another edge
     # of the decision, and earlier incarnations' edges here and at another namespace.
     later = dataclasses.replace(a, source_uri="later.md")
@@ -470,7 +552,7 @@ async def test_the_edge_rewrites_keep_a_recorded_label(tmp_path: Path) -> None:
     a = _edge("decision:a", 1, "a.md")
     ch = await _world(tmp_path, _stored(a))
     label = (NS, (LAPSED,))
-    await store.record_purged_labels(ORG, {a.key: (a.memory_id, label)}, overwrite=True, ch=ch)
+    await store.record_purged_labels(ORG, {a.key: (a.memory_id, label)}, ch=ch)
 
     async def read() -> LineageEdge:
         (edge,) = (await store.edges_of_decisions(ORG, [a.key], ch=ch))[a.key]

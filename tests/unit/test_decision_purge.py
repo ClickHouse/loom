@@ -259,8 +259,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.edge_writes.append((list(edges), kw))
         return len(edges)
 
-    async def record_purged_labels(org: str, heads: dict, *, overwrite: bool) -> None:
-        note("labels" if overwrite else "labels:fill")
+    async def record_purged_labels(org: str, heads: dict) -> None:
+        note("labels")
         w.labels.append(dict(heads))
 
     async def downgrade(org: str, ns: str, key: str) -> tuple[int, int]:
@@ -707,12 +707,9 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "pg_record_ids",
         "shared_keys",
         "wait_projections",
-        # The keys with no head here read under their other name; their labels fill in the
-        # edges that record none.
-        "heads:other",
-        "labels:fill",
         "names",
-        # The heads again, whose labels are recorded over any other inside the fence.
+        # The heads again, whose labels are recorded inside the fence; the keys with no
+        # head here read under their other name.
         "heads@fence",
         "heads:other@fence",
         "labels@fence",
@@ -754,21 +751,21 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
     (written, kw) = world.edge_writes[0]
     assert kw == {"state": "deleted", "cause": "retention", "pass_id": "p1", "recorded_label": True}
     assert len(written) == 3
-    # The one head read records its label on its key's edges, before any delete and again
-    # inside the fence.
-    assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}] * 2
+    # The one head read records its label on its key's edges, inside the fence before any
+    # delete.
+    assert world.labels == [{_key("team", "decision:a"): ("m2", ("team", ()))}]
 
 
 async def test_each_head_read_records_its_label_and_a_move_s_tombstone_the_other_name(
     world: _World,
 ) -> None:
-    """Fails when a purge does not record on a key's edges, before any delete, the label of
-    the head it read under the namespace's name (that name and the head's removal entries),
-    which the key's `deleted` edges keep, when it records the plain tombstone a move left
-    there as a plain head (the decision lives on under the other name, whose label it does
-    not read, so it records that name, which no reader of the namespace's own rows
-    admits), or when a call that finds no head records anything over what an earlier call
-    recorded."""
+    """Fails when a purge does not record on a key's edges, inside its fence and before any
+    delete, the label of the head it read under the namespace's name (that name and the
+    head's removal entries), which the key's `deleted` edges keep, when it records the
+    plain tombstone a move left there as a plain head (the decision lives on under the
+    other name, whose label it does not read, so it records that name, which no reader of
+    the namespace's own rows admits), or when a call that finds no head records
+    anything."""
     moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
     world.heads = {
         (ORG, *_key("team", "decision:a")): _head("m-a", reach_removed=["r#0:default_label"]),
@@ -777,33 +774,30 @@ async def test_each_head_read_records_its_label_and_a_move_s_tombstone_the_other
     world.versions_left = {"decision:a", "decision:b"}
     keys = [_key("team", "decision:a"), _key("team", "decision:b")]
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 0
-    assert (
-        world.labels
-        == [
-            {
-                _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
-                _key("team", "decision:b"): ("m-b", (shadow_of("team"), ())),
-            }
-        ]
-        * 2
-    )
-    assert world.log.index("labels:fill") < world.log.index("rows@fence")
+    assert world.labels == [
+        {
+            _key("team", "decision:a"): ("m-a", ("team", ("r#0:default_label",))),
+            _key("team", "decision:b"): ("m-b", (shadow_of("team"), ())),
+        }
+    ]
+    assert "labels" not in world.log
+    assert world.log.index("labels@fence") < world.log.index("rows@fence")
     # The rows went; the next call reads no head, records nothing, and confirms.
     world.heads, world.versions_left, world.instant = {}, set(), True
     assert await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now") == 2
-    assert world.labels[2:] == [{}]
+    assert len(world.labels) == 1
     assert world.edge_writes[-1][1]["recorded_label"] is True
 
 
-async def test_each_head_read_inside_the_fence_records_its_label_again(
+async def test_the_labels_recorded_are_those_of_the_heads_read_inside_the_fence(
     world: _World,
 ) -> None:
-    """Fails when a purge keeps the label it recorded before its fence: a head that changed
-    before the fence held the key's writes back (a move into the shadow leaves the plain
-    tombstone, which records the other name) would count for a reader of the plain name,
-    and so would one whose edges another purge call of the key wrote from an older head
-    after this call's record, which this call cannot tell from its own read. Every head
-    read inside the fence is recorded again; a key whose rows are gone is not."""
+    """Fails when a purge records a label from the heads it read before its fence: a head
+    that changed before the fence held the key's writes back (a move into the shadow
+    leaves the plain tombstone, which records the other name) would count for a reader of
+    the plain name, and a record outside the fence could land over the one another purge
+    call of the key made inside its own. Only the heads read inside the fence are
+    recorded; a key whose rows are gone by then is not."""
     moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
     a, b, c = (_key("team", k) for k in ("decision:a", "decision:b", "decision:c"))
     world.heads = {
@@ -817,13 +811,10 @@ async def test_each_head_read_inside_the_fence_records_its_label_again(
     }
     world.versions_left = {"decision:a", "decision:b", "decision:c"}
     await app.purge_decisions(ORG, [a, b, c], cause="retention", pass_id="p", vectors="now")
-    plain = ("team", ())
-    assert world.labels == [
-        {a: ("m-a", plain), b: ("m-b", plain), c: ("m-c", plain)},
-        {a: ("m-a", (shadow_of("team"), ())), b: ("m-b", plain)},
-    ]
+    assert world.labels == [{a: ("m-a", (shadow_of("team"), ())), b: ("m-b", ("team", ()))}]
     log = world.log
-    assert log.index("labels:fill") < log.index("heads@fence") < log.index("labels@fence")
+    assert "labels" not in log and "heads:other" not in log
+    assert log.index("heads@fence") < log.index("heads:other@fence") < log.index("labels@fence")
     assert log.index("labels@fence") < log.index("rows@fence")
 
 
@@ -843,19 +834,24 @@ async def test_a_key_with_no_head_here_records_the_label_of_its_row_under_the_ot
 ) -> None:
     """The memory retention window takes each row by the window of its own name, so it may
     remove the tombstone a move left under the namespace's name while the row the move
-    stored in the shadow stays. Fails when the purge records no label for such a key,
-    before or inside its fence: its `deleted` edge would then record none, which a caller
-    who reads every row of the namespace counts. The row's label names the other name."""
-    a = _key("team", "decision:a")
+    stored in the shadow stays. Fails when the purge records no label for such a key: its
+    `deleted` edge would then record none, which a caller who reads every row of the
+    namespace counts. The row's label names the other name. Fails too when it records the
+    label of a move's tombstone there (a move back into the namespace left it, and the
+    retention window or an earlier call took the row here): that tombstone carries no
+    label of the decision, and it would record the namespace's name with no entry."""
+    a, b = _key("team", "decision:a"), _key("team", "decision:b")
     shadow = shadow_of("team")
-    row = _head("m-a", namespace=shadow, reach_removed=["r#0:default_label"])
-    world.heads = {(ORG, shadow, *a[1:]): row}
-    world.versions_left = {"decision:a"}
-    await app.purge_decisions(ORG, [a], cause="retention", pass_id="p", vectors="now")
-    recorded = {a: ("m-a", (shadow, ("r#0:default_label",)))}
-    assert world.labels == [recorded, recorded]
+    moved = {"tombstoned_at": datetime(2026, 1, 1, tzinfo=UTC), "source_trace": SUPERSEDED_TRACE}
+    world.heads = {
+        (ORG, shadow, *a[1:]): _head("m-a", namespace=shadow, reach_removed=["r#0:default_label"]),
+        (ORG, shadow, *b[1:]): _head("m-b", namespace=shadow, memory_key="decision:b", **moved),
+    }
+    world.versions_left = {"decision:a", "decision:b"}
+    await app.purge_decisions(ORG, [a, b], cause="retention", pass_id="p", vectors="now")
+    assert world.labels == [{a: ("m-a", (shadow, ("r#0:default_label",)))}]
     log = world.log
-    assert log.index("heads:other") < log.index("labels:fill") < log.index("labels@fence")
+    assert log.index("heads:other@fence") < log.index("labels@fence")
 
 
 async def test_the_names_only_the_group_holds_are_pruned_before_its_rows_go_and_after(
@@ -1442,7 +1438,7 @@ async def test_a_derived_purge_binds_each_identity_and_writes_no_edge(world: _Wo
     ]
     assert world.log.index("key_derived") < world.log.index("incarnations")
     assert "embeddings:window@fence" in world.log and "embeddings:now@fence" not in world.log
-    edge_steps = {"edges", "set_edge_state", "labels", "labels:fill", "focus_resting"}
+    edge_steps = {"edges", "set_edge_state", "labels", "focus_resting"}
     assert not edge_steps & set(world.log)
     assert world.edge_writes == [] and world.focused == []
 
