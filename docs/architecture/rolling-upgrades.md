@@ -31485,10 +31485,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       blacklist check before the evidence is read), and a call that holds a refused person
       field and another refused field names the other field on N and the person field on
       N-1; both builds store nothing. A `decision.outcome` that sends no verdict over a
-      stored `success` that is not a boolean but a value the field takes (`yes`, `no`, 0,
-      1) writes a row with neither `decision:success` nor `decision:failure` on N, where
-      N-1 tags it a failure for 0 and a success for the others; a row either build writes
-      is an ordinary row to the other. N-1 here holds rule 1181; a build without it
+      stored `success` that is not a boolean but a value the field takes (0, 1, `yes` or
+      `no`) writes a row with neither `decision:success` nor `decision:failure` on N,
+      where N-1 tags it a failure for 0 and a success for the others; a row either build
+      writes is an ordinary row to the other. N-1 here holds rule 1181; a build without it
       answers these writes as that rule says of its N-1.
       `tests/unit/test_decision_restated_values.py`,
       `tests/unit/test_decision_review_revisions.py`,
