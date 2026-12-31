@@ -1612,7 +1612,7 @@ def _version_rows(
     that time. `now` is when the rows are stored: each chunk's `created_at`. A labelled
     write's label (`KnowledgeUpsertInput._label_columns`) is the row's in place of
     `prior`'s, and the chunks take it from the row; a draft's publish (`published_by`)
-    joins the label its author's write computed with `prior`'s removals
+    stores the label its author's write computed as that write over `prior` would
     (`drafts.publish_label`)."""
     label = getattr(body, "_label_columns", {})
     metadata = json.dumps(body.metadata, sort_keys=True)

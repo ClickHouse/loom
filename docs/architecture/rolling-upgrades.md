@@ -30336,27 +30336,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1160. **A draft records the label its author's write computed, and its publish stores it**
-      (`543_document_draft_label.sql`; `DraftRow.label_json`; `drafts.drafted_label`,
-      `drafts.publish_label`, `drafts._publishable`; no setting, no wire field). The
-      migration adds `label_json` (String, default '') to `loom.document_drafts`, with no
-      sort-key change, so the `ALTER` changes metadata alone. N stores on every new draft
-      version the label columns its write computed before its claim, as JSON (`{}` for a
-      write that computed none), joined with the removals of the author's draft version it
-      builds on; a retry that stores no version keeps the label of the one it repeats. N-1
-      reads drafts by named columns and never reads it, and a draft version N-1 writes (a
-      new version of the author's draft, an outdating, a rejection, a publish's
-      `published` version) stores ''. N publishes a draft under the label it records,
-      joined with the removals of the row it builds on as stored, stores the label's
-      removal entries before the row, and names the row's label on the decision's audit
-      row; N-1 publishes every draft under the label of the row it lands over, or none at
-      a new address, so while both run a draft N wrote under a label that drops a
-      namespace's reach publishes wider on N-1 than on N. N refuses 409
-      `draft_label_unknown` the publish of a draft that records no label, every draft
-      open before the upgrade and every version N-1 wrote while both run, which N-1
-      publishes. A reject decides such a draft on both builds, and its author's write of
-      the same text on N stores a version that records the label, where a retry on N-1
-      stores nothing. A rollback keeps the column, which N-1 neither reads nor writes, and
-      N-1 publishes the drafts N wrote under its own rule; no operator step is needed.
+      (`543_document_draft_label.sql`; `DraftRow.label_recorded`; `drafts.drafted_label`,
+      `drafts.publish_label`, `drafts._publishable`, `label_sets.CARRYING_TABLES`; no
+      setting, no wire field). The migration adds the head columns of `loom.documents`
+      (`input_namespaces`, `label_set_id`, `reach_removed`, `derived_from_run`, with their
+      types and defaults) and `label_recorded` (LowCardinality(String), default '') to
+      `loom.document_drafts`, with no sort-key change, so the `ALTER` changes metadata
+      alone. N stores on every new draft version the label its write computed before its
+      claim, joined with the removals of the author's draft version it builds on, and
+      `label_recorded` `computed` (`carried` for a write that computed none); a retry that
+      stores no version keeps the label of the one it repeats. N-1 reads drafts by named
+      columns and never reads them, and a draft version N-1 writes (a new version of the
+      author's draft, an outdating, a rejection, a publish's `published` version) stores
+      the defaults, `label_recorded` ''. N publishes a draft under the label it records,
+      as the author's write over the row it builds on would store it (the removals of a
+      live row joined, none of a deleted one's), stores the label's removal entries before
+      the row, and names the row's label on the decision's audit row, and the label the
+      draft records on a reject's; N-1 publishes every draft under the label of the row it
+      lands over, or none at a new address, so while both run a draft N wrote under a
+      label that drops a namespace's reach publishes wider on N-1 than on N. N's label
+      upkeep counts the removal entries drafts carry; N-1's counts none, so it may clear
+      an entry only an open draft carries, which N's publish stores again before its row.
+      N refuses 409 `draft_label_unknown` the publish of a draft that records no label,
+      every draft open before the upgrade and every version N-1 wrote while both run,
+      which N-1 publishes, unless the live revision already holds it, which both builds
+      answer `draft_live`. A reject decides such a draft on both builds. N matches no such
+      draft to a retry, so the author's write of the same text on N stores a version that
+      records the label, where a retry on N-1 stores nothing; a retry on N of a write N-1
+      held as a draft, sent without `expected_draft_sha256`, answers `conflict`
+      (`own_draft`) where N-1 answers `draft`; and the version such a re-send stores
+      records the re-sending run's label, which carries the removals the original's reads
+      added only when that run read the same sources.
+      A rollback keeps the columns, which N-1 neither reads nor writes, and N-1 publishes
+      the drafts N wrote under its own rule; no operator step is needed.
       `tests/unit/test_draft_author_label.py` checks N's side; the mixed-version gate does
       not check this rule.
 

@@ -1,12 +1,14 @@
 """A draft publishes under the label its author's write computed, as that author's direct
-write of the same text would store it. The draft records the label's columns
-(`label_json`), computed before the write's claim; the publish, which reads no label
-scope, stores them on the row in place of the label of the row it lands over, joined with
-the removals of the row it builds on as stored, records the label's removal entries
-before the row, and names the label on its audit row. A draft that records no label (one
-a build that records none wrote) is refused at publish, and its author's write of the same
-text stores a version that records it. A write that computes no label (an in-process
-writer's) records `{}`, and its publish keeps the label of the row it builds on, as that
+write of the same text would store it. The draft records the label in the head columns
+(`label_recorded` says what they hold), computed before the write's claim; the publish,
+which reads no label scope, stores it on the row as the author's write over the row it
+builds on would: in place of that row's label, with the removals of a live one joined,
+alone over a deleted one. It records the label's removal entries before the row, and
+names the label on its audit row, as a reject names the label the draft records. A draft
+that records no label (one a build that records none wrote) is refused at publish unless
+the live revision already holds it, and its author's write of the same text stores a
+version that records it. A write that computes no label (an in-process writer's) records
+that (`carried`), and its publish keeps the label of the row it builds on, as that
 writer's own write does.
 
 The seam, the documents in memory and the draft writes are `test_hidden_head_draft_work`'s,
@@ -21,8 +23,8 @@ published under a guessed one."""
 
 from __future__ import annotations
 
-import json
-from collections.abc import Awaitable, Callable
+import contextlib
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -35,7 +37,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import drafts as drafts_app
-from server.knowledge.app import writes
+from server.knowledge.app import source_claims, writes
 from server.knowledge.domain import drafts
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
@@ -48,6 +50,7 @@ from tests.unit.test_hidden_head_write_work import MINE, _emptied, _Seam
 from tests.unit.test_link_effects import NS, ORG
 
 DROPPED = "hr#3:declassified"  # a removal entry the author's reads add, which it holds
+KEPT = "fin#0:everyone"  # a removal entry of a deleted row, which the author holds
 # The author's label: it names no namespace, so the write is stored in the target, and it
 # drops `hr`'s reach.
 AUTHOR = LabelSet((), (DROPPED,), "bot", "service_account", derived_from_run="run-1")
@@ -91,24 +94,40 @@ def _served_head() -> DocumentRow:
     return _head(removed=True, reach_removed=[])
 
 
+# What the address holds before the author's write: nothing, a live document the author is
+# served, or a deleted row the author is served (no recorded unserved version), whose
+# removal the author's direct write does not keep.
+_OVER: dict[str, Callable[[], DocumentRow | None]] = {
+    "nothing": lambda: None,
+    "served": _served_head,
+    "deleted": lambda: _head(removed=False, reach_removed=[KEPT]),
+}
+
+
+def _set(names: dict[str, dict[str, DocumentRow]], row: DocumentRow | None) -> None:
+    if row is not None:
+        names[NS][URI] = row
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the publish's effects run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
 @pytest.mark.parametrize("op", sorted(_OPS))
-@pytest.mark.parametrize("over", ["nothing", "served"])
+@pytest.mark.parametrize("over", sorted(_OVER))
 async def test_a_published_draft_stores_the_label_its_authors_write_would_store(
     monkeypatch: pytest.MonkeyPatch, op: str, over: str
 ) -> None:
     """Fails when the publish of a draft written under a label that drops a namespace's
     reach stores the label of the row it lands over, or none at an address that holds
-    nothing: readers the author's direct write would not reach are served the document.
-    The published row carries the label a direct write of the same text by the same author
-    stores, and the publish records the label's removal entries before the row."""
+    nothing: readers the author's direct write would not reach are served the document;
+    or when over a deleted row it keeps that row's removal, which the direct write drops:
+    readers that write reaches lose the document. The published row carries the label a
+    direct write of the same text by the same author stores, and the publish records the
+    label's removal entries before the row."""
     docs, seam, names, switch = await _world(monkeypatch, _OPS[op])
     recorded = _authored(monkeypatch)
     _deciding(monkeypatch, seam)
-    if over == "served":
-        names[NS][URI] = _served_head()
+    _set(names, _OVER[over]())
     await _OPS[op]()
     head = names[NS].get(URI)
     recorded.clear()
@@ -116,8 +135,7 @@ async def test_a_published_draft_stores_the_label_its_authors_write_would_store(
     published = names[NS][URI]
     on_publish = list(recorded)
     _emptied(docs, seam, names)
-    if over == "served":
-        names[NS][URI] = _served_head()
+    _set(names, _OVER[over]())
     switch["on"] = False
     await _OPS[op]()
     direct = names[NS][URI]
@@ -154,12 +172,15 @@ async def test_a_publish_records_its_label_before_the_row(
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the publish's effects run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
-async def test_a_publishs_audit_row_carries_the_label_of_its_row(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("decision", ["publish", "reject"])
+async def test_a_decisions_audit_row_carries_the_label_of_the_draft(
+    monkeypatch: pytest.MonkeyPatch, decision: str
 ) -> None:
-    """Fails when the audit row of the publish of a draft written under a label that drops
-    a namespace's reach names the draft and its document with no label: it would be served
-    to the readers the published row's label leaves out. It carries that label."""
+    """Fails when the audit row of a decision on a draft written under a label that drops
+    a namespace's reach names the draft and its document with no label: it names the
+    draft's hash, which confirms a guess of its text, and would be served to the readers
+    the label leaves out. A publish's row carries the label of the row it stores, a
+    reject's the label the draft records."""
     _, seam, _, _ = await _world(monkeypatch, _upsert)
     _authored(monkeypatch)
     _deciding(monkeypatch, seam)
@@ -170,15 +191,27 @@ async def test_a_publishs_audit_row_carries_the_label_of_its_row(
 
     monkeypatch.setattr(audit, "emit_strict", emit_strict)
     await _upsert()
-    await _published(seam, monkeypatch)
+    mine = _mine(seam)
+    publish = decision == "publish"
+    decide = KnowledgeDraftDecideInput(
+        org=ORG,
+        namespace=NS,
+        source_uri=URI,
+        draft_id=str(mine["draft_id"]),
+        decision="publish" if publish else "reject",
+        approved_sha256=mine["content_sha256"] if publish else "",
+        note="" if publish else "Not this one.",
+    )
+    await drafts_app.handle_knowledge_draft_decide(decide)
     (subject,) = subjects
     entry = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [DROPPED]}
     assert subject[audit_label.FIELD] == [entry]
 
 
 def _unrecorded(seam: _Seam) -> None:
-    """The author's open draft as a build that records no label stores it."""
-    _mine(seam)["label_json"] = ""
+    """The author's open draft as a build that records no label stores it, or writes it
+    again."""
+    _mine(seam).update(label_scope.head_defaults(), label_recorded="")
 
 
 @pytest.mark.asyncio
@@ -227,6 +260,57 @@ async def test_a_draft_that_records_no_label_is_refused_at_publish_until_written
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the publish's effects run
 @pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize(
+    ("when", "live", "reason"),
+    [
+        ("before", True, "draft_live"),
+        ("claim", True, "draft_live"),
+        ("claim", False, "draft_label_unknown"),
+    ],
+    ids=["live-text", "live-text-by-the-claim", "rewritten-by-the-claim"],
+)
+async def test_a_draft_that_records_no_label_of_the_live_text_answers_as_live_text(
+    monkeypatch: pytest.MonkeyPatch, when: str, live: bool, reason: str
+) -> None:
+    """Fails when a draft that records no label, whose text the live revision already
+    holds, is refused `draft_label_unknown`: its remedy cannot work, as its author's write
+    of that text is `unchanged` and stores nothing. It answers `draft_live`, as a draft
+    that records its label does, whether that holds before the claim or only under it;
+    and a draft a build that records no label wrote again between the read before the
+    claim and the claim is refused under it. Nothing is stored and the draft stays open."""
+    _, seam, names, _ = await _world(monkeypatch, _upsert)
+    _authored(monkeypatch)
+    _deciding(monkeypatch, seam)
+    head = names[NS][URI] = _served_head()
+    await _upsert()
+    holding = head.model_copy(update={"title": "Mine", "content": MINE})
+
+    def rewritten() -> None:
+        _unrecorded(seam)
+        if live:
+            names[NS][URI] = holding
+
+    if when == "before":
+        rewritten()
+    else:
+        claimed = source_claims.holding_source
+
+        @contextlib.asynccontextmanager
+        async def rewritten_by_the_claim(*a: Any, **k: Any) -> AsyncIterator[None]:
+            async with claimed(*a, **k):
+                rewritten()
+                yield
+
+        monkeypatch.setattr(source_claims, "holding_source", rewritten_by_the_claim)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _published(seam, monkeypatch)
+    assert refused.value.extra["reason"] == reason
+    assert (names[NS][URI], _mine(seam)["state"]) == (holding if live else head, "open")
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the publish's effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
 async def test_a_draft_whose_write_computed_no_label_keeps_the_heads_on_publish(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -245,7 +329,7 @@ async def test_a_draft_whose_write_computed_no_label_keeps_the_heads_on_publish(
 
     names[NS][URI] = held
     await in_process()
-    assert _mine(seam)["label_json"] == "{}"
+    assert _mine(seam)["label_recorded"] == "carried"
     await _published(seam, monkeypatch)
     published = names[NS][URI]
     _emptied(docs, seam, names)
@@ -279,7 +363,7 @@ async def test_a_draft_built_on_the_authors_draft_keeps_its_removals(
     monkeypatch.setattr(write_labels, "label_for_write", unlabelled)
     edited = MINE + "\nMore.\n"
 
-    async def edit() -> None:
+    async def edit(expected: str) -> None:
         await writes.handle_knowledge_upsert_op(
             KnowledgeUpsertInput(
                 org=ORG,
@@ -288,16 +372,15 @@ async def test_a_draft_built_on_the_authors_draft_keeps_its_removals(
                 title="Mine",
                 content=edited,
                 agent=drafts.CODE_DRAFT_AGENT,
-                expected_draft_sha256=first["content_sha256"],
+                expected_draft_sha256=expected,
             )
         )
 
-    await edit()
+    await edit(first["content_sha256"])
     (second,) = seam.newest("document_drafts", lambda r: r["content"] == edited)
-    first["content_sha256"] = second["content_sha256"]  # the retry names the new version
-    await edit()
+    await edit(second["content_sha256"])  # the retry names the new version
     (retried,) = seam.newest("document_drafts", lambda r: r["content"] == edited)
-    assert json.loads(second["label_json"])["reach_removed"] == [DROPPED]
+    assert (second["label_recorded"], second["reach_removed"]) == ("computed", [DROPPED])
     assert retried == second
     decide = KnowledgeDraftDecideInput(
         org=ORG,

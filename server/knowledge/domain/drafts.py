@@ -22,7 +22,6 @@ version of every document the code drafter (`CODE_DRAFT_AGENT`) writes, whoever 
 
 from __future__ import annotations
 
-import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -33,6 +32,7 @@ from server.core import label_scope
 from server.core.ifc import EvidenceClass
 from server.knowledge.domain.marks import Mark, open_parts, section_address
 from server.knowledge.domain.sections import SectionLookup
+from server.knowledge.domain.write_outcome import Head
 
 DRAFT_KEEP_DAYS = 30  # not a setting: decided drafts are kept, listed and purged by it
 AUTHOR_DRAFTS_MAX = 20  # not a setting: waiting drafts per author per namespace
@@ -47,6 +47,11 @@ CODE_DRAFT_AGENT = "loom-code-docs"
 DraftState = Literal["open", "outdated", "published", "rejected"]
 LimitRefusal = Literal["", "author_drafts_max", "namespace_drafts_max"]
 DraftedFrom = Literal["", "code"]
+# What a draft version's label columns hold: the label its author's write computed
+# (`computed`); none, for a write that computed none (an in-process writer's), whose
+# publish keeps the label of the row it builds on (`carried`); or nothing known, for a
+# version a build that records no label wrote (''), whose publish is refused.
+LabelRecorded = Literal["", "computed", "carried"]
 
 
 @dataclass(frozen=True)
@@ -99,8 +104,13 @@ class DraftRow:
     unserved_version: int = 0
     beside_version: int = 0
     # The label its author's write computed, which its publish stores (`drafted_label`,
-    # `published_label`); '' for a version a build that records none wrote.
-    label_json: str = ""
+    # `published_label`), in the head columns of `label_scope.HEAD_COLUMNS`, and what they
+    # hold (`LabelRecorded`).
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+    derived_from_run: str = ""
+    label_recorded: LabelRecorded = ""
 
 
 # A draft's `evidence_class` when its write sent `""`, which its publish sends again to
@@ -109,16 +119,24 @@ class DraftRow:
 EVIDENCE_CLEARED = "-"
 
 
-def drafted_label(columns: Mapping[str, Any], own: DraftRow | None = None) -> str:
-    """What a new version of a draft stores of the label columns its author's write
-    computed before its claim (`labels.label_columns`): them as JSON, `{}` for a write
-    that computed none (an in-process writer's), whose publish keeps the label of the row
-    it builds on. Over `own`, the author's draft version it builds on, the removals that
-    version records are joined (`joined_label`), as a revision keeps those of the row it
-    replaces: text drawn from a draft keeps the reach that draft's reads removed. A
-    version that records none (`published_label` None) adds nothing."""
+def drafted_label(columns: Mapping[str, Any], own: DraftRow | None = None) -> dict[str, Any]:
+    """The label fields a new version of a draft stores (`DraftRow.label_recorded` and the
+    head columns), from the label columns its author's write computed before its claim
+    (`labels.label_columns`; empty for a write that computed none). Over `own`, the
+    author's draft version it builds on, the removals that version records are joined
+    (`joined_label`), as a revision keeps those of the row it replaces: text drawn from a
+    draft keeps the reach that draft's reads removed. A version that records none
+    (`published_label` None, or empty) adds nothing."""
     built_on = published_label(own) if own is not None else None
-    return json.dumps(joined_label(columns, built_on or {}), sort_keys=True)
+    label = joined_label(columns, built_on or {})
+    if not label:
+        return {"label_recorded": "carried", **_stored(label_scope.head_defaults())}
+    return {"label_recorded": "computed", **_stored(label_scope.carried(label))}
+
+
+def _stored(columns: Mapping[str, Any]) -> dict[str, Any]:
+    """Label columns as a `DraftRow` holds them: lists as tuples."""
+    return {c: tuple(v) if isinstance(v, list) else v for c, v in columns.items()}
 
 
 def published_label(row: DraftRow) -> dict[str, Any] | None:
@@ -126,7 +144,9 @@ def published_label(row: DraftRow) -> dict[str, Any] | None:
     (`drafted_label`): empty keeps the label of the row it builds on, as that write does.
     None for a draft that records no label, whose publish is refused: the label its author
     held is not known, and the row it lands over may reach readers that label leaves out."""
-    return json.loads(row.label_json) if row.label_json else None
+    if row.label_recorded == "computed":
+        return label_scope.carried(row)
+    return {} if row.label_recorded == "carried" else None
 
 
 def joined_label(new: Mapping[str, Any], old: Mapping[str, Any]) -> dict[str, Any]:
@@ -140,12 +160,19 @@ def joined_label(new: Mapping[str, Any], old: Mapping[str, Any]) -> dict[str, An
     return {**old, **new, "reach_removed": removed}
 
 
-def publish_label(columns: Mapping[str, Any], built_on: object) -> dict[str, Any]:
+def publish_label(columns: Mapping[str, Any], built_on: Head | None) -> dict[str, Any]:
     """The label columns the publish of a draft stores on its row, from those the draft
     records (`published_label`) over `built_on`, the row it builds on as stored (None for
-    none), whose removals are joined (`joined_label`): for a write that computed none
-    (`{}`), `built_on`'s own, as that writer's own write keeps them."""
+    none), as its author's own write over that row stores them: the recorded columns, with
+    the removals of a live `built_on` joined (`joined_label`), and for a write that
+    computed none (`{}`) `built_on`'s own, live or deleted. A deleted row adds nothing to
+    a computed label: the write's label is computed over the live rows alone, and its row
+    stores it in place of the deleted row's."""
     if built_on is None:
+        return dict(columns)
+    if not columns:
+        return label_scope.carried(built_on)
+    if built_on.superseded_at is not None:
         return dict(columns)
     return joined_label(columns, label_scope.carried(built_on))
 
@@ -297,7 +324,7 @@ def same_proposal(
     revision's). A draft that records no label holds none a write proposes, so its
     author's write of the same text stores a version that records it."""
     return (
-        bool(row.label_json)
+        row.label_recorded != ""
         and row.content_sha256 == content_sha256
         and row.title == title
         and row.description == description

@@ -1700,8 +1700,8 @@ linked.
 
 The published document carries the label of what the draft's author read, as the
 author's own write of the text would, whoever publishes it ([labels](../architecture/labels.md)).
-A draft that does not record that label is refused until it is rejected or its author
-sends the same text again, which stores a version that records it.
+Publishing a draft that does not record that label is refused: reject it, or have its
+author send the same text again, which stores a version that records it.
 
 | Case                                                              | Answer                                                     |
 | ----------------------------------------------------------------- | ---------------------------------------------------------- |
