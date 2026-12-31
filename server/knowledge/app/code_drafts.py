@@ -114,14 +114,21 @@ async def write_code_draft(
     that document's author, and its class unless the draft's or the document's is a
     copied one: the document then stores the stricter of the two
     (`writes._stored_class`). The shared limits count it on the caller (DraftLimitError
-    409), and an agent's write on a protected address is refused (423), as for any write.
-    It is written under the caller's label scope of the target, as a labelled write is
-    (`writes._write_labelled`): a document at the address the caller is not served is
-    decided over as none, so the draft is held as at an address that holds nothing and
-    answers nothing of that document, and a live one is removed under the claim before
-    the draft is written, refused 422 `row_key_held` where a hold covers it
-    (`refuse_held` raises it first)."""
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    409). It is written under the caller's label scope of the target, as a labelled write
+    is (`writes._write_labelled`), so it judges the document at the address as the
+    caller is served it: an agent's write on a protected document it is served, or under
+    a protected prefix, is refused (423), as for any write. A document the caller is not
+    served is decided over as none, its protection too: the draft is held as at an
+    address that holds nothing and answers nothing of that document, and a live one is
+    removed under the claim before the draft is written, unannounced, refused 422
+    `row_key_held` where a legal hold covers it. Rejecting the draft does not bring it
+    back. The target's holds are read first whatever the address holds
+    (`writes.read_target_holds`), as a labelled write reads them, so a document the
+    caller is not served costs no statement an empty address does not."""
+    scope, _ = await asyncio.gather(
+        label_scope.scope(org, [naming.target_of(namespace)]),
+        writes.read_target_holds(org, namespace),
+    )
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -160,12 +167,19 @@ async def write_code_draft(
 async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:
     """Raise the 423 `write_code_draft` would answer the caller at `source_uri`, an agent on
     a protected document or under a protected prefix, before any text is made for it: the
-    protection does not depend on the text. A person passes with no read."""
-    # not served: the prior row a protection refusal judges; no text leaves it
+    protection does not depend on the text. The address's newest row is judged as the
+    write judges it, under the caller's label scope of the target (`writes.seen_head`):
+    one the caller is not served is judged as no document, so its protection refuses
+    nothing and names nothing, as the write holds the draft there as at an address that
+    holds nothing. The request holds its store figures back by that scope before the read
+    (`documents.judged_scope`). A person passes with no read."""
     actor = document_rules.review_actor()
     if document_review.is_person(actor):
         return
-    prior = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
+    scope = await documents_repo.judged_scope(org, namespace)
+    # not served: the prior row a protection refusal judges; no text leaves it
+    read = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
+    prior = await writes.seen_head(read, scope)
     await document_rules.judge(
         ROUTE, org=org, namespace=namespace, uri=source_uri, actor=actor, prior=prior
     )

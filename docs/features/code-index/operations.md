@@ -1342,20 +1342,24 @@ when more than 2,000 lay past the cursor it counts no further, and `remaining_lo
 is true. The index page lists the first 500 modules, each with its first purpose sentence
 or `not drafted yet`, then how many more. Each purpose is read from the module's newest
 open draft from code, else from its live document, so every caller is given the same page.
-The page is stored with the strictest class its purposes are read by. A draft records in
-its metadata where the purpose it prints came from, in the word its row answers
-(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote for the
-caller's own open draft is read by the class that draft stores. Any other is read as
-`imported`: a purpose quoted from the repository, one whose draft records no origin, and
-one of another caller's draft or of a live document, since the row that states it does not
-show that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts
-cap stops a tree with `stopped` and the rows written so far. A document a person protected
-against agents' writes refuses an agent's call before any model is asked: a tree passes it
-over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
-draft at an address whose live document you do not read removes that document, as any write
-of yours there does. Where a hold covers that document, the draft is refused before any
-model is asked: a tree passes it over with `row_key_held_skipped`, and a one-path call
-answers 422 `row_key_held`. A module whose path a document's `paths` entry cannot hold is
+The page is stored with the strictest class its purposes are read by. A draft records
+in its metadata where the purpose it prints came from, in the word its row answers
+(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote
+for the caller's own open draft is read by the class that draft stores. Any other is
+read as `imported`: a purpose quoted from the repository, one whose draft records no
+origin, and one of another caller's draft or of a live document, since the row that
+states it does not show that the caller wrote it. A page that prints no purpose is
+stored `derived`. A drafts cap stops a tree with `stopped` and the rows written so
+far. A document a person protected against agents' writes refuses an agent's call
+before any model is asked: a tree passes it over and reports `protected_skipped` in
+`degraded`, and a one-path call answers 423. A document you do not read counts as
+none, its protection too: a draft at an address whose live document you do not read is
+held as at an address that holds nothing and removes that document, as any write of
+yours there does, with a model or without one. The document goes when the draft is
+stored, before anyone reviews it, and rejecting the draft does not bring it back.
+Where a legal hold covers that document, the draft is refused before any model is
+asked: a tree passes it over with `row_key_held_skipped`, and a one-path call answers
+422 `row_key_held`. A module whose path a document's `paths` entry cannot hold is
 passed over with `paths_refused_skipped`, and a one-path call on it answers 422.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is not

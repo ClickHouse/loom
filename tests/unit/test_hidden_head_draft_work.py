@@ -37,7 +37,12 @@ import pytest
 
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import LegalHoldError, LoomServerError, ValidationError
+from server.core.errors import (
+    DocumentLockedError,
+    LegalHoldError,
+    LoomServerError,
+    ValidationError,
+)
 from server.erasure.domain import stored_hold
 from server.knowledge.api.models_knowledge import (
     KnowledgeBulkAddInput,
@@ -65,6 +70,7 @@ from tests.unit.test_hidden_head_write_work import (
     THEIRS,
     Sent,
     _counted,
+    _counted_as,
     _draft,
     _emptied,
     _held_by_a_hold,
@@ -72,7 +78,7 @@ from tests.unit.test_hidden_head_write_work import (
     _Seam,
     _sent,
 )
-from tests.unit.test_link_effects import HIDDEN, NS, ORG, _doc
+from tests.unit.test_link_effects import AT, HIDDEN, NS, ORG, _doc
 
 URI = HIDDEN[1]  # the address, under the target
 # The fields of a stored draft that differ between two writes of one text.
@@ -681,9 +687,11 @@ async def test_the_code_drafters_write_over_a_hidden_head_removes_it_as_at_an_em
     the document stays live under a draft no publish can land; and the text that
     document holds (`own`) answers `unchanged`, which tells the caller what a document it
     is not served holds. The document goes first, as private work, and the draft, its
-    answer and the counted statements are those at an empty address. No hold covers the
-    document, so `refuse_held` passes."""
+    answer and the counted statements are those at an empty address, the target's holds
+    read once before the claim and once under it in both. No hold covers the document, so
+    `refuse_held` passes."""
     docs, seam, names, switch = await _world(monkeypatch, _code_draft)
+    _holds_counted(monkeypatch, seam)
     if text == "own":
         await _hidden_own_text(seam, names, switch)
     else:
@@ -717,9 +725,72 @@ async def test_the_code_drafters_write_over_a_held_hidden_head_is_refused_as_ref
     docs, seam, names, _ = await _world(monkeypatch, _code_draft)
     theirs = names[NS][URI] = _theirs(removed=True)
     _held_by_a_hold(monkeypatch)
-    for call in (lambda: code_drafts.refuse_held(ORG, NS, URI), _code_draft):
+    for call in (_code_draft, lambda: code_drafts.refuse_held(ORG, NS, URI)):
         with pytest.raises(ValidationError) as refused:
             await _sent(seam, call)
         assert refused.value.extra["reason"] == "row_key_held"
     assert names[NS][URI] == theirs
     assert not seam.tables["document_drafts"]
+
+
+def _holds_counted(monkeypatch: pytest.MonkeyPatch, seam: _Seam) -> None:
+    """Each read of the target's holds counts at the seam as the statement it sends."""
+    held_set = writes.legal_holds.held_set
+    counted = _counted_as(seam, "legal_holds.held_set", lambda _a, _k: True, held_set)
+    monkeypatch.setattr(writes.legal_holds, "held_set", counted)
+
+
+def _protection_judged(monkeypatch: pytest.MonkeyPatch) -> list[DocumentRow | None]:
+    """The review as it judges an agent's code draft, over the row each judgement is
+    given: 423 over a live protected document, else a draft. Returns those rows."""
+    judged: list[DocumentRow | None] = []
+
+    async def judge(_route: str, **k: Any) -> document_review.Verdict:
+        prior = k["prior"]
+        judged.append(prior)
+        if prior is not None and prior.superseded_at is None and prior.protected_by:
+            raise DocumentLockedError("protected", reason="document_protected")
+        return document_review.Verdict("draft")
+
+    monkeypatch.setattr(document_rules, "judge", judge)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "agent:claude")
+    return judged
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the removal's delete effects run
+@pytest.mark.document_drafts  # the drafts store runs, on the seam
+@pytest.mark.parametrize("plan", ["model", "no-model"])
+@pytest.mark.parametrize("served", [False, True], ids=["hidden", "served"])
+async def test_the_code_drafters_write_judges_a_protected_head_as_its_caller_is_served_it(
+    monkeypatch: pytest.MonkeyPatch, plan: str, served: bool
+) -> None:
+    """An agent's code draft over a live document a person protected, with a model (the
+    checks before the text, then the write) or with none (the write alone). Fails when
+    that document's protection refuses an agent it is not served, or when one plan
+    refuses where the other holds the draft: the write judges that document as none, so
+    the draft is held as at an address that holds nothing and the document goes, under
+    either plan. A protected document the agent is served refuses both plans 423 and
+    stays."""
+    docs, seam, names, _ = await _world(monkeypatch, _code_draft)
+    judged = _protection_judged(monkeypatch)
+    label = {"reach_removed": []} if served else {}
+    theirs = _theirs(removed=True, protected_by="human:bob", protected_at=AT, **label)
+    names[NS][URI] = theirs
+
+    async def drafted() -> code_drafts.CodeDraftResult:
+        if plan == "model":
+            await code_drafts.refuse_protected(ORG, NS, URI)
+            await code_drafts.refuse_held(ORG, NS, URI)
+        return await _code_draft()
+
+    if served:
+        with pytest.raises(DocumentLockedError):
+            await _sent(seam, drafted)
+        assert names[NS][URI] == theirs
+        assert not seam.tables["document_drafts"]
+        return
+    out, _ = await _sent(seam, drafted)
+    assert (out.outcome, out.base_revision) == ("draft", 0)
+    assert names[NS][URI].superseded_at is not None
+    assert judged and all(prior is None for prior in judged)

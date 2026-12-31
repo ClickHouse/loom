@@ -3622,20 +3622,23 @@ it as a missing draft, before it decides anything and again under the claim
 (`drafts._hidden_from`), as it answers a draft at an address whose live row the reader is
 not served; a publish's `outdated_drafts` names none of it. `code.draft_targets` and
 `code.draft_doc` answer and decide by the code drafts the reader is served
-(`code_drafts.code_draft_states`): a call at the inputs of another author's draft it is
-not served, open or rejected, writes as at an address without that draft, and an address
-whose newest row, a deleted one included, the reader is not served answers as one that
-holds nothing, its live document too, as `knowledge.get` answers it and as the write,
-which runs under the reader's label scope (`code_drafts.write_code_draft`), decides over
-it: the draft builds on no revision, and the live document goes under the write's claim,
-unannounced. Where a hold covers that document the call is refused 422 `row_key_held`
-before any model is asked (`code_drafts.refuse_held`), as the write would refuse it. The
-requester's own drafts decide too, served or not, as its write builds on its own open
-draft and answers its own last decision: a rerun at their inputs answers `unchanged` or
-`skipped` and writes nothing, and an `unchanged` row names no draft the requester is not
-served. An index page states no purpose from a draft the reader is not served
-(`purpose_lines`). Each statement that lists or counts drafts leaves such a draft out
-itself (`document_drafts._served`, `_RECORDED`), so it takes no place under a limit.
+(`code_drafts.code_draft_states`): a call at the inputs of another author's draft it is not
+served, open or rejected, writes as at an address without that draft, and an address whose
+newest row, a deleted one included, the reader is not served answers as one that holds
+nothing, its live document too, as `knowledge.get` answers it and as the write, which runs
+under the reader's label scope (`code_drafts.write_code_draft`), decides over it: the draft
+builds on no revision, and the live document goes under the write's claim, unannounced,
+when the draft is stored, before any review; a reject does not bring it back. Its
+protection is judged so too, before any model is asked and by the write alike
+(`code_drafts.refuse_protected`): a document the reader is not served refuses no agent 423
+and names no protector. Where a legal hold covers that document the call is refused 422
+`row_key_held` before any model is asked (`code_drafts.refuse_held`), as the write would
+refuse it. The requester's own drafts decide too, served or not, as its write builds on its
+own open draft and answers its own last decision: a rerun at their inputs answers
+`unchanged` or `skipped` and writes nothing, and an `unchanged` row names no draft the
+requester is not served. An index page states no purpose from a draft the reader is not
+served (`purpose_lines`). Each statement that lists or counts drafts leaves such a draft
+out itself (`document_drafts._served`, `_RECORDED`), so it takes no place under a limit.
 `knowledge.get`'s read of one address's drafts (`document_drafts.of_document`, at most
 1,000) leaves out a draft that records its label the same way; one that records none is
 judged against the address's row after the read (`GetReads.served_rows`), so an outdated
