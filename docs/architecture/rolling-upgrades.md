@@ -32701,6 +32701,80 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_rollback_removal_totals.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1244. **A legal hold's counts go whole only to a caller whose labels hide no document of
+      its namespace, and a source's hold count covers the documents its caller is served**
+      (no migration, no setting, no stored form; wire fields `counts_withheld` on a hold
+      and on `would_run`, `hold_counts_withheld` on a source entry, and every hold count
+      nullable; `label_scope.keeps_every_row`). For a caller whose label scope may hide a
+      row of the namespace or of its derived shadow, N answers
+      `knowledge.legal_hold.place`, `update`, `release`, `list` and `get` with every count
+      null and `counts_withheld: true`, runs none of the statements that count, and
+      answers a `would_run` whose `preview_sha256` binds the hold and the removed targets
+      alone and which always needs `confirm`; N-1 answers every count, over documents that
+      caller cannot read, and a hash over them. A dry run on one build and its confirm on
+      the other is therefore 409 `preview_stale` for such a caller, who previews again,
+      and a change with nothing waiting applies at once on N-1 where N asks for
+      `confirm`. For every caller, N counts a waiting erasure's document in the shadow
+      only where the caller is served its head; N-1 counts every one, and so do both
+      builds for a request with no caller (auth off). N lists in `get` and titles in a
+      document target only the documents the caller is served, and counts a source's
+      `documents_on_hold` over those alone, leaving out its `deferred_deletions` with
+      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document. In an org that may hold a labelled row, or whose label state
+      cannot be read (`label_scope.may_hold_labelled_rows`), N records a hold op's counts
+      in its audit row as null for every caller, a caller who reads every row included,
+      and holds the op's store figures back, so the audit row there keeps no record of
+      what a placement covered or a release let run; N-1 records and reports them. In
+      any other org a caller reads the same answer, hash and audit subject on both.
+      N's null counts reach N-1's clients too. N-1's dashboard throws while it renders a
+      hold whose counts are withheld: in the holds list, in the hold's panel and in the
+      placement dialog's coverage. Its release and removal dialog, opened on a panel
+      N-1 answered and previewed by N, reads the withheld preview as one with nothing
+      waiting, sends the change without `confirm`, and is refused `CONFIRM_REQUIRED` at
+      each try until a reload serves N's dashboard. A Rust SDK of N-1 refuses the
+      answer, since a count it reads as a number is null. A Go SDK of N-1 reads the null
+      counts as 0. An older `loom holds` prints "Covers 0 documents" and "Nothing waits
+      on it."; N refuses its change without `confirm`, after which it asks for the hold
+      id at a terminal and sends the dry run's hash, or prints the command that does. A
+      Python or TypeScript client of N-1 gets null where its types say a number. A
+      rollback needs no step. `tests/unit/test_hold_counts_served.py` and
+      `tests/unit/test_legal_holds_local_ch.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1245. **A session erasure's receipt and audit rows hold no count, and a session delete
+      never counts the org's transfer bundles** (no migration, no setting, no wire field;
+      `receipts.uncounted`, `failure_reason.uncounted_reason`). N answers a session
+      erasure in `erasure.status`, `erasure.list` and `erasure.request` with
+      `residue_count` 0, `residue` `{}`, `census` and `copies_reached` null, each step's
+      `rows_affected` 0 and a residue failure as `verify.residue: ErasureResidueError`,
+      and writes its `erasure.completed`, `erasure.failed` and `erasure.abandoned` audit
+      rows without its steps' rows, census, residue count or residue failure counts. N
+      leaves `instance_transfers.drop` out of `conversation.delete`'s `rows_affected` and
+      `total`. N cuts a receipt as it reads the ledger row, so a session erasure either
+      build ran answers no count from N. While both builds serve, N-1 still answers those
+      counts, the audit rows it writes keep them, and a dashboard N-1 served reads a failed
+      session erasure N answered as having left nothing. A rollback needs no step.
+      `tests/unit/test_session_erasure_counts.py` and
+      `tests/unit/test_conversation_delete.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1246. **A record keeps no value of a record filed under another user** (no migration, no
+      setting, no wire field; no stored row changes shape; `records._kept_from`,
+      `records._fold_onto_active_record`). A record write of a schema other than the
+      decision, requirement, hypothesis and experiment schemas folds onto the key's active
+      record. On N it keeps a value of that record (a field the write leaves empty, a list
+      it joins) only when the record is filed under the write's own `user_id`; over
+      another user's record it stores the fields the write sends, and its `fold` answer
+      names no `filled_from_prior` or `unioned` field. N-1 keeps those values whichever
+      user the record is filed under. A `user_id` erasure on either build deletes the
+      records filed under the user, so a record N-1 writes over another user's, like one
+      any build wrote before the upgrade, can still hold that user's values after their
+      erasure: no column says which of a record's values were kept, so no build's erasure
+      can find them. A `namespace` erasure deletes them with the namespace. While both
+      serve, a write over another user's record stores and answers what the build that
+      served it decides. A rollback needs no step. `tests/unit/test_record_write_cas.py`
+      checks N's side under both authorities; the mixed-version gate does not check this
+      rule ([typed records](../features/memory/writing.md#typed-records)).
+
 1244. **The commit judges a version of the key its caller is not served as one of another
       text** (no migration, setting, stored form or wire field; `admission.unserved`,
       `copy_ops._committed_copy`). On both builds a write that repeats the text of such a

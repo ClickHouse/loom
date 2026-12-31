@@ -11777,10 +11777,11 @@ type Hold struct {
 	ReleasedBy        *string                    `json:"released_by,omitempty"`
 	ReleasedAt        Optional[string]           `json:"released_at,omitempty"`
 	Coverage          []TargetCoverage           `json:"coverage"`
-	Documents         int64                      `json:"documents"`
+	Documents         *int64                     `json:"documents"`
 	DeferredDeletions Optional[map[string]int64] `json:"deferred_deletions,omitempty"`
 	WaitingErasures   Optional[[]WaitingErasure] `json:"waiting_erasures,omitempty"`
 	Conflicts         Optional[HoldConflicts]    `json:"conflicts,omitempty"`
+	CountsWithheld    *bool                      `json:"counts_withheld,omitempty"`
 }
 
 // HoldConflicts is a model used by Loom operations.
@@ -15145,6 +15146,7 @@ type KnowledgeSourceEntry struct {
 	HoldIds                  Optional[[]string]                     `json:"hold_ids,omitempty"`
 	DocumentsOnHold          Optional[int64]                        `json:"documents_on_hold,omitempty"`
 	DeferredDeletions        Optional[map[string]int64]             `json:"deferred_deletions,omitempty"`
+	HoldCountsWithheld       Optional[bool]                         `json:"hold_counts_withheld,omitempty"`
 	RetentionDays            *int64                                 `json:"retention_days,omitempty"`
 	RetentionScope           *string                                `json:"retention_scope,omitempty"`
 	EffectiveRetention       Optional[EffectiveRetention]           `json:"effective_retention,omitempty"`
@@ -15442,6 +15444,7 @@ type KnowledgeSourceInspectOutput struct {
 	HoldIds                  Optional[[]string]                                 `json:"hold_ids,omitempty"`
 	DocumentsOnHold          Optional[int64]                                    `json:"documents_on_hold,omitempty"`
 	DeferredDeletions        Optional[map[string]int64]                         `json:"deferred_deletions,omitempty"`
+	HoldCountsWithheld       Optional[bool]                                     `json:"hold_counts_withheld,omitempty"`
 	Retirements              Optional[SourceRetirements]                        `json:"retirements,omitempty"`
 	RetentionDays            *int64                                             `json:"retention_days,omitempty"`
 	RetentionScope           *string                                            `json:"retention_scope,omitempty"`
@@ -32513,7 +32516,7 @@ type TaggedEvents struct {
 // TargetCoverage is a model used by Loom operations.
 type TargetCoverage struct {
 	Target    string `json:"target"`
-	Documents int64  `json:"documents"`
+	Documents *int64 `json:"documents"`
 	Mirrored  *bool  `json:"mirrored,omitempty"`
 }
 
@@ -35569,16 +35572,17 @@ type WouldDelete struct {
 
 // WouldRun is a model used by Loom operations.
 type WouldRun struct {
-	DeferredDeletions *map[string]int64  `json:"deferred_deletions,omitempty"`
-	DecisionsDeleted  *int64             `json:"decisions_deleted,omitempty"`
-	DecisionsRetired  *int64             `json:"decisions_retired,omitempty"`
-	DecisionsKept     *int64             `json:"decisions_kept,omitempty"`
-	Erasures          *[]WouldRunErasure `json:"erasures,omitempty"`
-	StillHeld         *[]StillHeld       `json:"still_held,omitempty"`
-	Truncated         *bool              `json:"truncated,omitempty"`
-	DocumentsLetGo    *int64             `json:"documents_let_go,omitempty"`
-	LetGoKept         *[]StillHeld       `json:"let_go_kept,omitempty"`
-	PreviewSHA256     *string            `json:"preview_sha256,omitempty"`
+	DeferredDeletions Optional[map[string]int64]  `json:"deferred_deletions,omitempty"`
+	DecisionsDeleted  Optional[int64]             `json:"decisions_deleted,omitempty"`
+	DecisionsRetired  Optional[int64]             `json:"decisions_retired,omitempty"`
+	DecisionsKept     Optional[int64]             `json:"decisions_kept,omitempty"`
+	Erasures          Optional[[]WouldRunErasure] `json:"erasures,omitempty"`
+	StillHeld         Optional[[]StillHeld]       `json:"still_held,omitempty"`
+	Truncated         *bool                       `json:"truncated,omitempty"`
+	DocumentsLetGo    Optional[int64]             `json:"documents_let_go,omitempty"`
+	LetGoKept         Optional[[]StillHeld]       `json:"let_go_kept,omitempty"`
+	CountsWithheld    *bool                       `json:"counts_withheld,omitempty"`
+	PreviewSHA256     *string                     `json:"preview_sha256,omitempty"`
 }
 
 // WouldRunErasure is a model used by Loom operations.
