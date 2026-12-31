@@ -360,7 +360,7 @@ async def test_a_redacted_version_scrubs_its_shared_copy_and_any_owed_row(
 
 
 def _check_owed_row(monkeypatch: pytest.MonkeyPatch, replacement: dict[str, Any]) -> None:
-    """A worker that predates recall phrases can still publish a scrubbed journal row."""
+    """An older worker accepts the scrubbed row but cannot publish nonempty cues."""
     from server.memory.domain.sealed_memory import seal_row
     from server.memory.store import inserts, pg_memory
     from server.memory.store.rows import build_first_version_row
@@ -384,9 +384,14 @@ def _check_owed_row(monkeypatch: pytest.MonkeyPatch, replacement: dict[str, Any]
         ),
         now=datetime(2026, 1, 1),
     )
+    row["applies_when"] = ["retired phrase"]
     sealed = seal_row(pg_memory.slim_row(pg_memory.encode_row(row)), bytes(32))
-    record = {**row, "row": {**sealed, **replacement}, "content_key": bytes(32)}
-    assert pg_memory.decode_head(record)["applies_when"] == []
+    original = {**row, "row": sealed, "content_key": bytes(32)}
+    scrubbed = {**original, "row": {**sealed, **replacement}}
+    decoded = pg_memory.decode_head(original)
+    inserts.check_memory_rows([decoded])
+    assert decoded["applies_when"] == ["retired phrase"]
+    assert pg_memory.decode_head(scrubbed)["applies_when"] == []
     monkeypatch.setattr(
         pg_memory,
         "SPARSE_DEFAULTS",
@@ -395,7 +400,9 @@ def _check_owed_row(monkeypatch: pytest.MonkeyPatch, replacement: dict[str, Any]
     monkeypatch.setattr(
         inserts, "MEMORY_PERSISTED_COLS", set(inserts.MEMORY_PERSISTED_COLS) - {"applies_when"}
     )
-    published = pg_memory.decode_head(record)
+    with pytest.raises(ValueError, match="unknown=.*applies_when"):
+        inserts.check_memory_rows([pg_memory.decode_head(original)])
+    published = pg_memory.decode_head(scrubbed)
     inserts.check_memory_rows([published])
     assert published["value"] == REDACTED_VALUE
 

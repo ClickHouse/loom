@@ -221,6 +221,25 @@ async def test_a_hit_only_the_words_leg_returned_takes_its_texts_stored_vector(
     ]
 
 
+async def test_refused_words_hit_keeps_its_distance_without_serving_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _past_the_vector_legs_limit(monkeypatch, 0.25)
+    noted: list[MemoryRow] = []
+
+    async def refused(_ch: Any, probes: Any) -> list[bool]:
+        return [True for _ in probes]
+
+    monkeypatch.setattr(reads.refusal_store, "refused_sized", refused)
+    monkeypatch.setattr("server.memory.app.read_receipts.note_row", noted.append)
+    with degradations.unit():
+        out = await past_time.search_at(_asked(), INSTANTS)
+    [hit] = out.results
+    assert (hit.withheld, hit.content_excerpt, noted) == ("refused", "", [])
+    assert (hit.matched_on, hit.similarity, hit.distance) == ("vector", 0.75, 0.25)
+    assert [p["held"] for p in asked] == [[(*KEY, "abc", [])]]
+
+
 async def test_a_hit_given_its_stored_vector_keeps_the_place_its_words_gave_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

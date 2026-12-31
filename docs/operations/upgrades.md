@@ -274,10 +274,15 @@ a claim holds only what a pod derives again from the remotes and ClickHouse
 
 ## Memory search cues
 
-Wait until all workers that embed memory have upgraded and their in-flight writes
-have drained before sending `applies_when`. An older worker can copy the cues from
-a stub while embedding only the answer. The stored cues then match the memory, so
-the orphan scan cannot detect the stale vector.
+Before sending nonempty `applies_when` phrases, upgrade every memory writer,
+embedding worker and Postgres publication process. Drain the old processes and
+their in-flight writes. Include every API replica on Postgres. Each starts its
+own publication lanes even when another replica holds the worker lease. An older
+publisher rejects journal rows with nonempty phrases and can stall delivery.
+
+An older embedding worker can copy the cues from a stub while embedding only the
+answer. The stored cues then match the memory, so the orphan scan cannot detect
+the stale vector.
 
 If writers sent cues during the rollout, read each affected live memory with
 `memory.get` after the drain. Call `memory.update_by_id` with its ID and

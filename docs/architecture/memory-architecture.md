@@ -904,12 +904,13 @@ blacklisted entry is skipped, not raised; pinned, locked and protected keys come
 `skipped_pinned`, `skipped_locked` and `skipped_protected`. One hash-only
 `memory.bulk_set` audit row records the write.
 
-An entry that repeats a key's stored bytes writes a version only when it names a new
-sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.
-Other fields, status and the stored row's end among them, are not compared: a replayed
-extraction batch must not revive a superseded, rejected or proposed row over the write that
-retired it, nor bring an ended one back. An entry that does change the level, the pin or the
-expiry writes the row as active, as `memory.set` does.
+An entry that repeats a key's stored bytes can still write a version. Changing or
+clearing the `applies_when` phrases does so. Omitting them keeps the stored phrases.
+Other reasons include changing sensitivity, adding a pin or setting `ttl_seconds`.
+An unchanged entry counts in `skipped_unchanged`. The comparison ignores status
+and the stored row's end so a replayed extraction batch cannot revive a superseded,
+rejected or proposed row or bring an ended one back. An entry that changes the
+level, pin or expiry writes the row as active, as `memory.set` does.
 
 `memory.import_evidence` binds chunks and digests to the user on a pinned token.
 A request naming another user fails. A namespace writer can restore each chunk under the
@@ -3204,11 +3205,11 @@ Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace'
 `on_expire`. Reads hide an expired row at once. `memory_expiry_sweep` (or
 `memory.sweep_expired`) then applies `on_expire` (`memory/app/expiry.py`):
 
-| `on_expire`           | Effect                                                                        |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `tombstone` (default) | Tombstones the row.                                                           |
-| `demote`              | Clears expiry and scales confidence down.                                     |
-| `anonymize`           | Replaces the value with a marker, tombstones embeddings, keeps the shell row. |
+| `on_expire`           | Effect                                                            |
+| --------------------- | ----------------------------------------------------------------- |
+| `tombstone` (default) | Tombstones the row.                                               |
+| `demote`              | Clears expiry and scales confidence down.                         |
+| `anonymize`           | Clears recall phrases, masks the value and tombstones embeddings. |
 
 Each post-action requests exact-head admission. Under the ClickHouse authority,
 the source row is compared while holding the same per-key Keeper fence as every

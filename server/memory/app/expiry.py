@@ -10,8 +10,8 @@ drop the detail". `on_expire` picks one of three:
     demote     — the expiry is cleared and confidence is scaled by
                `demote_factor` (floor `demote_floor`); the row stays
                retrievable, ranked lower. "Getting stale" without "gone".
-    anonymize  — the value is replaced by a marker, entities dropped, the
-               embeddings tombstoned so search stops returning it; the shell
+    anonymize  — a marker replaces the value, entities and recall phrases
+               are cleared, and search retires the embeddings. The shell
                row stays so the fact's existence (key, tags, timestamps,
                provenance) is still provable. "Forget the detail, keep that
                there was one."
@@ -174,6 +174,7 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
         "value_json": "{}",
         "content_sha256": ANONYMIZED_SHA,
         "entities": [],
+        "applies_when": [],
         "expires_at": None,
         "on_expire": "",
         "redacted_at": now,

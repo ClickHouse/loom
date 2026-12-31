@@ -295,6 +295,19 @@ def test_plans() -> None:
     assert a["content_sha256"] and a["on_expire"] == ""
 
 
+@pytest.mark.parametrize("action", ["anonymize", "demote"])
+def test_snapshot_keeps_recall_phrases_only_on_demotion(action: str) -> None:
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app.snapshot_rows import snapshot_fields
+
+    row = _row(on_expire=action, applies_when=["expired phrase"])
+    changes = X.plan(row, now=_NOW, cfg=X.ExpiryConfig())
+    version = build_memory_version_row(row, version=101, **changes)
+    fields = snapshot_fields(version, _SnapshotMemoryRow.model_fields)
+    snapshot = _SnapshotMemoryRow.model_validate(fields)
+    assert snapshot.applies_when == ([] if action == "anonymize" else ["expired phrase"])
+
+
 class _CH:
     def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []

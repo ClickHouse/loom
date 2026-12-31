@@ -259,11 +259,11 @@ def _by_name(
     ended = _key_delete(("ns_turns", "ns_found"), ("shadow_turns", "shadow_found"), _DELETE)
     flag = "bitTest(n_head_flags, {})".format
     sql = f"""
-        SELECT {_KEY_COLS}, head_version, head_sha
+        SELECT {_KEY_COLS}, head_version, head_text
         FROM (
             SELECT {_KEY_COLS},
                argMaxIf(n_head_version, n_rank, n_today) AS head_version,
-               argMaxIf(n_head_sha, n_rank, n_today) AS head_sha,
+               argMaxIf(n_head_text, n_rank, n_today) AS head_text,
                argMaxIf(n_head_passes, n_rank, n_today) AS head_passes,
                maxIf(n_head_differs, n_today) AS head_differs,
                sumIf(n_counted_rows, n_today) AS counted_rows,
@@ -279,8 +279,8 @@ def _by_name(
                 SELECT namespace, {_KEY_COLS},
                    argMax(toUInt8(/*label*/), version) AS n_today,
                    maxIf(version, {_COUNTED}) AS n_head_version,
-                   argMaxIf(toStringCutToZero(content_sha256), {head}, {_COUNTED})
-                       AS n_head_sha,
+                   argMaxIf((toStringCutToZero(content_sha256), applies_when), {head}, {_COUNTED})
+                       AS n_head_text,
                    argMaxIf({passes}, {head}, {_COUNTED}) AS n_head_passes,
                    bitXor(maxIf({head}, {_COUNTED}), maxIf({lowest}, {_COUNTED}))
                        != {_ONE_STATE} AS n_head_differs,
