@@ -67,7 +67,6 @@ from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_anchors import AutomaticOut, DraftOut, OpenDraftOut
-from server.knowledge.api.models_covering import AnchoredSection, CheckoutLinesOut, HookMarkRow
 from server.knowledge.api.models_discussion import (
     DiscussionDocument,
     DiscussionHit,
@@ -159,15 +158,13 @@ _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
 # a value (`Terms.mask`, `cleaned`): a section's address, its path and the line that
 # locates it, under these names in every model, and the fields of `_CLEANED` in theirs.
 _CLEANED_NAMES: Final = frozenset({"section", "section_path", "location"})
-# The lines of a hook document row are no entry: they reach the row masked as such a
-# text, before the budget fits them (`covering._masked_lines`).
+# The lines of the file hook are no entry: each is composed around a location read as
+# such a text and is then read by whole words, as the words Loom adds to it and the
+# markers of a fence spell no heading (`covering._named`).
 _CLEANED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     _OutlineEntry: frozenset({"path", "title", "address"}),
     AutomaticOut: frozenset({"off_sections"}),
     OpenDraftOut: frozenset({"clears_marks"}),
-    HookMarkRow: frozenset({"line", "short_line"}),
-    CheckoutLinesOut: frozenset({"changes", "still_names", "predates"}),
-    AnchoredSection: frozenset({"edit_line", "edit_line_short"}),
 }
 
 Item = tuple[str, str]  # (storage namespace, address)
@@ -602,7 +599,9 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
             else:
                 texts.append(_HEADING_TAG.sub("", s))
             for text in dict.fromkeys(texts):
-                for cleaned in (_clean_title(text), *_closed(text)):
+                # A text that holds no bracket leaves none open.
+                closed = _closed(text) if "<" in text or ">" in text else ()
+                for cleaned in (_clean_title(text), *closed):
                     forms += [cleaned, " ".join(cleaned.translate(_MARKS_OUT).split())]
         for form in dict.fromkeys(forms):
             if form != s and len(form) >= MIN_TERM_CHARS:

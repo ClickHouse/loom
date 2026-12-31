@@ -1158,6 +1158,32 @@ def test_markup_a_value_holds_adds_no_form_with_a_bracket_the_cleaner_leaves(
     assert list(field_masking._forms([stored])) == forms
 
 
+def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the forms of a spelling that holds markup and neither `<` nor `>` clean
+    it with a bracket put beside it: it leaves no bracket open, so each of its heading
+    texts is cleaned once; or when a spelling that holds a bracket is no longer cleaned
+    with one put before it, after it and both."""
+    clean_title = field_masking._clean_title
+    cleaned: list[str] = []
+
+    def counted(text: str) -> str:
+        cleaned.append(text)
+        return clean_title(text)
+
+    monkeypatch.setattr(field_masking, "_clean_title", counted)
+
+    assert list(field_masking._forms(["ACME#70", "C# guide", "## *ACME* Corp ##"])) == [
+        "## ACME Corp",
+        "ACME Corp",
+    ]
+    assert cleaned == ["ACME#70", "C# guide", "## *ACME* Corp", "*ACME* Corp"]
+    cleaned.clear()
+    assert list(field_masking._forms(["b>ACME Corp"])) == ["bACME Corp", "ACME Corp"]
+    assert len(cleaned) == 8
+
+
 async def test_a_passage_masked_whole_is_counted_under_the_classes_its_masks_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -652,10 +652,12 @@ hidden value:
   cut side, at least three characters, as the cut can split a value in two; a whole value
   such as a title or a tag masks only whole spellings. A text that spells headings as they
   are cleaned (a section's path and address, an outline's entry, a stale section's label
-  with the texts of its document's open drafts, the line a covering row or a file hook
-  names a section in) is read without the word edge, as a cleaned heading can spell a
-  value with a letter beside it: a spelling is found wherever its characters stand, the
-  part a cut side holds included, and each word it stands in reads `masked` with it.
+  with the texts of its document's open drafts, the location a covering row or a line of
+  the file hook names a section by) is read without the word edge, as a cleaned heading
+  can spell a value with a letter beside it: a spelling is found wherever its characters
+  stand, the part a cut side holds included, and each word it stands in reads `masked`
+  with it. A line of the file hook is composed around its location as so read, and the
+  line is then read by whole words, the words and fence markers Loom adds to it included.
   Spellings that overlap in a text read as one `masked`, as does the part masked on a cut
   side with a spelling it overlaps, and the text is counted under the class of each that
   does not lie inside another. A spelling that values of two classes share is counted

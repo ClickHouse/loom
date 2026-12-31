@@ -1430,14 +1430,14 @@ def test_every_field_read_as_a_cleaned_heading_is_a_content_field_of_its_model()
         assert any(name in kind.model_fields and name in content_names(kind) for kind in models)
 
 
-async def test_an_open_drafts_cleared_sections_and_a_marks_checkout_lines_mask_a_value_inside_a_longer_word(
+async def test_an_open_drafts_cleared_sections_and_a_markers_off_sections_mask_a_value_inside_a_longer_word(
     world: ClassedWorld,
 ) -> None:
-    """Fails when a section address an open draft clears, a mark's checkout line or a
-    section a marker turns off holds a value of a class the caller lacks inside a longer
-    word and does not read `masked` in place of that word; or when the draft's change
-    note or a name the checkout lists as gone reads `masked` in place of a longer word
-    that begins with the value."""
+    """Fails when a section address an open draft clears or a section a marker turns
+    off holds a value of a class the caller lacks inside a longer word and does not read
+    `masked` in place of that word; or when the draft's change note, a name a checkout
+    lists as gone or a checkout line, which the file hook composes around a location it
+    has read, reads `masked` in place of a longer word that begins with the value."""
     world.value("t/1", "ACME Corp")
     item = ("support", "t/1")
     draft = OpenDraftOut(
@@ -1451,9 +1451,9 @@ async def test_an_open_drafts_cleared_sections_and_a_marks_checkout_lines_mask_a
     lines = CheckoutLinesOut(
         marking_commit="0" * 40,
         gone_names=["ACME Corporation"],
-        changes=f"  - {_JOINED}: the checkout changes it",
-        still_names={"validate": f"  - {_JOINED}: it still names validate"},
-        predates=f"  - {_JOINED}: the checkout predates it",
+        changes=f"  - {_JOINED_MASKED}: ACME Corporation moved; ACME Corp did not",
+        still_names={"validate": f"  - {_JOINED_MASKED}: it still names ACME Corporation"},
+        predates=f"  - {_JOINED_MASKED}: the checkout predates ACME Corporation",
     )
     automatic = AutomaticOut(allowed=True, off_sections=[_JOINED])
 
@@ -1464,9 +1464,9 @@ async def test_an_open_drafts_cleared_sections_and_a_marks_checkout_lines_mask_a
     assert draft.clears_marks == [f"Plans > {_JOINED_MASKED}"]
     assert draft.change_note == f"ACME Corporation moved; {MASKED} did not"
     assert (lines.changes, lines.still_names, lines.predates) == (
-        f"  - {_JOINED_MASKED}: the checkout changes it",
-        {"validate": f"  - {_JOINED_MASKED}: it still names validate"},
-        f"  - {_JOINED_MASKED}: the checkout predates it",
+        f"  - {_JOINED_MASKED}: ACME Corporation moved; {MASKED} did not",
+        {"validate": f"  - {_JOINED_MASKED}: it still names ACME Corporation"},
+        f"  - {_JOINED_MASKED}: the checkout predates ACME Corporation",
     )
     assert lines.gone_names == ["ACME Corporation"]
     assert automatic.off_sections == [_JOINED_MASKED]

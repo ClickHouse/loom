@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
@@ -45,7 +46,7 @@ from tests.unit._hook_world import (
     hook_world,
     stale,
 )
-from tests.unit._served_marks import CHECKED, LATEST, mark, part
+from tests.unit._served_marks import CHECKED, LATEST, decision_mark, mark, part, superseded
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 
@@ -600,9 +601,11 @@ async def test_the_hook_lines_mask_a_value_inside_a_longer_word_of_a_section(
     """Fails when a line of the file hook that names a section (a document row's line,
     short line or pointer, the label above a text shown in place of a nearer one, a mark
     row's line, a section's edit line) holds a value of a field class hidden from the
-    caller inside a longer word and does not read `masked` in place of that word; when
-    a row's field differs from the line printed; or when the row's note or the section
-    text printed reads `masked` in place of a longer word that holds the value."""
+    caller inside a longer word of its location and does not read `masked` in place of
+    that word; when a row's field differs from the line printed; or when a word a line
+    holds beside its location (the symbol it describes, a mark's note), the row's note
+    or the section text printed reads `masked` in place of a longer word that holds the
+    value."""
     hook_world(monkeypatch)
     classed = classed_world(
         monkeypatch,
@@ -621,7 +624,7 @@ async def test_the_hook_lines_mask_a_value_inside_a_longer_word_of_a_section(
     nearest, shown = got.rows
     located = f"docs/specs/auth.md › Token {MASKED}"
     assert (nearest.line, nearest.short_line, nearest.pointer, nearest.note) == (
-        f"  - {located} (describes {MASKED})",
+        f"  - {located} (describes validateToken)",
         f"  - {located}",
         f"    Read it in your checkout: {located}",
         NOTE,
@@ -642,15 +645,137 @@ async def test_the_hook_lines_mask_a_value_inside_a_longer_word_of_a_section(
     ]
     (sym,) = got.anchored
     (section,) = sym.sections
-    assert section.edit_line_short == f"{located} describes {MASKED} in this file."
-    assert section.edit_line.startswith(f"{located} describes {MASKED} in this file;")
+    assert section.edit_line_short == f"{located} describes validateToken in this file."
+    assert section.edit_line.startswith(f"{located} describes validateToken in this file;")
     hook_world(monkeypatch, anchors=[])
     marks = await _hook(path="docs/specs/auth.md")
     (row,) = marks.marks
     assert row.short_line == f"  - {located}"
-    assert row.line.startswith(f"  - {located}: ") and "validateToken" not in row.line
+    assert row.line == f"  - {located}: " + NOTE.removeprefix("    ")
     assert row.line == marks.rendered.splitlines()[1]
     assert "validateToken" in row.mark.note
+
+
+def _inside_a_code(lines: Iterable[str]) -> set[str]:
+    """Three characters from inside the code of each fence marker `lines` hold."""
+    return {m[2][2:5] for line in lines for m in _FENCE.finditer(line)}
+
+
+def _headings_masked(text: str) -> str:
+    """`text` with the word of each heading of the hook world that holds a value of
+    `_classed_inside_loom_s_words` read as `masked`."""
+    return text.replace("Token validation", f"Token {MASKED}").replace("Rounding", MASKED)
+
+
+def _classed_inside_loom_s_words(monkeypatch: pytest.MonkeyPatch, lines: Iterable[str]) -> None:
+    """Both documents of the hook world hold, under a field class hidden from the caller,
+    a value inside a word of their heading and values that lie inside the longer words
+    Loom adds to a line: the code of each fence marker of `lines`, the marker's `data`,
+    the operation and argument names of a pointer's call, and a word of the label above
+    a text shown in place of a nearer one."""
+    classed = classed_world(
+        monkeypatch,
+        [Declaration(ns, "symbol", "customer_id", "facet:specs/symbol") for ns in (TRUNK, SESSION)],
+    )
+    codes = _inside_a_code(lines)
+    for value in ("valid", "ata", *codes):
+        classed.value(AUTH, value, ns=TRUNK, field="symbol")
+    for value in ("Round", "dat", "out", "edge", "name", "uri", "path", "poss", *codes):
+        classed.value(BILLING, value, ns=SESSION, field="symbol")
+
+
+@pytest.mark.asyncio
+async def test_a_hook_line_keeps_the_words_loom_adds_around_a_masked_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a line of the file hook reads `masked` in place of a longer word Loom
+    adds to it that holds a value of a field class hidden from the caller (the code or
+    the `data` of a fence marker, the operation or an argument name of the pointer's
+    call, a word of the label above a text shown in place of a nearer one), so a fenced
+    line no longer holds its marker; or when the word of a heading that holds a value
+    does not read `masked` in a line. A line's location and section path alone are read
+    as texts that spell cleaned headings, and the line composed around them by whole
+    words."""
+    copied_hook_world(monkeypatch)
+    plain = await _hook()
+    (section,) = plain.anchored[0].sections
+    assert plain.rows[0].checkout is not None
+    fenced = [
+        *(x for r in plain.rows for x in (r.line, r.short_line, r.pointer, r.note) if "<<" in x),
+        plain.rows[0].checkout.changes,
+        plain.rows[0].checkout.predates,
+        section.edit_line,
+        section.edit_line_short,
+    ]
+    assert len(fenced) == 9 and all(prompt_fence.has_fence(line) for line in fenced)
+    _classed_inside_loom_s_words(monkeypatch, fenced)
+
+    got = await _hook()
+
+    assert got.rendered == _headings_masked(plain.rendered)
+    assert got.header == plain.header
+    for row, stored in zip(got.rows, plain.rows, strict=True):
+        assert (row.line, row.short_line, row.pointer, row.note, row.substituted) == tuple(
+            _headings_masked(x)
+            for x in (
+                stored.line,
+                stored.short_line,
+                stored.pointer,
+                stored.note,
+                stored.substituted,
+            )
+        )
+    assert got.rows[1].pointer == (
+        f'    Read it: loom_op knowledge.outline {{namespace: "{SESSION}", '
+        f'source_uri: "{BILLING}", section_path: ["{MASKED}"]}}'
+    )
+    assert got.rows[0].checkout is not None
+    assert (got.rows[0].checkout.changes, got.rows[0].checkout.predates) == (
+        _headings_masked(plain.rows[0].checkout.changes),
+        _headings_masked(plain.rows[0].checkout.predates),
+    )
+    (masked,) = got.anchored[0].sections
+    assert (masked.edit_line, masked.edit_line_short) == (
+        _headings_masked(section.edit_line),
+        _headings_masked(section.edit_line_short),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mark_line_keeps_the_fence_of_the_decision_it_quotes_around_a_masked_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the line of an open mark of the repository document read, or its
+    checkout line, reads `masked` in place of the code of the fence marker around the
+    decision text its note quotes, which holds a value of a field class hidden from the
+    caller, so the marks header no longer leads with the sentence on the markers; or
+    when the word of the mark's heading that holds a value does not read `masked`."""
+    decided = decision_mark(
+        superseded(),
+        section_key="tv",
+        section="Token validation",
+        section_path=("Token validation",),
+    )
+    hook_world(monkeypatch, anchors=[], marks={(TRUNK, AUTH): (decided,)})
+    plain = await _hook(path="docs/specs/auth.md")
+    (stored,) = plain.marks
+    fenced = [stored.line, stored.checkout.predates]
+    assert all(prompt_fence.has_fence(line) for line in fenced)
+    assert plain.marks_header.startswith(UNTRUSTED_NOTE)
+    _classed_inside_loom_s_words(monkeypatch, fenced)
+
+    got = await _hook(path="docs/specs/auth.md")
+
+    (row,) = got.marks
+    assert (got.rendered, got.marks_header) == (
+        _headings_masked(plain.rendered),
+        plain.marks_header,
+    )
+    assert (row.line, row.short_line, row.checkout.changes, row.checkout.predates) == tuple(
+        _headings_masked(x)
+        for x in (stored.line, stored.short_line, stored.checkout.changes, stored.checkout.predates)
+    )
+    assert MASKED in row.line and prompt_fence.has_fence(row.line)
 
 
 @pytest.mark.asyncio
