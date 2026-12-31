@@ -1219,7 +1219,15 @@ and the out-of-date memories that `namespace.validate`, `memory.health`, a sessi
 slot and an instructions plan list (`event_ref_reads.marked_memories`). The link read of a
 search hit's annotation, of the hits a session start lists and of `memory.ask`'s code
 grounding (`code_links.live_links`, through `code_link_reads._hit_links`) decides the same
-way, by the scope of the hits' targets and the org, before it reads. The link table carries
+way, by the scope of the hits' targets and the org, before it reads. It reads each
+hit's links at the identity of the row the hit was read from, under the name that row
+is stored under (`code_link_reads._identity`, `search_types.hit_row_key`, a listed
+row's own): a labelled hit's in its target's derived shadow, whose name the link worker
+writes on the row's links, while the hit names the target. So a labelled hit takes its
+code state from its own row's links and head, never from those of the target's row at
+the same identity (the shared version beside a person's kept one), and the target's
+`code_change_policy` decides whether code that is gone leaves it out, since a shadow
+has none of its own. The link table carries
 no label column, and the read finds the links at the hits' keys through the key's index in
 every namespace and repository before the hits' identities narrow them: the rows and bytes
 it reads grow with the links at those keys of other namespaces' memories, a derived shadow's
