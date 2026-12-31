@@ -372,14 +372,14 @@ with its counts, and returned without them as its receipt is ([counts
 withheld](../memory/retention-and-erasure.md#counts-withheld)): `audit.list` and
 `erasure.export`, and the evidence pack through `audit.list`, leave out each step's rows,
 the census, the rows and residue of the stores past the census (`reach_extra`), the
-residue count and a residue failure's counts for a caller with a principal, a completed
-saga's row kept whole only where its scope keeps its counts, and so for an
-`erasure.export` narrowed to an audience. A failed or abandoned saga's subject names no
-scope, so such a caller reads it without its counts whatever the scope. With auth off, for
-the caller alone, both return the row as stored (`context.reads_every_copy`).
-`namespace.snapshot`'s audit tail leaves the counts out for every caller, auth off
-included, since the file leaves the server. Rows an older build wrote are cut the same
-way. `caller_audit_subject` in the same module makes this cut.
+residue count and a residue failure's counts for a caller with a principal or an
+`erasure.export` narrowed to an audience, a completed saga's row kept whole only where its
+scope keeps its counts. A failed or abandoned saga's subject names no scope, so such a
+caller reads it without its counts whatever the scope. With auth off, for the caller
+alone, both return the row as stored (`context.reads_every_copy`). `namespace.snapshot`'s
+audit tail leaves the counts out for every caller, auth off included, since the file
+leaves the server. Rows an older build wrote are cut the same way. `caller_audit_subject`
+in the same module makes this cut.
 
 A source purge's receipt, the `knowledge.source.copies_purged` row a revoked or removed
 source's purge files, is stored whole and cut by the same rule for a caller with a
@@ -392,7 +392,7 @@ gone by the time the row is read, so no such caller can be judged to read them a
 as stored, and `namespace.snapshot`'s audit tail leaves the counts and holds out for every
 caller. `knowledge.source.list` and `knowledge.source.inspect` answer the purge's counts
 and holds by the same rule, and a legal hold's `conflicts.revocation_purge` counts the
-copies it defers in the namespace's mirror by it too.
+copies it defers in the namespace's mirror only for a request that reads every copy.
 
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an

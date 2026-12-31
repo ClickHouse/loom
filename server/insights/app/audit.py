@@ -390,8 +390,7 @@ async def _answered(
     admin_of = await administered_namespaces(
         org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
     )
-    # An erasure's or a source purge's counts, to a caller from whom no row is hidden
-    # alone: no principal (auth off) and no audience.
+    # An erasure's or a source purge's counts go only to a request that reads every copy.
     reads_counts = reads_every_copy()
     rows = [
         AuditListRow(

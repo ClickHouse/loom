@@ -768,9 +768,10 @@ def test_a_principal_reads_the_purge_of_a_source_no_longer_listed_without_its_co
 def test_a_withheld_revocation_count_is_left_out_on_both_transports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a revocation's withheld counts reach the wire as null, over HTTP or MCP:
-    a client built when they were integers fails to decode a null, and reads a key left out
-    as its default. A count answered is sent."""
+    """Fails when a revocation's withheld counts reach the wire as null, over HTTP or over
+    an explained MCP call, which sends the answer's nulls as HTTP does: a client built when
+    they were integers fails to decode a null, and reads a key left out as its default. A
+    count answered is sent."""
     times = {k: v for k, v in _PURGE_TIMES.items() if k != "state"}
     answer = KnowledgeSourceListOutput(
         revoked_sources=[
@@ -798,12 +799,19 @@ def test_a_withheld_revocation_count_is_left_out_on_both_transports(
     args = {"org": IDENT["org"], "namespace": IDENT["namespace"]}
     over_http = wired.post(op, args)
     assert over_http.status_code == 200, over_http.text
-    over_mcp = wired.call(op, args)
+    over_mcp = wired.call(op, {**args, "explain": True})
     assert over_mcp["isError"] is False, over_mcp
-    for sent in (over_http.json(), over_mcp["structuredContent"]):
-        revoked = {r["name"]: r["revocation"] for r in sent["revoked_sources"]}
-        assert not {"removed", "purged", "deferred"} & set(revoked["withheld"])
-        assert revoked["counted"] == _PURGE_TIMES | _PURGE_COUNTED
+    sent = {"http": over_http.json(), "mcp": over_mcp["structuredContent"]}
+    revoked = {
+        (via, r["name"]): r["revocation"]
+        for via, body in sent.items()
+        for r in body["revoked_sources"]
+    }
+    withheld = {
+        via: {"removed", "purged", "deferred"} & set(revoked[(via, "withheld")]) for via in sent
+    }
+    assert withheld == {"http": set(), "mcp": set()}
+    assert all(revoked[(via, "counted")] == _PURGE_TIMES | _PURGE_COUNTED for via in sent)
 
 
 # Fails when a list reads the namespace's sources or their sync states from a replica
