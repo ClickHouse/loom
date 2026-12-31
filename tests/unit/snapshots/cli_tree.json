@@ -83184,6 +83184,7 @@
            "dests": [
             "help",
             "namespace",
+            "buckets",
             "to",
             "backup",
             "dry_run",
@@ -83234,6 +83235,21 @@
           },
           {
            "option_strings": [
+            "--buckets"
+           ],
+           "dest": "buckets",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the writer buckets to move, at the start or the end of one shard's range: a split, which spreads the namespace over one more shard (default: every bucket of a namespace on one shard)",
+           "metavar": "FIRST-LAST"
+          },
+          {
+           "option_strings": [
             "--to"
            ],
            "dest": "to",
@@ -83244,7 +83260,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "the target shard (default: the one a new namespace of the org goes to, of the others)",
+           "help": "the target shard (default: the one a new namespace of the org goes to, of those that hold none of the namespace)",
            "metavar": null
           },
           {
@@ -83275,6 +83291,125 @@
            "type": null,
            "required": false,
            "help": "set the namespace moving, copy its rows, point it at the target and drop the source copy (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        },
+        "buckets": {
+         "prog": "loom content buckets",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.content:_cmd_buckets"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "count",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the namespace to change",
+           "metavar": "ORG/NAMESPACE"
+          },
+          {
+           "option_strings": [
+            "--count"
+           ],
+           "dest": "count",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": true,
+           "help": "the new writer-bucket count",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "hand over every writer lease of the namespace and write its new bucket count (default: dry run)",
            "metavar": null
           },
           {
@@ -83628,6 +83763,7 @@
        "aliases_of": {
         "restore": "loom content restore",
         "move": "loom content move",
+        "buckets": "loom content buckets",
         "shard": "loom content shard",
         "status": "loom content status"
        },
@@ -83639,8 +83775,13 @@
         },
         {
          "dest": "move",
-         "help": "Move content namespace --namespace to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the source and target shards and the step a run goes on after.",
+         "help": "Move content namespace --namespace, or the range --buckets of its writer buckets, to shard --to while it serves: its rows copied to the target, its writers stopped for the last copy and its checks, its reads and writes pointed at the target, and the source copy dropped once a backup of the target taken after that holds it. A run started again goes on from its last finished step; one that ends before the drop says what it waits for. Dry run by default: prints the buckets, the source and target shards and the step a run goes on after.",
          "metavar": "move"
+        },
+        {
+         "dest": "buckets",
+         "help": "Change content namespace --namespace's writer-bucket count to --count: every writer lease of the namespace handed over on request, then the new count written, each shard keeping the same document keys. One shard takes 1 to 16 buckets; a namespace spread over shards a multiple of their count, at most 64 on any one. Dry run by default: prints the shard entries the new count gives.",
+         "metavar": "buckets"
         },
         {
          "dest": "shard",
