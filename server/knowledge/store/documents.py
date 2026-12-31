@@ -740,7 +740,7 @@ async def _said_by_authority(
             for name in {ranked[-1][0], target} & admitted.keys():
                 said.setdefault(name, set()).add(uri)
                 tags.setdefault(uri, []).extend(admitted[name].get("tags") or ())
-    return said, tags
+    return said, {uri: list(dict.fromkeys(t)) for uri, t in tags.items()}
 
 
 def held_addresses_sql(
