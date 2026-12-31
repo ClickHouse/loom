@@ -332,8 +332,8 @@ async def test_a_hand_made_decision_its_label_stores_apart_is_left_out_and_count
     team: Writes,
 ) -> None:
     """An unsealed row typed `decision` that names `r1#0` is the restorer's content with that
-    entry, so its label stores it in the target's derived shadow, where no typed record
-    pairs with it: it is left out and counted `skipped_kind_row_apart`, and no row of its
+    entry and with what x read, so its label stores it in the target's derived shadow, where
+    no typed record pairs with it: it is left out and counted `skipped_kind_row_apart`, and no row of its
     key is stored under the target or its shadow, while the plain row beside it restores."""
     w = team.w
     snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG})

@@ -18643,6 +18643,8 @@ def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _Bui
     apart from the reader's namespace: the writer of both namespaces finds it under the
     namespace it named, and the reader finds nothing of it. No answer names the stored
     name."""
+    from tests.integration.test_label_lapse_reads import _adopted_everywhere
+
     s = built_from
     page, text = "kb/pay-notes.md", "Quarterly pay notes for the review board."
     built = [{"namespace": s.secret_ns, "source_uri": s.secret_uri, "revision": 2}]
@@ -18652,6 +18654,9 @@ def test_a_page_built_from_an_unreadable_source_is_stored_apart(built_from: _Bui
     assert wrote.status_code == 200 and "~derived" not in wrote.text, wrote.text[:400]
 
     search = {"query": "quarterly pay notes review board", "top_k": 10}
+    # The process that stored the page's label set reads it at once, each other one when its
+    # copy of the shadow's sets ends.
+    _adopted_everywhere(time.monotonic())
     # Positive control: the writer reads every namespace the page was built from.
     mine = s.call(s.both, "knowledge.search", search)
     assert mine.status_code == 200 and "~derived" not in mine.text, mine.text[:400]
@@ -20099,7 +20104,7 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     no holder left; an admin of L alone reads none of the hold fields, nor a hold that
     confirms C's."""
     from tests.integration.test_erasure_legal_holds import _shadow_document
-    from tests.integration.test_label_lapse_reads import _skip_under_postgres
+    from tests.integration.test_label_lapse_reads import _adopted_everywhere, _skip_under_postgres
 
     _skip_under_postgres(control_plane_url)
     org = unique_org("leak-erasure-shadow")
@@ -20131,6 +20136,8 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
     ok(boss, "knowledge.add", namespace=c, source_uri=uri, content="Plan text.")
     _shadow_document(ch_client, org, c, uri, f"{label}#0")
+    # The set was stored past the server, whose processes may hold C's sets from before it.
+    _adopted_everywhere(time.monotonic())
     ok(boss, "memory.set", namespace=label, agent="a", memory_key="seed", value="A note.")
     placed = ok(
         boss,
@@ -20156,15 +20163,6 @@ def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
     # shadow's documents of every label set.
     assert erasure_counts.held_documents(ch_client, org, erasure) == (1, {(c, "H-1"): 1})
     waits = {"hold_id": "H-1", "namespace": c, "documents": 0, "turns": 0}
-    # The label set was stored past the server, which may hold C's sets from before it.
-    wait_until(
-        lambda: ok(boss, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"][
-            "counts_withheld"
-        ],
-        max_wait=30,
-        interval=1.0,
-        description="the shadow's label set read",
-    )
     for token in (boss, person("ada", [c, label], ["admin", "writer"])):
         status = ok(token, "erasure.status", erasure_id=erasure)
         assert status["counts_withheld"] is True, status
