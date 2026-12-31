@@ -39,6 +39,7 @@ from server.code.domain.extract.extractor_stamp import STAGES
 from server.code.domain.index.state import NAME_TABLE_KEY
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
+from server.core.ch import own_write_reads
 from server.core.errors import caller_text
 from server.llm import customer
 
@@ -375,16 +376,17 @@ async def resolve_owed_dependents(
         load_scope=scope,
     )
     try:
-        deps = await resolve_heal_dependents(
-            repo,
-            cfg,
-            head,
-            changes,
-            result=result,
-            stop_after=stop_after,
-            reraise=True,
-            at_head=at_head,
-        )
+        with own_write_reads():  # as `settled_changes`: the record is cleared after the step
+            deps = await resolve_heal_dependents(
+                repo,
+                cfg,
+                head,
+                changes,
+                result=result,
+                stop_after=stop_after,
+                reraise=True,
+                at_head=at_head,
+            )
     except Exception:  # recorded in result.errors; the record stays
         if reraise:
             raise
