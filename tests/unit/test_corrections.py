@@ -1817,7 +1817,7 @@ async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
     item = {"item": "i1", "target": {"memory_key": "definition/returns"}}
     written = SimpleNamespace(memory_id="m1", version=1, content_sha256="b" * 64)
     await corrections_apply._promote(row, item, written)
-    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, 2)
+    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, revision=2)
     rows += emitted
     assert [r.get("single_user", False) for r in rows] == [single_user] * 3
 

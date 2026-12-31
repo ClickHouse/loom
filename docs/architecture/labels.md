@@ -1353,12 +1353,21 @@ below). The out-of-date memories that `namespace.validate`, `memory.health`, a s
 start's slot and an instructions plan list (`event_ref_reads.marked_memories`) are found by
 the refs read above, which holds before it reads. The link read of a search hit's
 annotation, of the hits a session start lists and of `memory.ask`'s code grounding
-(`code_links.live_links`, through `code_link_reads._hit_links`) runs before any hold. It
-reads at the identities of served hits, so it takes no row a label hides, but the links it
-finds into repositories the caller may not read, and those of another memory id at the same
-identity, which the answer leaves out, decide whether `served_heads` runs after it: where
-`served_heads` holds the request's figures back, the answer's `Server-Timing` and ledger row
-tell such a link from none.
+(`code_links.live_links`, through `code_link_reads._hit_links`) decides the same way, by the
+scope of the hits' targets and the org, before it reads. The link table carries no label
+column, and the read finds the links at the hits' keys through the key's index in every
+namespace and repository before the hits' identities narrow them: the rows and bytes it
+reads grow with the links at those keys of other namespaces' memories, a derived shadow's
+among them. The links it keeps that the answer leaves out, those into repositories the
+caller may not read and those of another memory id at the same identity, decide whether
+`served_heads`, `readable_namespaces` and `code_change_policies` run after it. Reading links
+only into repositories the caller may read would leave the shadow's links at the key in the
+read, so the read keeps every repository and holds instead. In an org that holds no labelled
+row the request holds nothing back: there the rows and bytes the read takes still grow with
+the links at the hits' keys of namespaces the caller does not read, and whether
+`served_heads`, `readable_namespaces` and `code_change_policies` run still tells a served
+memory's link into a repository the caller may not read, or another memory id's link at its
+identity, from none.
 The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows
@@ -2025,13 +2034,26 @@ The other labelled tables follow the same placement:
   every earlier version under each. The head a read by key serves today (`served_head`)
   is picked as the live read picks one: of the heads neither deleted nor past their own
   expiry, a served one first, then the newest; where none is, in the same order over
-  every head. A version's `since` is dated against that head and its name's bounds. A
-  version is superseded at the first version above it that ends it: under its own name any
-  version, and under each other name whose head the check serves, the first a read by key
-  would serve in its place: one the caller may read, not a delete, and of a served status
-  where the version is one. So after a rollback that left a live head under each name, the
-  older one answers `changed`, superseded at the newer one's write, whichever name's head a
-  later write makes the one served today. Where the head check does not serve that head's
+  every head. A version's `since` is `deleted` where a delete that ended the key lies
+  above it: a delete under one name ends the key only where no other name's version then
+  was one the caller may read that is not a delete (`domain.past_time.key_delete`), as the
+  live read then found none, so a person's delete of their kept version, or the tombstone
+  a labelled rewrite leaves on the version it moved away from, ends only its own name's
+  versions. A version the caller may not read counts there as no version, and each name's
+  places are read from its whole history (`KeyBounds.turns`). Otherwise `since` is dated
+  against that head and its name's bounds. A version is superseded at the first time its
+  key moves off it: under its own name when any version above it counts, and under each
+  other name whose head the check serves when the first a read by key would serve in its
+  place counts: one the caller may read, not a delete, and of a served status where the
+  version is one. Each version is placed at the time it counts from
+  (`domain.past_time.counts_from`), a judged retirement at its `invalid_at`, and one that
+  a newer version of its name, or the version at the bound, overtook before then is never
+  its name's version. A name whose page of versions holds none that counts at the bound
+  answers for the key as cut where a version below the page could be picked over the
+  version the other name serves (`app.past_time._cut_below`). So after a rollback that
+  left a live head under each name, the older one answers `changed`,
+  superseded at the newer one's write, whichever name's head a later write
+  makes the one served today. Where the head check does not serve that head's
   name, the key answers as that name does, `pending`, `not_retained` or as a key that never
   existed, and the history lists none of its names. Where it serves that name but another
   name's head is above that name's history and its life began by the bound, within the
@@ -2059,7 +2081,14 @@ The other labelled tables follow the same placement:
   versions under each name apart, keeps a name only where its head is one the caller may
   read and passes the head check, and takes at each bound the version a read by key picks
   there; the name of the head a read by key serves today decides whether the key is listed.
-  So after a labelled rewrite moves a key to the other name, `memory.get`, `memory.list`
+  It reads a change as `restored` only past a delete that ended the key, as a read by key
+  dates `since`, and dates a change to another name's version no earlier than when that
+  version last began to be picked over the other name's (`ChangedKey.took_effect`). A
+  search at a past time reduces each name's versions apart too, leaves out a name whose
+  newest version the caller may not read (another person's kept version, which it does not
+  read, is never that version), carries the head of the name a read by key picks, and
+  leaves out a key only past a delete that ended it (`past_time_search.as_of_set`). So
+  after a labelled rewrite moves a key to the other name, `memory.get`, `memory.list`
   and `memory.changes` agree on it. The feed compares two versions the condition admits and
   counts only those; the reads that end its spans and name the keys it touched test each
   version under the whole condition, so a key that holds only versions the caller cannot
