@@ -33470,28 +33470,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_code_lesson_links_figures.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1272. **A namespace's counted edges count only out of a key that holds a live row the
-      caller reads** (no migration, no setting, no stored form, no wire field;
-      `operator_edges.any_counted_edge`). N reads whether the namespace holds a counted
-      edge out of a key that holds a live row inside the request's read scope that its
-      label condition admits, under the namespace's name or its derived shadow's. N-1 reads
-      whether it holds any counted edge. So while both serve, `memory.health` can answer
-      `upstream_edges` true, and `upstream_flagged_lower_bound` true when no time is left
-      for the count, on N-1 alone, and `namespace.worklist` can walk the namespace and
-      answer its `upstream_changed` kind capped on N-1 alone, by an edge out of a key whose
-      only rows the caller cannot read or does not hold live: a labelled decision or record
-      in the shadow, a row carrying a removal the caller does not hold, another user's row
-      under a token bound below the namespace, a deleted row, or no row. Where no row can
-      be hidden from the request (an org that holds no labelled row, read by a request not
-      bound below the namespace) N sends the statement N-1 sends. Elsewhere N's read grows
-      with the namespace's rows, about 1,000,000 rows and 160 ms at 1,000,000 memories,
-      and in an org that may hold a labelled row N holds the request's store figures back
-      for it, as the walk's own reads do, so a `namespace.worklist` whose walk N-1 skipped
-      can carry no `ch` part in `Server-Timing` and no `out_ch_*` in its ledger row on N
-      where N-1 reports them. Both builds read the same rows and write none, so a rollback
-      needs no step, and the upgrade needs no operator step. `tests/unit/test_operator_edges_reads.py` and
-      `tests/unit/test_event_ref_reads.py` check N's side; the mixed-version gate does not
-      check this rule.
+1272. **The worklist's walk and `memory.health`'s `upstream_edges` take no edge out of a
+      key whose rows the caller cannot read** (no migration, no setting, no stored form, no
+      wire field; `operator_edges.any_counted_edge`, `window_end`, `counted_edge_window`,
+      `edges_into`, `upstream_worklist._check_bound`). Where a row may be hidden from the
+      request (an org that may hold a labelled row, or a request bound below the
+      namespace), N's check of whether the namespace holds a counted edge, the walk's
+      window bound, a window's edges and the edges into the key `upstream_key` names take
+      only the edges out of a key that holds a live row inside the request's read scope
+      that its label condition admits, under the namespace's name or its derived shadow's;
+      N-1 takes every counted edge. So while both serve, by an edge out of a key whose only
+      rows the caller cannot read or does not hold live (a labelled decision or record in
+      the shadow, a row carrying a removal the caller does not hold, another user's row
+      under a token bound below the namespace, a deleted row, or no row), `memory.health`
+      can answer `upstream_edges` true and `upstream_flagged_lower_bound` true on N-1
+      alone, and `namespace.worklist` can walk on N-1 alone, answer `upstream_changed`
+      capped where that edge's upstream fills a window's prefilter of 2,000 keys, and
+      leave out a note N lists where that upstream displaces another key from it; the two
+      builds can also end a window at different keys. Elsewhere N sends the statements N-1
+      sends. N's judged statements read the namespace's rows under FINAL: about 10,000,000
+      rows and 200 to 240 ms at 10,000,000 memories, whatever the number of edges, and
+      about 10 ms where the namespace holds no counted edge, where N-1 reads edges alone in
+      about 15 ms. N sends the check within what is left of the op's budget less the margin
+      the reads after it keep, and a check cut short answers `upstream_edges` null with
+      `upstream_unavailable` in `memory.health` and the kind unavailable in
+      `namespace.worklist`, where N-1 ran it to its class bound; a `memory.health` call
+      with no budget left for the check answers null on N where N-1 answered a floor. In an
+      org that may hold a labelled row N holds the request's store figures back for these
+      reads, as the walk's own reads do, so a call whose other reads keep its figures,
+      such as a `namespace.worklist` count of the `upstream_changed` kind alone, carries no
+      `ch` part in `Server-Timing` and no `out_ch_*` in its ledger row on N where N-1
+      reports them. Under the Postgres authority both builds judge ClickHouse's copy, so on
+      N a row whose head took a removal or moved into the shadow still counts until its
+      revision is published. Both builds read the same rows and write none, so a rollback
+      needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_operator_edges_reads.py`, `tests/unit/test_upstream_worklist.py`,
+      `tests/unit/test_upstream_name_lists.py` and `tests/unit/test_event_ref_reads.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -3,8 +3,10 @@
 answers an edge once out of its authors' rows (`collapse`). The paged reads read every
 page of a key slice, each from the cursor at the last page's last author row, at most
 `EDGE_KEYS` keys a slice, so no status is derived from part of a hypothesis's edges. On
-clickhouse-local, whether the namespace holds a counted edge counts only an edge out of a
-key that holds a live row the request reads (`any_counted_edge`)."""
+clickhouse-local, whether the namespace holds a counted edge, where a window of the
+worklist's walk ends, the edges of a window and the edges into a key the worklist is asked
+about count only an edge out of a key that holds a live row the request reads
+(`_served_only`)."""
 
 from __future__ import annotations
 
@@ -49,7 +51,9 @@ def _row(**over: Any) -> dict[str, Any]:
     [
         lambda ch: operator_edges.counted_edges("o", "n", ["decisions/db"], ch=ch),
         lambda ch: operator_edges.edges_into("o", "n", ["assumption/pg"], ch=ch),
-        lambda ch: operator_edges.counted_edge_window("o", "n", after="", end=None, ch=ch),
+        lambda ch: operator_edges.counted_edge_window(
+            "o", "n", after="", end=None, scope=WHOLE_NAMESPACE, ch=ch
+        ),
         lambda ch: operator_edges.evidence_into("o", "n", ["assumption/pg"], ch=ch),
     ],
     ids=["counted_edges", "edges_into", "counted_edge_window", "evidence_into"],
@@ -369,7 +373,7 @@ async def test_the_check_holds_the_store_figures_back_where_labels_may_be() -> N
     may hold a labelled row the request's store figures are held back, as a read at keys
     holds them."""
     _labels(LabelScope(targets=("n",), unheld={"n": (LAPSED,)}))
-    ch, work = RecordingCH().on("FROM loom.memory FINAL", []), request_work.RequestWork()
+    ch, work = RecordingCH().on("FROM loom.operator_edges", []), request_work.RequestWork()
     with request_work.bind(work):
         assert await operator_edges.any_counted_edge("o", "n", scope=OWN_USER, ch=ch) is False
     assert work.store_parts_withheld
@@ -399,9 +403,76 @@ async def test_where_no_row_can_be_hidden_the_edges_alone_are_read() -> None:
         await operator_edges.any_counted_edge("o", "n", scope=scope, ch=ch)
         (call,) = ch.calls
         sent[name] = " ".join(call.sql.split())
-    assert sent["plain"].startswith("SELECT 1 AS found FROM loom.operator_edges PREWHERE")
-    assert sent["plain"].endswith("LIMIT 1") and "loom.memory" not in sent["plain"]
-    assert sent["narrowed"].startswith("SELECT 1 AS found FROM loom.memory FINAL")
+    assert all(
+        sql.startswith("SELECT 1 AS found FROM loom.operator_edges PREWHERE")
+        and sql.endswith("LIMIT 1")
+        for sql in sent.values()
+    )
+    assert "loom.memory" not in sent["plain"]
+    assert "FROM loom.memory FINAL" in sent["narrowed"]
     assert "user_id = {scope_uid:String}" in sent["narrowed"]
-    assert sent["labelled"].startswith("SELECT 1 AS found FROM loom.memory FINAL")
-    assert sent["labelled"].endswith("use_index_for_in_with_subqueries_max_values = 1000")
+    # Only an empty set of keys is handed the index: it prunes no granule of the
+    # namespace, and analysing it costs more than the scan.
+    assert "use_index_for_in_with_subqueries_max_values = 1)" in sent["labelled"]
+
+
+async def _walk_reads(
+    rows: list[str], label: LabelScope, scope: ReadFilters = WHOLE_NAMESPACE
+) -> tuple[str | None, list[str], list[str]]:
+    """The worklist walk's edge reads of `n` over `rows` under `label` and the read
+    `scope`, a row the request reads at `k2` beside them: where a window of one edge row
+    ends, and the source keys of the window's edges and of the edges into `up`."""
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"), clickhouse_local.ddl("operator_edges"), _head("k2"), *rows
+    )
+    _labels(label)
+    end = await operator_edges.window_end("o", "n", after="", rows=0, scope=scope, ch=ch)
+    window = await operator_edges.counted_edge_window(
+        "o", "n", after="", end=None, scope=scope, ch=ch
+    )
+    into = await operator_edges.edges_into("o", "n", ["up"], scope=scope, ch=ch)
+    return end, sorted(e.from_key for e in window), sorted(e.from_key for e in into)
+
+
+@local_clickhouse
+@pytest.mark.parametrize("form", sorted(HIDDEN))
+async def test_the_walk_takes_no_edge_out_of_a_key_whose_rows_are_hidden(form: str) -> None:
+    """Fails when the worklist's walk takes an edge out of a key whose only row the request
+    may not read into a window, into the edges into a key it is asked about, or into
+    where a window ends: its prefilter would count that edge's upstream, which can fill
+    it and cap the answer, and would date the upstream's change from that edge. The reads
+    answer as where the row and its edge were never written, while a request that reads
+    the row walks its edge."""
+    row, hiding, reading, scope = HIDDEN[form]
+    shown = [_head("k3", user=scope.user_id or "-"), _edge("k3")]
+    assert await _walk_reads([row, _edge("k1"), *shown], hiding, scope) == (
+        "k3",
+        ["k3"],
+        ["k3"],
+    )
+    assert await _walk_reads(shown, hiding, scope) == ("k3", ["k3"], ["k3"])
+    assert await _walk_reads([row, _edge("k1"), *shown], reading) == (
+        "k1",
+        ["k1", "k3"],
+        ["k1", "k3"],
+    )
+
+
+async def test_a_window_bound_is_judged_only_where_the_window_would_end() -> None:
+    """The bound's judged read runs only past a read of every edge row that finds a window
+    ending: a namespace with fewer edge rows than a window takes one statement, as where
+    no row can be hidden from the request. The edges into a key read with no scope take
+    every edge, as `memory.backlinks` and a move read them."""
+    _labels(LabelScope(targets=("n",), unheld={"n": (LAPSED,)}))
+    ch = RecordingCH().on("FROM loom.operator_edges", [])
+    end = await operator_edges.window_end(
+        "o", "n", after="", rows=100_000, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert end is None and len(ch.calls) == 1
+    assert "loom.memory" not in ch.calls[0].sql
+    ch = RecordingCH().on("FROM loom.operator_edges", [{"from_key": "k9"}])
+    await operator_edges.window_end("o", "n", after="", rows=1, scope=WHOLE_NAMESPACE, ch=ch)
+    assert [("loom.memory" in c.sql) for c in ch.calls] == [False, True]
+    ch = RecordingCH().on("FROM loom.operator_edges", [])
+    await operator_edges.edges_into("o", "n", ["up"], ch=ch)
+    assert "loom.memory" not in ch.calls[0].sql

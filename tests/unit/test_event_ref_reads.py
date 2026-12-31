@@ -732,7 +732,7 @@ async def test_memory_health_answers_alike_with_and_without_a_memory_the_labels_
 
     monkeypatch.setattr(reads, "_NAMESPACE_REFS", 2)
     # no time is left for the upstream count: only whether an edge may raise a note decides
-    monkeypatch.setattr(upstream_worklist, "request_time_left_s", lambda op: 0.0)
+    monkeypatch.setattr(upstream_worklist, "HEALTH_SLICE_S", 0.0)
     _grants(monkeypatch, {})
     Mirror(monkeypatch)
 
