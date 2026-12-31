@@ -40,6 +40,7 @@ from server.core.ch import CHClient, query_tag
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.identity.app import namespace, namespace_snapshot
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import conflicts, namespace_types, write
 from server.memory.app.namespace_types import TypeConfig
 from server.memory.domain.conflicts import WriteConfig
@@ -158,7 +159,9 @@ async def test_register_commits_the_types_and_every_read_answers_from_postgres(
         ns_row = {"conflict_threshold": 0.9}
         assert await conflicts._resolve_threshold(org, "team", "fact", ns_row=ns_row) == 0.5
         assert await conflicts._resolve_threshold(org, "team", "note", ns_row=ns_row) == 0.9
-        new_row = SimpleNamespace(org=org, namespace="team", clear_expiry=False, ttl_seconds=None)
+        new_row = MemorySetInput(
+            org=org, namespace="team", agent="a", memory_key="k", value="a new row"
+        )
         expires = await write._set_expiry(new_row, None, _done(WriteConfig()), "fact")
         assert expires is not None
         assert timedelta(days=29) < expires - datetime.now(UTC) <= timedelta(days=30)
