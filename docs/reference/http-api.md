@@ -589,9 +589,9 @@ Loom omits the database details from `Server-Timing` if the request:
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
-- resolves a document's `decisions:` entries, or reads the decisions a document names, for a
-  caller whose read scope is narrowed to a user or a session
-  ([decision states](../architecture/decision-lineage.md#a-decisions-version-and-digests));
+- reads below the whole namespace, whatever it reads: a token pinned to a user, an
+  `own_user` or `own_session` read scope, an audience that narrows the read, or a scope that
+  does not resolve ([the request ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows));
 - calls `cost.summary` with `compute` among its `measures`;
 - reads memory by key, id or working-memory block, or the source links of the memories
   search hits name (`memory.search`'s evidence support and `bodies: "source"`, `memory.ask`'s
@@ -613,7 +613,7 @@ Loom omits the database details from `Server-Timing` if the request:
   address ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
-narrowed or marked request. The row of a held request, one that Loom omits them for in the
+marked request. The row of a held request, one that Loom omits them for in the
 list above, leaves out the statement figures too and holds `store_parts_withheld = "true"`,
 and `cost.summary` counts its compute only for an org admin
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its

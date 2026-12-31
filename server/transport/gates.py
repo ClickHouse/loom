@@ -86,7 +86,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads. Under a narrowed
   audience it reads the rows of no one user (`user_id` `-`), and refuses a call that
-  names a user's rows or an op that cannot keep its answer inside that scope.
+  names a user's rows or an op that cannot keep its answer inside that scope. A scope
+  below the whole namespace, or one that does not resolve, holds the request's store
+  figures back before any statement of the handler.
 - `per_item`: the per-item scope (`server.core.per_item_scope`), resolved once from the
   op's census class, the call's `include_per_item`, the client's build and the automatic
   mark, and bound for the handler's reads; `handled` puts its `applied` entry in the
@@ -1157,7 +1159,16 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     a read op (`SCOPED_OPS`) and for an op that would otherwise write or count as user '-'
     (`_would_act_as_nobody`); any other op is admitted and its first memory read raises or
     is not made. An op that cannot keep its answer inside a narrowed scope is refused with
-    AuthInsufficientError."""
+    AuthInsufficientError.
+
+    A request whose scope is narrowed to a user or a session, one under an audience that
+    narrows the read, and one whose scope does not resolve hold their store figures back
+    (`request_work.withhold_store_parts`), decided here by the scope alone, before any
+    statement of the handler: the tables sort by agent before user and session, so the
+    granules that hold the caller's rows hold other users' rows beside them, and a read
+    that keeps to the scope reads those too. Its ledger row and the compute
+    `cost.summary` counts would grow with rows the caller may not read, as `Server-Timing`
+    would (`http.server_timing_header`)."""
     from server.core.errors import AuthInsufficientError
     from server.identity.domain.read_scope import (
         SCOPED_OPS,
@@ -1177,6 +1188,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
         narrowed = result.narrowed
     except (AuthInsufficientError, IdentityIncompleteError) as e:
         result, narrowed = e, True
+    if narrowed or reach.narrowed():
+        request_work.withhold_store_parts()
     if reach.narrowed():
         result = _audience_read_scope(op, auth, input_obj, result)
     bind_request_read_filters(auth, result)

@@ -32241,22 +32241,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_list_change_watermark.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1227. **A scan of a namespace's rows under a read scope narrowed to a user or a session
-      holds the request's store figures back** (no migration, no setting, no stored form,
-      no wire field; `reads.list_by_namespace`, `reads.count_by_namespace`,
-      `reads.namespace_version`, `reads._hold_narrowed`). N holds back the statement count,
-      rows and bytes read of a request whose read scope is narrowed to a user or a session
-      once it lists or counts a namespace's rows or reads its change watermark: a
-      `memory.list` by recency, its counts and its poll, the listings of `context.pack` and
-      the tiers of a search. The granules that hold the caller's rows hold other users'
-      rows beside them, and these reads take them too. Its ledger row carries no `out_ch_*`,
-      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`, and `cost.summary`
-      counts its compute only for an org admin; its `Server-Timing` carries no `ch` or `pg`
-      part on either build. N-1 decides the hold by the label scope and the org alone, so
-      while both builds serve, the figures and compute N-1 reports for such a request in an
-      org that holds no labelled row still grow with another user's rows in those granules.
-      Both builds answer the same body and write the same rows. A rollback needs no step.
-      `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
+1227. **A request whose read scope is narrowed to a user or a session holds its store
+      figures back, whatever it reads** (no migration, no setting, no stored form, no wire
+      field; `gates.read_scope`). N holds back the statement count, rows and bytes read of
+      every request whose read scope is narrowed to a user or a session, is narrowed by an
+      audience or does not resolve, decided as the transports resolve the scope, before
+      any statement, over HTTP and MCP alike: the granules that hold the caller's rows hold
+      other users' rows beside them, and its reads take them too. Its ledger row carries no
+      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` and holds
+      `store_parts_withheld`, and `cost.summary` counts its compute only for an org admin;
+      its `Server-Timing` carries no `ch` or `pg` part on either build. N-1 holds them back
+      for such a request only around its decision reads or where its label scope and the
+      org decide so, so while both builds serve, the figures and compute N-1 reports for a
+      narrowed `memory.list`, key read, search or other read in an org that holds no
+      labelled row still grow with another user's rows in those granules. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
+      `tests/unit/test_narrowed_request_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
 ## What checks them

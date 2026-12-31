@@ -1097,8 +1097,7 @@ the caller is not served, so no such write moves their key: whether a list count
 and the statements and timings its answer reports, follow no write to a row the caller is
 not served, beyond the order in which the bounded cache of counts drops its entries, which
 other callers' keys move. A request whose read scope is narrowed to a user or a session
-reports none of the store figures of these reads: the granules they read hold other users'
-rows beside its own (`reads._hold_narrowed`).
+reports no store figure at all ([the request ledger](#the-request-ledger-of-labelled-rows)).
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
@@ -1357,23 +1356,8 @@ the search). Each holds the figures back where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`). A scan under the plain filter of its target holds
 them back there too, as a read at keys does: the granule that holds the target's last rows
 holds its shadow's first rows once their parts merge. In an org that holds no labelled row
-it keeps its figures, except a scan the next paragraph names.
-
-A scan of a namespace's rows that keeps to a read scope narrowed to a user or a session
-holds the figures back too, whatever the org holds: `reads.list_by_namespace` with its
-preview, `count_by_namespace` and `namespace_version` (`reads._hold_narrowed`), so
-`memory.list`'s page by recency, its counts and its change watermark, the listings of
-`context.pack` and the tiers of a search. The table sorts by agent before user and
-session, so the granules that hold the caller's rows hold other users' and sessions' rows
-beside them, and the user and session condition prunes no row inside a granule: the rows
-and bytes read grow with rows outside the read scope. The scope decides before the
-statement, whatever it finds.
-`readable_shadow_version` runs only for a scope that reads a set of the shadow, which holds
-the figures back by itself. A request narrowed below the whole namespace carries no `ch` or
-`pg` part in `Server-Timing` in any case; after such a read its ledger row carries no
-statement count, rows or bytes read either, and `cost.summary` counts its compute for an
-org admin alone. A scope that reads the whole namespace keeps its figures where labels
-allow.
+it keeps its figures, unless its request is narrowed to a user or a session ([the request
+ledger](#the-request-ledger-of-labelled-rows)).
 
 The reports and passes that scan a namespace decide the same way, before their first
 statement, whatever their reads find. `memory.inspect`'s views, `memory.outline`'s rows by
@@ -4635,6 +4619,21 @@ request's statements, which carry its call tag alone, counts only for an org adm
 org (`usage_measures.compute_sql`), since a viewer could otherwise read what the hidden
 rows cost
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
+
+A request whose read scope is narrowed to a user or a session, one under an audience that
+narrows its reads and one whose read scope does not resolve hold their store parts back
+too, whatever they read, decided once as the transports resolve the scope
+(`gates.read_scope`), before any statement, from the scope alone. `loom.memory` and the
+tables beside it sort by agent before user and session, so the granules that hold the
+caller's rows hold other users' and sessions' rows beside them, and a read that keeps to
+the scope by a user or a session condition reads those too: no condition prunes inside a
+granule. Whatever such a request reads, a list by recency or by score, its counts and its
+change watermark, a key read, a search leg or a decision read, the rows and bytes it reads
+can grow with another user's row in those granules while its answer stays the same. So its
+row keeps none of its statements' figures and holds `store_parts_withheld = "true"`,
+`cost.summary` counts its compute for an org admin alone, and its `Server-Timing` has no
+`ch` or `pg` part. A request that reads the whole namespace keeps its figures where its
+label scope and the org allow.
 
 A request touched a labelled row when it noted one (`audit_label.note`, the same rows an
 audit row takes labels from, `request_work.note_labelled_row`) or when its served record
