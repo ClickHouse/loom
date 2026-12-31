@@ -52,6 +52,7 @@ from server.auth.passwords import (
     hash_password_off_loop,
 )
 from server.core import (
+    absorbs_here,
     governance_journal,
     grant_cache,
     leases,
@@ -279,13 +280,29 @@ def _signup_gate(*, invited: bool = False) -> None:
         )
 
 
-async def _org_signup_gate(org: str) -> None:
+async def _org_signup_gate(org: str, *, invited: bool = False) -> None:
     """An org whose people sign in through its own identity provider takes no sign-up
-    (`login.sso_only_refusal`)."""
+    (`login.sso_only_refusal`). Under the ClickHouse authority a sign-up waits (503) while
+    an absorb begun here brings the org and has not landed it: each of the absorb's passes
+    deletes the org's rows here as its own copies (`absorbs_here`). A sign-up through an
+    invitation link reads no claim, so a made-up link learns nothing of its org: a live
+    invitation is a row of its org here, which an absorb's checks refuse."""
     from server.auth.login import sso_only_refusal
 
     if refusal := await sso_only_refusal(org):
         raise HTTPException(status_code=404, detail={"code": "SELF_SIGNUP_SSO", "message": refusal})
+    # Loom Lite and a cell run no absorb pass, and under the Postgres authority a pass
+    # refuses the rows of its orgs it finds rather than deleting them.
+    if invited or pg.enabled() or settings.cell or settings.storage == "chdb":
+        return
+    if await absorbs_here.unlanded(get_client(), [org]):
+        raise BackendUnavailableError(
+            f"an absorb from another deployment brings org {quoted_name(org)} here and has "
+            "not landed it: sign up once it lands",
+            operation="org_directory",
+            retry_after_s=60,
+            retryable=True,  # nothing was written
+        )
 
 
 @router.post("/v1/auth/self-signup", response_model=SelfSignupOutput)
@@ -293,7 +310,7 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     set_query_tag("auth.self_signup")  # these routes are not under the transports
     _signup_gate(invited=bool(input.invite))
     org = _link_org(input.org or "") if input.invite else signup_org(input.org)
-    await _org_signup_gate(org)
+    await _org_signup_gate(org, invited=bool(input.invite))
     namespace = claimable_namespace(input.namespace)
     if not await human_signups.allow(client_address(request)):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
@@ -839,6 +856,9 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
         # Creates nothing, so the per-address limit does not apply.
         return await _single_user_agent(input, request)
     _signup_gate()
+    # Before the per-address limit, as for a person: a sign-up told to wait counts nothing.
+    org = signup_org(input.org)
+    await _org_signup_gate(org)
     if not await _agent_signups.allow(client_address(request)):
         raise _rate_limited(f"at most {AGENT_SIGNUPS_PER_HOUR} agent sign-ups per address per hour")
     namespace = agent_namespace(input.name)
@@ -860,8 +880,6 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
                 "message": "name cannot hold a NUL character or a lone surrogate",
             },
         )
-    org = signup_org(input.org)
-    await _org_signup_gate(org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one).
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)

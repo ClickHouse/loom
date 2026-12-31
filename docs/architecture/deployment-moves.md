@@ -473,8 +473,10 @@ instead of replacing:
   SharedMergeTree and on one server; on a self-managed ReplicatedMergeTree cluster a
   replica can miss a claim no quorum wrote (`loom doctor`'s `replica_consistency` line).
   An import or a merge into such an org, and an org created or signed up under its name,
-  are refused as well (`server/core/absorbs_here.py`). Two cases are not: an import that
-  checked before the absorb's claim and writes after the pass's second check, and N-1,
+  are refused as well, and under the ClickHouse authority a sign-up into it with no
+  invitation link waits until it lands (503): an invitation is a row of its org, which the
+  checks refuse (`server/core/absorbs_here.py`). Two cases are not: an import or a sign-up
+  that checked before the absorb's claim and writes after the pass's second check, and N-1,
   serving beside N while a rollout runs a `--live` pass, whose `org.create`, sign-up and
   import worker read no absorb's claim: no import, merge, org create or sign-up names the
   orgs of an absorb under way. Rows of orgs new here collide with none: ids are random,

@@ -16,6 +16,7 @@ from fastapi import HTTPException
 import server.auth.self_signup as ss
 from server.auth import login
 from server.auth.jwt import verify_token
+from server.core.errors import BackendUnavailableError
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -25,9 +26,17 @@ from tests.unit.oauth_store_fake import password_sessions
 class _CH:
     def __init__(self) -> None:
         self.inserts: list[str] = []
+        # The rows of `absorbs_here.unlanded`'s read: absorbs begun here and not landed.
+        self.absorbs: list[dict[str, Any]] = []
+        self.claim_reads = 0
 
     async def query_one(self, sql: str, params: Any = None) -> Any:
         return {"n": 0} if "count()" in sql else None
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        assert "loom.move_partitions" in sql
+        self.claim_reads += 1
+        return self.absorbs
 
     async def insert(self, table: str, *a: Any, **k: Any) -> None:
         self.inserts.append(table)
@@ -296,6 +305,53 @@ def test_signup_cannot_pick_another_org(ch: _CH, org: str) -> None:
 
 def test_the_signup_org_itself_may_be_named(ch: _CH) -> None:
     assert _signup(org="dev").org == "dev"
+
+
+_ABSORB = {"move_id": "absorb:d2:dev", "orgs": '["dev"]', "source": "http://team-b:8123/loom"}
+
+
+def test_a_sign_up_waits_while_an_absorb_brings_its_org(ch: _CH, auth_attempts: Any) -> None:
+    """Each pass of an absorb begun here and not landed deletes the rows of the orgs it
+    brings here as its own copies, so a sign-up into one waits: 503 with the wait, nothing
+    written and no attempt counted, so the resend after the wait is not spent on the limit.
+    An absorb of another org leaves sign-ups open."""
+    ch.absorbs = [_ABSORB]
+    with pytest.raises(BackendUnavailableError) as ei:
+        _signup()
+    detail = ei.value.to_detail()
+    assert (ei.value.status_code, detail["retry_after_s"], detail["retryable"]) == (503, 60, True)
+    assert detail["message"] == (
+        "an absorb from another deployment brings org 'dev' here and has not landed it: "
+        "sign up once it lands"
+    )
+    assert ch.inserts == [] and auth_attempts.rows == []
+    ch.absorbs = [{**_ABSORB, "orgs": '["beta"]'}]
+    assert _signup().subject == "eve" and ch.claim_reads == 2
+
+
+@pytest.mark.parametrize(
+    "where", ["an invitation link", "the Postgres authority", "Loom Lite", "a cell"]
+)
+def test_where_no_absorb_deletes_a_sign_up_no_claim_is_read(
+    monkeypatch: pytest.MonkeyPatch, ch: _CH, where: str
+) -> None:
+    """Under the Postgres authority an absorb's pass refuses the rows of its orgs it finds
+    and never deletes them, and Loom Lite and a cell run no pass, so their sign-ups read no
+    claim. Nor does a sign-up through an invitation link, so a made-up link learns nothing
+    of its org: a live invitation is a row of its org here, which an absorb's checks
+    refuse."""
+    from server.core import pg
+    from server.settings import settings
+
+    ch.absorbs = [_ABSORB]
+    if where == "the Postgres authority":
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+    if where == "Loom Lite":
+        monkeypatch.setattr(settings, "storage", "chdb")
+    if where == "a cell":
+        monkeypatch.setattr(settings, "cell", "c1")
+    asyncio.run(ss._org_signup_gate("dev", invited=where == "an invitation link"))
+    assert ch.claim_reads == 0
 
 
 @pytest.mark.parametrize(

@@ -4,9 +4,9 @@ copies a row of them, and until its cutover lands (its `loom.deployment_moves` r
 target reads `moved`) each of its passes deletes those orgs' rows here as its own copies.
 A row of one of those orgs that anything else writes here is deleted by its next pass, so
 an import into one, an org created or signed up under one's name, a start's row or an org
-admin row written for one and another absorb of one refuse
-(docs/architecture/deployment-moves.md). The absorb's own checks and the server's read the
-claims with the one statement below."""
+admin row written for one and another absorb of one refuse, and under the ClickHouse
+authority a sign-up into one waits (docs/architecture/deployment-moves.md). The absorb's own
+checks and the server's read the claims with the one statement below."""
 
 from __future__ import annotations
 
