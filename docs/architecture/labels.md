@@ -876,6 +876,11 @@ head, and stays open while each name holds one, and it is filed, shown and decid
 newest shared head its caller reads, which the request notes. A person's kept version,
 which keeps the memory's id beside the shared one
 ([kept versions](#kept-versions-and-sharing)), is left out of each.
+The rows at a kind's keys (`reads.kind_heads`) read the heads of the namespace and of each
+shadow the request reads under the Postgres authority too, under the condition their
+ClickHouse statement takes, rendered on `loom.memory` with no version a publication
+request lets in (`pg_memory.readable_key_heads`), so a key's kept version and its shared
+one are two of them under either authority.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it

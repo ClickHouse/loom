@@ -30612,6 +30612,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_restore_hidden_document.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1168. **The rows at a kind's keys are read in the shadow the reader reads under the
+      Postgres authority** (no migration, no setting, no stored form, no wire field).
+      Under the Postgres memory authority N reads `reads.kind_heads` from the heads of the
+      namespace and of each derived shadow the request's label scope reads, under the
+      condition the ClickHouse statement takes, rendered on `loom.memory` with no version
+      a publication request lets in (`pg_memory.readable_key_heads`). N-1 reads the
+      namespace's heads alone, so a labelled row its caller reads, the caller's own
+      included, answers there as one that is not stored: `memory.set_aside` does not find
+      such a row, `experiment.record` writes no outcome edge to a hypothesis stored in the
+      shadow, `memory.link` stores an outcome over a planned experiment stored there that
+      N refuses, `memory.suggestion_decide` stores an accepted outcome-link suggestion
+      over such an experiment that N leaves undecided with `planned_has_outcome`, and
+      `namespace.worklist` and `memory.chain` leave such a row out. N notes each shadow
+      row the read serves (`audit_label.note`), so an audit row of the call that names
+      such a row carries its label and is served only to a reader whose scope admits it,
+      where N-1's carries none. Neither build serves a row its caller's scope does not
+      admit, so during the upgrade the same call answers by the build that serves it until
+      every replica runs N, and an outcome edge N-1 stored over such an experiment stays
+      stored. A rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_shadow_rows_both_authorities.py` and
+      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
