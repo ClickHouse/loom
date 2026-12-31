@@ -25,6 +25,7 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse
 M1 = "00000000-0000-0000-0000-0000000000a1"
 M2 = "00000000-0000-0000-0000-0000000000a2"
 M3 = "00000000-0000-0000-0000-0000000000a3"
+M4 = "00000000-0000-0000-0000-0000000000a4"
 OWN_U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 
 
@@ -638,11 +639,14 @@ def test_the_grouped_sum_takes_a_readable_shadows_reads_into_its_target(
 REMOVED = "hr#0:everyone"
 
 
-def _removals_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> None:
+def _removals_world(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool, erased: bool = False
+) -> None:
     """`team`'s row M1, served twice in the window, and `home`'s M3, served once, as the
     default client; with `hidden`, `team`'s row M2 too, which carries `REMOVED`, served
-    five times. The request's scope leaves out each row of `team` that carries
-    `REMOVED`."""
+    five times; with `erased`, four reads of `home`'s M4, a row no longer stored. The
+    request's scope leaves out each row of `team` that carries `REMOVED`, and reads `home`
+    as the plain filter does."""
     db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
     today = naive_utc_now().date().isoformat()
 
@@ -666,6 +670,8 @@ def _removals_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: 
     )
     if hidden:
         db.create(memory("team", M2, [REMOVED]), read("team", M2, 5))
+    if erased:
+        db.create(read("home", M4, 4))
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         unheld = {"team": (REMOVED,)} if "team" in (targets or ()) else {}
@@ -689,3 +695,19 @@ def test_the_summaries_served_figures_leave_out_the_reads_of_a_hidden_row(
     single = asyncio.run(served_reads.served_7d("o", "team"))
     grouped = asyncio.run(served_reads.served_7d_by_namespace("o", ["team", "home"]))
     assert (single, grouped) == (2, {"team": 2, "home": 1})
+
+
+def test_a_plain_namespace_beside_a_labelled_one_sums_as_it_does_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Flow summary's figure of a namespace the request reads as the plain
+    filter does (`home`) differs from `namespace.summary`'s because another namespace of
+    the list (`team`) is labelled: alone it is summed from the ledger, the reads of a row
+    since erased included, and beside `team` it must be too, while `team`'s leaves out
+    its hidden row's reads."""
+    from server.memory.app import served_reads
+
+    _removals_world(tmp_path, monkeypatch, hidden=True, erased=True)
+    single = {ns: asyncio.run(served_reads.served_7d("o", ns)) for ns in ("team", "home")}
+    grouped = asyncio.run(served_reads.served_7d_by_namespace("o", ["team", "home"]))
+    assert grouped == single == {"team": 2, "home": 5}

@@ -1500,9 +1500,12 @@ reads are matched to the stored rows, so that call is held to the larger latency
 the `matched_served` shape. A namespace that served nothing answers 0; `null`
 means the read failed or passed its two-second limit, which the answer's `degraded` list
 names as `served_7d: unread`, and the other figures still answer. Each namespace row of
-the dashboard's Flow page (`/v1/me/sharing-summary`) shows the same number. The page
-lists no namespace whose default label the caller does not hold, as
-`namespace.list_mine` lists none, and counts nothing of it.
+the dashboard's Flow page (`/v1/me/sharing-summary`) shows the same number: each
+namespace is summed or matched as its own `namespace.summary` call does it, whatever the
+caller's other namespaces hold, in one read for the page, so only the namespaces with a
+label or a removal that reaches the caller pay the matched read. The page lists no
+namespace whose default label the caller does not hold, as `namespace.list_mine` lists
+none, and counts nothing of it.
 
 Every `namespace.audit` and `namespace.validate` finding carries the same evidence fields,
 so the CLI, the dashboard and an MCP client read one shape:

@@ -163,27 +163,66 @@ async def sum_scope(org: str, *namespaces: str) -> LabelScope:
     return label_scope.without_requested(await label_scope.scope(org, namespaces))
 
 
-def _sum_sql(label: LabelScope, params: dict[str, Any], *, grouped: bool) -> str:
-    """The served rows recorded on the days after `since` of the rows `label` admits, as
-    `read_sum` documents them: one sum, or with `grouped` one per stored name. Its values
-    are bound in `params`."""
-    keys = label_scope.key_sql(label, params, table="loom.memory")
+async def _sum_scopes(org: str, namespaces: list[str]) -> list[LabelScope]:
+    """The conditions a sum reads `namespaces` under: the targets the request's condition
+    over them all reads as the plain filter does (`label_scope.reads_plain`) under one,
+    summed from the ledger alone as `read_sum` sums each of them, and the rest under
+    another, matched to their rows; that condition alone when every target falls on one
+    side."""
+    label = await sum_scope(org, *namespaces)
+    targets = label.targets or ()
+    plain = [t for t in targets if label_scope.reads_plain(label, t)]
+    if not plain or len(plain) == len(targets):
+        return [label]
+    rest = [t for t in targets if t not in plain]
+    return [await sum_scope(org, *plain), await sum_scope(org, *rest)]
+
+
+# The parameter prefixes of each condition's terms in one statement (`key_sql`,
+# `namespaces_sql`).
+_PREFIXES = (("lk", "ls"), ("mk", "ms"))
+
+
+def _sum_terms(
+    label: LabelScope, params: dict[str, Any], keys_at: str, names_at: str
+) -> tuple[str, str]:
+    """The ledger rows of the names `label` reads, as `read_sum` documents them: the term
+    of the names, and the match to a row `label` admits after it, none under a plain
+    `label`, which sums every row of the names."""
+    keys = label_scope.key_sql(label, params, table="loom.memory", prefix=keys_at)
+    if label.plain:
+        return keys, ""
+    names = label_scope.namespaces_sql(label, params, table="loom.memory", prefix=names_at)
     ledger = (
         "FROM loom.memory_served_daily "
         f"WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}"
     )
-    matched = ""
-    if not label.plain:
-        names = label_scope.namespaces_sql(label, params, table="loom.memory")
-        matched = f"""
+    return (
+        keys,
+        f"""
           AND (namespace, memory_id) IN (
               SELECT namespace, memory_id FROM loom.memory FINAL
               WHERE org = {{org:String}} AND {names}
                 AND memory_id IN (SELECT memory_id {ledger})
-          )"""
+          )""",
+    )
+
+
+def _sum_sql(labels: list[LabelScope], params: dict[str, Any], *, grouped: bool) -> str:
+    """The served rows recorded on the days after `since` of the rows `labels` admit, each
+    condition read as `_sum_terms` reads it: one sum, or with `grouped` one per stored
+    name. Its values are bound in `params`."""
+    terms = [_sum_terms(label, params, *at) for label, at in zip(labels, _PREFIXES, strict=False)]
+    if len(terms) == 1:
+        keys, matched = terms[0]
+        where = f"{keys} AND day > {{since:Date}}{matched}"
+    else:
+        either = " OR ".join(f"({keys}{matched})" for keys, matched in terms)
+        where = f"({either}) AND day > {{since:Date}}"
     named, group = ("namespace, ", " GROUP BY namespace") if grouped else ("", "")
     return (
-        f"SELECT {named}sum(served) AS served {ledger}{matched}{group}"
+        f"SELECT {named}sum(served) AS served FROM loom.memory_served_daily "
+        f"WHERE org = {{org:String}} AND {where}{group}"
         " SETTINGS max_execution_time = 2"
     )
 
@@ -210,7 +249,7 @@ async def read_sum(org: str, namespace: str, since: date, *, ch: _CHClient | Non
     params: dict[str, Any] = {"org": org, "since": since}
     label = await sum_scope(org, namespace)
     await request_work.withhold_store_parts_under(org, label)
-    sql = _sum_sql(label, params, grouped=False)
+    sql = _sum_sql([label], params, grouped=False)
     row = await (ch or _default_client()).query_one(sql, params=params)
     return int((row or {}).get("served") or 0)
 
@@ -218,19 +257,22 @@ async def read_sum(org: str, namespace: str, since: date, *, ch: _CHClient | Non
 async def read_sums(
     org: str, namespaces: list[str], since: date, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """`read_sum` of each of `namespaces` in one read, under the request's condition over
-    all of them: the reads of a shadow's rows the request may read are summed into its
-    target's. A namespace with no such read in the window is absent; an empty list is no
-    statement."""
+    """`read_sum` of each of `namespaces` in one statement: a namespace the request reads
+    as the plain filter does is summed from the ledger alone, the reads of its erased and
+    purged rows included, as `read_sum` sums it, whatever the others are, and only the rest
+    are matched to their rows, under the request's condition over them (`_sum_scopes`). The
+    reads of a shadow's rows the request may read are summed into its target's. A
+    namespace with no such read in the window is absent; an empty list is no statement."""
     from server.core.repo_base import _default_client
 
     if not namespaces:
         return {}
     params: dict[str, Any] = {"org": org, "since": since}
-    label = await sum_scope(org, *namespaces)
-    await request_work.withhold_store_parts_under(org, label)
+    labels = await _sum_scopes(org, namespaces)
+    for label in labels:
+        await request_work.withhold_store_parts_under(org, label)
     rows = await (ch or _default_client()).query_all(
-        _sum_sql(label, params, grouped=True), params=params
+        _sum_sql(labels, params, grouped=True), params=params
     )
     sums: dict[str, int] = {}
     for r in rows:

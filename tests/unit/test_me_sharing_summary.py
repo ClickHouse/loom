@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core import label_scope
 from server.identity.app.me_routes import (
     _SHARING_RECALL_OPS,
     _SHARING_WRITE_OPS,
@@ -296,13 +297,14 @@ def _summary(
     ch: Any = None,
 ) -> tuple[int, Any, list[str], dict[str, str], list[str]]:
     """One `/v1/me/sharing-summary` request by `token` through the caller API's layer
-    over `calls` (`ch` answers its statements when given): its status, its body, the parts
-    its `Server-Timing` names, the store figures of its ledger row, and the statements it
-    sent."""
+    over `calls` (`ch` answers its statements when given), its errors answered as the
+    server's app answers them: its status, its body, the parts its `Server-Timing` names,
+    the store figures of its ledger row, and the statements it sent."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from server.auth import bearer
+    from server.core.errors import register_exception_handler
     from server.identity.app import me_callers, me_routes
     from server.observability import ledger
     from server.settings import settings
@@ -310,6 +312,11 @@ def _summary(
 
     rows: list[Any] = []
     monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=rows.append))
+    # No label scope loader and no labelled-row check, whatever another test installed:
+    # the served sums read the plain filter and keep their store figures, as in an org
+    # with no label set.
+    monkeypatch.setattr(label_scope, "_loader", None)
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
     ch = ch or _EventsCH(calls)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
@@ -323,6 +330,7 @@ def _summary(
     monkeypatch.setattr(me_callers, "subject_aliases_of", aliases)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     app = FastAPI()
+    register_exception_handler(app)
     me_routes.attach(app)
     http_transport.attach(app)
     r = TestClient(app).get("/v1/me/sharing-summary", headers={"Authorization": "Bearer t"})
@@ -470,3 +478,30 @@ def test_a_namespace_whose_label_the_caller_does_not_hold_is_listed_nowhere(
     assert with_grant[:4] == without[:4]
     # Nothing is read of the hidden namespace.
     assert hidden.sent == plain.sent
+
+
+def test_label_state_that_cannot_be_read_refuses_the_summary_after_the_grants_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the summary answers, or reads a namespace's calls, members or served
+    memories, while the org's label state cannot be read (`namespace_labels._load`
+    raises): it cannot tell which granted namespace the caller may not see, so it refuses
+    with 503 `label_state_unavailable`, and the grants read is its only statement."""
+    from server.auth import namespace_labels
+    from server.core import grant_cache
+
+    async def unread(org: str) -> Any:
+        raise namespace_labels.LabelStateUnavailable()
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", unread)
+    world = _WorldCH([_OPEN, _HIDDEN])
+    try:
+        status, body, _, figures, sent = _summary(monkeypatch, _WHOLE, [], world)
+    finally:
+        grant_cache.clear()
+    assert status == 503, body
+    assert body["detail"]["reason"] == "label_state_unavailable"
+    assert body["detail"]["retry_after_s"] == 5
+    assert len(sent) == 1 and "SELECT namespace, role, granted_at" in sent[0]
+    assert "namespaces" not in body and figures.get("out_ch_read_rows", "0") == "0"
