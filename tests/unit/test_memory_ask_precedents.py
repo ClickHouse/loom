@@ -458,6 +458,7 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     env.hits = [_hit("m1", excerpt="favorite color: blue"), _hit("m2", excerpt="lives in Oslo")]
     env.hashes = {"m1": H1, "m2": H2}
     env.held: set[str] = set()  # the rows the stored read names probationary
+    env.evidence_reads: list[list[str]] = []  # the keys each read of the rows' hashes asked for
     # The classes the active typed records at a key store, and how often they were read.
     env.records: dict[str, list[str]] = {}
     env.record_reads = 0
@@ -480,6 +481,7 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
                     for k, classes in env.records.items()
                     if k in keys
                 ]
+            env.evidence_reads.append(list(keys))
             return [
                 {
                     "namespace": "ns",
@@ -1150,13 +1152,15 @@ def test_evidence_read_treats_a_redacted_row_as_gone() -> None:
 @pytest.fixture
 def fast_env(prec_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """prec_env plus the write marks: `marks` is namespace → last write,
-    `blacklist_at` the blacklist watermark, `searches` counts retrievals."""
+    `mark_reads` the namespaces each read of them asked for, `blacklist_at` the
+    blacklist watermark, `searches` counts retrievals."""
     import server.memory.app.search as hsearch
     from server.core import namespace_write_marks as marks_repo
     from tests.unit.test_memory_ask import _search_output
 
     env = prec_env
     env.marks: dict[str, datetime] = {}
+    env.mark_reads: list[list[str]] = []
     env.blacklist_at: datetime | None = None
     env.searches = 0
 
@@ -1165,6 +1169,7 @@ def fast_env(prec_env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return _search_output(list(env.hits))
 
     async def fake_last_writes(org: str, namespaces: list[str], *, ch: Any = None):
+        env.mark_reads.append(list(namespaces))
         return {ns: ts for ns, ts in env.marks.items() if ns in {*namespaces, "*"}}
 
     async def fake_blacklist(*, ch: Any = None):
@@ -1191,6 +1196,38 @@ async def test_an_unmoved_namespace_serves_the_precedent_without_retrieving(fast
     assert fast_env.searches == 1  # no second retrieval
     assert len(fast_env.llm.calls) == 1
     assert fast_env.inserts[-1]["reuse_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_read_before_retrieval_reads_the_hashed_rows_of_a_precedent_alone(
+    fast_env, settings_override
+) -> None:
+    """Four ranked rows and a window of two, the fourth row stored in `b`: the precedent
+    lists the third and the fourth under `named`, and the same ask, sent again, is served
+    before retrieval. Both reads of the rows, the store's and the one before retrieval,
+    ask for the keys `m1` and `m2` alone, and the read of the last writes for `ns` and its
+    shadow. Fails when the read before retrieval reads a row listed under `named` again,
+    or reads the write marks of its namespace."""
+    from tests.unit.test_memory_ask import _hit
+
+    fast_env.hits += [
+        _hit("m3", excerpt="painted the hallway teal"),
+        _stored_in(_hit("m4", excerpt="repainted the door"), "b"),
+    ]
+    settings_override(memory_ask_context_memories=2, memory_ask_recency_weight=0.0)
+    first = await _ask()
+    assert first.source == "synthesized" and fast_env.searches == 1
+    stored = fast_env.inserts[0]
+    assert (stored["window_namespaces"], stored["window_keys"], stored["window_sha256"]) == (
+        ["b", "ns", "ns", "ns"],
+        ["m4", "m1", "m2", "m3"],
+        [pure.NAMED, H1, H2, pure.NAMED],
+    )
+    second = await _ask()
+    assert second.route_reason == "precedent:unmoved:reused=1"
+    assert fast_env.searches == 1 and len(fast_env.llm.calls) == 1
+    assert fast_env.evidence_reads == [["m1", "m2"], ["m1", "m2"]]
+    assert fast_env.mark_reads == [["ns", "ns~derived"]]
 
 
 @pytest.mark.asyncio

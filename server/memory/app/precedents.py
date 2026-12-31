@@ -210,7 +210,7 @@ def schedule_store(
     synth_model: str = "",
     retrieved_at: datetime | None = None,
     scopes: Mapping[str, LabelScope] | None = None,
-    outside: Sequence[tuple[str, str]] = (),
+    outside: Sequence[tuple[str, str]],
 ) -> None:
     """Write the answer as a precedent, off the request path. The window is
     hashed NOW, after the answer; a memory edited between retrieval and this

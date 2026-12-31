@@ -1318,7 +1318,7 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   digest of memories it names, an observation, a derived aggregate, the note on code that
   moved, changed or went) while no hit of the window has that memory's key. For a profile
   key it reaches, the deletion is org-wide: every user's profile has the same key, so it
-  clears every cached answer and precedent in the org whose window held that key, in every
+  clears every cached answer and precedent in the org that lists that key, in every
   namespace. `cache_rows_deleted` and `precedent_rows_deleted` count the deleted rows of
   the memory's own namespace alone (the `memory.ask` answers and precedents asked there and
   the `code.ask` answers written from its memory): a row of another namespace that listed

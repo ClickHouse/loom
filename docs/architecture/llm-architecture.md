@@ -969,8 +969,9 @@ line: under the row's key and the keys of the memories it quotes, as a cached re
 the ask lists it, with the namespace the row is stored in (`window_namespaces`) and `named`
 where a row of the window holds its content hash (`window_sha256`). The read that serves a
 precedent compares the rows that hold a hash and no other, so those rows change neither
-which ask a precedent answers nor when it is served. A delete by one of their keys finds
-the precedent, and so does a `namespace` erasure of a namespace one of them is stored in.
+which ask a precedent answers nor when it is served. A `user_id` erasure and
+`memory.redact` delete the precedent by one of their keys, and a `namespace` erasure by a
+namespace one of them is stored in.
 
 A response cached outside a settled window lists no key (`window_keys` is empty): a call of
 `memory.ask` that prints no memory row and is sent before its window is settled (the

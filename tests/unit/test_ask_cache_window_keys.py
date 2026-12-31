@@ -47,7 +47,7 @@ from server.memory.app.search.assemble import _summary_hit_to_wire
 from server.memory.app.search.evidence import _derived_evidence_hit, _temporal_diff_evidence_hit
 from server.memory.app.search.vector_legs import _wire_hit
 from server.memory.domain.evidence_pack import pack_evidence
-from server.memory.store import redaction
+from server.memory.store import decision_purge, redaction
 from server.memory.store.rows import identity_key
 from server.observability import degradations
 from server.settings import settings
@@ -982,6 +982,45 @@ async def test_a_precedent_lists_the_ranked_rows_its_window_leaves_out(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_rows_beside_the_search")
+async def test_a_precedent_lists_every_row_outside_its_window_past_the_keys_its_line_prints(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twelve ranked rows and a window of two. The prompt's one line prints eight keys of
+    the ten rows the window leaves out and the mark that more follow, and no `m 7`, a key
+    the label rule rewrites. The precedent lists all ten rows under `named`, `m 7` under
+    its key as stored, and the cache row lists the same keys. Fails when the precedent
+    lists the rows whose keys the line prints alone."""
+    _four_ranked_rows(prec_env, monkeypatch)
+    prec_env.hits += [
+        _hit(key, excerpt=f"sanded step {step} of the stairs")
+        for step, key in enumerate(("m5", "m6", "m 7", "m8", "m9", "m10", "m11", "m12"), 5)
+    ]
+    outside = [hit.memory_key for hit in prec_env.hits[2:]]
+    degradations.begin()
+    out = await _ask()
+    await settle()
+    assert (out.source, out.memory_keys) == ("synthesized", ["m1"])
+    assert degradations.current() == [], "no read of the ask fell back"
+    [(_system, user)] = prec_env.llm.calls
+    assert (
+        "[… 10 more retrieved memories not shown, dated 2026-01-05 to 2026-03-09; "
+        "keys: m3, m4, m5, m6, m8, m9, m10, m11, …. Fetch by key if the answer needs them.]"
+    ) in user
+    assert "m 7" not in user
+    assert all(str(hit.content_excerpt) not in user for hit in prec_env.hits[2:])
+    [row] = cache.rows.values()
+    assert row["window_keys"] == ["m1", "m2", *outside]
+    listed = sorted(row["window_keys"])
+    [stored] = prec_env.inserts
+    assert _listed(stored) == (
+        ["ns"] * 12,
+        listed,
+        [{"m1": H1, "m2": H2}.get(key, NAMED) for key in listed],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_rows_beside_the_search")
 async def test_a_precedent_lists_a_row_outside_its_window_under_the_namespace_it_is_stored_in(
     prec_env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1003,25 +1042,29 @@ async def test_a_precedent_lists_a_row_outside_its_window_under_the_namespace_it
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("no_rows_beside_the_search")
-async def test_a_precedent_lists_the_memory_a_chunk_past_its_window_quotes(
-    prec_env: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("digest_sources", "no_rows_beside_the_search")
+@pytest.mark.parametrize("kind", ["chunk", "digest"])
+async def test_a_precedent_lists_the_memories_a_hit_past_its_window_quotes(
+    prec_env: Any, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """A chunk ranked past the window is listed under its own key and under the key of
-    the memory its passage was cut from, as the cache row lists it. Fails when the
-    precedent lists a row outside its window under the row's own key alone: a delete by
-    the parent memory's key then selects no precedent by that chunk."""
+    """A chunk or a session digest ranked past the window is listed under its own key and
+    under the key of each memory it quotes, as the cache row lists it: the memory a
+    chunk's passage was cut from (`parent_memory_key`) and the memories a digest
+    compressed (`derived_from`). Fails when the precedent lists a row outside its window
+    under the row's own key alone: a delete by the key of a memory the row quotes then
+    selects no precedent by that row."""
     _four_ranked_rows(prec_env, monkeypatch)
-    prec_env.hits[2] = _chunk("chunk:s1:3", "user_bio", "Grew up in Oslo and moved to Bergen.")
+    [prec_env.hits[2]] = await _window(kind)
     degradations.begin()
     out = await _ask()
     assert out.source == "synthesized"
     assert degradations.current() == [], "no read of the ask fell back"
+    listed = sorted(["m1", "m2", "m4", *_LISTED[kind]])
     [stored] = prec_env.inserts
     assert _listed(stored) == (
-        ["ns"] * 5,
-        ["chunk:s1:3", "m1", "m2", "m4", "user_bio"],
-        [NAMED, H1, H2, NAMED, NAMED],
+        ["ns"] * len(listed),
+        listed,
+        [{"m1": H1, "m2": H2}.get(key, NAMED) for key in listed],
     )
 
 
@@ -1040,11 +1083,23 @@ async def _by_listed_keys(ch: Any, keys: list[str]) -> int:
     )
 
 
+async def _by_purged_key(ch: Any, namespace: str) -> int:
+    """The predicate of a decision purge's precedent delete, for the key `m3` purged in
+    `namespace`, counted and sent as `_by_listed_keys` sends its own."""
+    [where] = [where for table, where in decision_purge._AFTER_GRAPH if table == _PRECEDENTS]
+    return await mutations.delete_scoped(
+        _PRECEDENTS, org="o", scope_where=where, params={"ns": namespace, "keys": ["m3"]}, ch=ch
+    )
+
+
 # Each delete that selects a precedent by what it lists, with a value no row of the ask
-# has and then one of a ranked row the window leaves out: `m3`, and `m4`, stored in `b`.
+# has and then one of a ranked row the window leaves out: the key `m3`, stored in `ns`, or
+# the namespace `b`, which `m4` is stored in. The decision purge's predicate binds `m3`
+# beside the namespace a precedent was asked in: `a`, then `ns`.
 _DELETES: dict[str, tuple[Any, Any, Any]] = {
+    "decision_purge": (_by_purged_key, "a", "ns"),
     "namespace_erasure": (_by_namespace, "a", "b"),
-    "redaction": (_by_redaction, "user_name", "m4"),
+    "redaction": (_by_redaction, "user_name", "m3"),
     "user_erasure": (_by_listed_keys, ["m9"], ["m3", "observation:m3"]),
 }
 
@@ -1059,9 +1114,11 @@ async def test_a_delete_by_the_key_of_a_row_outside_the_window_finds_the_precede
     """The precedent an ask stored over four ranked rows and a window of two, put in the
     precedents table as stored: `memory.redact`'s delete and the key predicate of a
     `user_id` erasure's precedent steps select it by the key of a row the window leaves
-    out, and a `namespace` erasure's step by the namespace such a row is stored in. None
-    selects it by a key or a namespace it does not list. Fails when the precedent lists
-    its window alone, or lists a row outside it under the request's namespace."""
+    out, a `namespace` erasure's step by the namespace such a row is stored in, and the
+    predicate of a decision purge's precedent delete by such a key and the namespace the
+    precedent was asked in. None selects it by a key or a namespace it does not hold.
+    Fails when the precedent lists its window alone, or lists a row outside it under the
+    request's namespace."""
     send, absent, listed = _DELETES[delete]
     _four_ranked_rows(prec_env, monkeypatch)
     _stored_in(prec_env.hits[3], "b")
@@ -1177,8 +1234,10 @@ async def test_the_published_keys_hold_a_memory_the_note_names_and_the_window_dr
     best one; the token budget, which keeps the first row; or the final pass over
     superseded rows. Under each the keys the ask publishes for its cached model calls
     hold `m4`, and the settled window is not one a precedent lists by its hits' own keys.
-    Fails when the published keys lack a memory the note names, or when a window whose
-    note names a memory no hit has passes for one listed by its hits' own keys."""
+    The rows a precedent lists beside its window (`_listed_outside`) hold `m4` where the
+    budget or the final pass drops it, and not where the knee cuts it. Fails when the
+    published keys lack a memory the note names, or when a window whose note names a
+    memory no hit has passes for one listed by its hits' own keys."""
     named = _ranked(
         "m4",
         0.1 if dropped_by == "knee" else 0.9,
@@ -1214,6 +1273,8 @@ async def test_the_published_keys_hold_a_memory_the_note_names_and_the_window_dr
     assert "m4" not in [m.memory_key for m in run.memories]
     assert "m4" in current_window_keys()
     assert not synthesis._listed_by_their_own_keys(run.memories)
+    outside = synthesis._listed_outside(pool._omitted_rows(run), "ns")
+    assert [ns for ns, key in outside if key == "m4"] == ([] if dropped_by == "knee" else ["ns"])
 
 
 def _five_ranked(env: Any, *, far_below: bool) -> None:
