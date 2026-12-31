@@ -1864,7 +1864,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_PROFILE_CONSOLIDATION_INTERVAL_SECONDS` | `int` | `21600` |  | Seconds between profile fold passes. |
 | `LOOM_PROFILE_CONSOLIDATION_MAX_IDENTITIES_PER_PASS` | `int` | `10` |  | Users (org, namespace, user_id) one pass folds, most preference/decision rows first. |
 | `LOOM_PROFILE_CONSOLIDATION_MIN_MEMORIES` | `int` | `5` |  | Live preference/decision memories a user needs before a profile is folded. |
-| `LOOM_PROFILE_CONSOLIDATION_MEMORY_LIMIT` | `int` | `100` |  | Memories read into one fold, highest confidence then newest first. |
+| `LOOM_PROFILE_CONSOLIDATION_MEMORY_LIMIT` | `int` | `100` |  | Memories read into one fold, highest confidence first, then most confirmed, then newest. |
 | `LOOM_PROFILE_CONSOLIDATION_COOLDOWN_SECONDS` | `int` | `86400` |  | Seconds after a profile section is written before it is folded again. |
 | `LOOM_PROFILE_CONSOLIDATION_LABEL` | `str` | `'consolidated_profile'` |  | `memory_key` of the folded profile row. |
 
@@ -1879,7 +1879,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_STRUCTURED_PROFILE_SCAN_MAX_MEMORY_BYTES` | `int` | `4294967296` | live | Bytes of memory one namespace's structured profile scan may use (ClickHouse max_memory_usage). At least 1 MiB. |
 | `LOOM_STRUCTURED_PROFILE_MAX_USERS_PER_PASS` | `int` | `20` | live | Structured profiles one pass builds; the namespaces in each page the pass reads share it equally, and the pass reads on while budget is left. At least 1. |
 | `LOOM_STRUCTURED_PROFILE_MAX_PASS_SECONDS` | `float` | `600.0` |  | Seconds a structured profile pass may run before the supervisor abandons it; it takes no user in the second half. Above 0. |
-| `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` | `int` | `100` | live | Memories read into one structured profile build, highest confidence then newest first. At least 1. |
+| `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` | `int` | `100` | live | Memories read into one structured profile build, highest confidence first, then most confirmed, then newest. At least 1. |
 | `LOOM_STRUCTURED_PROFILE_COOLDOWN_SECONDS` | `int` | `600` | live | Seconds after a structured profile is built before new memories rebuild it; a schema change or a deleted source skips this wait. 0 rebuilds on the next pass. |
 | `LOOM_STRUCTURED_PROFILE_BACKOFF_BASE_SECONDS` | `int` | `300` | live | Seconds a user or namespace whose structured profile build failed waits before the first retry; each further failure doubles it. Above 0. |
 | `LOOM_STRUCTURED_PROFILE_BACKOFF_CAP_SECONDS` | `int` | `21600` | live | Longest wait, in seconds, of a user or namespace whose structured profile build keeps failing. Above 0. |

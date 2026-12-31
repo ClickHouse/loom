@@ -6067,7 +6067,8 @@ class MemorySettings(BaseModel):
     profile_consolidation_max_identities_per_pass: int = 10
     # Live preference/decision memories a user needs before a profile is folded.
     profile_consolidation_min_memories: int = 5
-    # Memories read into one fold, highest confidence then newest first.
+    # Memories read into one fold, highest confidence first, then most confirmed, then
+    # newest.
     profile_consolidation_memory_limit: int = 100
     # Seconds after a profile section is written before it is folded again.
     profile_consolidation_cooldown_seconds: int = 24 * 3600
@@ -6097,8 +6098,8 @@ class MemorySettings(BaseModel):
     # Seconds a structured profile pass may run before the supervisor abandons it;
     # it takes no user in the second half. Above 0.
     structured_profile_max_pass_seconds: float = Field(default=600.0, gt=0)
-    # Memories read into one structured profile build, highest confidence then newest
-    # first. At least 1.
+    # Memories read into one structured profile build, highest confidence first, then most
+    # confirmed, then newest. At least 1.
     structured_profile_memory_limit: Annotated[int, LIVE] = Field(default=100, ge=1)
     # Seconds after a structured profile is built before new memories rebuild it; a
     # schema change or a deleted source skips this wait. 0 rebuilds on the next pass.

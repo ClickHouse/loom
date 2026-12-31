@@ -28,6 +28,7 @@ from typing import Any
 from server.core import label_scope
 from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
+from server.core.usage_counters import COUNTER_COLUMNS, usage_join
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import fact_scope, memory_stage, record_kinds, served_label
 from server.memory.domain.excerpt import readable_json
@@ -69,11 +70,12 @@ STRUCTURED_TYPES = ["semantic", "preference", "decision"]
 # The aggregate that digests a user's source rows: an XOR of each row's hash over
 # what a build reads and ranks by (the row, its content, its confidence, and the date
 # the build reads and orders by, `valid_at` else `updated_at`), so it is fixed in size
-# and the order of rows does not matter. A restatement, a `memory.lock` or a
-# `memory.unlock` writes a new `updated_at`, so it changes the digest and costs one
-# rebuild after the cooldown, and the fact reads as the newest; a recall or a backfill
-# carries `updated_at` forward and changes nothing. `hex` drops leading zeros, so it
-# is padded to 16 hex characters.
+# and the order of rows does not matter. The confirmation count a build also ranks by is
+# left out: a confirmation counted in the usage totals alone changes no fact, so it costs
+# no rebuild. A restatement, a `memory.lock` or a `memory.unlock` writes a new
+# `updated_at`, so it changes the digest and costs one rebuild after the cooldown, and the
+# fact reads as the newest; a recall or a backfill carries `updated_at` forward and changes
+# nothing. `hex` drops leading zeros, so it is padded to 16 hex characters.
 SOURCES_DIGEST = (
     "leftPad(lower(hex(groupBitXor(sipHash64(memory_id, content_sha256, confidence, "
     "coalesce(valid_at, updated_at))))), 16, '0')"
@@ -141,10 +143,11 @@ async def user_facts(
     user_keys_only: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The user's current facts, most confident and most recently changed first, at
-    most `limit`; each dated by when it became true, else when it last changed, with
-    its writer (`actor`), `version` and label columns: whom a builder's model call is for,
-    and what `labels.derive_from` reads. Under
+    """The user's current facts, most confident first, then most confirmed (later
+    confirmations included, `usage_counters`), then most recently changed, at most `limit`;
+    each dated by when it became true, else when it last changed, with its writer
+    (`actor`), `version` and label columns: whom a builder's model call is for, and what
+    `labels.derive_from` reads. Under
     Postgres only those the authority still serves at the version read
     (`lifecycle.served_rows`): a change ClickHouse has not published (a delete, a
     rewrite, a status, a label, a redaction) is not sent to the model."""
@@ -162,12 +165,16 @@ async def user_facts(
         f"""
         SELECT toString(memory_id) AS memory_id, org, namespace, agent, user_id, session_id,
                memory_key, value, actor, version, redacted_at, label_set_id, reach_removed,
-               toString(coalesce(valid_at, updated_at)) AS since
+               toString(coalesce(valid_at, updated_at)) AS since,
+               tags, files,
+               {COUNTER_COLUMNS["evidence_count"]} AS evidence_count,
+               {COUNTER_COLUMNS["recall_count"]} AS recall_count
         FROM loom.memory FINAL
+        {usage_join("namespace")}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND user_id = {{uid:String}} AND {CURRENT_FACTS}
           {keys}{scope_and(scope, params)}
-        ORDER BY confidence DESC, updated_at DESC
+        ORDER BY confidence DESC, evidence_count DESC, updated_at DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,

@@ -154,7 +154,11 @@ def _memory(*rows: str) -> _LocalCH:
         "org, namespace, agent, user_id, session_id, memory_id, memory_key, memory_type, "
         "value, status, sensitivity, version, conflict_with, source_class"
     )
-    return _LocalCH(ddl("memory"), f"INSERT INTO loom.memory ({cols}) VALUES " + ", ".join(rows))
+    return _LocalCH(
+        ddl("memory"),
+        ddl("memory_usage_totals"),
+        f"INSERT INTO loom.memory ({cols}) VALUES " + ", ".join(rows),
+    )
 
 
 def _row(

@@ -259,6 +259,7 @@ def test_the_prompt_fences_the_facts_and_names_each_property() -> None:
     assert '- "diet" (string, one of "vegan", "omnivore"): diet' in prompt
     assert '- "languages" (array of string, at most 20 characters): languages spoken' in prompt
     assert "<<memory" in prompt  # the fence note
+    assert all(label in prompt for label in ("[xN]", "[negative]", "[repo:", "[files:"))
 
 
 def test_the_prompt_names_each_property_s_constraints() -> None:
@@ -1019,6 +1020,7 @@ async def test_a_fact_edited_last_is_read_last() -> None:
 
     ch = _LocalCH(
         ddl("memory"),
+        ddl("memory_usage_totals"),
         _dated(_A, "My timezone is Berlin.", _JAN2, _JAN2),
         _dated(_B, "My timezone is Tokyo.", _JAN3, _JAN3),
         _dated(_A, "My timezone is Paris.", _JAN2, _JAN4, version=2),
@@ -1096,6 +1098,7 @@ async def test_a_build_reads_at_most_the_configured_number_of_facts(
 
     local_store(
         ddl("memory"),
+        ddl("memory_usage_totals"),
         _dated(_A, "My timezone is Berlin.", _JAN2, _JAN2),
         _dated(_B, "My timezone is Tokyo.", _JAN3, _JAN3),
     )
@@ -1133,6 +1136,7 @@ async def test_a_fact_reading_as_high_never_reaches_the_profile_model(
 
     local_store(
         ddl("memory"),
+        ddl("memory_usage_totals"),
         _dated(_A, "My timezone is Berlin.", _JAN2, _JAN2),
         _dated(_B, "badge PIN is 4471", _JAN3, _JAN3, sensitivity=label),
     )
@@ -1164,7 +1168,7 @@ async def test_restating_an_older_fact_makes_it_the_latest_the_build_reads() -> 
     built = [*await _built(berlin, tokyo)]
     assert await _behind(_LocalCH(*built)) == []
     restated = _dated(_A, "My timezone is Berlin.", _JAN2, "now()", version=2)
-    ch = _LocalCH(*built, restated)
+    ch = _LocalCH(ddl("memory_usage_totals"), *built, restated)
     assert await _behind(ch) == ["u1"]
     rows = await src.user_facts(
         org="o",
