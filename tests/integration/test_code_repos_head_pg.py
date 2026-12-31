@@ -150,6 +150,17 @@ async def test_a_write_stores_the_whole_row_and_owes_its_delivery(copied: str) -
     assert await pg_code_repos.is_registered(org, "code-app")
 
 
+async def test_one_read_lists_the_registered_namespaces_of_each_org_asked(copied: str) -> None:
+    org, other = unique_org("repos-of"), unique_org("repos-of")
+    for namespace in ("code-a", "code-b", "code-c"):
+        await pg_code_repos.put(_entry(org, namespace))
+    await pg_code_repos.put(_entry(other, "code-x"))
+    assert await pg_code_repos.deactivate(org, "code-c")
+    found = await pg_code_repos.registered_namespaces_of([org, other, unique_org("repos-of")])
+    assert found == {org: {"code-a", "code-b"}, other: {"code-x"}}
+    assert await pg_code_repos.registered_namespaces_of([]) == {}
+
+
 async def test_an_access_change_keeps_every_other_column(copied: str) -> None:
     org = unique_org("repos-access")
     written = _entry(org, "code-app")

@@ -2596,6 +2596,7 @@ jobs:
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
           tests/integration/test_org_model_calls_pg.py
+          tests/integration/test_org_embedding_endpoint_pg.py
           tests/integration/test_namespace_types_pg.py
           tests/integration/test_org_retention_pg.py
           tests/integration/test_instances_pg.py

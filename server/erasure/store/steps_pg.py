@@ -5516,6 +5516,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "whether an org's data may go to a model, its lock, who set them and the admin's "
         "note, no memory content; copied once from the ClickHouse table at the first boot."
     ),
+    "loom.org_embedding_endpoints": (
+        "an org's embedding route: its endpoint URL, sealed key, verified models, host "
+        "admission and last error in Loom's own words, no memory content."
+    ),
     "loom.namespace_types": (
         "a namespace's memory types: each type's retention, dedup threshold, hot quota and "
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
@@ -5961,6 +5965,7 @@ PG_ORG_COPIES: dict[str, str] = {
     "loom.person_aliases": "loom.person_aliases",
     "loom.namespace_calibration_result": "loom.namespace_calibration",
     "loom.org_model_calls": "loom.org_model_calls",
+    "loom.org_embedding_endpoints": "loom.org_embedding_endpoints",
     "loom.namespace_types": "loom.namespace_types",
     "loom.org_retention": "loom.org_retention",
     "loom.sql_access": "loom.sql_access",

@@ -909,7 +909,7 @@ async def test_a_kept_set_carrying_items_past_a_capped_shadows_cut_is_left_out_f
     assert held.serves_value and held.row is not None and held.row.version == V2
 
 
-async def test_a_kept_set_past_the_cap_still_hides_where_postgres_stores_the_sets(
+async def test_a_kept_set_past_the_cap_stays_under_its_name_where_postgres_stores_the_sets(
     served_by: Any,
 ) -> None:
     """Where the sets are stored in Postgres a capped shadow's term binds the sets the

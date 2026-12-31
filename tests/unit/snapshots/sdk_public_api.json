@@ -2602,6 +2602,10 @@
               "body",
               "options"
             ],
+            "embedding_endpoint": [
+              "body",
+              "options"
+            ],
             "export_ontology": [
               "body",
               "options"
@@ -2671,6 +2675,10 @@
               "options"
             ],
             "scim_revoke": [
+              "body",
+              "options"
+            ],
+            "set_embedding_endpoint": [
               "body",
               "options"
             ],
@@ -3992,6 +4000,9 @@
               "body"
             ],
             "discard_model_configuration": [
+              "body"
+            ],
+            "embedding_endpoint_set": [
               "body"
             ],
             "events_tail": [
