@@ -1211,36 +1211,36 @@ the value read, and reseals the rows left in ClickHouse as above. An owner's del
 a restore's cleanup list the owner's rows in both stores, so a row the copy left in
 ClickHouse alone, such as an older binding of a name, is deleted with the rest.
 
-A removed source's row stays, inactive and with its credential cleared.
-`delete_documents` removes every copy of the source's documents for good: none can be
-restored. Before the retired row, the call writes a change of the source (cause
-`source_removed`) that records its `reason` (`privacy`, the default, `legal`, `quality`
-or `other`), its `requester` (an email address or a principal, the caller by default) and
-the copies it found. It removes copies for up to 20 seconds, then answers
-`documents_pending`, the copies left, `documents_on_hold` and `change_id`. A mirrored
-source's copies are removed from the namespace's mirror, and its counts are withheld:
-null, with `documents_withheld: true`. So are they for a caller whose labels may hide a
-document of the namespace, since the removal deletes those copies too
-([labels](../architecture/labels.md#counts-over-every-document)). The namespace's admins
-are emailed which source lost how many documents and why, never a title, an address or
-who asked; in an org that may hold labelled rows the email gives no count. The row also
-carries the request for the sync worker, even when no document is counted yet (a sync
-turn running at that moment may still write one); the worker removes what is left the
-same way and clears the request once none is left. A request whose change cannot be read waits: the worker
-never retires those documents restorably instead. The call waits for every live server to
-run the release that records the removal (`OVERLOADED`, reason `rollout_incomplete`), and
-MCP refuses `delete_documents`. A worker source's owner, with the writer role, or the
-namespace's administrator removes it the same way; it keeps its stored registration, and
-its copies are queued for retirement either way, uncounted, as for any mirrored source,
-restorably without `delete_documents`. A source assigned to a worker subject is removed only by the
-subject that assigned it or an org admin of the org, and its answer counts the copies still
-to retire ([removing an assigned source](#removing-an-assigned-source)). Removing a
-repository (`code.repo.remove`) retires the sources registered on its namespace the same way
-and names them in `sources_deactivated`; the purge of the repository's code index that
-follows deletes their sync state (it lives in `loom.code_index_state`) and the namespace's
-documents, and leaves the inactive source rows. An `add` that probed while the repository
-was being removed answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is
-deleted, is retired with it.
+A removed source's row stays, inactive and with its credential cleared. `delete_documents`
+removes every copy of the source's documents for good: none can be restored. Before the
+retired row, the call writes a change of the source (cause `source_removed`) that records
+its `reason` (`privacy`, the default, `legal`, `quality` or `other`), its `requester` (an
+email address or a principal, the caller by default) and the copies it found. It removes
+copies for up to 20 seconds, then answers `documents_pending`, the copies left,
+`documents_on_hold` and `change_id`. A mirrored source's copies are removed from the
+namespace's mirror, and its counts are withheld: null, with `documents_withheld: true`. So
+are they for a caller whose labels may hide a document of the namespace, since the removal
+deletes those copies too ([labels](../architecture/labels.md#counts-over-every-document)).
+The namespace's admins are emailed which source lost how many documents and why, never a
+title, an address or who asked; in an org that may hold labelled rows the email gives no
+count. The row also carries the request for the sync worker, even when no document is
+counted yet (a sync turn running at that moment may still write one); the worker removes
+what is left the same way and clears the request once none is left. A request whose change
+cannot be read waits: the worker never retires those documents restorably instead. The call
+waits for every live server to run the release that records the removal (`OVERLOADED`,
+reason `rollout_incomplete`), and MCP refuses `delete_documents`. A worker source's owner,
+with the writer role, or the namespace's administrator removes it the same way; it keeps its
+stored registration, and its copies are queued for retirement either way, uncounted, as for
+any mirrored source, restorably without `delete_documents`. A source assigned to a worker
+subject is removed only by the subject that assigned it or an org admin of the org, and its
+answer counts the copies still to retire ([removing an assigned
+source](#removing-an-assigned-source)). Removing a repository (`code.repo.remove`) retires
+the sources registered on its namespace the same way and names them in
+`sources_deactivated`; the purge of the repository's code index that follows deletes their
+sync state (it lives in `loom.code_index_state`) and the namespace's documents, and leaves
+the inactive source rows. An `add` that probed while the repository was being removed
+answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired
+with it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
 namespace erasure (`knowledge_sources.retire`, before any step that deletes a document;

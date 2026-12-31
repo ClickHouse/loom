@@ -537,8 +537,8 @@ def withheld_answer(values: Mapping[str, Any], as_of: datetime, *, with_hash: bo
     document of the namespace (`served_counts.counts_whole` false): no count, since the
     change deletes every document it reaches, those the caller is not served included,
     and a dry run's hash over the change's values and as_of alone (`withheld_sha256`).
-    Decided by the label state and the values before any stored item is read, so it is
-    the same whatever the namespace holds."""
+    Decided by the label state and the values before any stored item is scanned or
+    planned, so it is the same whatever the namespace holds."""
     return WouldDelete(
         documents=None,
         by_type=None,

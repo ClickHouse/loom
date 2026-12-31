@@ -30325,9 +30325,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `documents_pending` and `documents_on_hold` of `knowledge.source.remove` nullable;
       `label_scope.keeps_every_row`). For a caller whose label scope may hide a row of the
       namespace or of its derived shadow, N answers `knowledge.source.remove` with both
-      counts null, `documents_withheld: true`, and a worker source's `copies` as
-      `retiring`; N-1 counts every copy and answers `none` when none is left. For every
-      caller, N answers a mirrored source's removal for good with `documents_pending` and
+      counts null, `documents_withheld: true`, and a worker source's `copies` as `retiring`;
+      N-1 counts every copy and answers `none` when none is left. For every caller, N
+      answers a mirrored source's removal for good with `documents_pending` and
       `documents_on_hold` null where N-1 answers 0 and the source's held count. N answers
       such a caller's `knowledge.source.set_retention` and `knowledge.source.set_rules` dry
       runs, and their `CONFIRM_REQUIRED` and `preview_stale` refusals, with every count
@@ -30341,14 +30341,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that deletes nothing. N's answers to such a caller, and its `change_pending` refusal,
       carry each pending change with `documents` and `by_type` null, each listed rule's
       tallies null, the store check's counts null and a rule removal's `returns_now` null
-      with `returns_now_exact` true; N-1 counts them. A dry run on one build and its
-      confirm on the other is therefore 409 `preview_stale` for such a caller, who previews
-      again. In an org that may hold a labelled row, or whose label state cannot be read
+      with `returns_now_exact` true; N-1 counts them. A dry run on one build and its confirm
+      on the other is therefore 409 `preview_stale` for such a caller, who previews again.
+      In an org that may hold a labelled row, or whose label state cannot be read
       (`label_scope.may_hold_labelled_rows`), N records these ops' audit counts as null for
       every caller, holds their store figures back, and emails a removal's admins with no
       count, even when the removal found no copy; N-1 records, reports and emails the
-      counts, and emails nobody when it found none. In any other org a caller reads the
-      same answer, hash and audit subject on both. N's nulls reach N-1's clients too. N-1's
+      counts, and emails nobody when it found none. In any other org a caller reads the same
+      answer, hash and audit subject on both. N's nulls reach N-1's clients too. N-1's
       dashboard throws while it renders a withheld retention preview, a running store check
       with null counts or the toast of a follow-the-store confirm, and while it opens
       Exclude from its source… on a withheld caller's document; it words a withheld pending
@@ -30357,15 +30357,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       sync." when it removes rules it could not read, leaves out what comes back when it
       removes one rule, and sends follow-the-store without `confirm`, which N refuses with
       `CONFIRM_REQUIRED`. An older `loom sources retention` or `loom sources rules add`
-      prints a withheld preview as deleting nothing, a pending change with a count of 0,
-      and its apply command without `--confirm`, which N refuses with `CONFIRM_REQUIRED`,
-      and an older `loom sources rules remove` prints a null `returns_now` as 0 coming back
-      at the next sync. A Rust SDK of N-1 refuses a withheld answer, since a count it reads
-      as a number is null; a Go SDK of N-1 reads the counts as 0, and a Python or
-      TypeScript client of N-1 gets null where its types say a number. A rollback needs no
-      step: a pending change N opened applies on N-1 as on N.
-      `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      prints a withheld preview as deleting nothing, a pending change with a count of 0, and
+      its apply command without `--confirm`, which N refuses with `CONFIRM_REQUIRED`. An
+      older `loom sources rules remove` prints a null `returns_now` as 0 coming back at the
+      next sync. A Rust SDK of N-1 refuses a withheld answer, since a count it reads as a
+      number is null; a Go SDK of N-1 reads the counts as 0, and a Python or TypeScript
+      client of N-1 gets null where its types say a number. A rollback needs no step: a
+      pending change N opened applies on N-1 as on N.
+      `tests/unit/test_source_counts_served.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
