@@ -254,6 +254,9 @@ export const COUNTS_WITHHELD = "Counts withheld: your labels may hide a document
 export const WAITING_WITHHELD =
   "Deletions waiting on legal holds aren't counted: your labels may hide a document of this namespace.";
 
+/** A source row's short form of `WAITING_WITHHELD`, which its tip gives whole. */
+export const DEFERRED_WITHHELD = "Deletions deferred by legal holds not counted";
+
 /** Nothing waits on the change: it needs no confirmation. Never so for a preview that
  *  withholds its counts, which may let a deletion run. */
 export function nothingRuns(w: WouldRun): boolean {

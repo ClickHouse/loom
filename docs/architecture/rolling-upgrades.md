@@ -30291,11 +30291,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the other is therefore 409 `preview_stale` for such a caller, who previews again,
       and a change with nothing waiting applies at once on N-1 where N asks for
       `confirm`. For every caller, N counts a waiting erasure's document in the shadow
-      only where the caller is served its head; N-1 counts every one. N lists in `get`
-      and titles in a document target only the documents the caller is served, and
-      counts a source's `documents_on_hold` over those alone, leaving out its
-      `deferred_deletions` with `hold_counts_withheld: true`; N-1 lists, titles and counts
-      every held document. In an org that may hold a labelled row, or whose label state
+      only where the caller is served its head; N-1 counts every one, and so do both
+      builds for a request with no caller (auth off). N lists in `get` and titles in a
+      document target only the documents the caller is served, and counts a source's
+      `documents_on_hold` over those alone, leaving out its `deferred_deletions` with
+      `hold_counts_withheld: true`; N-1 lists, titles and counts every held document. In an org that may hold a labelled row, or whose label state
       cannot be read (`label_scope.may_hold_labelled_rows`), N records a hold op's counts
       in its audit row as null for every caller, a caller who reads every row included,
       and holds the op's store figures back, so the audit row there keeps no record of

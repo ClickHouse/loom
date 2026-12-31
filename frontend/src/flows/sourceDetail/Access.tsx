@@ -203,7 +203,8 @@ export function Access({
               </div>
             ) : null}
             {detail.hold_counts_withheld ? (
-              // The deletions that wait count every document's: never read as none.
+              // Deferred deletions count every document's records, read or not: a withheld
+              // count is never shown as none.
               <div>{WAITING_WITHHELD}</div>
             ) : waiting.total ? (
               <div>

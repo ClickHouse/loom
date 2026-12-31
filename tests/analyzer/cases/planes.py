@@ -4608,9 +4608,10 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     groups = [("weekly", "store_retired"), ("", "retention")]
     await store.would_run_addresses(ORG, NS, 7, gone, groups, limit=1000, ch=ch)
     await store.still_held_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
-    await store.would_run_erasures(ORG, NS, 7, gone, ch=ch)
+    # A request with no caller (a worker, auth off) counts every waiting row.
+    await store.would_run_erasures(ORG, NS, 7, gone, scope=None, ch=ch)
     await store.still_held_wait_addresses(ORG, NS, 7, gone, limit=1000, ch=ch)
-    await store.waiting_erasure_counts(ORG, [NS, other], ch=ch)
+    await store.waiting_erasure_counts(ORG, [NS, other], scope=None, ch=ch)
     # A caller whose counts are whole, who reads one label set of each shadow: a shadow's
     # waiting document counts only where the caller is served its head.
     whole = LabelScope(

@@ -495,7 +495,7 @@ def test_waiting_rows_in_a_held_repositorys_document_set_are_counted_by_the_repo
     )
     for rows in (_HOLDS, _ELSEWHERE[2], _WAITS):
         asyncio.run(ch.execute(rows))
-    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], ch=ch))  # type: ignore[arg-type]
+    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], scope=None, ch=ch))  # type: ignore[arg-type]
     assert sorted(got) == sorted(
         [
             ("team", ERASURE, "R-1", "", "", RID, 2, 2),
@@ -1357,10 +1357,12 @@ def test_a_hold_names_a_users_erasure_that_waits_on_it_by_its_reference(
 
     (hold,) = asyncio.run(legal_holds._active_holds(ORG, "team"))
     waiting = WaitingErasure(erasure_id=ERASURE, reference="req-made-up-1", documents=3, turns=0)
-    assert asyncio.run(legal_holds.waiting_by_hold(ORG, [hold])) == {("team", 1): [waiting]}
+    assert asyncio.run(legal_holds.waiting_by_hold(ORG, [hold], None)) == {("team", 1): [waiting]}
     # A release of the hold: the erasure it lets finish, by its id, reference and documents.
     gone = [target_key(t) for t in hold.targets]
-    ((eid, reference, documents, _),) = asyncio.run(store.would_run_erasures(ORG, "team", 1, gone))
+    ((eid, reference, documents, _),) = asyncio.run(
+        store.would_run_erasures(ORG, "team", 1, gone, scope=None)
+    )
     assert (eid, reference, documents) == (ERASURE, "req-made-up-1", 3)
     assert asyncio.run(store.waiting_erasure_of(ORG, ["team"], ["docs://listed"])) == {
         "docs://listed": "req-made-up-1"
@@ -2167,10 +2169,10 @@ def test_a_shadows_waiting_documents_count_on_its_namespaces_holds(
     namespace's document at the same address."""
     for rows in (_SHADOW_DOCUMENTS, clickhouse_local.ddl("erasure_hold_waits"), _SHADOW_WAITS):
         asyncio.run(ch.execute(rows))
-    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], ch=ch))  # type: ignore[arg-type]
+    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], scope=None, ch=ch))  # type: ignore[arg-type]
     assert got == [("team", ERASURE, "", "", "docs://u2", "", 1, 0)] * 2
     gone = [target_key(t) for t in (Target("source", "a"), Target("document", "docs://u2"))]
-    erasures = asyncio.run(store.would_run_erasures(ORG, "team", 7, gone, ch=ch))  # type: ignore[arg-type]
+    erasures = asyncio.run(store.would_run_erasures(ORG, "team", 7, gone, scope=None, ch=ch))  # type: ignore[arg-type]
     (x,) = asyncio.run(
         ch.query_all(
             "SELECT bitXor(cityHash64('docs://u2'), cityHash64({s:String}, 'docs://u2')) AS x",

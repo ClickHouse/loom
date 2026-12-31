@@ -571,7 +571,10 @@ document stored under a set it has not loaded yet, or under one no longer stored
 statements that count the shadow's waiting documents (`waiting_erasure_counts`,
 `would_run_erasures`) therefore take the caller's scope too, and count a shadow
 document only where the caller is served its head (`_served_waits`): a caller whose
-counts are whole is answered no row they cannot read either.
+counts are whole is answered no row they cannot read either. A request with no caller (a
+worker, auth off) has no reader to hide a row from, as `keeps_every_row` reasons, and
+counts every waiting document; its plain scope reads no shadow set, so judging its rows
+by it would leave out every shadow document and let a release skip its confirm.
 
 A withheld `would_run` always needs `confirm`: its `preview_sha256` binds the hold and
 the targets the change removes, with no count, so the confirm goes stale only when those

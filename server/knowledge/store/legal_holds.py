@@ -853,7 +853,8 @@ def _served_waits(
     shadow's head at its address (`label_scope.namespaces_sql` over the readable shadows):
     a row whose document carries a set the request does not read, one this process has not
     loaded, or one no longer stored, is left out, whatever the scope's label state says.
-    The heads are read at the waiting addresses alone. '' without a scope: every row."""
+    The heads are read at the waiting addresses alone. '' for None, a request with no
+    caller, which has no reader to hide a row from: every row."""
     if scope is None:
         return ""
     params["w_shadows"] = sorted({shadow_of(n) for n in namespaces})
@@ -873,16 +874,17 @@ async def would_run_erasures(
     hold_no: int,
     gone: Sequence[str],
     *,
-    scope: LabelScope | None = None,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int, int]]:
     """Per erasure, (erasure_id, reference, documents, XOR of their address hashes) of the
     waiting documents, the namespace's and its derived shadow's, the removal of the targets
     `gone` lets finish: exact, whatever their number. A shadow document's hash takes its
-    namespace too, so it never cancels the namespace's document at the same address. With
-    `scope`, the caller's label scope, a shadow document counts only where the caller is
-    served its head (`_served_waits`). A decision statement, read at sequential consistency
-    as the holds are: its erasures say whether the change needs its confirm."""
+    namespace too, so it never cancels the namespace's document at the same address. A
+    shadow document counts only where `scope`, the caller's label scope, admits its head
+    (`_served_waits`); every one with None, for a request with no caller. A decision
+    statement, read at sequential consistency as the holds are: its erasures say whether
+    the change needs its confirm."""
     params = _let_go_params(org, namespace, hold_no, gone, shadow=True)
     served = _served_waits(scope, [namespace], params)
     with sequential_reads(), decision_reads():
@@ -921,7 +923,7 @@ async def waiting_erasure_counts(
     org: str,
     namespaces: Sequence[str],
     *,
-    scope: LabelScope | None = None,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str, str, str, int, int]]:
     """(namespace, erasure_id, reference, source_name, document_uri, repo_id, documents,
@@ -929,8 +931,8 @@ async def waiting_erasure_counts(
     under its namespace, whose holds keep its documents: grouped by the source a row
     names, by address only for a row on a `document` target, and by repository only for
     a row in the document set of a `repository` target, so the answer is bounded by the
-    holds. With `scope`, the caller's label scope, a shadow's row counts only where the
-    caller is served its head (`_served_waits`)."""
+    holds. A shadow's row counts only where `scope`, the caller's label scope, admits
+    its head (`_served_waits`); every row with None, for a request with no caller."""
     if not namespaces:
         return []
     names = sorted({*namespaces, *map(shadow_of, namespaces)})

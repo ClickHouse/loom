@@ -886,7 +886,7 @@ def test_a_repository_holds_waiting_erasures_are_the_rows_in_its_document_set(
         ]
 
     monkeypatch.setattr(legal_holds.store, "waiting_erasure_counts", counts)
-    out = asyncio.run(legal_holds.waiting_by_hold(ORG, [by_repo, by_source]))
+    out = asyncio.run(legal_holds.waiting_by_hold(ORG, [by_repo, by_source], None))
     assert out is not None
     assert [(w.erasure_id, w.documents, w.turns) for w in out[(NS, 3)]] == [("e1", 2, 1)]
     assert [(w.erasure_id, w.documents) for w in out[(NS, 4)]] == [("e2", 1)]

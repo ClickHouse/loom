@@ -683,10 +683,15 @@ class _Counted:
     it is answered (`label_scope.keeps_every_row`): a hold's counts are the record of
     what it keeps and of what its release lets run, every document of its namespace
     counted, so they go whole to a caller whose labels hide no row there and to no other
-    caller in part."""
+    caller in part. `waits` is the scope a shadow's waiting rows are judged under
+    (`store.waiting_erasure_counts`): None for a request with no caller (a worker, auth
+    off), which has no reader to hide a row from, so every row counts, as
+    `label_scope.keeps_every_row` reasons; its plain scope reads no shadow set and would
+    leave every shadow row out."""
 
     scope: LabelScope
     whole: frozenset[str]
+    waits: LabelScope | None
 
     def admits(self, namespaces: Iterable[str]) -> Callable[[Mapping[str, Any]], bool] | None:
         """The label condition of a head of `namespaces` that names a document, None
@@ -700,7 +705,8 @@ async def _counted(org: str, namespaces: Iterable[str]) -> _Counted:
     state alone, before any count is read."""
     names = sorted(set(namespaces))
     scope = await label_scope.scope(org, names)
-    return _Counted(scope, frozenset(n for n in names if label_scope.keeps_every_row(scope, n)))
+    whole = frozenset(n for n in names if label_scope.keeps_every_row(scope, n))
+    return _Counted(scope, whole, None if auth_context.current_auth() is None else scope)
 
 
 async def _held_back(org: str) -> None:
@@ -896,14 +902,14 @@ async def deferred_by_hold(
 
 
 async def waiting_by_hold(
-    org: str, holds: Sequence[Hold], scope: LabelScope | None = None
+    org: str, holds: Sequence[Hold], scope: LabelScope | None
 ) -> dict[tuple[str, int], list[WaitingErasure]] | None:
     """Per (namespace, hold number), the erasures waiting on documents each hold keeps:
     the rows naming one of its source targets, at one of its document targets or in the
-    document set of one of its repository targets, each counted once; with `scope`, the
-    caller's, a document of a derived shadow only where the caller is served its head.
-    One statement for a page of holds. A released hold answers []; None, noted in
-    `degraded`, when the count is unread."""
+    document set of one of its repository targets, each counted once; a document of a
+    derived shadow only where `scope` admits its head (`_Counted.waits`: None counts every
+    row, for a request with no caller). One statement for a page of holds. A released
+    hold answers []; None, noted in `degraded`, when the count is unread."""
     active = [h for h in holds if h.state == "active" and h.hold_no]
     out: dict[tuple[str, int], list[WaitingErasure]] = {
         (h.namespace, h.hold_no): [] for h in holds if h.hold_no
@@ -1258,7 +1264,7 @@ async def _answered(hold: Hold, counted: _Counted, *, written: bool) -> HoldOut:
         hold,
         cov,
         await deferred_by_hold(hold.org, counts),
-        await waiting_by_hold(hold.org, counts, counted.scope),
+        await waiting_by_hold(hold.org, counts, counted.waits),
         titles_hidden=hidden,
         counted=counted,
     )
@@ -1277,7 +1283,7 @@ async def _answered_stored(hold: Hold, counted: _Counted) -> HoldOut:
         hold,
         cov,
         await deferred_by_hold(hold.org, counts),
-        await waiting_by_hold(hold.org, counts, counted.scope),
+        await waiting_by_hold(hold.org, counts, counted.waits),
         titles_hidden=hidden,
         counted=counted,
     )
@@ -1480,7 +1486,7 @@ async def would_run(
         else {}
     )
     erasures = await store.would_run_erasures(
-        org, namespace, hold.hold_no, keys, scope=counted.scope
+        org, namespace, hold.hold_no, keys, scope=counted.waits
     )
     still = await store.still_held_addresses(
         org, namespace, hold.hold_no, keys, limit=MAX_PREVIEW_ADDRESSES + 1
@@ -1891,7 +1897,7 @@ async def handle_knowledge_legal_hold_list(
     covered = await page_coverage(org, kept, counted)
     counts = [h for h in kept if h.namespace in counted.whole]
     deferred = await deferred_by_hold(org, counts)
-    waiting = await waiting_by_hold(org, counts, counted.scope)
+    waiting = await waiting_by_hold(org, counts, counted.waits)
     last = kept[-1] if kept else None
     # Each hold by its own namespace.
     hidden = await _titles_hidden(org, sorted({h.namespace for h in kept}))

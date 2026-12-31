@@ -7,8 +7,9 @@ records that wait on it). A hold's answer is the record of what it keeps and of 
 release lets run, every document of the namespace counted: a caller whose labels hide
 nothing there is answered its counts whole, any other caller none of them, so the answer
 is the same in both worlds. A shadow's document whose label set the caller's scope does
-not read, loaded or not, is counted for no caller. A source read counts the held documents
-the caller is served.
+not read, loaded or not, is counted for no reader; a request with no caller (auth off) has
+no reader to hide it from and counts it. A source read counts the held documents the
+caller is served.
 """
 
 from __future__ import annotations
@@ -20,7 +21,9 @@ from typing import Any
 
 import pytest
 
+from server.auth import context as auth_context
 from server.core import label_scope, naming, request_work
+from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_legal_holds import (
     HoldTargetInput,
@@ -55,6 +58,7 @@ COUNTING = frozenset(
         "would_run_counts",
         "would_run_addresses",
         "still_held_addresses",
+        "still_held_wait_addresses",
         "deferred_counts",
         "deferred_on_document_targets",
         "removal_effects",
@@ -74,8 +78,8 @@ SCOPES: dict[str, dict[str, Any]] = {
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, kind: str | None) -> None:
-    """The request's label scope: a partial reader of `kind`, or (None) one who reads
-    every row of the namespace and its shadow."""
+    """The request's caller and its label scope: a partial reader of `kind`, or (None)
+    one who reads every row of the namespace and its shadow."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         names = tuple(targets or ())
@@ -90,6 +94,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, kind: str | None) -> None:
 
     monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(label_scope, "_labels_possible", labelled)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: SimpleNamespace(org=ORG))
 
 
 def _shadow_served(scope: LabelScope | None, label_set: int | None) -> bool:
@@ -114,19 +119,22 @@ def corpus(world: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
     world.waits = []  # type: ignore[attr-defined]
 
     async def waiting(
-        org: str, namespaces: Any, *, scope: LabelScope | None = None, **_: Any
+        org: str, namespaces: Any, *, scope: LabelScope | None, **_: Any
     ) -> list[Any]:
         waits = world.waits  # type: ignore[attr-defined]
         return [w for w, label_set in waits if _shadow_served(scope, label_set)]
 
     async def finishing(
-        org: str, ns: str, no: int, gone: Any, *, scope: LabelScope | None = None, **_: Any
+        org: str, ns: str, no: int, gone: Any, *, scope: LabelScope | None, **_: Any
     ) -> list[Any]:
         rows = await waiting(org, [ns], scope=scope)
         return [(w[1], w[2], w[6], 99) for w in rows]
 
     async def conflicts(org: str, targets: Any) -> dict[Any, Any]:
         return {}
+
+    async def still_waiting(*_: Any, **__: Any) -> list[str]:
+        return []
 
     monkeypatch.setattr(
         store, "waiting_erasure_counts", _counted(world, "waiting_erasure_counts", waiting)
@@ -136,6 +144,11 @@ def corpus(world: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
     )
     monkeypatch.setattr(
         source_governance, "hold_conflicts", _counted(world, "hold_conflicts", conflicts)
+    )
+    monkeypatch.setattr(
+        store,
+        "still_held_wait_addresses",
+        _counted(world, "still_held_wait_addresses", still_waiting),
     )
     return world
 
@@ -418,6 +431,26 @@ def test_a_page_answers_each_namespace_its_own_counts(
     corpus.defer("docs://o/0", "a", "retention", ns=OTHER)
     _install(monkeypatch, "removal")  # a removal of NS alone: OTHER's rows are all read
     page = KnowledgeLegalHoldListInput(org=ORG, namespace=NS, namespaces=[NS, OTHER])
+    given: dict[str, set[str]] = {}
+
+    def noting(name: str, namespaces: Callable[[Any], set[str]]) -> None:
+        read = getattr(store, name)
+
+        async def call(org: str, arg: Any, *a: Any, **k: Any) -> Any:
+            given.setdefault(name, set()).update(namespaces(arg))
+            return await read(org, arg, *a, **k)
+
+        monkeypatch.setattr(store, name, call)
+
+    for name in ("page_source_combos", "page_repository_counts"):
+        noting(name, lambda holds: {ns for ns, _ in holds})
+    for name in (
+        "document_rows",
+        "deferred_counts",
+        "deferred_on_document_targets",
+        "waiting_erasure_counts",
+    ):
+        noting(name, set)
 
     def listed() -> tuple[dict[str, Any], list[str]]:
         corpus.statements.clear()
@@ -433,10 +466,13 @@ def test_a_page_answers_each_namespace_its_own_counts(
     assert without[OTHER]["documents"] == 2
     assert without[OTHER]["deferred_deletions"] == {"retention": 1}
     assert without[OTHER]["coverage"][0]["documents"] == 2
-    assert {"page_source_combos", "document_rows"} <= set(sent)
+    # Each count read the page sends is given the namespace whose counts it answers alone.
+    assert {"page_source_combos", "document_rows", "deferred_counts"} <= set(given)
+    assert {"waiting_erasure_counts"} <= set(given)
+    assert {name: {OTHER} for name in given} == given
 
 
-def test_a_shadow_document_of_a_set_the_scope_has_not_loaded_counts_for_no_caller(
+def test_a_shadow_document_of_a_set_the_scope_has_not_loaded_counts_for_no_reader(
     corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a caller whose label state hides nothing is answered a waiting erasure
@@ -455,6 +491,38 @@ def test_a_shadow_document_of_a_set_the_scope_has_not_loaded_counts_for_no_calle
     got = _run("release")
     assert [e["erasure_id"] for e in got["hold"]["waiting_erasures"]] == ["e-1"]
     assert [e["erasure_id"] for e in got["would_run"]["erasures"]] == ["e-1"]
+
+
+def test_a_request_with_no_caller_counts_a_shadows_waiting_document(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request with no caller (auth off), whose plain scope reads no shadow
+    set, leaves a shadow document's waiting erasure out of a hold's counts: it has no
+    reader to hide a row from, and a change that lets the erasure finish would apply
+    without its confirm."""
+
+    async def plain(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=tuple(targets or ()))
+
+    monkeypatch.setattr(label_scope, "_loader", plain)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
+    _hide(corpus, "shadow")
+    # Removing source b lets no deferred deletion run: only the shadow's erasure waits.
+    got = _run("update")
+    assert got["would_run"]["counts_withheld"] is False
+    assert not got["would_run"]["deferred_deletions"]
+    assert [e["erasure_id"] for e in got["hold"]["waiting_erasures"]] == ["e-1"]
+    assert [e["erasure_id"] for e in got["would_run"]["erasures"]] == ["e-1"]
+    change = KnowledgeLegalHoldUpdateInput(
+        org=ORG,
+        namespace=NS,
+        hold_id="H-7",
+        remove_targets=[HoldTargetInput(kind="source", value="b")],
+    )
+    with pytest.raises(ValidationError) as e:
+        asyncio.run(legal_holds.handle_knowledge_legal_hold_update(change))
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED"
+    assert corpus.writes == []
 
 
 @pytest.mark.parametrize(
