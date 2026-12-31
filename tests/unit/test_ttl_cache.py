@@ -516,6 +516,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/clients/github_issues.py::_sso_query": (
         "none: a count of a person's emails; the query text holds no email"
     ),
+    "server/cli/_client.py::_opener": "none: whether a request skips the proxy",
     "server/code/app/index/shards.py::_listed": "none: a setting's value",
     "server/code/app/search/priors.py::_compiled_globs": "none: a setting's value",
     "server/code/domain/declaration.py::parser_for": "none: a grammar",
