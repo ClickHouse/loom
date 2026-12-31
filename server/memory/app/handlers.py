@@ -18,7 +18,7 @@ from typing import Any, Final, NamedTuple
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import (
     audit_label,
@@ -56,7 +56,6 @@ from server.core.hashing import served_content_sha256, sha256_value_json
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
-from server.core.principals import subject_in
 from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.per_item_facts import caller_own_kept
@@ -1328,11 +1327,15 @@ async def _read_entity_types(
     out: MemoryGetOutput | MemoryGetByIdOutput, org: str, row: MemoryRow, *, op: str
 ) -> None:
     """`out.entity_types`: the served type of each entity of `row.entities` that has one,
-    in the namespace that holds the row, from one vote (`facts.memory_entity_types`)."""
+    in the namespace that holds the row, from one vote (`facts.memory_entity_types`). A
+    labelled row's is its target: its derived shadow registers no type, and a vote there
+    would read the shadow's rows past the request's label scope."""
     from server.memory.app.facts import memory_entity_types
 
     entities = public_entities(row.entities)
-    out.entity_types = await memory_entity_types(org, row.namespace, entities, op=op)
+    out.entity_types = await memory_entity_types(
+        org, naming.target_of(row.namespace), entities, op=op
+    )
     out._entity_types_read = True
 
 
@@ -2229,12 +2232,11 @@ async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:
     from server.core.logging_config import request_id_var
     from server.observability import audit
 
-    auth = current_auth()
     await audit.emit(
         "memory.delete_version",
         org=input.org,
         namespace=input.namespace,
-        actor=subject_in(auth, input.org) if auth is not None else "anonymous",
+        actor=caller_in(input.org) or "anonymous",
         subject={**audit.input_subject(input), "outcome": "deferred"},
         request_id=request_id_var.get() or "",
     )

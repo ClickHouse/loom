@@ -2466,7 +2466,11 @@ to a missing-knowledge report that still wait for review: a candidate that is pe
 and holds its text. A decided draft is not listed, and neither is one whose text an
 erasure blanked. It is listed to an admin of the namespace (`listing_role: admin`), the
 role that reads a draft. A writer or a viewer gets the kind in `not_listed` with
-`cause: role`, and learns neither a draft nor a count.
+`cause: role`, and learns neither a draft nor a count. An entry names no document and
+holds no text, so an admin whose label condition leaves out the document a draft cites
+is listed its entry too: `learnings.list` leaves that draft out for them, and
+`learnings.review` answers 404
+([the candidate](../architecture/curator.md#the-candidate)).
 
 Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key the
 answer would be written under, `ref` the candidate's id, which `learnings.review` takes,

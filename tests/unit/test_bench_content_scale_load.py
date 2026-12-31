@@ -21,6 +21,8 @@ from bench import content_scale_load as load
 from server.core import ch, content_directory
 from server.core.errors import OverloadedError
 from server.embedding import content as content_embedding
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.app import content_search
 from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import namespace_group
@@ -637,6 +639,28 @@ async def test_a_busy_servers_query_log_is_read_again(monkeypatch) -> None:
     assert slept == [1.0, 2.0]
     with pytest.raises(OverloadedError):
         await load.reads([Server(busy=load.READ_TRIES)], "t")
+
+
+async def test_a_search_weighs_its_lexical_leg_as_knowledge_search_does(monkeypatch) -> None:
+    seen: dict[str, Any] = {}
+
+    async def search(org, namespaces, text, caller, **kw):
+        seen.update(org=org, namespaces=namespaces, text=text, **kw)
+        return content_search.ContentAnswer([], [], 1, 1)
+
+    monkeypatch.setattr(content_search, "search", search)
+
+    await load.search_of(["ns0"], "a b", [1], whole_org=False, early=True)()
+
+    assert seen == {
+        "org": load.ORG,
+        "namespaces": ["ns0"],
+        "text": "a b",
+        "limit": 10,
+        "whole_org": False,
+        "early": True,
+        "lexical_weight": KnowledgeSearchInput.model_fields["lexical_weight"].default,
+    }
 
 
 async def test_a_search_embeds_its_query_as_the_generators_vector() -> None:

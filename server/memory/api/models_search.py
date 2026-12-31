@@ -1034,9 +1034,9 @@ class _MemorySearchHit(
     # Row state (active | superseded | duplicate | conflicted);
     # "" for chunks and summaries.
     status: str = ""
-    # On a `status='superseded'` hit served under
-    # `include_superseded`, the successor's memory_key (its id when that row
-    # is gone) and the retirement instant. Off the wire otherwise. On a hit of a
+    # On a `status='superseded'` hit served under `include_superseded`, the successor's
+    # memory_key while that row is live, else its id while the caller may read the row,
+    # '' otherwise, and the retirement instant. Off the wire otherwise. On a hit of a
     # search at another time, `superseded_at` is when the key's next version was
     # committed.
     superseded_by: str | None = None

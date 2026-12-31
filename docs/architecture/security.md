@@ -683,15 +683,16 @@ that org's admins gave it, audited in the org.
   (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
   to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
-  `actor_in`, `in_org`). Its grants and aliases are read under that subject, so a member of
-  the org who shares the operator's handle lends it no grant, standing or inherited role
-  (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
-  read mirrored lists as (`reader_identity.reader_in`), no row kept for or labelled to the
-  member and no publication request naming it (`run_reads.person_read_as`,
-  `namespace_labels.requested`), no question the member asked (`tasks.per_item.identities`),
-  no consent of the member's to revoke or opt out of as the member (`delegation.revoke`), no
-  connected account of the member's for a live source's golden check (`live.source.approve`)
-  and no namespace to own (`own_namespace.caller_owns`). The person behind its token there
+  `actor_in`, `in_org`, and `context.caller_in` for the request's caller). Its grants and
+  aliases are read under that subject, so a member of the org who shares the operator's
+  handle lends it no grant, standing or inherited role (`code.repos`,
+  `grants.pending_for_me`, the collection reads), no verified identity to read mirrored
+  lists as (`reader_identity.reader_in`), no row kept for or labelled to the member and no
+  publication request naming it (`run_reads.person_read_as`, `namespace_labels.requested`),
+  no question the member asked (`tasks.per_item.identities`), no consent of the member's to
+  revoke or opt out of as the member (`delegation.revoke`), no connected account of the
+  member's for a live source's golden check (`live.source.approve`) and no namespace to own
+  (`own_namespace.caller_owns`). The person behind its token there
   (`own_namespace.person_behind`, `knowledge.people.token_person`, both of which take the
   org) is that subject too: its knowledge reports, corrections, gap misses and decision
   labels name it, never the member, and it keeps no private notes in that org, where no home
@@ -712,10 +713,11 @@ that org's admins gave it, audited in the org.
   `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
   before it reads the remote (`registration.refuse_platform_creator`).
   `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
-  straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
+  straight, an `actor_for` call fed one outside `server/core/principals.py`, an unlisted
   read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a
   person helper (`person_behind`, `token_person`, `reader_subject`, `signed_in_subject`,
-  `live_accounts_subject`), each listed with why it needs no spelling in an org.
+  `live_accounts_subject`), each listed with why it needs no spelling in an org, and
+  `context.caller_in` written out by hand.
 - **The operator's identity steps run only in an open org** (`org_claims.open_to`): one with
   no live org admin row, no sign-in connection that names an admin group (enabled or not),
   and no namespace row or live grant but the caller's own, a row with no owner counting as
