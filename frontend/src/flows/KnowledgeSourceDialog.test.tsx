@@ -2074,6 +2074,35 @@ describe("RetireSourceDialog", () => {
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
   });
 
+  // Fails when a removal that withholds its count, as to a caller whose labels may hide one
+  // of the copies, is said to have removed them: a sync turn or the request's bound may
+  // leave every copy, or the rest, still served.
+  it("retires an assigned source whose count is withheld as still removing its copies", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 0,
+      copies: "retiring",
+      documents_withheld: true,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        worker="assigned"
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its copies are being removed");
+  });
+
   // Fails when retiring a rolling source offers to keep its copies, which its terms do not
   // allow once it is removed, does not say they are deleted for good, or says its documents
   // can be restored.

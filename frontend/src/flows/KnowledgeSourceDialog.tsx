@@ -1537,7 +1537,8 @@ export function RetireSourceDialog({
       const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), forGood ? asked : null);
       // A worker source's answer words its copies; an answer without the word, as of any
       // other source, keeps the sentence its kind and access give. An assigned source's
-      // answer counts the copies still live, which says more than `retiring`.
+      // answer counts the copies still live, which says more than `retiring`, unless it
+      // withholds the count (`documents_withheld`).
       const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
       // A server a release behind retires the documents restorably: never said to be gone.
       const behind = forGood && notApplied(out, ["reason", "requester"]).length > 0;
@@ -1547,7 +1548,14 @@ export function RetireSourceDialog({
           ? removedForGoodMessage(name, out)
           : said
             ? `Retired ${name}. ${said}`
-            : retiredMessage(name, out.documents_pending, enabled, access, worker === "assigned");
+            : retiredMessage(
+                name,
+                out.documents_pending,
+                enabled,
+                access,
+                worker === "assigned",
+                out.documents_withheld === true,
+              );
       toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), behind ? "error" : "ok");
       onRetired();
       onOpenChange(false);

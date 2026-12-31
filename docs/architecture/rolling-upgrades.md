@@ -29595,20 +29595,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       figure), the last good passes, and a revocation's `removed`, `purged`, `deferred` and
       `hold_ids`. It judges the `copies` of `knowledge.source.remove` and of a pause, and
       counts a switch preview's `copies` and an acknowledgement's `counted`, over the
-      copies the caller's labels let it read, and answers a removal, restorable or for
-      good, `documents_pending` 0 with `documents_withheld`. Where the org may hold a
-      labelled row, the audit row and the admins' mail of an assignment's removal for good
-      name no count. N-1 shows every count to every reader, the revocation's counts and
-      holds to every namespace admin, and counts every live copy. While both builds serve,
-      the same source can show a caller its counts from N-1 and withhold them from N, a
-      pause or a removal can answer `expiring`, `retiring` or a `documents_pending` count
-      from N-1 where N answers `none` or withholds the count, an audit row from N-1 can
-      record a count N's leaves out, and an acknowledgement stored by N-1 keeps every
-      copy's count in its summary; the dashboard and the CLI show whichever build answered.
-      Both builds write the same change rows, hash an acknowledgement the same way and do
-      the same to the copies. A rollback needs no step.
-      `tests/unit/test_source_turn_counts_labels.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      copies the caller's labels let it read, and answers such a caller's removal,
+      restorable or for good, `documents_pending` 0 with `documents_withheld`. Where the
+      org may hold a labelled row, the audit row and the admins' mail of an assignment's
+      removal for good name no count. N-1 shows every count to every reader, and the
+      revocation's holds and the turn's access counts to every namespace admin, and counts
+      every live copy. While both builds serve, the same source can show a caller its
+      counts from N-1 and withhold them from N, a pause or a removal can answer `expiring`,
+      `retiring` or a `documents_pending` count from N-1 where N answers `none` or
+      withholds the count, an audit row from N-1 can record a count N's leaves out, and an
+      acknowledgement stored by N-1 keeps every copy's count in its summary; the dashboard
+      and the CLI show whichever build answered. Both builds write the same change rows,
+      hash an acknowledgement the same way and do the same to the copies. A rollback needs
+      no step. `tests/unit/test_source_turn_counts_labels.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

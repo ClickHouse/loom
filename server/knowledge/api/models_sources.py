@@ -5920,8 +5920,8 @@ class KnowledgeSourceRemoveInput(BaseModel):
     mirrored or assigned source's copies are retired restorably. With `delete_documents`
     true every copy of the source's documents is removed for good and cannot be restored:
     the call records `reason` and `requester` on the source's change row, removes copies for
-    up to 20 seconds, answers how many are still live in `documents_pending` (but as below
-    for an assigned source), and the sync worker removes the rest. A person gives it, so MCP
+    up to 20 seconds, answers how many are still live in `documents_pending` (see below for
+    an assigned source), and the sync worker removes the rest. A person gives it, so MCP
     refuses it, and it waits until every live server runs the version that records them (503
     OVERLOADED, reason rollout_incomplete). With it the call also takes a source already
     retired (removed keeping its documents, or retired with its namespace), so those
@@ -5965,10 +5965,10 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     name: str
     # Live documents still to go that the call did not remove or retire itself: a
     # namespace source's with `delete_documents` (zero without it), and an assigned
-    # source's copies; always zero for a mirrored source because its counts are withheld,
-    # and for an assigned source whose copies the caller's labels may hide, since which of
-    # them the call reaches depends on the hidden ones. That includes a worker source in a
-    # mirror.
+    # source's copies; always zero for a mirrored source because its counts are withheld
+    # (that includes a worker source in a mirror), and for an assigned source whose copies
+    # the caller's labels may hide, since which of them the call reaches depends on the
+    # hidden ones.
     documents_pending: int = 0
     # With `delete_documents`: the source's live documents a legal hold preserves. They
     # stay until the hold is released, then are removed. Zero without it.

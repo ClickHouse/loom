@@ -2347,7 +2347,8 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
   /** Of the source's live documents, those a legal hold preserves: they stay until the
    *  hold is released. 0 without the delete request; absent from an older server. */
   documents_on_hold?: number;
-  /** A removal for good of a mirrored source's documents: no count is answered. */
+  /** No count is answered: a removal for good of a mirrored source's documents, and any
+   *  removal of an assigned source whose copies the caller's labels may hide. */
   documents_withheld?: boolean;
   /** A removal for good: the change that records it. */
   change_id?: string;
@@ -6760,16 +6761,19 @@ export const ATTESTATION_HELP =
   "Check first: Loom confirms each channel is public and has the app. Then post the notice in each channel and tick this box. Loom records your name and the time.";
 
 /** A retirement that keeps a namespace source's documents (`removedForGoodMessage` words
- *  one that removes them). Mirrored counts are withheld. */
+ *  one that removes them). Mirrored counts are withheld, and so is an assigned source's
+ *  from a caller whose labels may hide one of its copies (`withheld`). */
 export function retiredMessage(
   name: string,
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
   assigned = false,
+  withheld = false,
 ): string {
   // An assigned source's removal retires its copies in the request; what its bound
-  // leaves, the retirement worker finishes.
+  // leaves, the retirement worker finishes. A withheld count says nothing of what is left.
+  if (assigned && withheld) return `Retired ${name}; its copies are being removed`;
   if (assigned)
     return pending === 0
       ? `Retired ${name}; its copies are removed`

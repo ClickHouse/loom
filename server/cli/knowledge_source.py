@@ -148,7 +148,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "remove",
         help="Retire a source: its row goes inactive and its credential is cleared. The "
         "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live. "
+        "for an assigned source the answer's documents_pending counts those still live, "
+        "or is 0 with documents_withheld where your labels may hide one of its copies. "
         "Removing a rolling Drive source deletes every copy it wrote for good, whatever "
         "--delete-documents says (knowledge.source.remove).",
     )
