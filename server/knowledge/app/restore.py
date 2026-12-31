@@ -237,8 +237,8 @@ async def _served_row(
     deleted row is never written back beside a live document under the other name, and a
     judged row that carries a removal entry its caller does not hold, a label set it does
     not read, or, while the removals are unread, any entry whose holder it does not hold,
-    answers as an empty address does: no answer names its doc_id or revision, and nothing
-    is restored. The shadow's read runs uncounted in the request (`documents._newest`)."""
+    answers as an empty address does: no answer takes its doc_id or revision from it, and
+    nothing is restored. The shadow's read runs uncounted in the request (`documents._newest`)."""
     found = await asyncio.gather(
         *(
             documents_repo.get_one(org, name, uri, include_superseded=True, own_write=True)
@@ -279,10 +279,10 @@ async def _purged_answer(
     org: str, namespace: str, source_uri: str, doc: DocumentRow | None
 ) -> KnowledgeRestoreOutput | None:
     """`purged` when the address's document was removed for privacy, else None, from the
-    address's records, filed under `namespace`, its target. A live head never answers it.
-    The removal must name the deleted row's doc_id; with no row left, or none the caller
-    may read, any privacy removal of the address answers. A removal a legal hold deferred
-    answers nothing: its document restores as any deleted one."""
+    address's records, filed under `namespace`, its target: for a deleted row the caller
+    may read, a removal that names its doc_id; with no row the caller may read (none left,
+    or one `_served_row` left out), any privacy removal of the address answers. A removal
+    a legal hold deferred answers nothing: its document restores as any deleted one."""
     if doc is not None and doc.superseded_at is None:
         return None
     records = (await document_removals.removed_records_of(org, namespace, [source_uri])).get(

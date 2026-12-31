@@ -29846,17 +29846,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `request_work.withhold_store_parts_in`). N judges the newest row at the address by
       the request's label scope of the target before any answer, and again under the claim:
       a document that carries a removal entry its caller does not hold, or, while the
-      removals are unread, any entry whose holder it does not hold, answers `not_found` (or
-      `purged` from the address's privacy record) with no `doc_id` or `revision`, and is
-      not restored. N-1 answers such a document by its state (`live`, `revision_mismatch`,
-      `expired`, `moved`, `not_restorable`) with its `doc_id` and `revision`, and restores
-      a deleted one. In an org that may hold a labelled row, N's restore carries no `ch` or
-      `pg` part in `Server-Timing` and its ledger row no `out_ch_statements`,
-      `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`,
-      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` (`out_ch_share_wait_ms`
-      and `out_ch_share_peak` stay); N-1's still grow with the document's row. While both
-      serve, a restore N-1 answers can name or restore such a document. Nothing is stored
-      differently, so a rollback needs no step.
+      removals are unread, any entry whose holder it does not hold, takes nothing from the
+      hidden row: it answers `not_found`, or `purged` with the cause, time and `doc_id` of
+      the address's newest privacy record, and is not restored. N-1 answers such a document
+      by its state (`live`, `revision_mismatch`, `expired`, `moved`, `not_restorable`) with
+      its `doc_id` and `revision`, and restores a deleted one. In an org that may hold a
+      labelled row, N's restore carries no `ch` or `pg` part in `Server-Timing` and its
+      ledger row no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`,
+      `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms` (`out_ch_share_wait_ms` and `out_ch_share_peak` stay); N-1's still
+      grow with the document's row. While both serve, a restore N-1 answers can name or
+      restore such a document. Nothing is stored differently, so a rollback needs no step.
       `tests/unit/test_restore_hidden_document.py` checks N's side; the mixed-version gate
       does not check this rule.
 
