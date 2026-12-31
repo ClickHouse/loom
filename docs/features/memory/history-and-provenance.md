@@ -1258,10 +1258,10 @@ them. The call's own `reason` and `redacted_by` are not written on such a versio
 call's audit row names the memory, the version and `redacted_by` as sent and keeps the
 length of the `reason`; where the deployment keeps a governance journal, the call's record
 in it names the token's actor, the memory and the version; and under the Postgres memory
-authority the `loom.memory_redactions` row of the version the call names holds both while
-the journal holds the version. `memory.history` and `run.reliance` answer an earlier
-version the expiry's version redacts with the `redacted_at` of the key's newest version
-whose reason starts with the marker, so with the call's time once that version is
+authority the `loom.memory_redactions` row of the version the call names holds both for
+the journal's horizon after the call. `memory.history` and `run.reliance` answer an
+earlier version the expiry's version redacts with the `redacted_at` of the key's newest
+version whose reason starts with the marker, so with the call's time once that version is
 scrubbed; `memory.get`, `memory.bulk_get` and `memory.list` at another time answer each
 version with its own `redacted_at`. A `reason` that starts with `expired:anonymize` is
 refused: the marker is the expiry's alone.
