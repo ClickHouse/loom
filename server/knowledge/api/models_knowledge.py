@@ -2820,9 +2820,10 @@ class KnowledgeDeleteInput(PerItemInput, AudienceInput):
     source_uri: str
     # Delete only this live revision, the `revision` knowledge.get answered; a document
     # at another revision answers `outcome: conflict` with `current` and is kept. Below a
-    # newer version no read serves yet, the named revision, or an address with no document
-    # served, answers the same with a `note` that says so. No value names a live document
-    # at revision 0, which no write numbered. None (the default) deletes whatever is live.
+    # newer version no read serves yet, a document at the named revision, or an address
+    # with no document served, answers the same with a `note` that says so. No value names
+    # a live document at revision 0, which no write numbered. None (the default) deletes
+    # whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 

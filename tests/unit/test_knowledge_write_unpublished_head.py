@@ -59,15 +59,23 @@ class _Kept(_Claimed):
         self.kept: dict[str, int] = {}
         self.commits = 0  # how many commits were sent
         self.head_reads = 0  # how many times the heads' versions were read
+        # How many times the heads' facts (`document_heads`) or the newest rows'
+        # columns (`head_columns`) were read.
+        self.head_rows = 0
 
     async def head_versions(self, org: str, namespace: str, uris: Any) -> dict[str, int]:
         self.head_reads += 1
         rows = {u: self.documents[u].version for u in uris if u in self.documents}
         return rows | {u: self.kept[u] for u in uris if u in self.kept}
 
+    async def head_columns(self, *args: Any, **kw: Any) -> dict[str, dict[str, Any]]:
+        self.head_rows += 1
+        return await super().head_columns(*args, **kw)
+
     async def document_heads(
         self, org: str, namespace: str, uris: list[str], **kw: Any
     ) -> dict[str, documents_repo.DocumentHead]:
+        self.head_rows += 1
         heads = await super().document_heads(org, namespace, uris, **kw)
         return heads | {
             u: documents_repo.DocumentHead(self.kept[u], "", "-", 0) for u in uris if u in self.kept
@@ -412,47 +420,31 @@ def test_a_single_delete_of_an_older_live_row_keeps_the_answer_of_a_moved_head(
     assert records == []
 
 
-def test_a_guarded_single_delete_of_an_older_live_row_over_an_unpublished_head_answers_conflict(
-    store: _Kept, records: list[dict[str, Any]]
-) -> None:
-    """Fails when a delete that names the revision a read serves is refused with a 409,
-    or deletes, retires or records anything, where its tombstone's commit is refused, or
-    when its `conflict`, which names that same revision, does not say in its note that
-    reading the document again and sending the delete again change nothing."""
-    _leaves_out_a_head(store, older=True)
-    served, commits, reads = store.documents[ONE], store.commits, store.head_reads
-    out = asyncio.run(_delete(expected_revision=1))
-    assert (out.outcome, out.deleted, out.written, out.conflict) == ("conflict", False, False, True)
-    assert out.current == write_outcome.live_of(served).current() and out.revision == 1
-    assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
-    # The head's version before and after a read of the document, as an unguarded one's.
-    assert store.commits == commits + 1 and store.head_reads == reads + 2
-    assert store.documents == {ONE: served}
-    assert store.retired == set() and store.own_retirements == []
-    assert records == []
-
-
 @pytest.mark.parametrize("moved", [False, True], ids=["unpublished head", "moved head"])
 def test_a_guarded_single_delete_of_an_older_live_row_notes_an_unpublished_head_and_not_a_moved_one(
     store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]], moved: bool
 ) -> None:
-    """Fails when a guarded single delete whose tombstone the commit refused tells a head
-    the read of the document leaves out from one another write replaced since otherwise
-    than an unguarded one's 409 does. Over the first its `conflict` says that reading
-    again changes nothing, as that 409 carries its reason; over the second it says
-    nothing, since a read serves that write once it lands, as that 409 carries no reason.
-    Both name the row the delete read and delete, retire and record nothing."""
+    """Fails when a guarded single delete that names the revision a read serves, whose
+    tombstone the commit refused over a head above that row, is refused with a 409,
+    deletes, retires or records anything, or notes the wrong head. Over a head the read of
+    the document leaves out, its `conflict` says that reading again and sending the delete
+    again change nothing, as an unguarded one's 409 carries its reason; over one another
+    write replaced since, it says nothing, since a read serves that write once it lands,
+    as that 409 carries no reason. Both name the row the delete read, from the head's
+    version read before and after a read of the document."""
     _leaves_out_a_head(store, older=True)
     if moved:
         _replaced_after_its_first_read(store, monkeypatch)
-    served, commits = store.documents[ONE], store.commits
+    served, commits, reads = store.documents[ONE], store.commits, store.head_reads
     out = asyncio.run(_delete(expected_revision=1))
     assert (out.outcome, out.deleted, out.written, out.conflict) == ("conflict", False, False, True)
     assert out.current == write_outcome.live_of(served).current() and out.revision == 1
     unpublished = mark_notes.refusal_text("conflict_unpublished", uri=ONE)
     assert out.note == ("" if moved else unpublished)
-    assert store.commits == commits + 1 and store.documents == {ONE: served}
-    assert store.retired == set() and records == []
+    assert store.commits == commits + 1 and store.head_reads == reads + 2
+    assert store.documents == {ONE: served}
+    assert store.retired == set() and store.own_retirements == []
+    assert records == []
 
 
 def test_a_guarded_delete_on_another_revision_keeps_its_conflict_without_the_note(
@@ -463,12 +455,14 @@ def test_a_guarded_delete_on_another_revision_keeps_its_conflict_without_the_not
     the heads or sends a commit: the guard answers it first, and reading again gives the
     caller the revision a read serves, as for a text write's guard on another revision."""
     _leaves_out_a_head(store, older=True)
-    served, commits, reads = store.documents[ONE], store.commits, store.head_reads
+    served, commits = store.documents[ONE], store.commits
+    reads, rows = store.head_reads, store.head_rows
     out = asyncio.run(_delete(expected_revision=7))
     assert (out.outcome, out.deleted, out.written, out.conflict) == ("conflict", False, False, True)
     assert out.current == write_outcome.live_of(served).current() and out.revision == 1
     assert out.note == ""
-    assert store.commits == commits and store.head_reads == reads
+    assert store.commits == commits
+    assert (store.head_reads, store.head_rows) == (reads, rows)
     assert store.documents == {ONE: served}
     assert store.retired == set() and store.own_retirements == [] and records == []
 

@@ -633,10 +633,9 @@ REFUSALS: dict[str, str] = {
         "it. Read it again (knowledge.get), redo your edit on it and send it without "
         "expected_revision."
     ),
-    # A guarded text write or delete whose revision is the one a read serves, or a guarded
-    # delete that finds no document served, at an address whose head ClickHouse does not
-    # hold (`write_outcome.Settled.unpublished`): worded for either call, as the 409 of an
-    # unguarded one (`pg_documents.HeadUnpublished`).
+    # A guarded text write or delete stopped by a head ClickHouse does not hold
+    # (`write_outcome.Settled.unpublished`), worded for either call as
+    # `pg_documents.HeadUnpublished` is.
     "conflict_unpublished": (
         "Not done: {uri} has a newer version that a read of the document does not serve "
         "until an operator's reconcile publishes or deletes it. Reading it again and "
