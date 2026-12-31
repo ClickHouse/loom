@@ -2757,7 +2757,7 @@ Upgrading to the first release after 1.4 does not roll: it is
    written after the erasure stays. A run that stops on a store error has not checked
    the erasures after it ([maintenance](./maintenance.md#erasure)). An old replica's
    decision purge, and the purge that ends its decision move, leave the decisions' folded
-   counts too; delete them with the statement under [rollback](#rollback) (rule 1274).
+   counts too; delete them with the statement under [rollback](#rollback) (rule 1299).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -4737,7 +4737,7 @@ A decision purge run by a build without `loom.memory_folds`, during a rollout or
 rollback to such a build, leaves the folded counts of the decisions it purged, and so does
 the purge of the source that ends such a build's decision move: each row holds a decision's
 key and counts, no text, and no read serves it, since each is read only for a memory row a
-read serves ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1274). Once the
+read serves ([rolling upgrades](../architecture/rolling-upgrades.md), rule 1299). Once the
 newer build serves alone, delete the rows of the extractor's identity whose memory has no
 row left:
 

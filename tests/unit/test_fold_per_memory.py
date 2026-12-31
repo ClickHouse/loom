@@ -59,7 +59,7 @@ async def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         ddl("memory_usage_totals"),
         *EVENTS,
         ddl("memory_reinforcement"),
-        *migration("548_memory_folds.sql"),
+        *migration("550_memory_folds.sql"),
     )
     values = ", ".join(
         f"('{ORG}', '{ns}', 'x', '-', '{session}', 'k', '{mid}', 'v', 1)"
@@ -174,7 +174,7 @@ async def test_the_migration_copies_each_identitys_newest_named_row(tmp_path: Pa
                 for ns, key, mid, score, version in batch
             ],
         )
-    for statement in migration("548_memory_folds.sql"):
+    for statement in migration("550_memory_folds.sql"):
         await kept.execute(statement)
     rows = await kept.query_all(
         "SELECT namespace, memory_key, toString(memory_id) AS mid, reinforcement_count, "
@@ -217,7 +217,7 @@ async def test_a_rerun_of_the_migration_leaves_a_later_fold_standing(tmp_path: P
             }
         ],
     )
-    statements = migration("548_memory_folds.sql")
+    statements = migration("550_memory_folds.sql")
     for statement in statements:
         await kept.execute(statement)
     await kept.insert(
@@ -288,7 +288,7 @@ async def test_an_erasure_deletes_the_rows_of_its_scope(tmp_path: Path) -> None:
     from server.erasure.store import steps_memory as memory_steps
     from server.memory.app.reinforcement import build_reinforcement_row
 
-    kept = KeptCH(tmp_path, ddl("memory_reinforcement"), *migration("548_memory_folds.sql"))
+    kept = KeptCH(tmp_path, ddl("memory_reinforcement"), *migration("550_memory_folds.sql"))
     rows = [(NS, "u1", A), (SHADOW, "u1", C), (NS, "u2", B), ("other", "u1", A)]
     await kept.insert(
         "loom.memory_folds",
@@ -328,7 +328,7 @@ async def _left_by_an_earlier_erasure(tmp_path: Path) -> KeptCH:
         ddl("memory"),
         *(ddl(table) for table in links),
         ddl("memory_reinforcement"),
-        *migration("548_memory_folds.sql"),
+        *migration("550_memory_folds.sql"),
     )
     await kept.execute(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "

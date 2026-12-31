@@ -4496,7 +4496,7 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
   A build whose fold writes a different table, or counts differently, from the build that
   wrote the rows folds every total once more. The first pass that finds every replica on
-  migration `548_memory_folds.sql` starts from the first total, and the cursors it saves
+  migration `550_memory_folds.sql` starts from the first total, and the cursors it saves
   from then on end with the fold's name, so no later leader starts over
   ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
