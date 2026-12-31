@@ -79,7 +79,7 @@ async def m():
         configured_repos,
         externally_indexed,
     )
-    from server.code.app.index.compiler_tier import others_tree, shared_tree, tier_tree
+    from server.code.app.index.compiler_tier import others_tree, refused_tree, tier_tree
     from server.code.app.index.entry_paths import physical
     from server.code.app.index.repo_registry import read_registry_or_exit
     from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
@@ -113,7 +113,7 @@ async def m():
     # pass runs under, so Python indexes its own, as its worker would
     moved = cfg and owner == "manual" and producer in TIER_PRODUCERS and producer not in ("clang", "python")
     own = str(tier_tree(cfg, "python")) if moved else ""
-    shared = shared_tree(cfg, "python") if moved else ""
+    shared = refused_tree(cfg, "python") if moved else ""
     given = os.environ.get("CHECKOUT_ARG")
     if owner == "manual" and not moved and given:
         # a namespace whose entry is gone still moves no other entry's checkout
@@ -208,6 +208,10 @@ PYEOF
     # a remote that refuses a bare-SHA want still serves it through its branches
     git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE" "$HEAD_SHA" \
       || git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE"
+  fi
+  # what a worker's fetch leaves (SCIP_HEAD_REF): the next pass reads there that Loom made it
+  if [[ -n "$OWN_CHECKOUT" ]]; then
+    git -C "$CHECKOUT" update-ref refs/loom/scip-head "$HEAD_SHA"
   fi
   git -C "$CHECKOUT" "${NO_GC[@]}" checkout --quiet --force "$HEAD_SHA"
 fi

@@ -1247,6 +1247,78 @@ def test_a_python_tier_beside_a_jvm_one_leaves_the_jvm_checkout_where_it_was(
     assert _git(own, "rev-parse", "HEAD") == repos["c2"]
 
 
+@pytest.mark.parametrize("kind", ["clone", "earlier-build", "loom-made", "named"])
+def test_a_clone_at_the_python_sibling_is_taken_only_when_the_entry_names_python(
+    repos, monkeypatch, capsys, kind: str
+) -> None:
+    """The entry names jvm and its tree calls for python. A clone someone keeps at
+    `<checkout>.python` stays as it is, and so does one this script made before it left the
+    ref; one an earlier pass of the worker left is moved."""
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(
+        org="org",
+        namespace="code-x",
+        git_dir=str(repos["bare"]),
+        scip_checkout_dir=str(repos["checkout"]),
+        scip_producer="jvm",
+        scip_extra_producers=("python",) if kind == "named" else (),
+    )
+    own = Path(f"{repos['checkout']}.python")
+    if kind == "loom-made":
+        _worker_checkout(own, Path(str(repos["bare"])), str(repos["c1"]))
+    elif kind == "earlier-build":
+        own.mkdir()
+        _git(own, "init", "-q")
+        _git(own, "fetch", "-q", str(repos["bare"]), str(repos["c1"]))
+        _git(own, "checkout", "-q", "--force", str(repos["c1"]))
+    else:
+        subprocess.run(["git", "clone", "-q", str(repos["bare"]), str(own)], check=True)
+        _git(own, "checkout", "-q", str(repos["c1"]))
+    (own / "a.py").write_text("edited\n")
+    head = str(repos["c2"])
+    tree = {TREE_KEY: f"{head}:{tree_scope(cfg)}:python,jvm"}
+    ident = _real_ident(
+        monkeypatch, capsys, cfg, py_worker=False, wm=str(repos["c1"]), head=head, extra=tree
+    )
+    done = _script(repos, **_replay(repos, ident))
+    if kind in ("clone", "earlier-build"):
+        assert done.returncode == 1, done.stdout
+        assert "the python tier did not create" in done.stderr and "move it away" in done.stderr
+        assert _git(own, "rev-parse", "HEAD") == repos["c1"]
+        assert (own / "a.py").read_text() == "edited\n"
+    else:
+        assert done.returncode == 0, done.stderr
+        assert _git(own, "rev-parse", "HEAD") == head
+
+
+def test_the_checkout_the_script_makes_for_python_is_taken_by_the_next_pass(
+    repos, monkeypatch, capsys
+) -> None:
+    """The first pass starts it empty and records that Loom moves it, as a worker's fetch
+    does, so neither the next pass nor the Python worker takes it for someone's clone."""
+    from server.code.app.index.compiler_tier import SCIP_HEAD_REF, resolve_checkout
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(
+        org="org",
+        namespace="code-x",
+        git_dir=str(repos["bare"]),
+        scip_checkout_dir=str(repos["checkout"]),
+        scip_producer="jvm",
+    )
+    own = Path(f"{repos['checkout']}.python")
+    for wm, head in ((str(repos["c1"]), str(repos["c2"])), (str(repos["c2"]), str(repos["c1"]))):
+        tree = {TREE_KEY: f"{head}:{tree_scope(cfg)}:python,jvm"}
+        ident = _real_ident(monkeypatch, capsys, cfg, py_worker=False, wm=wm, head=head, extra=tree)
+        done = _script(repos, **_replay(repos, ident))
+        assert done.returncode == 0, done.stderr
+        assert _git(own, "rev-parse", "HEAD") == _git(own, "rev-parse", SCIP_HEAD_REF) == head
+    assert resolve_checkout(cfg, "python")[2] is None
+
+
 def test_an_identity_read_cut_short_stops_before_git(repos) -> None:
     """A read that ends before the last field names the first missing one and stops the
     pass, rather than reading the rest as empty."""

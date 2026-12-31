@@ -31555,6 +31555,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before that first run checks `commit_coverage.waiting_on` once every replica runs N.
       After a rollback, N-1 delivers each watch N held for a first run. N refuses a repair at
       a commit other than the entry's `git_head`. N-1 runs it, so run repairs from N.
+      N runs an inferred tier in a directory beside the entry's checkout only when that
+      directory is missing or empty, is marked for the tier, or, for a tier but `jvm`, holds
+      `refs/loom/scip-head`. N-1's fetches leave that ref too, so N keeps the checkouts N-1
+      made. N-1 asks for neither and force-checks-out whatever clone is there.
       `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
       delivery N-1 made stands; the mixed-version gate does not check this rule.
 

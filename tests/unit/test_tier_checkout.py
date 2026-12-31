@@ -151,7 +151,7 @@ def test_own_checkout_takes_a_fresh_checkout(tmp_path: Path) -> None:
 
 
 def test_own_checkout_takes_a_derived_path(loom_dirs: Path) -> None:
-    cfg = _cfg()
+    cfg = _cfg(scip_extra_producers=("jvm",))
     for path in (
         loom_dirs / "checkout",
         loom_dirs / "checkout-ns",
@@ -162,6 +162,25 @@ def test_own_checkout_takes_a_derived_path(loom_dirs: Path) -> None:
         tier_checkout.own_checkout(cfg, path, "jvm", fresh=False)
         assert _state(path) == before, path
         assert not os.path.lexists(path / ".git" / CHECKOUT_MARKER)
+
+
+def test_own_checkout_wants_a_mark_where_only_the_tree_calls_for_the_tier(loom_dirs: Path) -> None:
+    """A derived name is no evidence that Loom made the tree: the tier takes it once it is
+    marked for the tier or empty, and never with another tier's mark."""
+    cfg, checkout = _cfg(scip_producer="go"), loom_dirs / "checkout.jvm"
+    before = _state(_clone(checkout))
+    for mark in (None, "python"):
+        if mark:
+            tier_checkout.mark_checkout(checkout, mark)
+        with pytest.raises(ToolOutputError) as error:
+            tier_checkout.own_checkout(cfg, checkout, "jvm", fresh=False)
+        assert error.value.kind == "permission"
+        assert str(error.value).startswith(_refusal(checkout))
+        assert "move it away" in str(error.value)
+    assert _state(checkout)["head"] == before["head"]
+    assert (checkout / "notes.txt").read_text() == "my notes\n"
+    tier_checkout.mark_checkout(checkout, "jvm")
+    tier_checkout.own_checkout(cfg, checkout, "jvm", fresh=False)
 
 
 def test_own_checkout_keeps_a_marked_checkout(tmp_path: Path) -> None:
@@ -208,7 +227,9 @@ def test_own_checkout_takes_the_checkout_of_the_entry_s_own_org() -> None:
     same namespace in another org derives another path, and a tier refuses a tree there
     that it neither made nor marked."""
     mine, theirs = (
-        reg.row_to_config({"org": org, "namespace": "code-api", "repo": "acme/api"})
+        reg.row_to_config(
+            {"org": org, "namespace": "code-api", "repo": "acme/api", "scip_producer": "jvm"}
+        )
         for org in ("org-a", "org-b")
     )
     checkout = Path(mine.scip_checkout_dir)

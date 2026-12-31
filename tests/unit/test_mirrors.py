@@ -661,6 +661,60 @@ async def test_the_sweep_keeps_the_tier_checkouts_of_an_entry_naming_no_producer
 
 
 @pytest.mark.asyncio
+async def test_the_sweep_keeps_a_clone_loom_did_not_make(monkeypatch, tmp_path, caplog) -> None:
+    """An operator excludes a tier because its directory holds someone's clone. No entry
+    names the directory then, and the sweep still removes only what Loom made there."""
+    import subprocess
+
+    from server.code.app.index import compiler_tier, tier_checkout
+    from server.code.store import index as store
+
+    root = tmp_path / "self"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], check=True, capture_output=True)
+
+    trees = {name: root / f"checkout-code-cfg.{name}" for name in ("jvm", "go", "python")}
+    fetched = root / "checkout-code-gone.go"
+    for tree in (*trees.values(), fetched):
+        git("init", "-q", str(tree))
+        git("-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c",
+            "--allow-empty")  # fmt: skip
+        (tree / "notes.txt").write_text("notes")
+        git("-C", str(tree), "add", "notes.txt")
+    tier_checkout.mark_checkout(trees["python"], "python")
+    git("-C", str(fetched), "update-ref", compiler_tier.SCIP_HEAD_REF, "HEAD")
+    worktree = root / "checkout-code-cfg.typescript"
+    git("-C", str(trees["go"]), "worktree", "add", "-q", "--detach", str(worktree))
+    _old(root / "checkout-code-gone.jvm")  # what a pass killed at its start leaves
+    t = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    for tree in (*trees.values(), fetched, worktree):
+        os.utime(tree, (t, t))
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / "checkout-code-cfg")
+    cfg.scip_excluded_producers = ("jvm", "go", "python", "typescript")
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+    removed = {os.path.basename(p) for p in await mirrors.sweep()}
+    assert removed == {
+        "checkout-code-cfg.python",
+        "checkout-code-gone.go",
+        "checkout-code-gone.jvm",
+    }
+    for name in ("jvm", "go"):
+        assert (trees[name] / "notes.txt").read_text() == "notes"
+        assert f"{trees[name]} not removed" in caplog.text
+    assert (worktree / ".git").is_file()
+
+
+@pytest.mark.asyncio
 async def test_named_paths_keep_jvm_checkout(monkeypatch, tmp_path) -> None:
     """No build file infers the JVM tier, yet an entry naming no producer may run it
     (an extra producer, or a worker that takes it): its `.jvm` checkout is named like

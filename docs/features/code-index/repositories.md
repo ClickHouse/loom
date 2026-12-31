@@ -1207,7 +1207,8 @@ or newer. For an entry whose
 force-checks it out and cleans it, untracked and ignored files removed, on every pass, so
 it must hold nothing else. It refuses an existing tree there that it did not create,
 unless the tree sits at one of the exact paths Loom derives for the entry, and leaves the
-refused tree as it was.
+refused tree as it was. A tier only the build files call for works in
+`<scip_checkout_dir>.<producer>` and refuses a clone there that Loom did not make.
 
 A self-service repository names its compiler tier with `scip_producer` on `code.repo.add`.
 The add dialog offers it as **Compiler tier** under **Advanced**, where **Detect from the

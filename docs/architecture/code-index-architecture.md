@@ -1586,8 +1586,9 @@ uploads nothing. A pass of the worker is one repository job: the whole harness, 
 Gradle and sbt build in it, runs in the tier's checkout, which the worker first moves to the target with a
 forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
 everything git does not track, the worker takes only a checkout it created, one its
-marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
-tree before touching it. What a pass writes outside the checkout lives in the entry's
+marker in `.git` names, or, for an entry that names the tier, one at a path Loom derives for
+it, and refuses any other tree before touching it. What a pass writes outside the checkout
+lives in the entry's
 directory under `LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's: the delta, the build's
 `HOME` and each root build's own directory in `work/`, removed after the pass, and `m2/`,
 the Maven repository, `m2-user/`, the Maven wrapper's distributions (`MAVEN_USER_HOME`),

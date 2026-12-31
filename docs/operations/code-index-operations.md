@@ -943,7 +943,10 @@ group. It fetches the head from the mirror. When the mirror cannot be read or
 lacks the commit, it fetches from the entry's checkout if that holds the commit, then from
 an `origin`, its own or the one the entry's checkout names. A relative path the entry's
 checkout names as its origin is read from that checkout, as Git reads it. With none of them
-the script stops before it checks anything out. The script stops before it fetches when the folder
+the script stops before it checks anything out. It records `refs/loom/scip-head` in Python's own
+checkout, as the worker's fetch does. When only the tree calls for Python and
+`<checkout>.python` is a clone without that ref, the script stops and leaves it as it was
+(see [compiler tier](#compiler-tier)). The script stops before it fetches when the folder
 it would check out is not a standalone Git checkout with a `.git` directory of its own, as
 the compiler worker requires. A folder that already holds files inside another checkout, a
 `.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the
@@ -1120,6 +1123,16 @@ entry the server leaves out still counts: one it could not use
 retired on the Repositories page. The mirror may be the checkout's own `.git`.
 The Loom checkout this host runs from may hold what is under its `var/`, except as a JVM
 checkout, which is cleaned.
+A tier that only the tree calls for takes over no clone at `<scip_checkout_dir>.<producer>`
+that Loom did not make there, since its forced checkout would drop the edits in it. It takes
+the directory when it is missing or empty, when its `.git/loom-tier-checkout` marker names
+the tier, or, for a tier other than `jvm`, when it holds `refs/loom/scip-head`, the ref every
+worker's fetch leaves. Otherwise the pass skips the entry, leaves the directory as it was
+and says so. Move the clone away, or in an operator entry list the tier in
+`scip_extra_producers` to hand the directory over or in `scip_excluded_producers` to leave
+the tier out. A checkout an older build made without either trace is refused the same way:
+move it away and the next pass makes a new one. An entry that names a tier gives it the
+directory, whatever is there.
 `scip_checkout_dir` itself may be a link, and so may a directory above both.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
 remains available. The text a pass records there (a skip, a failed installer and its
@@ -1734,12 +1747,13 @@ worker moves it to the target with `git checkout --force` and `git clean -ffdxq`
 removes untracked and ignored files, so that checkout must hold nothing else: not a
 working clone, and not the tree an operator passes to the upload harness. The worker
 takes a checkout that is missing or empty, one its marker (`.git/loom-tier-checkout`)
-names as the jvm tier's, or one at a path Loom derives for the entry:
+names as the jvm tier's, or, when the entry names `jvm`, one at a path Loom derives for it:
 `LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it,
 `checkout-<namespace>_<digest>` under `LOOM_CODE_REPOS_ROOT` (the digest is of the entry's
 org and namespace), or `<base checkout>.jvm`. It refuses any other tree with kind
 `permission` before git or Loom touches it, so a clone kept beside those paths stays as it
-was, its `.git` and packs included; the fix names the setting to change. It marks every
+was, its `.git` and packs included; the fix names the setting to change. When only a build
+file calls for the tier, a clone at `<base checkout>.jvm` is refused too. It marks every
 checkout it takes, and repacks only those. The build's output, roughly the size of the
 repository's build tree, stays in the checkout until the next pass cleans it, so size the
 checkout volume for it per JVM entry.
@@ -2721,8 +2735,10 @@ another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the m
 to or through), so a removed repository leaves
 every host, not only the one `code.repo.remove` reached, and then the compiler tiers'
 cache roots ([tier cache directories](#tier-cache-directories)). A `LOOM_CODE_REPOS_ROOT` that
-leads to the filesystem root is neither locked nor swept. A workers pod under the Postgres
-authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
+leads to the filesystem root is neither locked nor swept. The sweep keeps a tier's directory
+(`checkout-*.<producer>`) that holds a clone Loom did not make, and logs it.
+A workers pod under the Postgres authority also sweeps those of the entries another pod owns
+([entry shards](#entry-shards)).
 Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
 (500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which
 merges the small packs its fetches write and leaves the large one, under the same room

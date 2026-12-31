@@ -696,6 +696,20 @@ async def sweep() -> list[str]:
         return await asyncio.to_thread(_sweep_root, root, *named)
 
 
+def _left_to_its_owner(path: str) -> bool:
+    """Whether `path`, a tier's directory no active entry names, holds a clone Loom did not
+    make: an entry that excludes the tier to keep it out of that clone names it no more."""
+    from server.code.app.index.tier_checkout import someones_clone
+
+    _, _, tier = path.rpartition(".")
+    git = os.path.join(path, ".git")
+    linked = os.path.isfile(git) or os.path.islink(git)  # a worktree, which no tier makes
+    if tier not in TIER_PRODUCERS or not (linked or someones_clone(Path(path), tier)):
+        return False
+    logger.warning("%s not removed: a clone Loom did not make", path)
+    return True
+
+
 def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -> list[str]:
     # one set: a mirror's name starts with its repository's, which can start `checkout-`
     kept = held(named_mirrors | named_checkouts)
@@ -719,7 +733,7 @@ def _sweep_root(root: str, named_mirrors: set[str], named_checkouts: set[str]) -
         elif name.endswith(".git"):
             gone = _remove_under_lock(path, kept, *(f"{path}{suffix}" for suffix in _LOCK_SUFFIXES))
         elif name.startswith("checkout-"):
-            gone = remove_dir(path, kept)
+            gone = not _left_to_its_owner(path) and remove_dir(path, kept)
         else:
             continue
         if gone:

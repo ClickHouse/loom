@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from server.code.app.index import tier_checkout
+from server.code.app.index import compiler_tier, tier_checkout
 from server.code.app.index.compiler_tier import resolve_checkout
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
@@ -221,6 +223,159 @@ def test_ancestor_worktree_configuration_never_supplies_checkout_metadata(
     assert {
         p.relative_to(ancestor): p.read_bytes() for p in ancestor.rglob("*") if p.is_file()
     } == before
+
+
+_INFERRED = pytest.mark.parametrize("producer", ["clang", "go", "typescript", "python"])
+
+
+def _beside(tmp_path: Path, producer: str, **kw: object) -> tuple[RepoConfig, Path]:
+    """An entry that names another tier, and the directory `producer` has beside its checkout."""
+    entry = tmp_path / "repos" / "checkout-app"
+    entry.parent.mkdir()
+    primary = "go" if producer != "go" else "python"
+    bare = _bare_repo(tmp_path)
+    fields = {"git_dir": str(bare), "scip_checkout_dir": str(entry), "scip_producer": primary, **kw}
+    return repo_config(**fields), Path(f"{entry}.{producer}")
+
+
+@_INFERRED
+@pytest.mark.parametrize("source", ["config", "registry"])
+def test_an_inferred_tier_leaves_a_clone_at_its_sibling_as_it_was(
+    tmp_path: Path, producer: str, source: str
+) -> None:
+    """Its worker's forced checkout would drop the staged and the unstaged edit, and the
+    refusal comes before the mirror's packs are linked or a gc runs."""
+    cfg, tree = _beside(tmp_path, producer, source=source)
+    subprocess.run(["git", "clone", "-q", cfg.git_dir, str(tree)], check=True)
+    (tree / "main.py").write_text("print('mine')\n")
+    (tree / "staged.py").write_text("mine = 1\n")
+    git(tree, "add", "staged.py")
+    (tree / "notes.txt").write_text("my notes\n")
+    before = _files(tree)
+
+    _tree, _bare, missing = resolve_checkout(cfg, producer)
+
+    assert missing is not None and f"checkout missing at {tree} (" in missing
+    assert f"the {producer} tier did not create" in missing and "move it away" in missing
+    assert ("scip_excluded_producers" in missing) == (source == "config")
+    asyncio.run(compiler_tier.gc_tier_checkout(cfg, producer))
+    assert _files(tree) == before
+
+
+@_INFERRED
+@pytest.mark.parametrize("kind", ["missing", "empty", "killed", "marked", "loom-made", "named"])
+def test_an_inferred_tier_takes_a_sibling_loom_made(
+    tmp_path: Path, producer: str, kind: str
+) -> None:
+    """`loom-made` is the checkout of a build that marks nothing: each of its fetches left
+    `SCIP_HEAD_REF` there. `named` is a clone at the directory of a tier the entry names."""
+    named = {"scip_extra_producers": (producer,)} if kind == "named" else {}
+    cfg, tree = _beside(tmp_path, producer, **named)
+    if kind != "missing":
+        tree.mkdir()
+    if kind == "killed":
+        git(tree, "init", "-q")
+    elif kind not in ("missing", "empty"):
+        tree.rmdir()
+        subprocess.run(["git", "clone", "-q", cfg.git_dir, str(tree)], check=True)
+    if kind == "marked":
+        tier_checkout.mark_checkout(tree, producer)
+    if kind == "loom-made":
+        head = git(tree, "rev-parse", "HEAD").strip()
+        git(tree, *compiler_tier.checkout_fetch_args(cfg.git_dir, head))
+
+    actual, _bare, missing = resolve_checkout(cfg, producer)
+
+    assert missing is None and actual == tree
+    # the worker's fetch leaves the ref, so the pass after a first one takes the tree again
+    head = git(Path(cfg.git_dir), "rev-parse", "HEAD").strip()
+    git(tree, *compiler_tier.checkout_fetch_args(cfg.git_dir, head))
+    git(tree, "checkout", "-q", "--force", head)
+    assert resolve_checkout(cfg, producer)[2] is None
+
+
+def _take(cfg: RepoConfig, producer: str, tree: Path) -> str:
+    """Why the tier's worker leaves `tree` alone, as it asks: the JVM one asks `own_checkout`
+    first. '' when it takes the tree."""
+    if producer == "jvm":
+        try:
+            fresh = tier_checkout.fresh_checkout(tree)
+            tier_checkout.own_checkout(cfg, tree, producer, fresh=fresh)
+        except ToolOutputError as e:
+            return str(e)
+    return resolve_checkout(cfg, producer)[2] or ""
+
+
+@pytest.mark.parametrize("producer", TIER_PRODUCERS)
+@pytest.mark.parametrize("kind", ["earlier-build", "worktree", "link", "unreadable", "timeout"])
+def test_a_sibling_loom_cannot_tell_is_its_own_is_left_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, producer: str, kind: str
+) -> None:
+    """Neither the pass, its gc nor the sweep touches it. `earlier-build` is a tree Loom made
+    and left no trace in; `timeout` one that holds the worker's ref, with a git that does not
+    say so."""
+    cfg, tree = _beside(tmp_path, producer)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", cfg.git_dir, str(clone)], check=True)
+    head = git(clone, "rev-parse", "HEAD").strip()
+    if kind == "earlier-build":
+        tree.mkdir()
+        git(tree, "init", "-q")
+        git(tree, "fetch", "-q", cfg.git_dir, head)
+        git(tree, "checkout", "-q", "--force", head)
+    elif kind == "worktree":
+        git(clone, "worktree", "add", "-q", "--detach", str(tree))
+    elif kind == "link":
+        tree.symlink_to(clone, target_is_directory=True)
+    else:
+        clone.rename(tree)
+    (tree / "main.py").write_text("print('mine')\n")
+    (tree / "notes.txt").write_text("my notes\n")
+    if kind == "timeout":
+        git(tree, "update-ref", compiler_tier.SCIP_HEAD_REF, "HEAD")
+
+        def expired(*_a: object, **_kw: object) -> None:
+            raise subprocess.TimeoutExpired("git", 1)
+
+        monkeypatch.setattr(subprocess, "run", expired)
+    before = _files(tmp_path)
+    if kind == "unreadable":
+        (tree / ".git").chmod(0)
+    try:
+        why = _take(cfg, producer, tree)
+        asyncio.run(compiler_tier.gc_tier_checkout(cfg, producer))
+        swept = _sweep(tree)
+    finally:
+        if kind == "unreadable":
+            (tree / ".git").chmod(0o755)
+    assert why and swept == []
+    if kind in ("earlier-build", "unreadable", "timeout"):
+        assert f"the {producer} tier did not create" in why and "move it away" in why
+    assert _files(tmp_path) == before
+
+
+def _sweep(tree: Path) -> list[str]:
+    """What the mirror sweep removes beside `tree` once no entry names it."""
+    from server.code.app.index import mirrors
+
+    past = time.time() - 2 * mirrors._SWEEP_MIN_AGE_S
+    os.utime(tree, (past, past))
+    return mirrors._sweep_root(str(tree.parent), set(), set())
+
+
+@pytest.mark.parametrize("producer", TIER_PRODUCERS)
+def test_a_sibling_mains_worker_made_is_taken_again(tmp_path: Path, producer: str) -> None:
+    """Main's workers leave the ref with each fetch, and its JVM worker the marker too."""
+    cfg, tree = _beside(tmp_path, producer)
+    head = git(Path(cfg.git_dir), "rev-parse", "HEAD").strip()
+    tree.mkdir()
+    git(tree, "init", "-q")
+    if producer == "jvm":
+        tier_checkout.mark_checkout(tree, producer)
+    git(tree, *compiler_tier.checkout_fetch_args(cfg.git_dir, head))
+    git(tree, "checkout", "-q", "--force", head)
+    assert _take(cfg, producer, tree) == ""
+    assert _sweep(tree) == [str(tree)] and not tree.exists()
 
 
 def _files(root: Path) -> dict[Path, bytes]:

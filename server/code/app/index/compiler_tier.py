@@ -389,7 +389,7 @@ async def _record_success(
 
 async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     """`gc_if_due` of the `producer` tier's checkout of `cfg`, when it is a standalone
-    repository (`_checkout_metadata_error`) of the tier's own (`shared_tree`), then of each
+    repository (`_checkout_metadata_error`) of the tier's own (`refused_tree`), then of each
     of its submodule stores; a failure is logged, never raised."""
     import asyncio
 
@@ -399,7 +399,7 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     git_dir = checkout / ".git"
     try:
         if (
-            not await asyncio.to_thread(shared_tree, cfg, producer)
+            not await asyncio.to_thread(refused_tree, cfg, producer)
             and await asyncio.to_thread(_checkout_metadata_error, checkout) is None
         ):
             await gc_if_due(str(git_dir))
@@ -725,6 +725,15 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
     return ""
 
 
+def refused_tree(cfg: RepoConfig, producer: str) -> str:
+    """Why `producer` must not move its checkout, '' when it may: `shared_tree`'s reasons,
+    then a tree someone else made at the directory of a tier only the entry's tree calls for
+    (`tier_checkout.unowned_sibling`). Run in a thread."""
+    from server.code.app.index.tier_checkout import unowned_sibling
+
+    return shared_tree(cfg, producer) or unowned_sibling(cfg, producer)
+
+
 def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     """Why `producer` must not move `tree`, a checkout the caller names, '' when it may: a
     tier that does not work under the entry lock the caller holds (each of the entry's but
@@ -825,7 +834,7 @@ def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | 
     bare = Path(cfg.git_dir)
     if not cfg.git_dir or not bare.exists():
         return checkout, bare, f"bare clone missing at {cfg.git_dir or 'an unset git_dir'}"
-    if reason := shared_tree(cfg, producer) or _prepare_checkout(checkout, bare.resolve()):
+    if reason := refused_tree(cfg, producer) or _prepare_checkout(checkout, bare.resolve()):
         return checkout, bare, f"checkout missing at {checkout} ({reason})"
     return checkout, bare.resolve(), None
 
