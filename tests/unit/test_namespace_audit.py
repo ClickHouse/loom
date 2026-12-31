@@ -26,7 +26,7 @@ from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import honours_read_scope
 from server.operations import toolsets
 from server.transport import mcp_descriptions
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, run_with_summary
+from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
 
 pytestmark = pytest.mark.usefixtures("stub_model_command")
 
@@ -1893,9 +1893,9 @@ async def test_a_set_read_on_the_callers_own_rows_reads_each_table_by_its_own_wr
 
 
 class _CountedCH(_LocalCH):
-    """A `_LocalCH` that keeps each statement with its parameters and folds the rows and
-    bytes clickhouse-local read to answer it into the request's work, as the client folds
-    a statement's response summary (`request_work.note_ch_summary`). The time is left out:
+    """A `_LocalCH` that keeps each statement with its parameters and folds the bytes
+    clickhouse-local read to answer it into the request's work, as the client folds a
+    statement's response summary (`request_work.note_ch_summary`). The time is left out:
     it differs between any two runs."""
 
     def __init__(self, tables: list[str], rows: list[str]) -> None:
@@ -1904,9 +1904,8 @@ class _CountedCH(_LocalCH):
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.sent.append((sql, dict(params or {})))
-        found, summary = run_with_summary(self.setup, sql, params)
-        request_work.note_ch_summary(summary)
-        return found
+        request_work.note_ch_summary({"read_bytes": bytes_read(self.setup, sql, params)})
+        return await super().query_all(sql, params)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

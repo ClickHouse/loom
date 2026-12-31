@@ -214,19 +214,6 @@ def _output(
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
-def run_with_summary(
-    setup: list[str], sql: str, params: dict[str, Any] | None = None
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The rows `sql` returns after the `setup` statements (see `run`), and the rows and
-    bytes ClickHouse read to answer it (`read_rows`, `read_bytes`), the figures a server's
-    response summary carries."""
-    lines = _output(setup, sql, params, path=None, fmt="JSONEachRowWithProgress")
-    progress = [line["progress"] for line in lines if "progress" in line]
-    last = progress[-1] if progress else {}
-    summary = {k: int(last.get(k, 0)) for k in ("read_rows", "read_bytes")}
-    return [line["row"] for line in lines if "row" in line], summary
-
-
 def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None) -> int:
     """The bytes ClickHouse read to answer `sql` after the `setup` statements, subqueries
     and lazily read columns included."""
