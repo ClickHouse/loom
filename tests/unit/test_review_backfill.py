@@ -32,6 +32,7 @@ from tests.unit.test_decision_review import (
     _hidden_world,
     _record_on,
     _World,
+    past_the_limit,
     shadow_decision,
 )
 
@@ -588,6 +589,42 @@ def _reconciles(leg: _Leg) -> list[dict[str, Any]]:
 
 def _states(leg: _Leg) -> dict[str, tuple[str, str]]:
     return {e.source_uri: (e.state, e.cause) for e in leg.edges[KEY]}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("status", ["rejected", "active"])
+@pytest.mark.parametrize("past", [False, True], ids=["within_the_limit", "past_the_limit"])
+async def test_the_leg_reopens_nothing_past_the_limit_where_a_hidden_mark_may_stand(
+    leg: _Leg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: str, past: bool
+) -> None:
+    """Ana marked version 200 of a shadow-stored decision wrong and withdrew that mark after
+    its status write, and Ben marked version 100 wrong, under another label set than the
+    head's. The decision is rejected, or active with a refused edge (a reopen whose edge
+    write was cut short). Ben's mark stands among every record of the id: the leg leaves
+    the rejected decision and rejects the active one. Past the record limit among every
+    record (`past_the_limit`), no mark stands in the records every reader of the head
+    reads, and the leg reopens nothing and moves no edge back to live, since Ben's may
+    stand. Fails when past the limit the leg reopens the rejected decision or moves the
+    active one's edge to live over those records."""
+    t1, t2 = T0 + timedelta(minutes=10), T0 + timedelta(minutes=20)
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, ANA, "reject", T0),
+        (200, ANA, "withdraw", t1, {"withdraws": "reject-200"}),
+        (100, BEN, "reject", t2),
+    )
+    if past:
+        await past_the_limit(kept, head)
+    updated = T0 + timedelta(minutes=5) if status == "rejected" else t2 + timedelta(minutes=5)
+    leg.heads[(head.namespace, MID)] = head.model_copy(
+        update={"status": status, "updated_at": updated}
+    )
+    leg.edges[KEY] = [_edge("refused", "zoom://a")]
+    leg.reviewed = [(head.namespace, MID)]
+    await leg.run()
+    rejects = [] if past or status == "rejected" else [(MID, "rejected")]
+    assert (leg.status_writes, leg.edge_writes) == (rejects, [])
 
 
 async def test_a_standing_mark_on_an_active_decision_is_applied_with_its_edges(leg: _Leg) -> None:

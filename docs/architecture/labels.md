@@ -3558,11 +3558,14 @@ correction request or request for evidence, and `memory.verify`'s answer to a re
 is decided on the records the answer folds. Past the record limit among every record of the
 id, a review of a row stored in a shadow folds the records every reader of the row reads in
 place of every record, for those writes too, and the review leg checks and converges it over
-the same records (`decision_review._stored`, `decision_review._repair_pairs`). The review is
-refused `review_history_full` only past the limit among the records its caller reads, which
-hold those, so a record the caller does not read decides no refusal. Those two reads are
-sent beside the read of every record whatever it holds, so the statements a review sends
-depend on no record its caller does not read. The trust read answers by id, so
+the same records (`decision_review._stored`, `decision_review._repair_pairs`); neither
+reopens the decision or moves an edge of it back to live there, since a mark only every
+record shows may hold it rejected. The review is refused `review_history_full` past the
+limit among the records its caller reads, which hold those, and past it among every record
+only where it is a withdraw that would reopen the decision (`decision_review._dispatch`),
+which fails closed as every review past the limit did before. Those two reads are sent
+beside the read of every record whatever it holds, so the record reads a review sends depend
+on no record its caller does not read. The trust read answers by id, so
 `conflicts.list` reads a page that lists a person's kept version beside the shared row,
 which keeps that row's id, in one call per name, side by side within the page's one budget.
 A row read without the head's columns, as a `conflicts.list` row is, has its records read

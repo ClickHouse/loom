@@ -29562,29 +29562,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       repeat on the stored records it folds (`decision_review._answered`,
       `decision_review._Answered.head_set`), so when that person confirms again on N the
       confirm records anew rather than finding the record N-1 wrote or the columns, and their
-      withdraw takes back the record N-1 wrote. A withdraw N-1 records of a confirmation or a mark N
-      recorded on such a decision folds for no reader on N either, so on N the confirmation or
-      mark stands, a mark included where that withdraw reopened the decision: N offers its
-      maker a withdraw, which takes back the record N's answer folds when every record of the
-      decision shows it withdrawn (`decision_review._own_to_withdraw`). Only a namespace
-      admin's withdraw takes another person's mark, the standing one among the records N's
-      answer folds, so a mark N-1 recorded after that withdraw, which N folds for no reader,
-      is no withdraw's target: it stays, and keeps the decision `rejected`
-      (`decision_review._reopens_now`). N also offers a person the withdraw of their own mark
-      standing on an active decision, as a person's edit after the mark leaves one of the
-      namespace's own name too, with `caller_review` `reject`, and answers it
-      `reopened: false`; N-1 offers no such withdraw and answers it 422 `nothing_to_withdraw`,
-      or as a repeat of the caller's newest withdraw (`changed: false`), with nothing written:
-      the mark stays, and N offers its withdraw again. N answers a withdraw sent again as it
-      answered it first, `reopened` where the version its record names was `rejected` in the
-      history, or under the Postgres memory authority in the journal while its publication is
-      owed (`decision_review._reopened_by`); a version the history no longer holds for the
-      caller answers no reopen; a record N-1 stored names version 0, and N answers its repeat
-      as a reopen, since N-1 offers the withdraw of a mark on a rejected decision alone. A
-      mark N-1 recorded on such a decision leaves it `rejected`, since N-1 wrote its status
-      and N's write path reads every record: on N it reads `rejected` with no `marked_wrong`,
-      its marker's withdraw finds no mark of theirs, and no withdraw on N reopens it, since an
-      admin's takes no mark the admin cannot read; the marker's withdraw through N-1 does
+      withdraw takes back the record N-1 wrote. A withdraw N-1 records of a confirmation or
+      a mark N recorded on such a decision folds for no reader on N either, so on N the
+      confirmation or mark stands, a mark included where that withdraw reopened the
+      decision: N offers its maker a withdraw, which takes back the record N's answer folds
+      when every record of the decision shows it withdrawn
+      (`decision_review._own_to_withdraw`). Only a namespace admin's withdraw takes another
+      person's mark, the standing one among the records N's answer folds, so a mark N-1
+      recorded after that withdraw, which N folds for no reader, is no withdraw's target: it
+      stays, and keeps the decision `rejected` (`decision_review._reopens_now`). N also
+      offers a person the withdraw of their own mark standing on an active decision, as a
+      person's edit after the mark leaves one of the namespace's own name too, with
+      `caller_review` `reject`, and answers it `reopened: false`; N-1 offers no such
+      withdraw and answers it 422 `nothing_to_withdraw`, or as a repeat of the caller's
+      newest withdraw (`changed: false`), with nothing written: the mark stays, and N offers
+      its withdraw again. N answers a withdraw sent again as it answered it first,
+      `reopened` where the version its record names was `rejected` in the history, or under
+      the Postgres memory authority in the journal while its publication is owed
+      (`decision_review._reopened_by`); a version the history no longer holds for the caller
+      answers no reopen; a record N-1 stored names version 0, and N answers its repeat as a
+      reopen, since N-1 offers the withdraw of a mark on a rejected decision alone. A mark
+      N-1 recorded on such a decision leaves it `rejected`, since N-1 wrote its status and
+      N's write path reads every record: on N it reads `rejected` with no `marked_wrong`,
+      its marker's withdraw finds no mark of theirs, and no withdraw on N reopens it, since
+      an admin's takes no mark the admin cannot read; the marker's withdraw through N-1 does
       while N-1 serves. A decision move N-1 runs copies the records whole
       (`INSERT ... SELECT *`), the column included. After a rollback the column stays and N-1
       writes and reads beside it; once N serves again, the records N-1 wrote meanwhile fold on
@@ -30360,24 +30361,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       evidence) on the records the caller's reads fold, and a confirm's repeat on those of
       them the projection folds too. Past the record limit among every record of the id, N's
       review writes from the records the projection folds and refuses `review_history_full`
-      only past the limit among the records the caller reads, and N's leg checks and
-      converges the decision from the same records. N-1 decides each over every record of
-      the id, refuses every review past the limit among them and leaves such a decision to
-      no leg. So while both serve, N-1 can write into the shared revision's `verified_by`
-      the confirmer of a person's kept version, of a version carrying a removal entry the
-      revision does not, of another row key of the id or of a record with no version, and
-      each build's projection replaces the other's when it converges the decision; N-1 can
-      store a `cleared` record over a confirmation the caller does not read and answer a
-      revoke as made where N answers that there was nothing to revoke, and refuse
-      `review_history_full` where N answers. A decision stored under its namespace's own
-      name is projected and decided the same on both. A rollback needs no step: N-1 projects
-      every record again at the decision's next review or leg pass, except for a
-      shadow-stored decision N let take records past the limit among every record of its id,
-      which N-1 refuses to review (`review_history_full`, whose answer says to record the
-      decision again) and its leg leaves, as it does any decision past the limit.
-      `tests/unit/test_decision_review.py`, `tests/unit/test_decision_review_op.py` and
-      `tests/unit/test_review_backfill.py` check N's side; the mixed-version gate does not
-      check this rule.
+      past the limit among the records the caller reads, and among every record only a
+      withdraw that would reopen the decision (`decision_review._dispatch`); N's leg checks
+      and converges the decision from the same records, and neither reopens it or moves an
+      edge of it back to live there (`decision_review._WriteFold.past_limit`). N-1 decides
+      each over every record of the id, refuses every review past the limit among them and
+      leaves such a decision to no leg. So while both serve, N-1 can write into the shared
+      revision's `verified_by` the confirmer of a person's kept version, of a version
+      carrying a removal entry the revision does not, of another row key of the id or of a
+      record with no version, and each build's projection replaces the other's when it
+      converges the decision; N-1 can store a `cleared` record over a confirmation the
+      caller does not read and answer a revoke as made where N answers that there was
+      nothing to revoke, and refuse `review_history_full` where N answers. A decision stored
+      under its namespace's own name is projected and decided the same on both. A rollback
+      needs no step: N-1 projects every record again at the decision's next review or leg
+      pass, except for a shadow-stored decision N let take records past the limit among
+      every record of its id, which N-1 refuses to review (`review_history_full`, whose
+      answer says to record the decision again) and its leg leaves, as it does any decision
+      past the limit. `tests/unit/test_decision_review.py`,
+      `tests/unit/test_decision_review_op.py` and `tests/unit/test_review_backfill.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

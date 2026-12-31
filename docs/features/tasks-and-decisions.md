@@ -796,17 +796,19 @@ confirm folds for no reader, or only on their own kept version, has their next o
 name them too: the confirmation readers fold from those columns stands on no record their read holds, at most a confirm
 or an upgrade record stored on a version they do not read, so it is no repeat, and their withdraw takes back the record
 behind it. A revoke, or a steward's correction request or request for evidence, clears only a confirmation the caller's
-reads fold, and the record limit (400 `review_history_full`) counts only the records the caller reads. Past the limit
+reads fold, and the record limit (422 `review_history_full`) counts only the records the caller reads. Past the limit
 among every record of the decision, a review and the background leg write from the records every reader of the revision
-reads. A withdraw that folds for no reader (one an older build recorded, or one made on a version the caller no longer
-reads) leaves the confirmation or mark it took back standing in their reads, a mark on a decision that withdraw reopened
-included: its maker is offered the withdraw again, and it takes back that record. A mark that folds for no reader still
-leaves the decision `rejected`, since the mark wrote its status: the decision reads `rejected` with no `marked_wrong`,
-and no withdraw reopens it: its marker's finds no mark of theirs, and a namespace admin's takes back no mark the admin
-cannot read. When a decision's head has since moved to a label set the caller does not read, `memory.related` and
-`memory.timeline` serve it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit
-whose head it cannot read, as one whose head is gone. A passage hit is still served with its `origin` and people fields,
-and its `confirmation` reads `unconfirmed`, since the confirmation is folded from the head.
+reads, and neither reopens the decision or moves its sources back to live, since a mark the caller cannot read may hold
+it rejected: a withdraw that would reopen it there is refused 422 `review_history_full`. A withdraw that folds for no
+reader (one an older build recorded, or one made on a version the caller no longer reads) leaves the confirmation or
+mark it took back standing in their reads, a mark on a decision that withdraw reopened included: its maker is offered
+the withdraw again, and it takes back that record. A mark that folds for no reader still leaves the decision `rejected`,
+since the mark wrote its status: the decision reads `rejected` with no `marked_wrong`, and no withdraw reopens it: its
+marker's finds no mark of theirs, and a namespace admin's takes back no mark the admin cannot read. When a decision's
+head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline` serve it without
+them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it cannot read, as one
+whose head is gone. A passage hit is still served with its `origin` and people fields, and its `confirmation` reads
+`unconfirmed`, since the confirmation is folded from the head.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |

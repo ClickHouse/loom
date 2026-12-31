@@ -3461,9 +3461,11 @@ undoes the earlier `as_agent` ones of the same actor and content.
   reads: those made on the version written over or on a version of its row key under
   that version's label set that carries no removal entry that version does not
   ([labels](labels.md)). Past the record limit among every record of its id, such a
-  decision's review writes from those records, `review_history_full` refuses only past
-  the limit among the records its caller reads, and the review leg converges it from the
-  same records.
+  decision's review writes from those records, `review_history_full` refuses past the
+  limit among the records its caller reads and, past it among every record, a withdraw
+  that would reopen the decision, and the review leg converges it from the same records;
+  neither reopens it or moves an edge of it back to live there, since a mark no reader
+  of its row reads may hold it rejected.
 - **A person's review.** `decision.review` takes the same lease, reads the head, the
   records, the decision's edges, the cited meeting's facts, the caller's verified emails
   and their write and admin roles on the namespace side by side, and decides on the head

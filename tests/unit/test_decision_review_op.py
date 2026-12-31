@@ -44,6 +44,7 @@ from server.transport import gates
 from server.transport.arg_check import ignored_block
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
 from tests.unit.test_decision_review import (
+    HEAD_ENTRY,
     HIDDEN,
     MID,
     SHA,
@@ -51,6 +52,7 @@ from tests.unit.test_decision_review import (
     _decision,
     _hidden_world,
     _World,
+    past_the_limit,
     shadow_decision,
     stored_records,
 )
@@ -1223,16 +1225,24 @@ async def test_a_withdraw_ending_the_verification_the_head_s_readers_read_is_ref
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("head_removed", [(), (HEAD_ENTRY,)], ids=["no_entry", "entry"])
 @pytest.mark.parametrize("hidden", HIDDEN)
 async def test_a_later_confirm_keeps_the_confirm_of_a_version_the_head_s_readers_read(
-    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hidden: str
+    op: _Op,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    hidden: str,
+    head_removed: tuple[str, ...],
 ) -> None:
     """Carl confirms version 200 of a shadow-stored decision, whose projection writes version
-    201 under the same label set, and Ben then confirms version 201. Carl, who confirmed
-    first, on a version every reader of the head reads, stays the projected confirmer,
-    whatever was confirmed where no reader of it reads (`_hidden_world`). Fails when the
-    projection folds only the records made on the version served, which projects Ben."""
-    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden)
+    201 under the same label set, and Ben then confirms version 201. Version 200 and the
+    head carry no removal entry or the same one, which Carl and Ben hold. Carl, who
+    confirmed first, on a version every reader of the head reads, stays the projected
+    confirmer, whatever was confirmed where no reader of it reads (`_hidden_world`). Fails
+    when the projection folds only the records made on the version served, or, with the
+    entry, when it takes the head's removal entries for none, which leaves out every
+    other version carrying one: either projects Ben."""
+    head, _kept = await _hidden_world(monkeypatch, tmp_path, hidden, head_removed=head_removed)
     op.held[MID] = head.namespace
     op.world.heads[MID] = head
     assert (await _review(CARL)).changed
@@ -1250,7 +1260,7 @@ async def test_records_the_caller_does_not_read_take_no_part_in_the_record_limit
     200, and, past the record limit (2 here), records of version 100, under another label
     set than the head's. Carl's confirm is recorded and answered, with Ana still the
     projected confirmer, as with no record of version 100. Fails when the limit counts
-    every record of the id, which refuses the review 400 `review_history_full`."""
+    every record of the id, which refuses the review 422 `review_history_full`."""
     monkeypatch.setattr(dr.store, "MAX_RECORDS_PER_DECISION", 2)
     later = T0 + timedelta(minutes=30)
     unread = (
@@ -1265,6 +1275,52 @@ async def test_records_the_caller_does_not_read_take_no_part_in_the_record_limit
     assert out.changed and [b.actor for b in out.confirmation.by] == [CARL, ANA]
     assert (await stored_records(kept))[-1] == ("confirm", CARL, 200)
     assert op.head.verified_by == ANA
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("past", [False, True], ids=["within_the_limit", "past_the_limit"])
+async def test_an_admin_s_withdraw_reopening_past_the_limit_over_a_hidden_mark_is_refused(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, past: bool
+) -> None:
+    """Ana marked version 200 of a shadow-stored decision wrong, and Ben then marked version
+    100 wrong, under another label set than the head's, which Carl, a namespace admin,
+    cannot read: the decision is rejected. Carl's withdraw takes back Ana's mark, the one
+    he reads, and Ben's keeps the decision rejected. Past the record limit among every
+    record of the id, more than 500 (`past_the_limit`), no read Carl's review sends
+    shows Ben's mark: the withdraw, which would reopen the decision over the records
+    every reader of the head reads, is refused 422 `review_history_full` before its
+    record, and the decision stays rejected. Fails when past the limit it is stored and
+    reopens the decision over Ben's mark."""
+    head, kept = await shadow_decision(
+        monkeypatch,
+        tmp_path,
+        (200, ANA, "reject", T0),
+        (100, BEN, "reject", T0 + timedelta(minutes=10)),
+    )
+    if past:
+        await past_the_limit(kept, head)
+    head = head.model_copy(update={"status": "rejected"})
+    op.held[MID] = head.namespace
+    op.world.heads[MID] = head
+    reopened: list[str] = []
+
+    async def reopen_by_id(org: str, ns: str, mid: str, **kw: Any) -> bool:
+        reopened.append(mid)
+        op.world.heads[mid] = op.world.heads[mid].model_copy(update={"status": "active"})
+        return True
+
+    monkeypatch.setattr(dr, "reopen_by_id", reopen_by_id)
+    before = sorted(await _withdraw_records(kept))  # the padding shares its time
+    if past:
+        with pytest.raises(ValidationError) as e:
+            await _review(CARL, "withdraw")
+        assert e.value.to_detail()["reason"] == "review_history_full"
+        assert sorted(await _withdraw_records(kept)) == before
+    else:
+        out = await _review(CARL, "withdraw")
+        assert out.changed and (out.as_admin, out.reopened) == (True, False)
+        assert (await _withdraw_records(kept))[-1] == ("withdraw", 200, "reject-200")
+    assert (reopened, op.head.status, op.writes) == ([], "rejected", [])
 
 
 def _attested_before_records() -> MemoryRow:
