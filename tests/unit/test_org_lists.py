@@ -883,7 +883,7 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     async def no_marks(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    async def placements(c: Any, *, pooled: bool) -> content_masking.Placements:
+    async def placements(c: Any, _shard_id: int, *, pooled: bool) -> content_masking.Placements:
         return content_masking.Placements([_entry(NS, ("m",))], [])
 
     async def get_shard(shard_id: int) -> content_directory.Shard:

@@ -37,7 +37,7 @@ from server.clients import linear
 from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, EmbeddingRouteHeld, ValidationError
 from server.knowledge.app import mirror_readiness, source_covering, source_sync_linear_teams
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list, failures
@@ -229,6 +229,8 @@ async def _fetch_and_write(
         )
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
+    except EmbeddingRouteHeld as e:
+        return sync.route_held(result, e)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
