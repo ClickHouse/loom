@@ -5089,11 +5089,17 @@ tombstoned one included.
   document: the call does not delete it again, so the chunks left below its tombstone are
   neither retired nor counted, its datasets stay, and its governance record goes as for an
   empty address. The target's chunks there are no orphans when a hidden head, live or
-  deleted, holds them. The target's read takes each address's head whatever label columns
-  it carries, so in an org that may hold a labelled row the request holds its store
-  figures back. It checks the target's legal holds as `knowledge.delete` does, before its
-  claims and again on the own source tags of each served shadow document
-  it deletes, and deletes the served shadow documents in a commit of their own before the
+  deleted, holds them. Under the Postgres authority a head of the target above the row
+  the call's read of the address answered, one ClickHouse does not hold, is judged by the
+  removals its head read returns: at an address where the caller is served no live
+  document under the target, one it is not served reads as no document too, so no 409
+  tells it from none, and one it is served refuses the call 409, as any such head over a
+  served live document does, whose tombstone's commit would refuse. The target's read
+  takes each address's head whatever label columns it carries, so in an org that may hold
+  a labelled row the request holds its store figures back. It checks the target's legal
+  holds as `knowledge.delete` does, before its claims and again on the own source tags of
+  each served shadow document it deletes, and deletes the served shadow documents in a
+  commit of their own before the
   target's, so a refusal of the second leaves the first in place: the call can partly
   succeed, and a resend of it then deletes the target's document at an address whose
   shadow document went, which `knowledge.delete` removes in its first call. A shadow

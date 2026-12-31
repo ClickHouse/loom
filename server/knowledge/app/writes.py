@@ -429,13 +429,37 @@ async def unpublished_head(org: str, namespace: str, read: dict[str, int]) -> st
     its record before its tombstones commit, so the delete is refused here
     (`head_refusal`: `HeadUnpublished` or `HeadMoved`, 409) before any record or
     retirement. A single delete of a live row is refused at the commit of its tombstone
-    and answers the same (`_delete_found`). One read of the heads for the list."""
+    and answers the same (`_delete_found`). One read of the heads for the list
+    (`heads_above`)."""
+    return min(await heads_above(org, namespace, read), default=None)
+
+
+async def heads_above(
+    org: str, namespace: str, read: dict[str, int]
+) -> dict[str, documents_repo.DocumentHead]:
+    """Under the Postgres authority, each source of `read` whose head, live or deleted, is
+    above the version the full read answered, with that head, the removals its row
+    carries among its columns (`unpublished_head`). One read of the heads; none under the
+    ClickHouse authority, and none for an empty `read`."""
     if not read or not pg.enabled():
-        return None
+        return {}
     heads = await documents_repo.document_heads(
         org, namespace, list(read), deleted=True, own_write=True
     )
-    return min((u for u, head in heads.items() if head.version > read[u]), default=None)
+    return {u: head for u, head in heads.items() if head.version > read[u]}
+
+
+def _serves_above(scope: LabelScope, namespace: str, head: documents_repo.DocumentHead) -> bool:
+    """Whether the request is served `head`, a head of `namespace` above the row its read
+    of the document answered (`heads_above`), judged by `scope`, its label scope of the
+    target, from what the head read holds. A target's head is served when it carries no
+    removal entry the scope leaves out (`label_scope.removals_admit`), which is all
+    `label_scope.admits` judges of a target's row: a labelled row lives in the shadow. A
+    derived shadow's head counts as served, since the read holds no label set of it."""
+    target = naming.target_of(namespace)
+    return naming.is_shadow(namespace) or label_scope.removals_admit(
+        scope, target, head.reach_removed
+    )
 
 
 async def _heads_left_out(
@@ -6811,10 +6835,13 @@ async def _bulk_delete_served(
     first, then the served ones in the namespace and the addresses served none, as
     `_bulk_delete` deletes them. An address whose namespace head, live or deleted, the
     caller is not served, with none served, is read, checked and counted as a missing one
-    is, and the figures dropped: no statement the call sends depends on that head. The
-    namespace's read takes each address's head whatever label columns it carries, counted
-    in the request, so in an org that may hold one the caller is not served the request
-    holds its store figures back (`request_work.withhold_store_parts_in`), as
+    is, and the figures dropped: no statement the call sends depends on that head. So is
+    an address whose head under the namespace is one the read leaves out (`heads_above`,
+    under the Postgres authority) that the caller is not served (`_serves_above`), with no
+    live document served there: no refusal tells that head from none. The namespace's
+    read takes each address's head whatever label columns it carries, counted in the
+    request, so in an org that may hold one the caller is not served the request holds its
+    store figures back (`request_work.withhold_store_parts_in`), as
     `source_claims.document_pair` does for `knowledge.delete`; the shadow's runs
     uncounted."""
     # not served: a write's prior rows; the write serves no text
@@ -6861,8 +6888,20 @@ async def _bulk_delete_served(
     # Every address the namespace's pass deletes, live ones too, as `_bulk_delete` reads,
     # and each hidden one at the version read.
     read = dict.fromkeys(here, 0) | hidden | {d.source_uri: d.version for d in rows}
-    if kept := await unpublished_head(org, ns, read):
+    above = await heads_above(org, ns, read)
+    # A head above the read that the caller is not served, at an address with no live
+    # document it is served under the namespace, reads as no document there, as a hidden
+    # head the read answered does: nothing refuses over it, and the address is left as it is.
+    unseen = {
+        u
+        for u, head in above.items()
+        if not (u in served and served[u].namespace == ns) and not _serves_above(scope, ns, head)
+    }
+    if kept := min(above.keys() - unseen, default=None):
         raise await head_refusal(org, ns, kept)
+    here = [u for u in here if u not in unseen]
+    rows = [d for d in rows if d.source_uri not in unseen]
+    counted = sorted(hidden.keys() | unseen)
     stored_apart = apart[0].namespace if apart else ""
     if apart and (
         kept := await unpublished_head(org, stored_apart, {d.source_uri: d.version for d in apart})
@@ -6890,8 +6929,8 @@ async def _bulk_delete_served(
                 counts |= await _delete_stored(org, stored_apart, uris_apart, apart)
             except PublicationPending as e:  # committed: the lanes publish it
                 pending = e
-        if here or hidden:
-            counts |= await _delete_stored(org, ns, here, rows, counted=list(hidden))
+        if here or counted:
+            counts |= await _delete_stored(org, ns, here, rows, counted=counted)
     if pending is not None:
         raise pending
     return _bulk_delete_answer(input, counts)

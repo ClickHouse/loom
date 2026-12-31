@@ -912,9 +912,9 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
         scoped = kw.get("scope") is not None
         s.checked.append((namespace, scoped, kw.get("prior_names"), kw.get("named")))
 
-    async def unpublished_head(org: str, namespace: str, read: dict[str, int]) -> str | None:
+    async def heads_above(org: str, namespace: str, read: dict[str, int]) -> dict[str, Any]:
         s.heads_read.append((namespace, tuple(sorted(read))))
-        return None
+        return {}
 
     async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
         return 0, ()
@@ -928,7 +928,7 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
     monkeypatch.setattr(document_effects, "after_delete_many", after_delete_many)
     monkeypatch.setattr(governance_journal, "removal", removal)
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
-    monkeypatch.setattr(kh, "unpublished_head", unpublished_head)
+    monkeypatch.setattr(kh, "heads_above", heads_above)
     monkeypatch.setattr(write_labels, "items_of_set", no_items)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     _rules(monkeypatch)

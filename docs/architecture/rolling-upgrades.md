@@ -29904,30 +29904,39 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1146. **`knowledge.bulk_delete` answers an address whose deleted head its caller is not
-      served as an empty one, and holds its store figures back where the org may hold a
-      labelled row** (no migration, no setting, no stored form, no wire field;
-      `writes._bulk_delete_served`, `writes._delete_stored`). At an address where the
-      caller is served no live document, N judges the target's deleted head by the
-      request's label scope of the target. One the caller is not served, such as one that
-      carries a removal the caller does not hold, is left as it is: its chunks below the
-      tombstone are counted with the call's others and the figure dropped, so the address
-      answers `chunks_tombstoned: 0`, nothing of it is retired, no dataset of its version is
-      deleted, and the governance record goes where the same call over an empty address
-      writes it. N-1 takes such a head for a re-delete of its own: it deletes the datasets
-      of the head's version and, with chunks left below the tombstone, retires them,
-      answers their count for the address and in `total_chunks_tombstoned`, and writes the
-      record on its own before any commit, where under the Postgres authority N writes it
-      in the commit of the call's live documents when it has any. N holds back
-      the statement count, rows and bytes read of every `knowledge.bulk_delete` request in
-      an org that may hold a labelled row: its `Server-Timing` carries no `ch` or `pg` part
+1146. **`knowledge.bulk_delete` answers an address whose deleted head, or whose head
+      ClickHouse does not hold, its caller is not served as an empty one, and holds its
+      store figures back where the org may hold a labelled row** (no migration, no
+      setting, no stored form, no wire field; `writes._bulk_delete_served`,
+      `writes._delete_stored`, `writes.heads_above`, `writes._serves_above`). At an
+      address where the caller is served no live document, N judges the target's deleted
+      head by the request's label scope of the target. One the caller is not served, such
+      as one that carries a removal the caller does not hold, is left as it is: its chunks
+      below the tombstone are counted with the call's others and the figure dropped, so
+      the address answers `chunks_tombstoned: 0`, nothing of it is retired, no dataset of
+      its version is deleted, and the governance record goes where the same call over an
+      empty address writes it. N-1 takes such a head for a re-delete of its own: it
+      deletes the datasets of the head's version and, with chunks left below the
+      tombstone, retires them, answers their count for the address and in
+      `total_chunks_tombstoned`, and writes the record on its own before any commit, where
+      under the Postgres authority N writes it in the commit of the call's live documents
+      when it has any. Under the Postgres authority, at an address where the caller is
+      served no live document under the target, N judges a head above the row the call's
+      read answered, one ClickHouse does not hold, by the removals the head read returns:
+      one the caller is not served answers as no document, where N-1 refuses the call 409
+      (`head_unpublished`, or the 409 of a moved head) whichever reader the head serves.
+      Both builds refuse over a head the caller is served, and over any such head at an
+      address with a live document the caller is served under the target. N holds back the
+      statement count, rows and bytes read of every `knowledge.bulk_delete` request in an
+      org that may hold a labelled row: its `Server-Timing` carries no `ch` or `pg` part
       and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 sends them, so the figures it reports still grow with a head at
-      an address that the caller is not served, live or deleted. Both builds delete the same
-      live documents, judge the same served ones and file one record under the target that
-      names every address. So during the upgrade a call over such a head answers by the
-      build that serves it. A rollback needs no step, and the upgrade needs no operator
-      step. `tests/unit/test_bulk_document_writes_labelled.py` checks N's side; the
+      `out_pg_wait_ms`. N-1 sends them, so the figures it reports still grow with a head
+      at an address that the caller is not served, live or deleted. Both builds delete the
+      same live documents, judge the same served ones and file one record under the target
+      that names every address. So during the upgrade a call over such a head answers by
+      the build that serves it. A rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_bulk_document_writes_labelled.py` and
+      `tests/unit/test_knowledge_write_unpublished_head.py` check N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them

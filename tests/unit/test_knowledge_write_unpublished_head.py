@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import errors, naming, pg
+from server.core import errors, label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.core.store import governance_outbox
@@ -39,6 +39,7 @@ from tests.unit.test_knowledge_write_claims import _Claimed
 ONE = "doc://made-up/one"
 TWO = "doc://made-up/two"
 HEAD = 1_000  # the version of a head the read of the document leaves out
+REMOVAL = "r9"  # a removal entry of the target that a labelled case's caller does not hold
 # The handlers as written, for a case that takes the label stand-ins of `calls`.
 UPSERT, BULK_ADD = kh.handle_knowledge_upsert, kh.handle_knowledge_bulk_add
 
@@ -57,6 +58,7 @@ class _Kept(_Claimed):
         self.postgres = True
         monkeypatch.setattr(pg, "enabled", lambda: True)
         self.kept: dict[str, int] = {}
+        self.kept_removed: dict[str, tuple[str, ...]] = {}  # the removals a kept head carries
         self.commits = 0  # how many commits were sent
         self.head_reads = 0  # how many times the heads' versions were read
 
@@ -70,7 +72,11 @@ class _Kept(_Claimed):
     ) -> dict[str, documents_repo.DocumentHead]:
         heads = await super().document_heads(org, namespace, uris, **kw)
         return heads | {
-            u: documents_repo.DocumentHead(self.kept[u], "", "-", 0) for u in uris if u in self.kept
+            u: documents_repo.DocumentHead(
+                self.kept[u], "", "-", 0, reach_removed=self.kept_removed.get(u, ())
+            )
+            for u in uris
+            if u in self.kept
         }
 
     async def insert_many(self, rows: list[Any], **kw: Any) -> int:
@@ -352,6 +358,60 @@ def test_a_delete_over_an_unpublished_head_names_the_reason(store: _Kept, delete
     _names_the_reason(_refusal(delete()))
     assert store.documents == {} and store.commits == 0
     assert store.retired == set() and store.own_retirements == []
+
+
+def _lacks_the_removal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's label scope of the target leaves out a row that carries REMOVAL."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"a": (REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _filed(records: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """Each governance record's kind, namespace and body."""
+    return [(r["kind"], r["namespace"], r["body"]) for r in records]
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["no row", "a hidden row below"])
+def test_a_bulk_delete_answers_an_unpublished_head_its_caller_is_not_served_as_no_document(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]], below: bool
+) -> None:
+    """ONE's head is one the read of the document leaves out, and carries a removal the
+    caller does not hold, over no row or over a row the caller is not served either.
+    Fails when `knowledge.bulk_delete` refuses the call 409 over that head, which the same
+    call over an empty ONE never does, so the refusal tells the caller a document it
+    cannot read is there: the call answers, commits, retires and records what the call
+    over an empty address does, and leaves the row below as it is."""
+    _lacks_the_removal(monkeypatch)
+    empty = asyncio.run(_bulk_delete_op()).model_dump()
+    filed, commits = _filed(records), store.commits
+    records.clear()
+    if below:
+        asyncio.run(_upsert("first text"))
+        row = store.documents[ONE].model_copy(update={"reach_removed": [REMOVAL]})
+        store.documents[ONE] = row
+        commits = store.commits
+    store.kept[ONE], store.kept_removed[ONE] = HEAD, (REMOVAL,)
+    assert asyncio.run(_bulk_delete_op()).model_dump() == empty
+    assert (_filed(records), store.commits) == (filed, commits)
+    assert store.retired == set() and store.own_retirements == []
+    assert store.documents == ({ONE: row} if below else {})
+
+
+def test_a_bulk_delete_refuses_an_unpublished_head_its_caller_is_served(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """Under the same label scope, ONE's head left out by the read carries only a removal
+    the caller holds. Fails when the call answers over it as over an empty address: the
+    caller is served that head, and the call is refused 409 `head_unpublished` before it
+    commits, retires or records anything."""
+    _lacks_the_removal(monkeypatch)
+    store.kept[ONE], store.kept_removed[ONE] = HEAD, ("r1",)
+    _names_the_reason(_refusal(_bulk_delete_op()))
+    assert store.documents == {} and store.commits == 0
+    assert store.retired == set() and records == []
 
 
 @DELETES
