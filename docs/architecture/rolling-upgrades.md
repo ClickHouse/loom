@@ -33976,7 +33976,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_links_latest_row.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1275. **The gate's label step marks the answer the server's through a mirror read's private
+1292. **The gate's label step marks the answer the server's through a mirror read's private
       work where it checks a namespace the caller is served** (no migration, no setting, no
       stored form, no wire field; `fail_closed.keeping_unverified` in `CodeReaders.reads`,
       `links_read._named`, `list_living._page_drafts`, `legal_holds.admin_held_sets`,
