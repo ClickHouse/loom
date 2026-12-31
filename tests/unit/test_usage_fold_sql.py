@@ -37,8 +37,7 @@ async def _memory(kept: KeptCH, *rows: tuple[str, str, str, str]) -> None:
 async def _reinforced(kept: KeptCH) -> dict[tuple[str, str, str], int]:
     """The folded reinforcement_count of each (org, namespace, key)."""
     rows = await kept.query_all(
-        "SELECT org, namespace, memory_key, reinforcement_count "
-        "FROM loom.memory_reinforcement FINAL"
+        "SELECT org, namespace, memory_key, reinforcement_count FROM loom.memory_folds FINAL"
     )
     return {
         (r["org"], r["namespace"], r["memory_key"]): int(r["reinforcement_count"]) for r in rows
@@ -114,7 +113,7 @@ def fold_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ddl("memory"),
         ddl("memory_usage_totals"),
         *EVENTS,
-        ddl("memory_reinforcement"),
+        ddl("memory_folds"),
     )
     yield kept
     usage_fold.reset_watermark()
@@ -318,16 +317,14 @@ async def test_a_cold_start_folds_a_retraction_the_last_leader_had_not_reached(
     status_store.reset_for_tests(client=kept)
     try:
         assert (await _supervised_fold(kept)).folded == 1
-        boosted = await kept.query_all(
-            "SELECT reinforcement_count FROM loom.memory_reinforcement FINAL"
-        )
+        boosted = await kept.query_all("SELECT reinforcement_count FROM loom.memory_folds FINAL")
         assert [int(r["reinforcement_count"]) for r in boosted] != [1]
         await _used(kept, MID, -1, SEEN + timedelta(days=1))
         await _usage(kept, mid=MID2, evidence=1, at=SEEN + timedelta(days=2))
         usage_fold.reset_watermark()  # The fold's leader moves to a new process.
         await _supervised_fold(kept)
         rows = await kept.query_all(
-            "SELECT memory_key, reinforcement_count FROM loom.memory_reinforcement FINAL"
+            "SELECT memory_key, reinforcement_count FROM loom.memory_folds FINAL"
         )
         assert {r["memory_key"]: int(r["reinforcement_count"]) for r in rows} == {
             "k1": 1,
@@ -349,9 +346,7 @@ async def test_a_full_retraction_still_folds_after_the_totals_merge(fold_db: Kep
     await _memory(kept, ("o", "a", "k1", MID))
     await _used(kept, MID, 1, SEEN)
     await usage_fold.run_pass(ch=kept)
-    boosted = await kept.query_all(
-        "SELECT reinforcement_count FROM loom.memory_reinforcement FINAL"
-    )
+    boosted = await kept.query_all("SELECT reinforcement_count FROM loom.memory_folds FINAL")
     assert [int(r["reinforcement_count"]) for r in boosted] != [1]
     retracted = SEEN + timedelta(days=1)
     await _used(kept, MID, -1, retracted)
@@ -364,7 +359,7 @@ async def test_a_full_retraction_still_folds_after_the_totals_merge(fold_db: Kep
         (0, retracted.replace(tzinfo=None))
     ]
     await usage_fold.run_pass(ch=kept)
-    rows = await kept.query_all("SELECT reinforcement_count FROM loom.memory_reinforcement FINAL")
+    rows = await kept.query_all("SELECT reinforcement_count FROM loom.memory_folds FINAL")
     assert [int(r["reinforcement_count"]) for r in rows] == [1]
 
 

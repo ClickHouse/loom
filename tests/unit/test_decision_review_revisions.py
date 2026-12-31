@@ -38,11 +38,12 @@ from server.memory.app import decision_review as dr
 from server.memory.app import decisions as svc
 from server.memory.app import labels, person_identity
 from server.memory.app.decision import WrittenDecision
-from server.memory.domain.decision_people import people_tags, read_people
+from server.memory.domain.decision_people import FIELD_KEYS, people_tags, read_people
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 from server.memory.domain.person_identity import PersonIdentity
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord, WriterRecord
+from tests.unit.decision_inputs import person_ref
 from tests.unit.test_decision_review import MID, SHA, T0, _decision
 from tests.unit.test_decision_review_marks import RECORD, _mark, _Marks
 from tests.unit.test_decision_review_op import (
@@ -469,6 +470,35 @@ async def test_a_reviewed_version_leaves_out_a_refused_value_it_keeps_in_another
     svc.check_values(write["payload"])
 
 
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize("field", ["owner", "decision_maker"])
+async def test_a_reviewed_version_that_leaves_out_a_persons_name_names_no_person(
+    people: _People, action: str, field: str
+) -> None:
+    """Fails when a correction or an accept that leaves out a person's name its field
+    refuses keeps the person's ref or basis: the ref holds the name too and a read takes
+    the person from it first, so the version stores the name `absent`, still serves the
+    person and tags the row with their key. The name takes its ref and basis with it:
+    the version names no such person and gives the row no people tag."""
+    name, ref, basis = FIELD_KEYS[field]
+    held = {name: "Pri\ud800ya", ref: person_ref("Pri\ud800ya"), basis: "stated"}
+    if action == "correct":
+        people.record |= held
+        await _review(
+            BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(outcome="Keep it a week")
+        )
+    else:
+        people.propose(record_json=json.dumps(PROPOSED | held))
+        await _decide(BEN, "accept")
+    (write,) = people.rewrites
+    payload = write["payload"]
+    assert [payload[k] for k in FIELD_KEYS[field]] == [None, None, None]
+    served = read_people(payload, writer_agent=people.m.op.head.agent)
+    assert getattr(served, field) is None and getattr(served, basis) is None
+    assert people_tags(served) == []
+    svc.check_values(payload)
+
+
 async def test_a_correction_that_sends_the_stored_value_its_field_refuses_is_judged(
     people: _People,
 ) -> None:
@@ -534,22 +564,20 @@ async def test_a_reviewed_version_over_a_refused_success_or_category_keeps_the_r
     assert write["tags"] == _ROW_TAGS
 
 
-async def test_a_correction_over_a_stored_value_its_field_refuses_reaches_the_record_write(
-    people: _People, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A decision's record stores values its fields refuse, which the reviewer does not
-    correct. The correction runs through the decision write itself (`rewrite_decision`,
-    its row write stood in for) down to the record write, over a recording client: one
-    row write, then a record with the corrected owner, those fields `absent` and every
-    other value as stored. Fails when the correction is refused for a stored value its
-    caller did not send, or stores one."""
+def _through_the_write(
+    people: _People, monkeypatch: pytest.MonkeyPatch, stored: dict[str, Any]
+) -> tuple[list[Any], Any, str]:
+    """A decision whose record also stores `stored`, reviewed through the decision write
+    itself (`rewrite_decision`, its row write stood in for) down to the record write,
+    over a recording client: the row writes made, that client, and the hash of the row a
+    review of version 100 names."""
     from server.memory.app import decision, write
     from server.memory.app import records as records_app
     from server.memory.domain.decision_schema import SCHEMA_FIELDS
     from tests.unit.ch_fake import RecordingCH
 
     op = people.m.op
-    people.record |= {"confidence": "inf", "scope": "drive/a\ud800b"}
+    people.record |= stored
     op.world.heads[MID] = _decision(
         agent="alice",
         source_resource_id="",
@@ -593,6 +621,20 @@ async def test_a_correction_over_a_stored_value_its_field_refuses_reaches_the_re
     monkeypatch.setattr(decision.decision_gates, "revision_ready", no)
     monkeypatch.setattr(records_app, "_active_schema", active_schema)
     monkeypatch.setattr(records_app, "get_client", lambda: ch)
+    return rows, ch, sha
+
+
+async def test_a_correction_over_a_stored_value_its_field_refuses_reaches_the_record_write(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision's record stores values its fields refuse, which the reviewer does not
+    correct. The correction runs through the decision write itself down to the record
+    write (`_through_the_write`): one row write, then a record with the corrected owner,
+    those fields `absent` and every other value as stored. Fails when the correction is
+    refused for a stored value its caller did not send, or stores one."""
+    rows, ch, sha = _through_the_write(
+        people, monkeypatch, {"confidence": "inf", "scope": "drive/a\ud800b"}
+    )
     await _review(
         BEN,
         "correct",
@@ -609,6 +651,32 @@ async def test_a_correction_over_a_stored_value_its_field_refuses_reaches_the_re
     states = {f["field_name"]: f["value_state"] for f in ch.inserted("loom.memory_record_fields")}
     assert (states["confidence"], states["scope"]) == ("absent", "absent")
     assert (states["owner"], states["outcome"]) == ("value", "value")
+
+
+async def test_a_correction_that_gives_a_value_its_field_refuses_answers_400_and_stores_nothing(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A correction changes one field and gives another the value the record stores for
+    it, which the field refuses. Through the decision write itself (`_through_the_write`)
+    the review answers 400 for that field, the reviewer's own value, before the row
+    write: no row, no record and no review record. Fails when the op stores the version
+    with the field `absent`, or refuses once the row is written."""
+    rows, ch, sha = _through_the_write(people, monkeypatch, {"alternatives": "hot\ud800fix\nwait"})
+    with pytest.raises(dr.HTTPException) as refused:
+        await _review(
+            BEN,
+            "correct",
+            if_match_sha256=sha,
+            if_version="100",
+            fields=CorrectFields(outcome="Keep it a week", alternatives=["hot\ud800fix", "wait"]),
+        )
+    detail = refused.value.detail
+    assert (refused.value.status_code, detail["code"]) == (400, "BAD_FIELD_VALUE")
+    assert detail["field"] == "alternatives"
+    assert rows == []
+    assert ch.inserted("loom.memory_records") == []
+    assert ch.inserted("loom.memory_record_fields") == []
+    assert not people.m.op.world.records
 
 
 async def test_a_correction_links_a_person_named_verifiably(

@@ -135,9 +135,7 @@ def test_none_arm_drops_every_user_derived_term_in_every_mode():
 
 def _use_statements(ch: StubCH) -> list[str]:
     """The reads whose answer depends on how much a memory was used."""
-    return [
-        sql for sql, _ in ch.calls if "memory_reinforcement" in sql or "FROM loom.memory\n" in sql
-    ]
+    return [sql for sql, _ in ch.calls if "memory_folds" in sql or "FROM loom.memory\n" in sql]
 
 
 @pytest.fixture
@@ -207,11 +205,11 @@ def _folded_and_held(
         folds.append(org)
         now = naive_utc_now()
         return {
-            ("n", "a", "-", "k1"): reinforcement.Folded(
-                50, now, "00000000-0000-0000-0000-000000000001"
+            ("n", "a", "-", "k1", "00000000-0000-0000-0000-000000000001"): reinforcement.Folded(
+                50, now
             ),
-            ("n", "a", "-", "k2"): reinforcement.Folded(
-                3, now, "00000000-0000-0000-0000-000000000002"
+            ("n", "a", "-", "k2", "00000000-0000-0000-0000-000000000002"): reinforcement.Folded(
+                3, now
             ),
         }
 
@@ -278,12 +276,14 @@ def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded, 
     assert rescored == 0 and UNREAD in degraded
 
 
-def test_a_pool_stored_in_the_shadow_sends_the_holds_read_in_one_free_slot(monkeypatch, degraded):
-    """A row of the derived shadow takes no folded row, so for a pool stored in the shadow
-    alone the fold read sends no statement, and one free slot is room for the holds read:
-    it is sent and no degradation is named. Fails when the check asks for a slot for the
-    fold read too, which leaves the holds unread and names `reinforcement_unread`."""
-    monkeypatch.setattr(search, "pool_has_room", lambda slots: slots <= 1)
+@pytest.mark.parametrize("free", [1, 2])
+def test_a_pool_stored_in_the_shadow_asks_a_slot_for_its_fold_read_too(monkeypatch, degraded, free):
+    """A row of the derived shadow takes the folded row of its own memory under the shadow's
+    name, so a pool stored in the shadow alone sends the fold read beside the holds read and
+    asks a free slot for each: with one, neither is sent and `reinforcement_unread` is
+    named; with two, both are, the fold read under the shadow's name alone. Fails when one
+    free slot is taken as room for both, or when the shadow's rows send no fold read."""
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: slots <= free)
     held: list[str] = []
 
     async def holds_read(org: str, *_: Any, **__: Any) -> dict[HoldKey, Hold]:
@@ -298,9 +298,10 @@ def test_a_pool_stored_in_the_shadow_sends_the_holds_read_in_one_free_slot(monke
     ch = StubCH()
     q = _q(search_mode="hybrid")
     asyncio.run(asyncio.wait_for(search._fold_reinforcement_into_rows(ch, q, rows), timeout=5))
-    # The holds read was sent, the fold read sent the table no statement.
-    assert (held, ch.calls) == (["o"], [])
-    assert UNREAD not in degraded
+    # Each fold statement sent, as the names it reads under.
+    names = [{ident[0] for ident in params["idents"]} for _sql, params in ch.calls]
+    assert (held, names) == ((["o"], [{"n~derived"}]) if free == 2 else ([], []))
+    assert (UNREAD in degraded) == (free == 1)
 
 
 def test_eligibility_gates_priors_on_provenance(monkeypatch):

@@ -21,7 +21,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast, get_args
@@ -3242,34 +3242,49 @@ def test_calls_of_one_subject_under_two_principals_share_no_read(
     assert asyncio.run(scenario()).reads == 3
 
 
-@pytest.mark.parametrize("moved", ["item_view", "narrowed"])
+@pytest.mark.parametrize("moved", ["item_view", "audience"])
 def test_calls_of_one_principal_under_two_per_item_views_share_no_read(
     monkeypatch: pytest.MonkeyPatch, moved: str
 ) -> None:
     """Fails when a call is answered by the read of the same principal's call made under
-    another per-item scope or audience: a lister that checks items' lists, such as
-    `discussion_decision` with a collection's per-item decisions, would serve a call sent
-    without `include_per_item` the items the other call's scope serves."""
+    another per-item scope or audience, one label scope of the namespace for both: a
+    lister that checks items' lists, such as `discussion_decision` with a collection's
+    per-item decisions, would serve a call sent without `include_per_item` the items the
+    other call's scope serves, and a call for a group the items its caller alone reads."""
+    from contextlib import nullcontext
+
+    from server.auth import reach
+    from server.core import label_scope
+
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "writer")
-    views = iter([False, True, False])
-    view = {"item_view": lambda: False, "narrowed": lambda: False}
-    view[moved] = lambda: next(views)
-    monkeypatch.setattr(
-        worklist_app, "namespace_labels", SimpleNamespace(item_view=view["item_view"])
-    )
-    monkeypatch.setattr(worklist_app, "reach", SimpleNamespace(narrowed=view["narrowed"]))
+    moves = [False, True, False]
+    views, narrowed = iter(moves), iter(moves if moved == "audience" else [False] * 3)
+    if moved == "item_view":
+        monkeypatch.setattr(
+            worklist_app, "namespace_labels", SimpleNamespace(item_view=lambda: next(views))
+        )
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset())
+    group = reach.Reach(org="o", audience=reach.Audience("group", "x", "group:x"))
+
+    def started() -> asyncio.Task[NamespaceWorklistOutput]:
+        with reach.bound(group) if next(narrowed) else nullcontext():
+            return asyncio.create_task(_call())
 
     async def scenario() -> _Numbered:
         (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
-        first = asyncio.create_task(_call())
+        first = started()
         await lister.reading.wait()
-        other = asyncio.create_task(_call())
+        other = started()
         await _asked()
         # The other view's call reads at once; the first view's second call waits for the
         # read after the first.
-        again = asyncio.create_task(_call())
+        again = started()
         await _asked()
         assert (lister.reads, lister.running) == (2, 1)
         lister.gate.set()
@@ -3438,6 +3453,316 @@ def test_two_callers_of_the_skill_evidence_kind_share_no_read(
         # The memory read is noted on each request that read it, and on no other.
         assert work.labelled_noted is (who == "ann"), who
         assert bool(work.row_labels) is (who == "ann"), who
+
+
+@pytest.mark.parametrize("moved", ["audience", "token", "org_host"])
+def test_calls_of_one_caller_that_read_for_two_scopes_share_no_read(
+    monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """Fails when the read of a kind outside `ANY_CALLER` is shared by two calls of one
+    caller, with one role, principal and label scope of the worklist's namespace, whose
+    reads differ elsewhere: one for `group:a` beside one for `group:b`, both narrowed; one
+    under a token whose `namespaces` claim names `x` beside one under a token that names
+    `n` alone; or one off an org host beside one on the org's host, where a token's
+    `platform_admin` counts for nothing. The skill evidence kind judges a memory cited in
+    `x` under the label scope of `x`, which only the first of each pair reads: the second
+    would be told that the cited memory lives."""
+    from server.auth import org_host, reach
+    from server.auth.context import current_auth, set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.operations.base import Role
+
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+
+    def reads_x() -> bool:
+        if moved == "audience":
+            bound = reach.current()
+            return bound is not None and bound.audience.name == "a"
+        if moved == "org_host":
+            return not org_host.current()
+        auth = current_auth()
+        return auth is not None and "x" in auth.namespaces
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        # One scope of `n` for every call; of `x`, only the first of the pair reads set 7.
+        reads = targets == ("x",) and reads_x()
+        return LabelScope(targets=targets, shadows={"x~derived": (7,)} if reads else {})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    kind = worklist_rules.SKILL_EVIDENCE_CHANGED
+
+    async def call(reads: bool) -> NamespaceWorklistOutput:
+        if moved == "org_host":
+            if not reads:
+                org_host.bind("o")
+            return await _call()
+        if moved == "token":
+            names = ("n", "x") if reads else ("n",)
+            set_current_auth(
+                AuthInfo(
+                    subject="ann",
+                    org="o",
+                    namespaces=names,
+                    roles=(Role.WRITER,),
+                    is_service_account=False,
+                )
+            )
+            return await _call()
+        group = "a" if reads else "b"
+        with reach.bound(reach.Reach(org="o", audience=reach.Audience("group", group, group))):
+            assert reach.narrowed()
+            return await _call()
+
+    async def scenario() -> tuple[_CitedRead, list[NamespaceWorklistOutput]]:
+        (lister,) = _table(monkeypatch, _kind(kind), **{kind: _CitedRead(kind)}).values()
+        first = asyncio.create_task(call(True))
+        await lister.reading.wait()
+        # The first call's scope asks again, then the other scope, while the first read runs.
+        later = [asyncio.create_task(call(reads)) for reads in (True, False)]
+        await _asked()
+        lister.gate.set()
+        return lister, await asyncio.gather(first, *later)
+
+    lister, answers = asyncio.run(scenario())
+    # The skill is listed exactly to the call whose scope does not read the cited memory,
+    # which read on its own.
+    assert [_read_number(out, kind) for out in answers] == [0, 0, 1]
+    assert lister.reads == 3
+
+
+class _RowsNoted(_Numbered):
+    """A numbered lister whose every read notes, for the request it runs under, what a
+    read that serves `_CITED` through a mirror's check notes there: the row's label for
+    the audit rows that name it, the row on the run's record of its reads and the mark
+    that it read a mirror; and what its checks note: the platform grant that admitted the
+    caller on `x`, the cut of `y` the audience made and a check it could not verify. Then
+    it answers, or fails as its `fails` says."""
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        from server.auth import fail_closed, reach
+        from server.core import audit_label, request_work
+
+        audit_label.note(_CITED)
+        request_work.note_served_row("x~derived", label_set_id=7, reach_removed=[])
+        assert request_work.mark_mirrored()
+        request_work.note_platform_access("o", "x")
+        reach.note_withheld("y")
+        fail_closed.note_answered_unverified()
+        return await super().__call__(org, namespace, limit, caller)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["answers", "fails"])
+@pytest.mark.parametrize("any_caller", [False, True], ids=["per-caller", "any-caller"])
+def test_every_call_a_shared_read_answers_notes_what_the_read_noted(
+    monkeypatch: pytest.MonkeyPatch, any_caller: bool, fails: bool
+) -> None:
+    """Fails when what a lister's read notes stays with the request of the call the read
+    runs under. Each other call it answers would leave its audit rows without the label of
+    a row they name, its ledger row with the call's arguments, its run's record of reads
+    without the row, so a write drawn from the answer would carry none of the row's labels,
+    and its answer without `mirrored: true`. A call of the same caller, token and reach
+    would also leave no `namespace.platform_access` audit row, no audience cut on its
+    coverage and its `loom.read.audience` tick, and a ledger row counted as the client's.
+    A read every caller shares ran its checks as another caller: a call that joined it
+    notes the rows and the mark alone. A read that fails leaves its notes in each call
+    too, as the call's own read would: it touched the rows."""
+    from server.auth import reach
+    from server.core import audit_label, label_scope, request_work
+    from server.observability import metrics
+
+    _ch([]).install(monkeypatch)
+    subjects = iter(["ann", "ann", "bob"] if any_caller else ["ann"] * 3)
+
+    async def caller(org: str, namespace: str) -> Caller:
+        return Caller("writer", next(subjects))
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(namespace_worklist, "caller_on", caller)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset({"report"} if any_caller else ()))
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    group = reach.Reach(org="o", audience=reach.Audience("group", "g", "group:g"))
+
+    async def call() -> tuple[NamespaceWorklistOutput, frozenset[str]]:
+        with reach.bound(group), request_work.collect_served():
+            return await _call(), reach.withheld_namespaces()
+
+    def started() -> tuple[asyncio.Task[tuple[NamespaceWorklistOutput, frozenset[str]]], Any]:
+        work = request_work.RequestWork()
+        with request_work.bind(work):
+            return asyncio.create_task(call()), work
+
+    async def scenario() -> list[tuple[tuple[NamespaceWorklistOutput, frozenset[str]], Any]]:
+        lister = _RowsNoted("report", fails=(2,) if fails else ())
+        _table(monkeypatch, _kind("report"), report=lister)
+        calls = [started()]
+        await lister.reading.wait()
+        # Two calls ask while the first read runs: the read after it answers both, under
+        # the request of the call that asked first.
+        calls += [started(), started()]
+        await _asked()
+        lister.gate.set()
+        answers = [(await task, work) for task, work in calls]
+        assert lister.reads == 2
+        return answers
+
+    label = audit_label.label_of(_CITED)
+    for n, ((out, withheld), work) in enumerate(asyncio.run(scenario())):
+        if fails and n:
+            assert [(k.kind, k.cause) for k in out.not_listed] == [("report", "unavailable")]
+        else:
+            assert _read_number(out) == min(n + 1, 2)
+        assert work.labelled_noted, n
+        assert work.row_labels == {
+            ("o", "x", "cited"): [label],
+            ("o", "x", _CITED["memory_id"]): [label],
+        }, n
+        assert (work.served.namespaces, work.served.label_sets) == (
+            {"x"},
+            {("x~derived", 7)},
+        ), n
+        assert work.mirror_marked, n
+        # The checks' notes: in each call of one caller, and in a call that joined a read
+        # every caller shares only when it started the read.
+        checks = not any_caller or n < 2
+        assert work.platform_access == ({("o", "x")} if checks else set()), n
+        assert withheld == ({"y"} if checks else frozenset()), n
+        assert work.answered_unverified is checks, n
+    # Each call whose coverage names the cut ticks `withheld` as its block ends.
+    assert ticks == ["withheld"] * (2 if any_caller else 3)
+
+
+class _ChecksY(_Numbered):
+    """A numbered lister whose every read first checks the label namespace `y`, as a
+    lister of rows labelled in `y` does: through the gate's check
+    (`namespace_labels._admission`) or through the request's label scope of `y`."""
+
+    def __init__(self, kind: str, via: str) -> None:
+        super().__init__(kind)
+        self.via = via
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        from server.auth import namespace_labels
+        from server.core import label_scope
+
+        if self.via == "gate":
+            await namespace_labels._admission(org, {"y"})
+        else:
+            await label_scope.scope(org, ["y"])
+        return await super().__call__(org, namespace, limit, caller)
+
+
+@pytest.mark.parametrize("via", ["gate", "scope"])
+def test_a_call_that_joins_a_shared_read_notes_a_cut_its_starter_checked_before(
+    monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    """Fails when a shared read of a kind read per caller answers a check from the request
+    of the call it runs under, which that call made for an earlier kind, and notes the
+    audience's cut only where the check ran: the gate's check of `y` the request holds
+    (`_Verdict.withheld`), or its label scope of `y` (`LabelScope.withheld`). The read
+    would note no cut, and a call of the same token that joined it would name none on its
+    coverage and tick no `withheld` for it, though its own read would have."""
+    from server.auth import authz, namespace_labels, reach
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.observability import metrics
+    from server.operations.base import Role
+
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset())
+    checked: list[str] = []
+
+    async def row_reach(org: str, namespace: str) -> bool:
+        # The gate's audience step: the caller reads `namespace`, the audience does not.
+        checked.append(namespace)
+        reach.note_withheld(namespace)
+        return False
+
+    async def facts(org: str, names: Iterable[str]) -> dict[str, Any]:
+        return {name: namespace_labels.NamespaceLabelFacts() for name in names}
+
+    async def built(reads: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        if targets == ("y",):
+            await namespace_labels._admission(org, {"y"})
+        return LabelScope(targets=targets)
+
+    async def removals(org: str) -> None:
+        return None
+
+    async def shadows(org: str, scope: LabelScope, **kw: Any) -> LabelScope:
+        return scope
+
+    async def plain(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_scope", built)
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", shadows)
+    loader = namespace_labels.request_scope if via == "scope" else plain
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    group = reach.Reach(org="o", audience=reach.Audience("group", "g", "group:g"))
+    token = AuthInfo(
+        subject="ann",
+        org="o",
+        namespaces=("n", "y"),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+
+    async def call(kinds: list[str]) -> tuple[NamespaceWorklistOutput, frozenset[str]]:
+        set_current_auth(token)
+        with reach.bound(group):
+            return await _call(kinds=kinds, count_only=True), reach.withheld_namespaces()
+
+    async def scenario() -> list[tuple[NamespaceWorklistOutput, frozenset[str]]]:
+        earlier, shared = _ChecksY("correction", via), _ChecksY("report", via)
+        earlier.gate.set()
+        _table(
+            monkeypatch,
+            _kind("correction"),
+            _kind("report"),
+            correction=earlier,
+            report=shared,
+        )
+        first = asyncio.create_task(call(["report"]))
+        await shared.reading.wait()
+        # While the first read runs, a call counts a kind that checks `y` before it asks
+        # for the shared kind, then a call asks for the shared kind alone: the read after
+        # the first answers both, under the request of the call that counted both kinds.
+        starter = asyncio.create_task(call(["correction", "report"]))
+        # Its earlier kind's read has checked `y`.
+        await earlier.reading.wait()
+        await _asked()
+        joiner = asyncio.create_task(call(["report"]))
+        await _asked()
+        shared.gate.set()
+        answers = await asyncio.gather(first, starter, joiner)
+        assert shared.reads == 2
+        return list(answers)
+
+    answers = asyncio.run(scenario())
+    assert [_read_number(out) for out, _ in answers] == [1, 2, 2]
+    # The gate checked `y` once in each request that read: the shared read took the
+    # starter's check.
+    assert checked == ["y", "y"]
+    for n, (_, withheld) in enumerate(answers):
+        assert withheld == {"y"}, n
+    assert ticks == ["withheld"] * 3
 
 
 class _Unread:

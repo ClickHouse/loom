@@ -795,6 +795,31 @@ async def test_a_step_writes_the_held_keys_rows_through_the_writer_and_reads_the
     assert [c[0] for c in shard["calls"]] == ["make", "write"]
 
 
+async def test_a_split_namespaces_kept_keys_are_read_on_the_shard_of_each_document(
+    shard: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a shard is asked for a document whose bucket another shard holds: from a
+    split's flip to its drop the source copy keeps the moved buckets' rows as they were at
+    the flip, so a version that lacks its kept key there would get a second row. A shard
+    that holds none of the named documents is not read."""
+    shards = (ShardRange(0, 0, 1), ShardRange(1, 2, 2), ShardRange(3, 3, 3))
+    spread = Entry(**{**TEAM.__dict__, "shards": shards, "writer_buckets": 4})
+    first, last = b"\x00" * 16, b"\xff" * 16
+    assert (spread.shard_of(first), spread.shard_of(last)) == (1, 3)
+    holds = content_holds.Holds(
+        "team", (2, 3), ShardHolds(tags=(("source:s", 3),), docs=((first, 2), (last, 3)))
+    )
+    asked: dict[str, tuple[tuple[bytes, int], ...]] = {}
+
+    async def lacking(c: str, org_id: int, ns_id: int, held: ShardHolds) -> list[Any]:
+        asked[c] = held.docs
+        return []
+
+    monkeypatch.setattr(shard_store, "lacking", lacking)
+    assert await content_holds.write_held_keys(spread, holds, []) == 0
+    assert asked == {"shard1": ((first, 2),), "shard3": ((last, 3),)}
+
+
 async def test_the_kept_source_keys_are_read_one_writer_bucket_at_a_time(
     shard: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

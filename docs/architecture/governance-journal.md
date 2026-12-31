@@ -814,34 +814,35 @@ lists them for the operator and the recovery target is not met.
 
 A removal is made again through the path that made it, for three kinds: `erasure.request`
 through the erasure replay, then, without the Postgres authority, the residue census as the
-erasure's own census counts it, bounded at the second the erasure was recorded in (under
-the authority one store was restored, and a census would count the person's later writes in
-the other); `memory.redact` through the redaction replay, except that without the Postgres
-authority a version that is the restored live head again (the write that replaced it was
-lost) is listed, since a redaction refuses a live head and no other store scrubs it;
-`memory.clear` through the bulk tombstone, bounded to rows whose version stamp falls at or
-before the clear's recorded time, to the microsecond, and weighing each lock at that time's
-second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
-again under the requester, times and mirror mark of its `erasure.receipt`; one with no
-receipt is read as one that did not complete (a later erasure of the same scope that ends
-its wait writes none for it), and is left to the recovery worker, which runs its saga again
-under the requester and urgency its request record names, when that record was committed in
-the 88 days before the run started, the five days for a session erasure (a day inside the
-days the recovery worker resumes, so a first pass within a day of the run's start still
-reads the request), and is listed for re-issue when it is older; the record of one the
-reconcile of a ClickHouse restore prints for a new request is skipped. Without the Postgres
-authority, a speaker erasure run again finds its decisions again (`discover`): the restore
-took back the items its saga recorded, which no other store holds. It finds them from the
-preview record its saga erases by, so one whose preview record the restore took back too is
-listed for re-issue. The evidence records change nothing and are never selected; the report
-counts each kind the run read. Under the Postgres authority after a ClickHouse restore, a
-removal whose ClickHouse rows are all projections the reconcile writes again from their
-Postgres heads (memory rows with their search documents and vectors: a blacklist sweep) is
-carried by that republication. A document's chunks live in ClickHouse alone, so no document
-removal is. Every other removal (a memory or version delete, which retires a procedure's
-run ledger too, a document deletion or move, which takes its datasets, a held value's or an
-opted-out person's purge, a source removal or retirement) retires what was derived from its
-rows through its own path, has no replay here, and is listed.
+erasure's own census counts it, for every erasure but one the restored ledger shows
+completed before the restore point (under the authority one store was restored, and a
+census would count the person's later writes in the other); `memory.redact` through the
+redaction replay, except that without the Postgres authority a version that is the restored
+live head again (the write that replaced it was lost) is listed, since a redaction refuses
+a live head and no other store scrubs it; `memory.clear` through the bulk tombstone,
+bounded to rows whose version stamp falls at or before the clear's recorded time, to the
+microsecond, and weighing each lock at that time's second, so a row a lock kept from the
+clear stays once the lock has lapsed. An erasure runs again under the requester, times and
+mirror mark of its `erasure.receipt`; one with no receipt is read as one that did not
+complete (a later erasure of the same scope that ends its wait writes none for it), and is
+left to the recovery worker, which runs its saga again under the requester and urgency its
+request record names, when that record was committed in the 88 days before the run started,
+the five days for a session erasure (a day inside the days the recovery worker resumes, so
+a first pass within a day of the run's start still reads the request), and is listed for
+re-issue when it is older; the record of one the reconcile of a ClickHouse restore prints
+for a new request is skipped. Without the Postgres authority, a speaker erasure run again
+finds its decisions again (`discover`): the restore took back the items its saga recorded,
+which no other store holds. It finds them from the preview record its saga erases by, so
+one whose preview record the restore took back too is listed for re-issue. The evidence
+records change nothing and are never selected; the report counts each kind the run read.
+Under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
+are all projections the reconcile writes again from their Postgres heads (memory rows with
+their search documents and vectors: a blacklist sweep) is carried by that republication. A
+document's chunks live in ClickHouse alone, so no document removal is. Every other removal
+(a memory or version delete, which retires a procedure's run ledger too, a document
+deletion or move, which takes its datasets, a held value's or an opted-out person's purge,
+a source removal or retirement) retires what was derived from its rows through its own
+path, has no replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
