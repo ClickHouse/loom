@@ -106,7 +106,7 @@ def test_a_version_keeps_what_its_fields_take_and_what_it_sets_itself() -> None:
         "run_id": "",
         "due": None,
     }
-    assert svc.restated(held) == held
+    assert svc.restated(held, sent=()) == held
     for sent in ("nan", float("inf")):
         sets = {**held, "confidence": sent}
         assert svc.restated(sets, sent=["confidence"]) == sets
@@ -130,10 +130,10 @@ def test_a_version_restates_the_alternatives_it_keeps_as_the_text_the_record_sto
     alternative its caller did not send. The list is judged as the text the record
     stores."""
     kept = {**_SEEDED, "alternatives": ["hot\ud800fix", "wait"]}
-    assert svc.restated(kept) == {**_SEEDED, "alternatives": None}
+    assert svc.restated(kept, sent=()) == {**_SEEDED, "alternatives": None}
     assert svc.restated(kept, sent=["alternatives"]) == kept
     taken = {**_SEEDED, "alternatives": ["hotfix", "wait"]}
-    assert svc.restated(taken) == taken
+    assert svc.restated(taken, sent=()) == taken
 
 
 def test_a_version_leaves_out_a_refused_value_in_whatever_form_it_keeps_it() -> None:
@@ -289,7 +289,7 @@ async def test_a_copied_version_leaves_out_a_stored_value_its_field_refuses(
             "n",
             _KEY,
             {**_SEEDED, name: stored, "revision": 4},
-            own=(),
+            sent=(),
             tags=["decision"],
             said_at=None,
             source_class=None,
@@ -551,7 +551,7 @@ async def test_a_copy_judges_the_fields_it_sets_itself(
             "n",
             _KEY,
             {**_SEEDED, "scope": "drive/a\ud800b", "origin_item": "drive/a\ud800b"},
-            own=("scope", "origin_item"),
+            sent=("scope", "origin_item"),
             tags=["decision"],
             said_at=None,
             source_class=None,

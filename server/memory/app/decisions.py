@@ -135,7 +135,7 @@ def _judged(spec: Mapping[str, Any], value: Any) -> None:
     )
 
 
-def restated(payload: Mapping[str, Any], sent: Collection[str] = ()) -> dict[str, Any]:
+def restated(payload: Mapping[str, Any], *, sent: Collection[str]) -> dict[str, Any]:
     """`payload`, the record of a version written over a stored record, as the version
     restates it. `sent` names the fields the version's caller set, every field for a
     first version; a value under any other name is the stored record's, as stored or in

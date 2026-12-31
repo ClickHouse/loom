@@ -1611,9 +1611,10 @@ def given_fields(fields: CorrectFields | None) -> frozenset[str]:
     alternatives, owner, due date and decision maker given. They are the reviewer's, for
     the decision write to judge; every other value of the version is the record's."""
     given = fields or CorrectFields()
-    texts = {n for n in ("outcome", "reasoning") if (getattr(given, n) or "").strip()}
-    others = {n for n in ("alternatives", *PEOPLE_FIELDS) if getattr(given, n) is not None}
-    return frozenset(texts | others)
+    blank = {n for n in ("outcome", "reasoning") if not (getattr(given, n) or "").strip()}
+    return frozenset(
+        n for n in CORRECTABLE_FIELDS if n not in blank and getattr(given, n) is not None
+    )
 
 
 def reviewed_people(
@@ -2049,7 +2050,7 @@ async def _accept(
     )
     # The reviewer sends none of it: a value the proposal stores that its field refuses is
     # left out, as a version restates one of the record it is written over.
-    payload = svc.restated(payload)
+    payload = svc.restated(payload, sent=())
     with own_write_reads():
         edges = await decision_sources.edges_of_decisions(head.org, [_key_of(head)])
     await decision_sources.pin_edges(head.org, edges.get(_key_of(head), []), p.base_record_id)

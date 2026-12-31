@@ -846,7 +846,7 @@ async def copy_version(
     key: str,
     record: Mapping[str, Any],
     *,
-    own: Collection[str],
+    sent: Collection[str],
     tags: Sequence[str],
     said_at: datetime | None,
     source_class: DeclaredSourceClass | None,
@@ -862,10 +862,10 @@ async def copy_version(
     the copy's row a later version is written over, which makes the write conditional, or
     `absent` for the copy's first; `label` the label the copied decision's row stored;
     `carried_pin` the copied decision's pin (`provenance.carried_pin`), None when it holds
-    none. `own` names the fields of `record` the caller set itself (a narrowing: the
+    none. `sent` names the fields of `record` the caller set itself (a narrowing: the
     copy's `scope` and `origin_item`), which the write judges; any other value of `record`
     its field refuses is left out of the copy (`svc.restated`)."""
-    payload = svc.restated({k: v for k, v in record.items() if k != "revision"}, sent=own)
+    payload = svc.restated({k: v for k, v in record.items() if k != "revision"}, sent=sent)
     agent, user_id, session_id = EXTRACTOR_WRITER
     return await _write_decision(
         org=org,
