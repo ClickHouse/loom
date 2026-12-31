@@ -468,10 +468,7 @@ UNLABELLED: dict[str, str] = {
     "skill.fork": (
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
-    "skill.review": (
-        "stores an approval, which holds no text, or publishes a stored revision with the "
-        "restore note it sends, as a new act with no label"
-    ),
+    "skill.review": "stores the author's restoration note in the skill's publish row",
     "skill.save": "stores a skill in the namespace",
     "working_memory.compact": (
         "refuses labelled blocks and labelled writes before offloading to unlabelled "
