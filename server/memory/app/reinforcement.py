@@ -1,7 +1,9 @@
 """The folded reinforcement signal lives beside the vector table, not on it.
 
 `loom.memory_reinforcement` holds the usage fold's absolute targets per
-(org, namespace, agent, user_id, memory_key). The fold inserts a versioned row
+(org, namespace, agent, user_id, memory_key), the namespace the memory is stored in (a
+labelled memory's derived shadow), and every read keys a row by the namespace it is
+stored in. The fold inserts a versioned row
 (ReplacingMergeTree) instead of lightweight-UPDATEing `loom.memory_embeddings`,
 so the vector table carries no patch parts and its codes-first read keeps its
 lazy step. The fact leg reads this table after its fetch for
@@ -81,8 +83,9 @@ async def insert_reinforcement_rows(rows: list[dict[str, Any]], *, ch: Any) -> N
     await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
 
 
-# (agent, user_id, memory_key): what the fold writes one row per, in a namespace.
-FoldKey = tuple[str, str, str]
+# (namespace, agent, user_id, memory_key): what the fold writes one row per, by the
+# namespace the memory is stored in.
+FoldKey = tuple[str, str, str, str]
 
 
 class Folded(NamedTuple):
@@ -95,30 +98,36 @@ class Folded(NamedTuple):
 
 def reinforcement_lookup_sql() -> str:
     """The keyed post-fetch read: the newest folded values for the candidates'
-    keys in one (org, namespace). A primary-key read (org, namespace lead the
-    sorting key, memory_key is in it); argMax by version is the RMT collapse
-    without FINAL, so the statement is one GROUP BY over a few dozen rows."""
+    keys in the namespaces their rows are stored in, of one org. A primary-key read (org,
+    namespace lead the sorting key, memory_key is in it); argMax by version is the RMT
+    collapse without FINAL, so the statement is one GROUP BY over a few dozen rows."""
     return f"""
-        SELECT agent, user_id, memory_key,
+        SELECT namespace, agent, user_id, memory_key,
                argMax(reinforcement_count, version) AS reinforcement_count,
                argMax(last_reinforced_at, version) AS last_reinforced_at,
                toString(argMax(memory_id, version)) AS mid
         FROM {TABLE}
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
           AND memory_key IN {{keys:Array(String)}}
-        GROUP BY agent, user_id, memory_key
+        GROUP BY namespace, agent, user_id, memory_key
     """
 
 
 async def fetch_reinforcement(
-    ch: Any, *, org: str, namespace: str, memory_keys: list[str]
+    ch: Any, *, org: str, namespaces: Collection[str], memory_keys: Collection[str]
 ) -> dict[FoldKey, Folded]:
-    """The newest folded row of each identity that holds one of `memory_keys`. `ch` is any
-    client with `query_all(sql, params)` (the repo protocols differ only in parameter
-    spelling, so this is structural by hand)."""
+    """The newest folded row of each identity that holds one of `memory_keys` in one of
+    `namespaces`, the names the rows asked about are stored in, keyed by the namespace too.
+    No caller asks under a derived shadow's name: a row there takes no folded row
+    (`takes_fold`). `ch` is any client with `query_all(sql, params)` (the repo protocols
+    differ only in parameter spelling, so this is structural by hand). No name or no key
+    reads nothing."""
     keys = sorted({str(k) for k in memory_keys if k})
+    nss = sorted({str(n) for n in namespaces if n})
+    if not keys or not nss:
+        return {}
     rows = await query_all_sliced(
-        ch, reinforcement_lookup_sql(), {"org": org, "ns": namespace, "keys": keys}, "keys"
+        ch, reinforcement_lookup_sql(), {"org": org, "nss": nss, "keys": keys}, "keys"
     )
     out: dict[FoldKey, Folded] = {}
     for r in rows:
@@ -126,6 +135,7 @@ async def fetch_reinforcement(
         if not isinstance(last, datetime):
             continue
         ident = (
+            str(r.get("namespace") or ""),
             str(r.get("agent") or ""),
             str(r.get("user_id") or ""),
             str(r.get("memory_key") or ""),
@@ -176,8 +186,8 @@ def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> boo
     The fold writes one row per identity with no session and no label column, the values
     of the memory it folded last, so a row of the derived shadow takes none: whether a copy
     the reader is not served was folded since would move it, and it ranks by its write-time
-    base. The fold's rows read for the namespace are its own, which a kept version in the
-    shadow, keeping the shared row's id, never takes either.
+    base. The fold's rows are read by the name each row is stored in, so a kept version in
+    the shadow, which keeps the shared row's id, never takes the shared row's either.
 
     A row of the namespace itself takes the folded row written for a memory it holds, so a
     copy in another session never lends it its count, and a row with no hold takes none.
@@ -190,11 +200,17 @@ def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> boo
 
 
 def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, hold: Hold) -> Folded | None:
-    """The folded row of `ident`'s fold identity that the row takes (`takes_fold`), by the
-    memory its hold names, else None."""
+    """The folded row of `ident`'s fold identity, in the namespace the row is stored in,
+    that the row takes (`takes_fold`), by the memory its hold names, else None."""
     namespace, agent, user, _session, key = ident
-    hit = folded.get((agent, user, key))
+    hit = folded.get((namespace, agent, user, key))
     return hit if hit is not None and takes_fold(namespace, hit, (hold.memory_id,)) else None
+
+
+def stored_in(row: Mapping[str, Any]) -> str:
+    """The namespace `row` is stored in, which keys its fold: '' for a row that names none,
+    which takes no fold and is read under no name (`fetch_reinforcement`)."""
+    return str(row.get("namespace") or "")
 
 
 def _plan_rows(
@@ -254,10 +270,11 @@ def apply_folded_reinforcement(
     past a count of ~29), never exceeds `weight`, and lifts the pool by zero
     net. The SQL's own boost is replaced. `holds` names the pinned rows, which
     get no boost, and the held ones, which do not decay, and the memory each row holds,
-    which decides the folded row it takes (`_own_fold`): a row of the derived shadow takes
-    none and keeps its write-time base. A row whose `source_class` is not in `eligible`
-    counts as unused (None: every class may earn a boost). Returns the number of rows
-    re-scored."""
+    which decides the folded row it takes (`_own_fold`): a row takes the fold of its
+    identity in the namespace it is stored in when it was written for that memory, and a
+    row of the derived shadow takes none and keeps its write-time base. A row whose
+    `source_class` is not in `eligible` counts as unused (None: every class may earn a
+    boost). Returns the number of rows re-scored."""
     if weight <= 0.0:
         return 0
     plan = _plan_rows(rows, folded, holds)
@@ -312,5 +329,6 @@ __all__ = [
     "fetch_reinforcement",
     "insert_reinforcement_rows",
     "reinforcement_lookup_sql",
+    "stored_in",
     "takes_fold",
 ]

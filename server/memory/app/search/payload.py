@@ -182,6 +182,34 @@ def _blank_usage(h: Any) -> None:
     h.pinned = False
 
 
+async def _folded_by_key(
+    ch: Any, org: str, rows_by_key: dict[tuple[str, str], dict[str, Any]]
+) -> dict[tuple[str, str], int]:
+    """The largest folded count of each read row's key, counting only a fold written for a
+    copy of the key the read serves (`mids`, `reinforcement.takes_fold`). A row of the
+    derived shadow takes no folded count, so no shadow name is read. The served copies are
+    the scope's own user's and session's already, so a fold written for one of them is
+    that user's too."""
+    from server.memory.app.reinforcement import fetch_reinforcement, takes_fold
+
+    asked = [(ns, k) for ns, k in rows_by_key if not is_shadow(ns)]
+    folded = await fetch_reinforcement(
+        ch,
+        org=org,
+        namespaces={ns for ns, _k in asked},
+        memory_keys={k for _ns, k in asked},
+    )
+    out: dict[tuple[str, str], int] = {}
+    for (ns, _agent, _uid, key), fold in folded.items():
+        row = rows_by_key.get((ns, key))
+        if row is None:
+            continue  # a key of another row's namespace
+        if not takes_fold(ns, fold, {str(m) for m in row.get("mids") or ()}):
+            continue  # folded for a copy the read does not serve, or for none
+        out[(ns, key)] = max(out.get((ns, key), 0), fold.score)
+    return out
+
+
 def _credit_owners(
     rows_by_key: dict[tuple[str, str], dict[str, Any]],
 ) -> dict[tuple[str, str], tuple[str, str]]:
@@ -207,9 +235,10 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
     in (`hit_row`), a labelled row's shadow, where the hit names its target. A credit counts
     for the row of its id stored under the name the credit was recorded under
-    (`_credit_owners`), so a hit shows only its own copy's credits. Off (the default)
-    this touches nothing, so a client that never asked sees its payload unchanged.
-    Fail-open: a failed read leaves zeros rather than failing the search."""
+    (`_credit_owners`), so a hit shows only its own copy's credits, and a fold only when it
+    was written for a copy the read serves (`_folded_by_key`). Off (the default) this
+    touches nothing, so a client that never asked sees its payload unchanged. Fail-open: a
+    failed read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
         return 0
     for h in hits:
@@ -229,7 +258,6 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     keys = sorted({key for _ns, key in idents})
     rows_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     counts_by_key: dict[tuple[str, str], dict[str, int]] = {}
-    folded_by_key: dict[tuple[str, str], int] = {}
     try:
         ch = get_client()
         scope = _usage_scope(input)
@@ -257,25 +285,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
                 for name in _USAGE_COUNTERS:
                     acc[name] += int(c.get(name) or 0)
-        from server.memory.app.reinforcement import fetch_reinforcement, takes_fold
-
-        # A row of the derived shadow takes no folded count (`takes_fold`), so its names
-        # are not read.
-        for ns in sorted({ns for ns, _k in rows_by_key if not is_shadow(ns)}):
-            folded = await fetch_reinforcement(
-                ch,
-                org=input.org,
-                namespace=ns,
-                memory_keys=[k for n, k in rows_by_key if n == ns],
-            )
-            # The served copies are the scope's own user's and session's already. A fold
-            # row counts when it was written for any of them, and the key takes the largest.
-            for (_agent, _uid, key), hit in folded.items():
-                served = rows_by_key.get((ns, key)) or {}
-                if not takes_fold(ns, hit, {str(m) for m in served.get("mids") or ()}):
-                    continue  # folded for a copy the read does not serve, or for none
-                prev = folded_by_key.get((ns, key), 0)
-                folded_by_key[(ns, key)] = max(prev, hit.score)
+        folded_by_key = await _folded_by_key(ch, input.org, rows_by_key)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
         degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)

@@ -15,6 +15,7 @@ from server.core import leg_work, tenant_slots
 from server.core.background import gather_or_cancel, gather_pair_or_cancel
 from server.core.ch import stops_when_cut
 from server.core.hashing import hash_text
+from server.core.naming import is_shadow
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.chunks import _search_memory_chunks
@@ -93,20 +94,28 @@ async def _fold_reinforcement_into_rows(
     q: SearchQuery,
     rows: list[dict[str, Any]],
 ) -> int:
-    """Read loom.memory_reinforcement for the rows' keys, beside the rows' holds, and
-    re-score them. The holds name the memory each row holds, which decides the folded row
+    """Read loom.memory_reinforcement for the keys of the rows stored in the namespace,
+    under the names they are stored in, beside the rows' holds, and re-score them. A row of
+    the derived shadow takes no folded row (`reinforcement.takes_fold`), so no shadow name
+    is read for it. The holds name the memory each row holds, which decides the folded row
     it takes, so the two are one read: a failure of either cuts the other. Never raises: a
     replica that cannot serve the read keeps the SQL's write-time base, the value an
     unfolded row carries."""
     global _reinforcement_read_failures
-    from server.memory.app.reinforcement import apply_folded_reinforcement, fetch_reinforcement
+    from server.memory.app.reinforcement import (
+        apply_folded_reinforcement,
+        fetch_reinforcement,
+        stored_in,
+    )
 
-    keys = [str(r.get("memory_key") or "") for r in rows]
+    own = [r for r in rows if not is_shadow(stored_in(r))]
+    names = {stored_in(r) for r in own}
+    keys = [str(r.get("memory_key") or "") for r in own]
     try:
         label = label_of(q)  # before either read is made: a refusal leaves none unawaited
         with stops_when_cut():
             folded, holds = await gather_pair_or_cancel(
-                fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys),
+                fetch_reinforcement(ch, org=q.org, namespaces=names, memory_keys=keys),
                 fetch_holds(q.org, label, map(hold_key, rows), ch=ch),
             )
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg

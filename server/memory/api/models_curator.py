@@ -7,9 +7,10 @@ pass, how many repeated questions that pass gave each code and what the curator 
 needs there; the opinions a pass in `assist` mode stored
 on the pending proposals; the namespace's daily cost cap with the curator's share of
 it; and the items under stewardship by state, with the inbox of the weekly reminder and
-the newest reminder posted there; and the curator's drafted answers that wait for review,
-each with the question it answers and the passage it quotes. The operation stores nothing
-and calls no model."""
+the newest reminder posted there; and the curator's drafted answers that wait for review:
+their count, and each one whose cited document the request's label condition keeps, with
+the question it answers and the passage it quotes. The operation stores nothing and calls
+no model."""
 
 from __future__ import annotations
 
@@ -31,7 +32,8 @@ class CuratorStatusInput(PerItemInput, AudienceInput):
     still needs, the opinions a pass in `assist` mode stored on whether each pending
     proposal fits the namespace's guide, the daily cost cap with the curator's share
     of it, the items under stewardship by state with the weekly reminder's inbox, and
-    the curator's drafted answers that wait for review, each with the question it
+    the curator's drafted answers that wait for review: their count, and each one
+    whose cited document the request's label condition keeps, with the question it
     answers and the passage it quotes.
     Read-only, for a namespace admin: nothing is changed, no model is called, and
     each finding names the write that applies it for a person to run."""
@@ -51,7 +53,9 @@ class CuratorStatusInput(PerItemInput, AudienceInput):
     # entries, `limit` of each.
     memory_ids: list[str] = Field(default_factory=list, max_length=100)
     # The review candidates the `drafts` section lists, at most 100: those of them that
-    # are drafted answers waiting for review. Empty (the default) lists every one.
+    # are drafted answers waiting for review whose cited document the request's label
+    # condition keeps. Empty (the default) lists every waiting draft whose document it
+    # keeps.
     candidate_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -586,8 +590,9 @@ class CuratorDrafts(BaseModel):
     open: int = 0
     # The most that may wait: a pass drafts no answer while this many do.
     cap: int = DRAFT_OPEN_MAX
-    # The drafts that wait, newest first, at most `cap`; those named by
-    # `candidate_ids` when the call names any.
+    # The drafts that wait whose cited document the request's label condition keeps,
+    # newest first, at most `cap`; those of them named by `candidate_ids` when the call
+    # names any. `open` counts every draft that waits, so it can pass their number.
     items: list[CuratorDraft] = Field(default_factory=list)
     # `unreadable` when a read of the section failed: no draft is listed and `open` is
     # 0, not computed, and the answer says so in `degraded`. "" when the section was
@@ -756,7 +761,8 @@ class CuratorStatusOutput(AudienceEcho):
     # The items under stewardship by state, the inbox of the namespace's weekly reminder
     # and the newest reminder posted there.
     stewardship: CuratorStewardship | None = None
-    # The curator's drafted answers that wait for review, each with the question it
-    # answers and whether its quotes still stand in the document it cites, with the
+    # The curator's drafted answers that wait for review, in a count, and each one whose
+    # cited document the request's label condition keeps. A listed draft holds the
+    # question it answers and whether its quotes still stand in that document, with the
     # passage around them.
     drafts: CuratorDrafts | None = None

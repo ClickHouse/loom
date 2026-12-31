@@ -31,6 +31,7 @@ class StubCH:
 
 def _row(**kw) -> dict[str, Any]:
     base = dict(
+        namespace="n",
         memory_key="k1",
         memory_type="preference",
         content_excerpt="likes tea",
@@ -202,8 +203,12 @@ def test_an_unread_hold_leaves_every_row_its_write_time_base(monkeypatch, degrad
     async def folded(_ch: Any, **_: Any) -> dict[Any, reinforcement.Folded]:
         now = naive_utc_now()
         return {
-            ("a", "-", "k1"): reinforcement.Folded(50, now, "00000000-0000-0000-0000-000000000001"),
-            ("a", "-", "k2"): reinforcement.Folded(3, now, "00000000-0000-0000-0000-000000000002"),
+            ("n", "a", "-", "k1"): reinforcement.Folded(
+                50, now, "00000000-0000-0000-0000-000000000001"
+            ),
+            ("n", "a", "-", "k2"): reinforcement.Folded(
+                3, now, "00000000-0000-0000-0000-000000000002"
+            ),
         }
 
     asked: list[str] = []

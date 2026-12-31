@@ -59,7 +59,7 @@ def test_a_row_takes_no_fold_written_for_another_memory_of_its_identity() -> Non
     written for the copy in `s2`, under labels the reader does not hold. Fails when the
     reader's copy in `s1` ranks by that copy's count (`[50, 50]`)."""
     seen, other = _row("k", "s1"), _row("k", "s2")
-    folded = {("a", "-", "k"): R.Folded(50, NOW, HIDDEN)}
+    folded = {("n", "a", "-", "k"): R.Folded(50, NOW, HIDDEN)}
     holds = {hold_key(seen): _hold(SEEN), hold_key(other): _hold(HIDDEN)}
     assert _counts([seen, other], folded, holds) == [1, 50]
     # The reader's copy alone ranks as it does with the other copy missing.
@@ -67,16 +67,16 @@ def test_a_row_takes_no_fold_written_for_another_memory_of_its_identity() -> Non
 
 
 def test_a_shadow_row_takes_no_fold_of_the_namespaces_row_at_its_identity() -> None:
-    """The leg reads the folded rows of the requested namespace (`fetch_reinforcement`).
-    A labelled row of its derived shadow at the same agent, user and key owns none of them,
-    nor a person's kept version there, which keeps the shared row's memory id: the shared
-    row may be under labels that person does not hold. Fails when the kept version ranks
-    by the shared row's count (`[50]`)."""
+    """A folded row is keyed by the namespace it was written under (`fetch_reinforcement`).
+    A labelled row of the derived shadow at the same agent, user and key takes none of the
+    namespace's, nor a person's kept version there, which keeps the shared row's memory id:
+    the shared row may be under labels that person does not hold. Fails when the kept
+    version ranks by the shared row's count (`[50]`)."""
     labelled = _row("k", "-", namespace="n~derived")
-    other = {("a", "-", "k"): R.Folded(50, NOW, OTHER)}
+    other = {("n", "a", "-", "k"): R.Folded(50, NOW, OTHER)}
     assert _counts([labelled], other, {hold_key(labelled): _hold(SEEN)}) == [1]
     kept = _row("k", "-", namespace="n~derived")
-    shared = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
+    shared = {("n", "a", "-", "k"): R.Folded(50, NOW, SEEN)}
     assert _counts([kept], shared, {hold_key(kept): _hold(SEEN)}) == [1]
 
 
@@ -88,8 +88,8 @@ def test_a_shadow_rows_rank_does_not_move_with_a_hidden_copys_fold() -> None:
     whether that copy was used."""
     seen = _row("k", "s1", namespace="n~derived")
     holds = {hold_key(seen): _hold(SEEN)}
-    own = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
-    hidden = {("a", "-", "k"): R.Folded(80, NOW, HIDDEN)}
+    own = {("n~derived", "a", "-", "k"): R.Folded(50, NOW, SEEN)}
+    hidden = {("n~derived", "a", "-", "k"): R.Folded(80, NOW, HIDDEN)}
     assert _counts([seen], own, holds) == _counts([seen], hidden, holds) == [1]
     assert _counts([seen], {}, holds) == [1]
 
@@ -101,7 +101,10 @@ def test_a_fold_row_that_names_no_memory_counts_for_no_row() -> None:
     it (`[50]`), with its hold read or not, or a row of the shadow does."""
     seen, hidden = _row("k", "s1"), _row("k", "s2")
     shadow = _row("k", "-", namespace="n~derived")
-    folded = {("a", "-", "k"): R.Folded(50, NOW, NO_MEMORY)}
+    folded = {
+        ("n", "a", "-", "k"): R.Folded(50, NOW, NO_MEMORY),
+        ("n~derived", "a", "-", "k"): R.Folded(50, NOW, NO_MEMORY),
+    }
     assert _counts([seen], folded, {hold_key(seen): _hold(SEEN)}) == [1]
     assert _counts([seen], folded, {}) == [1]
     holds = {hold_key(seen): _hold(SEEN), hold_key(hidden): _hold(HIDDEN)}
@@ -113,7 +116,7 @@ def test_a_row_whose_hold_was_not_read_proves_no_fold() -> None:
     """A holds read that found no row names no memory: the row keeps its write-time base
     rather than rank by whichever memory the fold wrote last, when that row names one."""
     row = _row("k", "-")
-    folded = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
+    folded = {("n", "a", "-", "k"): R.Folded(50, NOW, SEEN)}
     assert _counts([row], folded, {}) == [1]
     assert _counts([row], folded, {hold_key(row): _hold("")}) == [1]
     assert _counts([row], folded, {hold_key(row): _hold(SEEN)}) == [50]
@@ -155,6 +158,7 @@ async def test_the_fact_leg_boosts_a_row_by_the_fold_of_the_memory_its_hold_name
     ch.query_all_returns.append(
         [
             {
+                "namespace": "ns",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "b",
