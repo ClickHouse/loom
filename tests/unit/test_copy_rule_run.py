@@ -21,6 +21,7 @@ from server.core import audit_label
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    LabelTooWideError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -72,11 +73,12 @@ _LABEL_FOR_COPY = labels.label_for_copy
 @pytest.fixture
 def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """An enabled rule at revision 3 and a `copy_one` that records the key it is asked
-    to copy and answers `applied`, or raises what `stubbed.raises` holds for the key.
+    to copy and answers `applied`, or what `stubbed.returns` holds for the key, or raises
+    what `stubbed.raises` holds for it.
     The rule's claim is recorded in `stubbed.claims` and held while `stubbed.claimed`,
     and the run rows stored in `stubbed.run_rows`, on a fleet that runs their table."""
     stubbed.rules["runbooks"] = _rule(enabled=True)
-    stubbed.written, stubbed.named, stubbed.raises = [], [], {}
+    stubbed.written, stubbed.named, stubbed.raises, stubbed.returns = [], [], {}, {}
     stubbed.claims, stubbed.claimed, stubbed.run_rows = [], True, []
 
     async def copy_one(row: Any, **named: Any) -> Proposed:
@@ -84,6 +86,8 @@ def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         stubbed.named.append({k: named[k] for k in ("scope", "actor", "audit_actor", "trigger")})
         if row.memory_key in stubbed.raises:
             raise stubbed.raises[row.memory_key]
+        if row.memory_key in stubbed.returns:
+            return Proposed(stubbed.returns[row.memory_key])
         return Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"), everyone=True)
 
     @asynccontextmanager
@@ -326,6 +330,97 @@ async def test_a_rule_holds_at_most_its_bound_of_undecided_proposals(writes: Any
     assert (full.applied, full.noop, writes.written) == (0, 8, [])
 
 
+async def test_rows_a_run_refuses_hand_their_places_to_deferred_ones(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused write stores no proposal. Fails when kind rows whose copy every run
+    refuses take the rule's room, so later candidates are deferred on every run and the
+    rule proposes nothing again; or when a run hands on more places than
+    `HANDED_ON_MAX`."""
+    kinds = [f"d{n}" for n in range(3)]
+    writes.read = [_memory(key) for key in [*kinds, "k0", "k1", "k2", "k3", "k4"]]
+    writes.copies.update(undecided=MAX_PENDING - 3, pending=MAX_PENDING - 3)
+    apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
+    writes.raises = dict.fromkeys(kinds, apart)
+    seen = await run(ALICE)
+    assert (seen.would_apply, seen.reasons) == (3, {"deferred": 5})
+    out = await real()
+    assert [key for key, _, _ in writes.written] == [*kinds, "k0", "k1", "k2"]
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        **dict.fromkeys(kinds, ("refused", "kind_row_apart")),
+        **dict.fromkeys(["k0", "k1", "k2"], ("applied", "")),
+        **dict.fromkeys(["k3", "k4"], ("noop", "deferred")),
+    }
+    assert (out.applied, out.refused, out.noop) == (3, 3, 2)
+    # A run hands on at most `HANDED_ON_MAX` places, so it writes at most that many more
+    # rows than its room.
+    monkeypatch.setattr(copy_rules, "HANDED_ON_MAX", 2)
+    writes.written = []
+    out = await real()
+    assert [key for key, _, _ in writes.written] == [*kinds, "k0", "k1"]
+    assert (out.applied, out.refused, out.reasons) == (
+        2,
+        3,
+        {"kind_row_apart": 3, "deferred": 3},
+    )
+    # A failed write keeps its place for the next run.
+    monkeypatch.setattr(copy_rules, "HANDED_ON_MAX", MAX_PENDING)
+    writes.raises, writes.written = dict.fromkeys(kinds, RuntimeError("down")), []
+    out = await real()
+    assert [key for key, _, _ in writes.written] == kinds
+    assert (out.applied, out.failed, out.reasons["deferred"]) == (0, 3, 5)
+    # A run whose places all went to failed writes is `ran`: the bound had room.
+    assert writes.run_rows[-1]["outcome"] == "ran"
+
+
+async def test_a_place_passes_on_down_a_chain_of_refusals(writes: Any) -> None:
+    """Fails when a deferred row that was handed a place and is refused in turn keeps the
+    place, rather than passing it to the next deferred row; or when a refusal `copy_one`
+    answers rather than raises, a source that changed or a key another row took since the
+    evaluation, keeps its place."""
+    keys = ["d0", "d1", "c0", "c1", "k0", "k1"]
+    writes.read = [_memory(key) for key in keys]
+    writes.copies.update(undecided=MAX_PENDING - 1, pending=MAX_PENDING - 1)
+    apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
+    writes.raises = dict.fromkeys(["d0", "d1"], apart)
+    writes.returns = {
+        "c0": Outcome("refused", "changed", ""),
+        "c1": Outcome("refused", "collision", "copy-of-c1"),
+    }
+    out = await real()
+    assert [key for key, _, _ in writes.written] == ["d0", "d1", "c0", "c1", "k0"]
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "d0": ("refused", "kind_row_apart"),
+        "d1": ("refused", "kind_row_apart"),
+        "c0": ("refused", "changed"),
+        "c1": ("refused", "collision"),
+        "k0": ("applied", ""),
+        "k1": ("noop", "deferred"),
+    }
+
+
+async def test_a_run_whose_places_all_went_to_refusals_is_recorded_ran(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run that proposed nothing because every place went to a write it
+    refused is recorded `waiting`, `deferred`, which tells the owner to decide proposals
+    that do not exist; its row and `reasons` say why. A rule that holds its bound is still
+    `waiting`."""
+    monkeypatch.setattr(copy_rules, "HANDED_ON_MAX", 0)
+    writes.read = [_memory(key) for key in ("d0", "d1", "k0")]
+    writes.copies.update(undecided=MAX_PENDING - 2, pending=MAX_PENDING - 2)
+    apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
+    writes.raises = dict.fromkeys(["d0", "d1"], apart)
+    out = await real()
+    assert (out.applied, out.reasons) == (0, {"kind_row_apart": 2, "deferred": 1})
+    writes.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
+    await real()
+    assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows] == [
+        ("ran", "", 0),
+        ("waiting", "deferred", 0),
+    ]
+
+
 async def test_a_second_run_of_a_rule_at_once_writes_nothing(writes: Any) -> None:
     """Runs of one rule write one at a time, so each reads the proposals the one before
     it wrote: a run that finds the rule's claim held answers 503 before a memory is
@@ -562,23 +657,30 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr("server.memory.app.labels.label_for_copy", label_for_copy)
 
+    write: dict[str, Any] = {
+        "namespace": TEAM,
+        "origin": "copy_rule:runbooks@3",
+        "selects": lambda src: "runbook" in src.tags,
+        "scope": WHOLE_NAMESPACE,
+        "actor": "human:alice",
+        "audit_actor": "sa:scheduler",
+        "trigger": "request",
+        "now": NOW,
+        "ch": None,
+    }
+
     async def copy() -> Outcome:
         with acting_as(ALICE):
-            state.proposed = await copy_ops.copy_one(
-                _memory("a"),
-                namespace=TEAM,
-                origin="copy_rule:runbooks@3",
-                selects=lambda src: "runbook" in src.tags,
-                scope=WHOLE_NAMESPACE,
-                actor="human:alice",
-                audit_actor="sa:scheduler",
-                trigger="request",
-                now=NOW,
-                ch=None,
-            )
+            state.proposed = await copy_ops.copy_one(_memory("a"), **write)
         return state.proposed.outcome
 
-    state.copy = copy
+    async def propose() -> Outcome:
+        """The run's outcome of the row (`copy_rules._propose`), a refusal included."""
+        with acting_as(ALICE):
+            judged = Outcome("would_apply", "", "")
+            return (await copy_rules._propose(_memory("a"), judged, **write)).outcome
+
+    state.copy, state.propose = copy, propose
     return state
 
 
@@ -758,6 +860,83 @@ async def test_a_copy_that_carries_a_removal_is_not_counted_for_every_reader(
         ["n#0:everyone"],
     )
     assert one.proposed.everyone is False
+
+
+def _labels_from_source(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The copy's label as the server computes it (`labels.label_for_copy`), over a source
+    whose default label names `k` and a destination whose default label names what the
+    answer's `team_default` holds; the label state written, recorded in `recorded`."""
+    from server.auth import namespace_labels
+    from server.auth.namespace_labels import NamespaceLabelFacts
+    from server.core.label_scope import TargetGrants
+    from server.memory.app import run_reads
+
+    state: dict[str, Any] = {"team_default": frozenset(), "recorded": []}
+
+    async def label_state(org: str, names: Any, **_: Any) -> dict[str, NamespaceLabelFacts]:
+        assert list(names) == [SOURCE]
+        return {SOURCE: NamespaceLabelFacts(default_label=("k",)), "k": NamespaceLabelFacts()}
+
+    async def person_writes(org: str, namespace: str) -> bool:
+        return False
+
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
+        assert target == TEAM
+        return TargetGrants(target, default_label=state["team_default"])
+
+    async def ready() -> bool:
+        return True
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        state["recorded"].append(args)
+
+    monkeypatch.setattr(labels, "label_for_copy", _LABEL_FOR_COPY)
+    monkeypatch.setattr(run_reads, "label_state", label_state)
+    monkeypatch.setattr(namespace_labels, "label_person_writes", person_writes)
+    monkeypatch.setattr(namespace_labels, "target_grants", target_grants)
+    monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
+    monkeypatch.setattr(namespace_labels, "removals_ready", ready)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    return state
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [{"memory_type": "decision"}, {"memory_type": "experiment"}, {"tags": ["runbook", "decision"]}],
+    ids=["decision", "experiment", "tagged_decision"],
+)
+async def test_a_kind_rows_copy_stored_apart_is_refused_with_its_reason(
+    one: Any, kind: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy keeps its source's type and tags. Fails when a run writes a decision's or
+    another kind's row whose label stores its copy in the destination's shadow, beside no
+    typed record; when the refusal fails the run, or names another reason than
+    `kind_row_apart`, which tells the owner that no change to the label lets it through;
+    when anything is written, audited or entered in the label state first; or when the
+    destination is read first, so the refusal could depend on what it holds."""
+    state = _labels_from_source(monkeypatch)
+    one.source = _memory("a", **kind)
+    assert await one.propose() == Outcome("refused", "kind_row_apart", "")
+    assert (one.inserts, one.audits, one.checked, one.head_reads, state["recorded"]) == ([],) * 5
+    # The same row is written in the destination where its label is a removal there, and
+    # a row of no kind is written in the shadow.
+    state["team_default"], one.label = frozenset({"k"}), LabelSet((), (), "person", "person")
+    out = await one.propose()
+    state["team_default"], one.label = frozenset(), LabelSet(("k#0",), (), "person", "person")
+    one.source = _memory("a")
+    apart = await one.propose()
+    (first, _, _), (second, _, _) = one.inserts
+    assert (out.status, first["namespace"], first["reach_removed"]) == (
+        "applied",
+        TEAM,
+        ["k#0:default_label"],
+    )
+    assert first["memory_type"] == _memory("a", **kind).memory_type
+    assert (apart.status, second["namespace"], second["input_namespaces"]) == (
+        "applied",
+        shadow_of(TEAM),
+        ["k#0"],
+    )
 
 
 async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(

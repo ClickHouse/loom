@@ -531,7 +531,7 @@ async def test_a_refusal_in_a_derived_shadow_is_recorded_and_flags_no_row(
     async def flag(*a: Any, **k: Any) -> Any:
         pytest.fail("a shadow row was read or written for a flag")
 
-    monkeypatch.setattr(store, "heads_by_ids", flag)
+    monkeypatch.setattr(store, "own_heads_by_ids", flag)
     monkeypatch.setattr(store, "write_versions_by_ids", flag)
     wrote = _fake_supersede(
         monkeypatch, {"o1", "o2"}, current={"o1": _held("asserted"), "o2": _held("imported")}

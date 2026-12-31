@@ -2275,6 +2275,7 @@ jobs:
           tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
           tests/integration/test_doctor_rollback_pg.py
+          tests/integration/test_namespace_rollback_resend.py
           tests/integration/test_label_item_upkeep_pg.py
           tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
@@ -2568,6 +2569,7 @@ jobs:
           tests/integration/test_org_delete_content_pg.py
           tests/integration/test_content_backups_pg.py
           tests/integration/test_content_restore_pg.py
+          tests/integration/test_content_move_pg.py
           tests/integration/test_content_metering_pg.py
           tests/integration/test_permission_feeds_pg.py
           tests/integration/test_vector_training_pg.py
@@ -2595,6 +2597,7 @@ jobs:
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
           tests/integration/test_org_model_calls_pg.py
+          tests/integration/test_org_embedding_endpoint_pg.py
           tests/integration/test_namespace_types_pg.py
           tests/integration/test_org_retention_pg.py
           tests/integration/test_instances_pg.py

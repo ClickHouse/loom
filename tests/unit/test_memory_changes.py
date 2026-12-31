@@ -33,7 +33,7 @@ _VERSION = 1_900_000_000_000_000_000
 
 # A key's bounds and head when its newest version is its live head.
 _PLAIN = KeyBounds(_VERSION, None, None, None, False, SINCE, "", "active")
-_NEWEST = Head(_VERSION, None, None, SINCE)
+_NEWEST = Head(_VERSION, None, None, SINCE, "active")
 
 
 class _Down(RuntimeError):
@@ -131,9 +131,11 @@ class _Store:
         if not ids:
             return {}, {}, self.registration
         self.head_reads.append(list(ids))
-        bounds = {key: self.bounds.get(key[3], _PLAIN) for key in ids}
+        # Each key under the namespace alone (`store.ByName`).
+        bounds = {key: {"ns": self.bounds.get(key[3], _PLAIN)} for key in ids}
         heads = {key: self.heads.get(key[3], _NEWEST) for key in ids}
-        return bounds, {key: h for key, h in heads.items() if h is not None}, self.registration
+        named = {key: {"ns": h} for key, h in heads.items() if h is not None}
+        return bounds, named, self.registration
 
     async def _history(self, *_a: Any, **_k: Any) -> HistoryStart:
         self._fail("history_start")
@@ -526,9 +528,9 @@ async def test_a_key_a_read_by_key_would_not_serve_has_no_entry_and_no_count(
     store = _Store(monkeypatch, _FOUR)
     store.heads = {
         "k1": None,
-        "k2": Head(_VERSION, SINCE, None, SINCE),
-        "k3": Head(_VERSION, SINCE, None, SINCE),
-        "k4": Head(_VERSION, None, SINCE, SINCE),
+        "k2": Head(_VERSION, SINCE, None, SINCE, "active"),
+        "k3": Head(_VERSION, SINCE, None, SINCE, "active"),
+        "k4": Head(_VERSION, None, SINCE, SINCE, "active"),
     }
     store.bounds = {
         "k2": KeyBounds(_VERSION, _VERSION, None, None, False, SINCE, "", "active"),
@@ -728,13 +730,13 @@ def test_the_statement_binds_every_value() -> None:
         assert value in bound, value
     assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    # The aggregate, the heads, the narrow pass of each and the keys the fence drops from
-    # each of the four read the namespace by its names alone; the aggregate judges by
-    # their label columns the version each bound resolves to, the deletes and the
-    # versions in the window, and the heads leg judges each head by its own.
-    assert sql.count("namespace IN {lk_n:Array(String)}") == 8
-    assert sql.count("(namespace = {ls_t0:String})") == 5
-    assert "HAVING versions_in_window > 0 AND after.4" in sql
+    # The aggregate and the keys the fence drops from each of the four reads read the
+    # namespace by its names alone; the aggregate judges by their label columns the
+    # version each bound resolves to, the deletes and the versions in the window, and the
+    # heads leg and the narrow pass of each test each row under the whole condition.
+    assert sql.count("namespace IN {lk_n:Array(String)}") == 5
+    assert sql.count("(namespace = {ls_t0:String})") == 7
+    assert "HAVING gate_ok AND versions_in_window > 0 AND after.4" in sql
     assert sql.count("has(tags, 'consolidated')") == 4
 
 
@@ -773,13 +775,13 @@ def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() ->
 
 def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> None:
     """The aggregate reads past the lives begun by `until`, and the narrow pass keeps
-    that bound. With a retention window in force the deadline is that of the head a read
-    by key serves, tested in the outer `WHERE` after the join and not in the heads leg,
-    below its pick of one head a key, and the aggregate's `HAVING` tests the life of the
-    version that counts at `until`. Fails when the head is read from the lives begun by
-    `until`: a key written again later is then judged by a life that is not its head's;
-    or when a head term is tested in the heads leg, below `LIMIT 1 BY`, which then passes
-    over a due head to another."""
+    that bound. With a retention window in force the deadline is that of each name's
+    head, tested on the name's row after the join and not in the heads leg, so the name
+    of the head a read by key serves decides for the key, and the key's `HAVING` tests
+    the life of the version that counts at `until`. Fails when the head is read from the
+    lives begun by `until`: a key written again later is then judged by a life that is
+    not its head's; or when a head term is tested in the heads leg, which then drops a
+    due head and passes the key to another name's."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import _changes
 
@@ -808,15 +810,16 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
     for sql in (plain, kept):
         aggregate, narrow_pass, heads_pass = sql.split(" IN (\n")
         assert bound not in aggregate and bound in narrow_pass and bound in heads_pass
-    _, rest = kept.split("HAVING ")
-    having, rest = rest.split(") AS changed")
-    heads_leg, outer_where = rest.split(") AS heads USING")
-    assert "AND after_born + toIntervalDay({n:UInt32}) > " in having
-    # Neither head term, the first write's nor the expiry's, is tested below the pick.
+    judged, rest = kept.split(" AS ok\n")
+    judged = judged.rsplit("SELECT *,", 1)[1]
+    heads_leg = rest.split(") AS named\n")[1].split(") AS heads USING")[0]
+    _, having = rest.split("HAVING ")
+    assert "AND picked.3 + toIntervalDay({n:UInt32}) > " in having
+    # Neither head term, the first write's nor the expiry's, is tested in the heads leg.
     assert "toIntervalDay" not in heads_leg
     assert "{now_s:UInt32}" not in heads_leg
-    assert "AND head_created_at + toIntervalDay({n:UInt32}) > " in outer_where
-    assert expiry in outer_where
+    assert "AND head_created_at + toIntervalDay({n:UInt32}) > " in judged
+    assert expiry in judged
 
 
 async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> None:
@@ -1255,7 +1258,11 @@ async def test_the_statements_head_check_is_the_one_a_read_by_key_applies() -> N
             "",
             "active",
         )
-        held = None if head is None else Head(head[0], _T0 if head[1] else None, head[2], _T0)
+        held = (
+            None
+            if head is None
+            else Head(head[0], _T0 if head[1] else None, head[2], _T0, "active")
+        )
         return head_verdict(held, bounds, None, _NOW) == "serve"
 
     served = sorted(key for key, history, head in _HEAD_CASES if serves(history, head))
