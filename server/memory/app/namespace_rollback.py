@@ -268,9 +268,11 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     satisfied results for that text at the suite's current revision. Read before the
     first write, so a rollback with a held key writes nothing. A plan that reinstates
     nothing reads no suite; a namespace with no required suite costs the one cover read.
-    Only the historical rows and heads of the covered keys are read, a slice at a time.
-    Suites that cannot be read raise 503: a plan that cannot say what is held is not
-    answered."""
+    Only the historical rows and heads of the covered keys are read, a slice at a time. Of a
+    name whose rows the caller may not read whole, a key whose head is no longer the one the
+    plan read is not judged: the apply leaves it (`apply_rollback`), so what is held does not
+    follow that head. Suites that cannot be read raise 503: a plan that cannot say what is
+    held is not answered."""
     if not plan.reinstate:
         return []
     try:
@@ -282,12 +284,13 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     if not cover:
         return []
     covered = [a for a in plan.reinstate if cover.covers(a.memory_key)]
+    exact = bool(covered) and await leaves_out(org, namespace)
     # The apply stamps its own time; the stamp is no part of the content the suites judge.
     stamp = naive_utc_now()
     held: list[Held] = []
     for start in range(0, len(covered), _INSERT_BATCH):
-        reinstated = await _reinstated_in_plan_order(
-            org, namespace, covered[start : start + _INSERT_BATCH], ch=ch
+        reinstated, _ = await _unmoved_reinstated(
+            org, namespace, covered[start : start + _INSERT_BATCH], exact=exact, ch=ch
         )
         held += await suite_holds.held_now(
             [_reinstate_row(h, head, stamp) for h, head in reinstated],
@@ -511,13 +514,9 @@ async def refuse_before_writes(
         exact = bool(plan.reinstate) and await leaves_out(org, namespace)
         scope = await label_scope.scope(org, [naming.target_of(namespace)]) if exact else None
         for start in range(0, len(plan.reinstate), _INSERT_BATCH):
-            part = plan.reinstate[start : start + _INSERT_BATCH]
-            unmoved = _planned(org, namespace, part, exact=exact)
-            pairs = [
-                (h, head)
-                for h, head in await _reinstated_in_plan_order(org, namespace, part, ch=ch)
-                if unmoved(head)
-            ]
+            pairs, _ = await _unmoved_reinstated(
+                org, namespace, plan.reinstate[start : start + _INSERT_BATCH], exact=exact, ch=ch
+            )
             if scope is not None:
                 unread |= {
                     store.identity_key(h) for h, head in pairs if not _admitted(scope, h, head)
@@ -633,9 +632,7 @@ async def apply_rollback(
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
         # Without the keys erased since the plan: a rollback never brings one back.
-        unmoved = _planned(org, namespace, part, exact=exact)
-        pairs = await _reinstated_in_plan_order(org, namespace, part, ch=ch)
-        found = [(h, head) for h, head in pairs if unmoved(head)]
+        found, moved = await _unmoved_reinstated(org, namespace, part, exact=exact, ch=ch)
         reinstated: list[tuple[store.MemoryRow, store.MemoryRow]] = []
         kept: list[tuple[store.MemoryRow, store.MemoryRow]] = []
         for h, head in found:
@@ -680,7 +677,7 @@ async def apply_rollback(
             exact=exact,
         )
         # Counted once the batch landed: a commit refused runs it again from its read.
-        applied.reinstate_moved += len(pairs) - len(found)
+        applied.reinstate_moved += moved
         applied.reinstate_protected += len(kept)
         applied.noted(*(row for pair in kept for row in pair))
         applied.leave(*((p.row, p.head) for p in swept))
@@ -842,7 +839,9 @@ async def _write(
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
     fences the batch's 'high' rows. With `exact`, a ClickHouse insert checks each head again
     under its fences, as the Postgres commit always does, and a moved one refuses the batch
-    with 503 ADMISSION_CONTENDED."""
+    with 503 ADMISSION_CONTENDED; first, on both authorities, a live row over a head deleted
+    since raises `SourceDeletedError`, on which `protection_gate.rejudged` runs the batch
+    again from a fresh read."""
     from server.memory.app.high_fence import fence_high, fenced_once_committed
 
     unembedded = [p.row for p in batch if p.stub is None]
@@ -890,6 +889,7 @@ async def _write(
             policy=policy,
             on_commit=answer.mark_committed,
             exact=exact,
+            refuse_deleted_copies=True,
             # A hypothesis row brought back holds its old version's status tags.
             reinstates=True,
         )
@@ -947,6 +947,18 @@ async def _reinstated_in_plan_order(
             pair[0].agent, pair[0].user_id, pair[0].session_id, pair[0].memory_key
         ],
     )
+
+
+async def _unmoved_reinstated(
+    org: str, namespace: str, actions: list[svc.RollbackAction], *, exact: bool, ch: Any
+) -> tuple[list[tuple[store.MemoryRow, store.MemoryRow]], int]:
+    """`_reinstated_in_plan_order` as the suite hold, the checks before any write and the
+    apply read it: with `exact`, without a key whose head is no longer the one the plan read
+    (`_planned`), which the apply leaves, and how many such keys it left out."""
+    unmoved = _planned(org, namespace, actions, exact=exact)
+    pairs = await _reinstated_in_plan_order(org, namespace, actions, ch=ch)
+    found = [(h, head) for h, head in pairs if unmoved(head)]
+    return found, len(pairs) - len(found)
 
 
 def _reinstate_event(historical: store.MemoryRow, head: store.MemoryRow) -> EventType:

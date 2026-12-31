@@ -1414,7 +1414,8 @@ version it was written over, and the rollback's audit row names who rolled back
   Under the Postgres authority that covers a write committed before the call that
   ClickHouse did not hold yet when the call read the history. A live row written after the
   call read it again stops the write with 503 `ADMISSION_CONTENDED` after its earlier
-  batches landed: send the same rollback again to finish it.
+  batches landed: send the same rollback again to finish it. A live row deleted or
+  protected since that read is left instead, and the call goes on.
 - A key whose live row the caller reads is a delete over a version at `as_of` it does not
   read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.

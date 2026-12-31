@@ -2650,13 +2650,16 @@ call. Such a revision is not in the plan either, but the apply reads each head f
 authority: at a key the call reinstates or removes in a name whose rows the caller may not
 read whole, that head is not the one the plan read, so the call leaves the key and counts
 it under `skipped_already_gone`, as it does a head written between the plan and the apply
-(`namespace_rollback.apply_rollback`). The checks before any write leave such a key out
-too (`namespace_rollback.refuse_before_writes`), so neither a refusal nor what it names
+(`namespace_rollback.apply_rollback`). The checks before any write and the suite hold
+leave such a key out too (`namespace_rollback.refuse_before_writes`,
+`namespace_rollback.held_by_suite`), so neither a refusal, `held_total` nor what they name
 follows that head. The write checks each head again, under its fences on ClickHouse as the
-Postgres commit does, so a head written after the apply read it refuses the batch with 503
-`ADMISSION_CONTENDED` after the batches before it landed, whatever its label; the rollback
-sent again plans from the new head. In a name the caller reads whole, whose rows it all
-reads, the call writes over the head it reads.
+Postgres commit does. A live version written back over a head deleted after the apply read
+it, or a head protected since, has the batch written again from a fresh read on either
+authority, which leaves that key. Any other head written after that read refuses the batch
+with 503 `ADMISSION_CONTENDED` after the batches before it landed, whatever its label; the
+rollback sent again plans from the new head. In a name the caller reads whole, whose rows
+it all reads, the call writes over the head it reads.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of

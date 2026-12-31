@@ -34,6 +34,7 @@ from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_rollback_readable_totals import (
+    _GONE,
     _MINE,
     _NS,
     _PLAIN,
@@ -543,31 +544,105 @@ async def test_a_head_written_after_the_apply_read_it_refuses_the_calls_exact_wr
 
 
 @pytest.mark.parametrize(
+    ("scope", "exact"), [(_HIDES, True), (_HOLDS, False)], ids=["unheld", "held"]
+)
+async def test_a_head_deleted_after_the_apply_read_it_has_the_batch_written_again(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, exact: bool
+) -> None:
+    """On ClickHouse: `kept_back`'s head is the one the plan read when the apply reads it,
+    and is deleted before the call writes its version then back. Fails when the call
+    answers 503 where the Postgres commit refuses the deleted head first and the batch is
+    written again from a fresh read: for a caller who does not hold the removal that read
+    leaves the key, counted as gone already, and for one who reads the namespace whole it
+    writes the version back over the delete."""
+    world, plan = _moved(monkeypatch, scope)
+    plan.remove.clear()
+    plan.reinstate[:] = [a for a in plan.reinstate if a.memory_key == "kept_back"]
+    read = store.memory_rows_by_identity_keys
+    deleted: list[Any] = []
+
+    async def _then_deleted(keys: list, **kw: object) -> dict:
+        heads = await read(keys, **kw)
+        if not deleted:
+            head = world.heads["kept_back"]
+            deleted.append(head.model_copy(update={"version": 301, "tombstoned_at": _GONE}))
+            world.heads["kept_back"] = deleted[0]
+        return heads
+
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _then_deleted)
+    out = await _apply_and_count(world, plan)
+    written = [(r["memory_key"], r["tombstoned_at"]) for r in world.inserted]
+    if exact:
+        assert written == []
+        assert (out.reinstate, out.skipped_already_gone, out.skipped_no_head) == (0, 1, 0)
+    else:
+        assert written == [("kept_back", None)]
+        assert (out.reinstate, out.skipped_already_gone) == (1, 0)
+
+
+@pytest.mark.parametrize("check", ["pattern", "suite-over-the-text-then", "suite-over-a-delete"])
+@pytest.mark.parametrize(
     ("scope", "checked"),
     [(_HIDES, ["kept_back"]), (_HOLDS, ["back", "kept_back"])],
     ids=["unheld", "held"],
 )
 async def test_the_checks_before_writes_leave_out_a_key_the_apply_leaves(
-    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, checked: list[str]
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, checked: list[str], check: str
 ) -> None:
     """`back`'s head is no longer the one the plan read and carries the removal the caller
-    does not hold. Fails when the checks before any write of a caller who does not hold the
-    removal check `back`'s row, which the apply leaves: a pattern that matches it would
-    refuse the rollback, counted and not named, where the same rollback without that head
-    names the key; or when those of a caller who reads the namespace whole leave it out."""
+    does not hold; under a required suite that has no results for either version then, it
+    serves `back`'s text then, or deletes the key. Fails when the checks before any write
+    of a caller who does not hold the removal judge `back`, which the apply leaves: a
+    pattern that matches its row would refuse the rollback, counted and not named, where
+    the same rollback without that head names the key, and the suite would hold it or not
+    by whether that head serves the text then, so `held_total` and the 409 would tell the
+    caller what the head it does not read holds. Fails too when those of a caller who reads
+    the namespace whole leave it out."""
+    from server.knowledge.domain import suites
+    from server.memory.domain.suite_gate import Check, SuiteAnswer
+    from server.memory.store import suite_gate
+
     world, plan = _moved(monkeypatch, scope)
     plan.remove.clear()
     seen: list[str] = []
+    if check == "pattern":
 
-    async def _enforce(rows: list[dict[str, Any]], **_k: object) -> None:
-        seen.extend(r["memory_key"] for r in rows)
+        async def _enforce(rows: list[dict[str, Any]], **_k: object) -> None:
+            seen.extend(r["memory_key"] for r in rows)
 
-    monkeypatch.setattr(blacklist_guard, "enforce_rows", _enforce)
-    monkeypatch.setattr(blacklist_guard, "capture_policy", AsyncMock(return_value={}))
-    await memory_rollback.refuse_before_writes(
-        "o", [(_NS, plan)], applied_at=datetime(2026, 2, 1), ch=world.ch
+        monkeypatch.setattr(blacklist_guard, "enforce_rows", _enforce)
+        monkeypatch.setattr(blacklist_guard, "capture_policy", AsyncMock(return_value={}))
+        await memory_rollback.refuse_before_writes(
+            "o", [(_NS, plan)], applied_at=datetime(2026, 2, 1), ch=world.ch
+        )
+        assert seen == checked
+        return
+    then = world.versions["back", 200]
+    moved = world.heads["back"]
+    world.heads["back"] = (
+        moved.model_copy(update={"value": then.value, "content_sha256": then.content_sha256})
+        if check == "suite-over-the-text-then"
+        else moved.model_copy(update={"tombstoned_at": datetime(2026, 1, 20)})
     )
-    assert seen == checked
+    cover = suites.coverage([("s", ["back", "kept_back"], [])])
+
+    async def _reader(org: str, namespace: str, pairs: list, ch: object) -> SuiteAnswer:
+        seen.extend(key for key, _ in pairs)
+        named = [(org, namespace, key, sha) for key, sha in pairs]
+        return SuiteAnswer(frozenset(named), {p: Check("s", 4, "missing") for p in named})
+
+    monkeypatch.setattr(
+        memory_rollback.suite_holds,
+        "required_cover",
+        AsyncMock(return_value=memory_rollback.suite_holds.Cover(cover, frozenset({"s"}))),
+    )
+    monkeypatch.setattr(suite_gate, "_reader", _reader)
+    held = await memory_rollback.held_by_suite("o", _NS, plan, ch=world.ch)
+    assert sorted(seen) == checked
+    # Of a caller who reads the namespace whole, `back` is held unless its head serves the
+    # text it goes back to.
+    whole = check == "suite-over-a-delete" and scope is _HOLDS
+    assert [h.identity[-1] for h in held] == (["back", "kept_back"] if whole else ["kept_back"])
 
 
 async def test_a_key_of_the_namespace_that_comes_into_the_callers_reads_is_counted_back(
