@@ -996,7 +996,7 @@ def test_declining_while_jit_cannot_read_starts_again(
     revoked: list[str] = []
 
     async def unavailable(email: str, **kw: Any) -> None:
-        raise SignInUnavailable("an absorb begun here brings org corp, not landed yet")
+        raise SignInUnavailable("an absorb begun here brings org 'corp', not landed yet")
 
     async def revoke(token: str, **kw: Any) -> bool:
         revoked.append(token)
@@ -1010,7 +1010,7 @@ def test_declining_while_jit_cannot_read_starts_again(
     r = c.post("/oauth/link", data={"ticket": _ticket(page.text), "decision": "not_mine"})
     assert r.status_code == 503 and "/oauth/device?user_code=" in r.text
     assert revoked == ["idp-r1"]
-    assert "no account made: an absorb begun here brings org corp" in caplog.text
+    assert "no account made: an absorb begun here brings org 'corp'" in caplog.text
 
 
 @pytest.mark.parametrize(

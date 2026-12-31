@@ -70,6 +70,7 @@ from server.erasure.api.erasure import (
     WaitingOnHold,
 )
 from server.erasure.app import (
+    count_state,
     hold_waits,
     label_reach,
     person_export,
@@ -86,7 +87,8 @@ from server.erasure.app.saga import (
 )
 from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import SagaScope, saga_view
-from server.erasure.domain import export_pages
+from server.erasure.domain import count_readers, export_pages
+from server.erasure.domain.count_readers import CountState, Cut, apply_cut, state_in, state_of
 from server.erasure.domain.failure_reason import (
     caller_audit_subject,
     kept_as_stored,
@@ -395,6 +397,10 @@ async def handle_erasure_request(
             detail = await label_reach.plan_detail(
                 input.org, scope_namespaces(input.scope_type, input.scope_value)
             )
+            # Before any step: what decides which counts a reader is told.
+            detail = await count_state.with_recorded(
+                detail, input.org, input.scope_type, input.scope_value
+            )
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
         out = await _run_recorded(input, row, erasure_id, now, answers_its_id=answers_its_id)
     out.ignored_args = ignored
@@ -404,16 +410,75 @@ async def handle_erasure_request(
         )
     if row.get("mirror_marked"):
         return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    left_out = None
     if withheld:
-        out = ErasureRequestOutput.model_validate(uncounted(out.model_dump()))
+        left_out = await _CountsTold(input.org, auth).cut(
+            {**row, "scope_type": input.scope_type},
+            state_of(str(row.get("detail") or "")),
+            status=out.status,
+            completed_at=out.completed_at,
+            steps=[s.step for s in out.steps],
+            stores=[*(out.census or {}), *(c.store for c in out.copies_reached or [])],
+        )
+        dumped = out.model_dump()
+        told = uncounted(dumped) if left_out is None else apply_cut(dumped, left_out)
+        out = ErasureRequestOutput.model_validate(told)
     # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
     with ch.sequential_reads():
         held = await _hold_fields(
             "erasure.request", input.org, [(erasure_id, input.scope_type, input.scope_value)]
         )
     if (fields := held.get(erasure_id)) is not None:
-        _set_hold_fields(out, fields, withheld=withheld)
+        _set_hold_fields(out, fields, withheld=withheld and left_out is None)
     return out
+
+
+class _CountsTold:
+    """The counts of an org's namespace and namespace-list receipts that the caller with a
+    principal `auth` is not told (`count_readers.cut_for`), for one request. Decided from
+    the state each ledger row recorded, checked first, and from the caller's scope, read
+    only for a state that lets a count through and once for each set of hidden names the
+    request's states hold; never from a count."""
+
+    def __init__(self, org: str, auth: AuthInfo | None) -> None:
+        self.org, self.auth = org, auth
+        self._readers: dict[tuple[str, ...], count_readers.Reader] = {}
+
+    async def cut(
+        self,
+        row: Mapping[str, Any],
+        state: CountState | None,
+        *,
+        status: str,
+        completed_at: datetime | None,
+        steps: Collection[str] = (),
+        stores: Collection[str] = (),
+    ) -> Cut | None:
+        """The counts of the receipt whose ledger row is `row` and recorded state `state`
+        that the caller is not told; None when it is told none. `steps` and `stores` are
+        the receipt's steps and its census keys and stores reached, none for a list row,
+        which holds only counts of the erased namespaces. Each caller answers a
+        mirror-marked row with codes alone before it asks."""
+        scope_type = str(row.get("scope_type") or "")
+        if self.auth is None or scope_type not in count_readers.SCOPES or state is None:
+            return None
+        stamp = reached_stamp(completed_at) if completed_at is not None else ""
+        if not state.vouches(stamp):
+            return None
+        if (reader := self._readers.get(state.hidden)) is None:
+            reader = await count_state.reader(self.org, self.auth, state)
+            self._readers[state.hidden] = reader
+        return count_readers.cut_for(
+            scope_type, status, state, reader, completed_stamp=stamp, steps=steps, stores=stores
+        )
+
+    async def tells_row(self, row: Mapping[str, Any]) -> bool:
+        """Whether the counts of an `erasure.list` row are told: from its state as the list
+        statement extracts it (`count_state`), with no step or store, since a row holds
+        only counts of the erased namespaces."""
+        state = state_in(str(row.get("count_state") or ""))
+        status, completed_at = str(row["status"]), row.get("completed_at")
+        return await self.cut(row, state, status=status, completed_at=completed_at) is not None
 
 
 def _withhold_store_figures(scope_type: str) -> bool:
@@ -536,6 +601,7 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
     await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         detail = await label_reach.plan_detail(org, [namespace])
+        detail = await count_state.with_recorded(detail, org, input.scope_type, input.scope_value)
         input, row, erasure_id, now = await begin_erasure(input, detail=detail)
         out = await _run_recorded(input, row, erasure_id, now)
     return (
@@ -1568,8 +1634,21 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         )
     ).get(out.erasure_id)
     withheld = counts_withheld(scope_type, caller=auth is not None)
+    left_out = None
+    if withheld:
+        reached = out.copies_reached or []
+        left_out = await _CountsTold(str(row["org"]), auth).cut(
+            row,
+            state_of(str(row.get("detail") or "")),
+            status=str(out.status),
+            completed_at=row.get("completed_at"),
+            steps=[c.step for c in reached if c.step],
+            stores=[*(out.census or {}), *(c.store for c in reached)],
+        )
     if fields is not None:
-        _set_hold_fields(out, fields, withheld=withheld)
+        _set_hold_fields(out, fields, withheld=withheld and left_out is None)
+    if left_out is not None:
+        return ErasureStatusOutput.model_validate(apply_cut(out.model_dump(), left_out))
     if withheld:
         return ErasureStatusOutput.model_validate(uncounted(out.model_dump()))
     return out
@@ -2243,8 +2322,10 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
     caller = auth is not None
+    told = _CountsTold(input.org, auth)
     withheld = [
-        bool(r.get("mirror_marked")) or counts_withheld(str(r["scope_type"]), caller=caller)
+        bool(r.get("mirror_marked"))
+        or (counts_withheld(str(r["scope_type"]), caller=caller) and not await told.tells_row(r))
         for r in rows
     ]
     rows = [

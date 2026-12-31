@@ -104,7 +104,12 @@ from server.memory.app.read_receipts import note_selected
 from server.memory.app.search.evidence_support import key_support_count
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
+from server.memory.domain.decision_schema import (
+    SCHEMA_NAME,
+    is_decision,
+    is_decision_key,
+    without_people_tags,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -578,7 +583,9 @@ def _served_sha256(r: HistoryVersion) -> str:
 
 def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
     """`r` as memory.history lists it: its text as `guard` serves it, and the ids its
-    `conflict_with` holds among `readable`, those the caller may read."""
+    `conflict_with` holds among `readable`, those the caller may read. A revision listed
+    without its text of a key with a `high` version is listed without its people tags,
+    which name the owner and the decision maker as the text does."""
     import server.memory.store as memory_repo
 
     withheld = guard.withholds(r)
@@ -610,7 +617,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _
         if r.status == "rejected" and text_served
         else None,
         conflict_with=[p for p in r.conflict_with if str(p) in readable],
-        tags=list(r.tags),
+        tags=list(r.tags) if text_served or not guard.high_key(r) else without_people_tags(r.tags),
         verified_at=r.verified_at,
         verified_by=r.verified_by,
         verified_sha256=r.verified_sha256,

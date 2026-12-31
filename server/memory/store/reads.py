@@ -43,7 +43,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
-from server.memory.domain.decision_filters import DecisionFilter, filter_sql
+from server.memory.domain.decision_filters import DecisionFilter, filter_sql, people_tag_where
 from server.memory.domain.delete_marks import (
     DELETE_VERSION_TRACE,
     TRACE_BODY_SQL,
@@ -3750,7 +3750,9 @@ def _content_where(
     `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
     the statement's `org` parameter and the names of `label`, and its statement ends with
     `INDEX_SET_CAP`. A decision filter's people and origin read the people tags and the
-    edges of the names of `label` (`decision_filters.filter_sql`)."""
+    edges of the names of `label` (`decision_filters.filter_sql`). A person filter, and a
+    tag filter that names a people tag, keep no `high` row: a list serves it without its
+    people tags (`decision_filters.people_tag_where`)."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
@@ -3780,6 +3782,7 @@ def _content_where(
         params["st"] = source_trace
     if tag_filter is not None:
         where.append(tag_where(tag_filter, params))
+        where.extend(people_tag_where(tag_filter))
     if contains:
         where.append(CONTAINS_PREDICATE)
         params["contains"] = contains
@@ -3844,12 +3847,12 @@ async def list_by_namespace(
       - key_prefix:  startsWith(memory_key, prefix) — for hierarchical key spaces
       - tag_filter:  its tags matched as its `match` says: any one or every one, in
                      any case or exactly as memory.search matches, and none of its
-                     excluded tags
+                     excluded tags; one that names a people tag keeps no 'high' row
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
       - decision_filter: a decision read's people, origin and said-time filter
-                     (`decision_filters.filter_sql`); None = no such filter
+                     (`filter_sql`; a person filter keeps no 'high' row); None = no such filter
       - ref_states, id_prefix, applies, ended_lineages, merged, private_tag, kept_sets:
                      memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its

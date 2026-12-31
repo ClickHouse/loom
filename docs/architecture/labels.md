@@ -1245,7 +1245,9 @@ lets in and with the request's own rows of a set it reads on those alone: the cr
 served day of a row the request's labels hide, such as another person's kept version,
 neither lists an id, counts toward the read's bound nor decides whether the namespace labels
 usage. A kept version's harm reports count for its own person, who reads it, summed with the
-shared row's on the id.
+shared row's on the id. A scheduled pass, which reads under the target's plain filter, counts
+no credit or served day of the shadow. The harm, served-day and usage-label reads hold the
+request's store figures back by their scope, as the reads at ids below do.
 A retraction reads the namespace's labels under both names and cancels each under the name
 it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
@@ -1362,21 +1364,28 @@ below). The out-of-date memories that `namespace.validate`, `memory.health`, a s
 start's slot and an instructions plan list (`event_ref_reads.marked_memories`) are found by
 the refs read above, which holds before it reads. The link read of a search hit's
 annotation, of the hits a session start lists and of `memory.ask`'s code grounding
-(`code_links.live_links`, through `code_link_reads._hit_links`) decides the same way, by the
-scope of the hits' targets and the org, before it reads. The link table carries no label
-column, and the read finds the links at the hits' keys through the key's index in every
-namespace and repository before the hits' identities narrow them: the rows and bytes it
-reads grow with the links at those keys of other namespaces' memories, a derived shadow's
-among them. The links it keeps that the answer leaves out, those into repositories the
-caller may not read and those of another memory id at the same identity, decide whether
-`served_heads`, `readable_namespaces` and `code_change_policies` run after it. Reading links
-only into repositories the caller may read would leave the shadow's links at the key in the
-read, so the read keeps every repository and holds instead. In an org that holds no labelled
-row the request holds nothing back: there the rows and bytes the read takes still grow with
-the links at the hits' keys of namespaces the caller does not read, and whether
-`served_heads`, `readable_namespaces` and `code_change_policies` run still tells a served
-memory's link into a repository the caller may not read, or another memory id's link at its
-identity, from none.
+(`code_links.live_links`, through `code_link_reads._hit_links`) decides the same way, by
+the scope of the hits' targets and the org, before it reads. It reads each hit's links at
+the identity of the row the hit was read from, under the name that row is stored under
+(`code_link_reads._identity`, `search_types.hit_row_key`, a listed row's own): a labelled
+hit's in its target's derived shadow, whose name the link worker writes on the row's
+links, while the hit names the target. So a labelled hit takes its code state from its own
+row's links and head, never from those of the target's row at the same identity (the
+shared version beside a person's kept one), and the target's `code_change_policy` decides
+whether code that is gone leaves it out, since a shadow has none of its own. The link
+table carries no label column, and the read finds the links at the hits' keys through the
+key's index in every namespace and repository before the hits' identities narrow them: the
+rows and bytes it reads grow with the links at those keys of other namespaces' memories, a
+derived shadow's among them. The links it keeps that the answer leaves out, those into
+repositories the caller may not read and those of another memory id at the same identity,
+decide whether `served_heads`, `readable_namespaces` and `code_change_policies` run after
+it. Reading links only into repositories the caller may read would leave the shadow's
+links at the key in the read, so the read keeps every repository and holds instead. In an
+org that holds no labelled row the request holds nothing back: there the rows and bytes
+the read takes still grow with the links at the hits' keys of namespaces the caller does
+not read, and whether `served_heads`, `readable_namespaces` and `code_change_policies` run
+still tells a served memory's link into a repository the caller may not read, or another
+memory id's link at its identity, from none.
 The change read of `memory.changes`, and of the counts of a period that
 `namespace.history_coverage` answers (`past_time.changed_keys`, `change_counts`), scans the
 namespace's version range and tests the condition on the rows its granules hold, so the rows
@@ -2036,7 +2045,10 @@ The other labelled tables follow the same placement:
   `PROJECTION_BEHIND` past the wait. A request whose condition leaves out no row of the
   namespace reads the conflict rows alone and keeps its figures: no conflict row carries
   a label or is stored in a derived shadow, so every viewer of the namespace reads every
-  row that read takes.
+  row that read takes. The conflict read also leaves out the records of a user an
+  unfinished erasure names, under any condition: while the erasure ledger holds such a
+  user, the statement judges both records of every row the same way, those of that user
+  left out ([typed records](../features/memory/writing.md#typed-records)).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -4580,6 +4592,15 @@ a mirrored copy is. A claim names no upstream id for such an entry, so an assign
 source's worker fetches and uploads that document each turn and is answered `unchanged`
 ([document sources](document-sources.md#a-sources-exclusion-list)).
 
+A `document` rule of a source whose copies live in its namespace
+(`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
+store figures held back first: a copy whose newest row the scope leaves out is no
+document, so the rule is refused with 422 `BAD_CONFIG`, reason `unknown_document`, with
+the message, statements and figures of a rule on an address that holds nothing, before
+any copy is counted, sampled or deleted (`sources.document_addresses_in` with `scope`,
+through `documents.label_hidden`). Every later read of the call is at an address the
+caller reads ([exclusion rules](source-governance.md#exclusion-rules)).
+
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
 `reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope
@@ -7071,19 +7092,42 @@ tombstoned one included.
   refused before anything is decided, whether the address holds a hidden document or
   nothing (`writes._refuse_draft_held`): the removal would be refused only where a hidden
   document stands, and a draft at an address that holds nothing writes no document row
-  for the erasure check to meet. A draft over a head its caller is served reads no hold,
-  as before. Over such a head, removed or deleted before, the draft is decided as at an
-  address that holds nothing (`drafts.DraftBatch.store`'s `hidden`): only the author's own
-  drafts there are judged, so the write stores none of another author's outdated (the
-  removed document's delete outdates them, as private work), and its publish dry run reads
-  that document's parse record and open marks as any address's are read and plans over
-  neither, so it reads no anchor row for them and keeps none of its marks open. The publish
-  of such a draft (`knowledge.draft_decide`) runs with no label scope, so it builds over the
-  hidden document's tombstone as over a row its author is served: the published row takes
-  that document's label and sticky columns, its removal entry among them, and that
-  document's lineage is not ended first (`writes._hidden_lineage_ended`). The write's
-  revision still numbers past the hidden head's, and its answer and every later read of
-  the document (`knowledge.get`, list rows, a guarded write's conflict) show that number:
+  for the erasure check to meet. A draft over a head its caller is served reads no hold.
+  Over a head its caller is not served, removed or deleted before, the draft is decided as
+  at an address that holds nothing (`drafts.DraftBatch.store`'s `unserved`): only the
+  author's own drafts there are judged, so the write stores none of another author's
+  outdated (the removed document's delete outdates them, as private work), and its publish
+  dry run reads that document's parse record and open marks as any address's are read and
+  plans over neither, so it reads no anchor row for them and keeps none of its marks open.
+  The draft records what its author's write decided about the address: the version of the
+  deleted row the write left under the draft's name, the removal's tombstone or the row
+  deleted before (`DraftRow.unserved_version`), and the version of the live document under
+  the other name, one its author is not served, that the write would have removed with its
+  row (`DraftRow.beside_version`); 0 for none in both. A document there that the author is
+  served is not recorded, and the publish leaves it live beside its row: the write's read
+  before its claim refuses a draft over such a document 403, so only one stored there
+  since that read is left so. A retry of the author's open draft stores nothing and keeps
+  the record of the version it repeats, whatever the address holds now, so it sends the
+  same statements as a retry at an address that holds nothing. The publish
+  (`knowledge.draft_decide`) runs with no label scope and decides over the address from
+  that record, not from its publisher's reads, so whoever publishes it does alike
+  (`writes._publish_under_claim`). A deleted row there no newer than the recorded one,
+  that row or an older version an erasure of a later writer left as the newest, is decided
+  over as none: the published row takes none of its label or sticky columns, that
+  document's lineage ends first (`writes._hidden_lineage_ended`), and its held rows go as
+  private work once the row is in. A newer row there, such as a tombstone written since
+  the draft, or since the version a retry kept its record from, is decided over as stored.
+  The recorded version under the other name, which stays while the draft waits, goes
+  before the row, unannounced, while it is still the live one there, and a hold covering
+  it refuses the publish 422 `row_key_held`; a version written there since the draft
+  stays. Every publish reads the target's holds before its claim and again under it,
+  whatever the address holds, as a labelled write does, so holds that cannot be read
+  refuse every publish 503 HOLDS_UNREADABLE alike. The read of the other name's row that a
+  record adds runs as private work, so the publish counts the statements of the same
+  publish at an address that holds nothing. A draft that records neither is published over
+  the address as stored. The published row's revision, like that of any write over such a
+  head, still numbers past the hidden head's, and its answer and every later read of the
+  document (`knowledge.get`, list rows, a guarded write's conflict) show that number:
   the tables beside a document tell its revisions apart by number at its address, so a
   document numbered from 1 again would share numbers with the one it replaced. A turn map
   is stored and read by address and revision (`loom.discussion_turns`), so the new
@@ -7657,7 +7701,13 @@ are built from, so no selection finds a labelled row there
 (`server/memory/store/declassify.py`,
 `NOT_REWRITTEN`). A row whose label carries [per-item entries](#per-item-entries) is
 never selected: a narrowed label holds entries alone, so it would serve the row to
-readers its items refuse.
+readers its items refuse. A `filter` whose `tags` name a people tag of a decision
+(`decision:owner:<key>`, `decision:maker:<key>`) selects no memory whose sensitivity is
+`high`, on the dry run and on the confirm alike and under either memory authority, and its
+answer leaves the statements counted and the bytes read out of its `Server-Timing`: a
+selection answers a count and titles, with none of a `high` decision's people
+([filtering decisions](decision-lineage.md#filtering-decisions)). `items` select such a
+memory.
 
 Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
 title of each row the caller's own label scope admits (at most 50), a document's as a read
@@ -8452,7 +8502,10 @@ erasure's, decided by the scope and the caller before any count is read
 `counts_withheld`, the request that runs the saga holds its store figures back, and the
 audit rows of those scopes are cut as such a caller reads them ([counts
 withheld](../features/memory/retention-and-erasure.md#counts-withheld)). With auth off no
-reader is hidden a row, and the counts stay.
+reader is hidden a row, and the counts stay. An org admin is still told a completed
+namespace or namespace-list erasure's counts of the erased namespaces' own rows where the
+state its run recorded shows that no row of them could be hidden from the admin
+([erasure receipts](#erasure-receipts)).
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
@@ -8482,6 +8535,68 @@ deletes the shadow's requests before its label sets), and with the user erasure 
 they name as their person or as a holder, under any spelling the directory ties to the user
 that their account alone holds, in both stores; the residue census counts both. A request
 holds no row content: it names a version by its id, label set and content hash.
+
+### Erasure receipts
+
+A completed namespace or namespace-list erasure tells an org admin the counts of its steps
+and stores that hold only rows of the erased namespaces the admin is served, decided from
+the caller's scope and the state the request recorded before its steps, never from a row
+(`server/erasure/domain/count_readers.py`). Before any step, the request records a
+`count_state` in its ledger row's `detail` (`count_state.with_recorded`): whether the org
+may hold a labelled row, and the erased names an org admin's own reach does not open by
+itself, which are restricted namespaces and restricted code namespaces, collections,
+repositories and namespaces under a default label. The label state is read from the store
+each time, the org's removal entries and then its label sets, each a sequential decision
+read (`namespace_labels.may_hold_labelled_rows_now`), never as a process keeps it: a
+process with no label scope loader, the workers child that runs `namespace_gc` and the
+recovery worker or the CLI, answers `label_scope.may_hold_labelled_rows` as holding none,
+and a cached answer can lag a label set another replica stored. The repository registry is
+read once for all the names (`repositories_read_once`). The run that completes the saga
+records the state again over the first, a yes of either staying a yes and the names of
+both kept, and stamps it with its completion time (`count_state.recorded_again`). A state
+that cannot be read is not recorded or stamped, and the receipt then tells no count. A
+saga that reached a mirror needs no word in the state: it marks its row before the step
+that reaches the mirror, and a marked row answers codes alone.
+
+The caller is told counts only when each of these holds (`count_readers.cut_for`):
+
+- the saga completed and its state's stamp is the row's `completed_at`, so a saga a build
+  N-1 registered, or that a run of one completed, tells none;
+- the state names no labelled row: a label keeps a shadow's row, or one carrying a
+  removal, from a reader, and the count of every store such a row fed follows it;
+- the caller is an org admin of the row's org on its own token, with no narrowed audience
+  (`authz.org_reach`, `reach.narrowed`);
+- each recorded name is still such a name now, and the caller reads it: a collection
+  among its readable collections, any other name that its org-wide read shows
+  (`auth_context.org_wide_read_shows`). A name that is no longer one, such as a namespace
+  whose default label the erasure removed, is one the caller cannot be shown to read, and
+  a directory or grant read that fails tells nothing either.
+
+The receipt then tells the steps of `NAMESPACE_STEPS` and the census keys and stores of
+`NAMESPACE_STORES` of reach `scope`: each step deletes by the erased names' namespace
+column alone, rows an org admin reads, and each census key counts by the namespace
+predicate alone, owned by a step of the same reach. A caller that also wields
+`platform_admin` is told those of reach `platform`, the instance transfers, whose bundles
+`instance.transfer.list` serves a platform admin alone. Every other step reads
+`rows_affected` 0 and the note `withheld`, every other store no `residue` and `rows`, and
+`census` and `derived_outside_scope` stay null: the idempotency cache of every caller, rows
+of other namespaces that quote or link the scope's or carry its label, the conversation
+step and its turns, threads and turn embeddings, and any step or store the tables do not
+name. An org admin reads another writer's turns only within its session reach
+([session reach](security.md#session-reach)), so a count of the erased turns could follow
+turns it is not served. The held documents and the owner notices' documents, which lie in
+the erased namespaces, are told, and `counts_withheld` stays true on a receipt that leaves
+any count out; the dashboard and the `loom` CLI count a hold's documents where the receipt
+tells `held_skipped`. An `erasure.list` row holds only counts of the erased namespaces, so
+it answers them and `counts_withheld` false where `erasure.status` tells them.
+`tests/unit/test_erasure_count_readers.py` checks each table entry against the saga's
+steps and census, the stores counted under the Postgres authority alone included, and that
+a step or store the tables do not name is left out.
+
+A user erasure takes the user's rows in every namespace, their own personal collection
+among them, which no admin reads, so it tells no principal its counts, and a session
+erasure tells no reader. The audit rows and the request's store figures stay cut for every
+caller with a principal.
 
 ## Rolling upgrades
 
