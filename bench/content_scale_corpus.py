@@ -36,6 +36,7 @@ import functools
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -156,12 +157,21 @@ def _words(rng: np.random.Generator, n: int) -> list[str]:
     return [vocabulary[r] for r in ranks.tolist()]
 
 
-def _head(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray, int]:
+class _Head(NamedTuple):
+    """What a document draws before its chunks, and the stream that draws them."""
+
+    rng: np.random.Generator
+    topic: int
+    centre: np.ndarray
+    chunks: int
+
+
+def _head(spec: Spec, index: int) -> _Head:
     """Document `index`'s stream, topic, centre and chunk count, drawn before its chunks."""
     rng = np.random.default_rng([spec.seed, _DOCUMENT, index])
     t, centre = _topic(spec, rng)
     doc_centre = _moved(rng, centre, spec.doc_spread, 1)[0]
-    return rng, t, doc_centre, 1 + int(rng.poisson(spec.chunks_mean - 1))
+    return _Head(rng, t, doc_centre, 1 + int(rng.poisson(spec.chunks_mean - 1)))
 
 
 def _drawn(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray]:
@@ -209,7 +219,7 @@ def _anchor_documents(seed: int, dims: int, chunks_mean: float, rows: int) -> in
     spec = Spec(seed=seed, dims=dims, chunks_mean=chunks_mean)
     held, d = 0, 0
     while True:
-        held += _head(spec, d)[3]
+        held += _head(spec, d).chunks
         if held > rows:
             return d
         d += 1
@@ -228,11 +238,11 @@ def query(spec: Spec, index: int) -> Query:
         raise ValueError(f"{spec.query_anchors} anchors among {pool} documents")
     anchors = [int(d) for d in rng.choice(pool, size=spec.query_anchors, replace=False)]
     drawn = [_head(spec, d) for d in anchors]
-    total = unit(np.sum([centre for _, _, centre, _ in drawn], axis=0))
+    total = unit(np.sum([head.centre for head in drawn], axis=0))
     vector = _moved(rng, total, spec.query_spread, 1)[0]
-    words = list(dict.fromkeys(topic_word(t) for _, t, _, _ in drawn))
+    words = list(dict.fromkeys(topic_word(head.topic) for head in drawn))
     text = " ".join([*words, *_words(rng, max(0, QUERY_WORDS - len(words)))])
-    return Query(index, drawn[0][1], vector, text, tuple(anchors))
+    return Query(index, drawn[0].topic, vector, text, tuple(anchors))
 
 
 def queries(spec: Spec, count: int) -> list[Query]:

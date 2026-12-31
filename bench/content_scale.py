@@ -15,7 +15,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   real row's document, and V holding only the held-out
                                   rows, the generator's filtered check too. With
                                   --check-only, it stops after the checks, and a rerun
-                                  without it to the same F adds the growth
+                                  without it to the same F measures the growth sizes and
+                                  adds the vector-growth section
     run    --rung L --rig F --out F
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
@@ -167,12 +168,12 @@ def measured_path(out: str) -> Path:
     return Path(out).with_suffix(".measured.jsonl")
 
 
-def cached(path: Path, measure: corpus.Measure, run: dict[str, Any]) -> corpus.Measure:
+def cached(path: Path, measure: corpus.Measure, made_under: dict[str, Any]) -> corpus.Measure:
     """`measure`, its figures at each (spec, size) appended to `path` as one JSON line and
-    read back from it first, so a rerun or a wider grid measures nothing twice. `run` holds
-    what else the figures depend on, such as the query count, the training seed and the
-    settings the records read: a line of another run is not read. The file holds one
-    build's measurements: a change to the rig's code needs a new one."""
+    read back from it first, so a rerun or a wider grid measures nothing twice. `made_under`
+    holds what else the figures depend on, such as the query count, the training seed and
+    the settings the records read: a line made under other values is not read. The file
+    holds one build's measurements: a change to the rig's code needs a new one."""
 
     def key(spec: Mapping[str, Any], n: float) -> str:
         return json.dumps([spec, int(n)], sort_keys=True)
@@ -181,14 +182,19 @@ def cached(path: Path, measure: corpus.Measure, run: dict[str, Any]) -> corpus.M
     if path.exists():
         for line in path.read_text().splitlines():
             found = json.loads(line)
-            if found["run"] == run:
+            if found["made_under"] == made_under:
                 known[key(found["spec"], found["n"])] = found["figures"]
 
     def measured(spec: corpus.Spec, n: float) -> Mapping[str, float]:
         k = key(asdict(spec), n)
         if k not in known:
             known[k] = dict(measure(spec, n))
-            line = {"spec": asdict(spec), "n": int(n), "run": run, "figures": known[k]}
+            line = {
+                "spec": asdict(spec),
+                "n": int(n),
+                "made_under": made_under,
+                "figures": known[k],
+            }
             with path.open("a") as f:
                 f.write(json.dumps(line) + "\n")
         return known[k]

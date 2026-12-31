@@ -580,7 +580,8 @@ def _small_grid(monkeypatch) -> None:
 
 
 def test_the_calibration_grid_holds_todays_queries_and_the_anchored_ones() -> None:
-    # The grid was fixed before the rig check ran on the real vectors.
+    # The grid is fixed: changing it after reading the held-out results would fit the
+    # generator to the size it is checked on.
     assert cli.GRID_TOPICS == (1024, 2048, 4096, 8192)
     assert cli.GRID_DOC_SPREADS == (1.0, 0.8, 0.6, 0.4)
     assert cli.GRID_CHUNK_SPREADS == (0.3, 0.4, 0.5)
@@ -623,28 +624,29 @@ def test_a_measurement_is_kept_beside_the_output_and_read_back(tmp_path) -> None
         asked.append((spec, n))
         return {"rows": n * spec.topics + spec.query_anchors, "never": float("inf")}
 
-    run = {"queries": 8, "seed": 1, "settings": {"content_list_rows": 355}}
-    first = cli.cached(path, measure, run)
+    made_under = {"queries": 8, "seed": 1, "settings": {"content_list_rows": 355}}
+    first = cli.cached(path, measure, made_under)
     got = {(spec, n): dict(first(spec, n)) for spec in specs for n in (100, 200)}
     assert first(specs[0], 100) == got[specs[0], 100]
     assert len(asked) == 8
 
     assert path == tmp_path / "rig.measured.jsonl"
-    again = cli.cached(path, measure, run)
+    again = cli.cached(path, measure, made_under)
     assert {(spec, n): dict(again(spec, n)) for spec in specs for n in (100, 200)} == got
     assert len(asked) == 8  # a second pass measures nothing
-    # Figures of another run are not this one's, and its own are measured and kept apart.
-    other = {**run, "settings": {"content_list_rows": 200}}
-    cli.cached(path, measure, {**run, "queries": 9})(specs[0], 100)
-    cli.cached(path, measure, {**run, "seed": 2})(specs[0], 100)
+    # Figures made under other values are not read, and those values' own are measured and
+    # kept apart.
+    other = {**made_under, "settings": {"content_list_rows": 200}}
+    cli.cached(path, measure, {**made_under, "queries": 9})(specs[0], 100)
+    cli.cached(path, measure, {**made_under, "seed": 2})(specs[0], 100)
     cli.cached(path, measure, other)(specs[0], 100)
     assert len(asked) == 11
     cli.cached(path, measure, other)(specs[0], 100)
-    cli.cached(path, measure, run)(specs[0], 100)
+    cli.cached(path, measure, made_under)(specs[0], 100)
     assert len(asked) == 11
 
 
-def test_the_rigs_check_alone_writes_the_spec_and_its_checks_and_no_growth(
+def test_the_rigs_check_alone_writes_no_growth_and_a_rerun_without_it_adds_the_growth(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setattr(cli, "REAL_SIZES", (100, 200, 400, 1000))
@@ -693,7 +695,18 @@ def test_the_rigs_check_alone_writes_the_spec_and_its_checks_and_no_growth(
     assert cli.main(argv) == 0
     assert drawn == []  # a rerun measures nothing
     assert json.loads(out.read_text()) == found
+    # A rerun without --check-only reads the calibration and the held-out prediction back
+    # and measures the growth sizes alone.
+    assert cli.main([a for a in argv if a != "--check-only"]) == 0
+    assert drawn == [(n, False) for n in cli.GENERATOR_SIZES]
+    grown = json.loads(out.read_text())
+    assert grown["spec"] == found["spec"]
+    assert grown["generator_check"] == found["generator_check"]
+    assert "vector_growth" in grown
+    assert cli.points_path(str(out)).exists()
+    assert len(cli.measured_path(str(out)).read_text().splitlines()) == len(lines)
     # Lists of another size give other records: a rerun under them measures again.
+    drawn.clear()
     monkeypatch.setattr(rig.settings, "content_list_rows", 40)
     assert cli.main(argv) == 0
     assert drawn[-1] == (1500, True)

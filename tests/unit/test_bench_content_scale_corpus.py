@@ -102,7 +102,7 @@ def test_an_anchored_query_is_its_anchors_centres_summed_and_moved(monkeypatch) 
         q = corpus.query(still, i)
         assert len(set(q.anchors)) == 4
         assert all(0 <= a < pool for a in q.anchors)
-        centres = [corpus._head(still, a)[2] for a in q.anchors]
+        centres = [corpus._head(still, a).centre for a in q.anchors]
         total = corpus.unit(np.sum(centres, axis=0))
         assert np.allclose(q.vector, total, atol=1e-6)
         # Its spread moves it as far from that sum as a chunk's moves it from its centre.
