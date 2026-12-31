@@ -28865,7 +28865,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_instruction_refs_store.py`, `tests/unit/test_instruction_hide.py`,
       `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
       check N's side; the mixed-version gate does not check this rule.
-
 1121. **`namespace.audit` and `namespace.validate` answer `healthy: false` when a rule
       the verdict rests on did not run** (no migration, no stored form; wire change): N
       answers `healthy: false` on `namespace.audit` when `coverage.rules_skipped` names
@@ -29883,6 +29882,95 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       granule the target's read takes. Both builds answer the same body and write the same
       rows. A rollback needs no step. `tests/unit/test_shadow_document_reads_work.py` checks
       N's side; the mixed-version gate does not check this rule.
+
+1145. **A `user_id` erasure deletes the cached model responses of the org that list no
+      key, after those it deletes by key** (no migration, no wire field, no stored form;
+      the statements of `llm_response_cache.delete` and `memory.retire`): both builds
+      delete from `loom.llm_response_cache` with their own statements over columns of the
+      baseline schema (`org`, `window_keys`), and N's census reads one more of them
+      (`created_at`). On N `llm_response_cache.delete` deletes, after the rows that list
+      one of the user's keys, every row of the org whose `window_keys` is empty
+      (`predicates.NO_WINDOW_KEYS`), and `memory.retire` sends both again. N's census
+      counts the table by key, or by an empty `window_keys` stored up to the second the
+      erasure was recorded in (`predicates.NO_WINDOW_KEYS_UP_TO`). A row either build
+      stored with no list holds an empty `window_keys`, which N's statement matches.
+      `llm_response_cache.delete`, once either build recorded it as completed, is run
+      again only when the saga's last census counted a row of the table in the user scope,
+      so an erasure whose step ran on N-1 and whose census runs on N completes once a
+      replica on N runs the step, and one whose census runs on N-1 completes as on N-1. No
+      operator step is needed. A rollback restores N-1's statements, and nothing is left
+      behind. `tests/unit/test_erasure_cache_key_axis.py`,
+      `tests/unit/test_erasure_repo.py` and `tests/unit/test_erasure_step_order.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1146. **A held request's ledger row says it held its store parts back, and
+      `cost.summary` counts the compute of held and marked calls for an org admin
+      alone** (no migration, no wire field; one `args` entry more on a row): N writes
+      `store_parts_withheld = "true"` in the `args` of the row of a request that holds
+      its store parts back (`request_work.withhold_store_parts`), payload-free or marked
+      as well, even when it ran no statement; a `cost.summary` that reads compute is
+      such a request on N and not on N-1, whose summary still shows its store figures
+      and counts in a viewer's compute. For a caller who is no org admin of the
+      org on a token it uses itself, N's `cost.summary` compute read leaves out every
+      call (operation and request id) of which any row of the org is marked or carries
+      that key, from a day before the first day it counts to a day after the window, the
+      namespace-day totals included, and counts no day before the org's ledger retention
+      allows, which its `compute_from` names. N-1 leaves out the marked rows alone, and
+      none in the namespace-day totals, and counts from the query log's first day. A call
+      sent under the same request id as such a call, in any namespace, is left out with
+      it, since its statements carry the same tag. N-1 writes no such entry, so N counts
+      the compute of a held request N-1 served, as N-1 does, until the window passes it;
+      and N-1 reads no entry, so a summary N-1 answers counts the compute of a held
+      request N served, of a call sent under a marked call's id, and of marked calls in
+      the namespace-day totals. A viewer's compute figure can differ by the build that
+      answers while both serve. An org admin's figure is the same on both builds. A
+      rollback needs no step: the entry stays on the rows N wrote and N-1 ignores it.
+      `tests/unit/test_usage_measures.py`, `tests/unit/test_cost_summary_measures.py`,
+      `tests/unit/test_request_ch_cost.py`, `tests/unit/test_server_timing.py` and
+      `tests/unit/test_marked_request_event_writer.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1147. **A list of memory at a past time names no key whose deciding version the caller's
+      labels hide, in the common shapes** (no migration, no setting, no wire field;
+      `past_time.scope_reduction`, `past_time.heads_behind`). N's statement that names the
+      keys of `memory.list` with `known_as_of` or `as_of` tests the caller's label
+      condition on each version, reduces each name a key is held under apart as rule 1134
+      says, and names a key only when, under some name, the condition admits a version of
+      it that may decide at the record time: the head then with `known_as_of` alone, and
+      with `as_of` the head too when it starts by the world time, else, and for any world
+      time before 1970, any live version not below that name's last delete. N's statement
+      that reads the heads the history lacks counts only the history rows the condition
+      admits under the head's name; `memory.search` with a time field reads it too. N-1
+      names a key by the namespace's names alone, reads its bounds and head, and judges
+      it, and counts every history row. Beyond what rule 1134 states, each key answers the
+      same on both builds but one: a hidden version a restore wrote with a snapshot's
+      older first write, the head at the record time, whose first write the retention
+      window has passed but not that of a readable version below it. N-1 lists that
+      version below, and N leaves the key out. For a caller who may not read every key N
+      sends fewer statements, with other parameters, and counts fewer in `Server-Timing`.
+      The coverage of a list or of a search at a past time can differ too, with either
+      time field. On N-1 a key hidden at the record time whose head today the caller reads
+      adds a `pending` gap when the history lacks that head, or a `retention_window` gap
+      when the window has passed it, since the head check answers before the label check;
+      N adds that gap only when the history holds no row of the key the caller may read
+      under the head's name. With `as_of`, N-1 adds a `cut` gap for an all-hidden key of
+      256 or more versions when none of its 256 newest decides, and keeps an all-hidden
+      key none of whose versions starts by the world time, since no version decides and
+      the label check never runs. Such keys count on N-1 toward the keys a page judges
+      without listing, so `complete`, the gap counts and where a page that reaches that
+      bound ends can differ between builds. N's naming statement also holds up to about a
+      fifth more memory under a label-reading scope. While
+      `max_bytes_ratio_before_external_group_by` keeps ClickHouse's default of 0.5, the
+      statement spills its aggregation to disk at about half the caller-shaped memory
+      limit. With `known_as_of` N reaches that at a smaller scope than N-1, about
+      2,000,000 keys of four versions, and answers that scope about twice as slowly, so a
+      scope near the caller-shaped time limit that N-1 answers can get the 422 that asks
+      to narrow it on N. A server or profile that sets that setting to 0 turns the spill
+      off, and N then gets the memory 422 for scopes N-1 answers. A cursor holds a key
+      position either build continues after, so the pages of one list served by both
+      builds skip no key and list none twice. The change stores nothing, so a rollback
+      needs no step. `tests/unit/test_past_time_list_hidden_keys.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 1145. **A links read asks no reach for a row its label scope drops and keeps a check's
       notes only for a row it keeps, and an issue's keys take the aliases of the item at

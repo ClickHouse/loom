@@ -471,20 +471,23 @@ async def test_a_user_erasure_deletes_the_memory_rows_after_the_steps_that_read_
     ch.reads.append(("toString(memory_id) AS id FROM (SELECT", [_summary_row(topic)]))
     keys, one = {"keys": ["t"]}, {"n": 1}
     ch.query_one_returns.extend(
-        [one, one, one, one, one, keys, one, keys, one, keys, one, one, {"n": 2}]
+        [one, one, one, one, one, keys, one, one, keys, one, keys, one, one, {"n": 2}]
     )
     # each row counts once, at its delete (memory.tombstone, the summaries' stamp and the
     # late stamp count none)
-    assert await graph_steps.retire_memory_by_user("o", "alice", ch=ch) == 9
+    assert await graph_steps.retire_memory_by_user("o", "alice", ch=ch) == 10
     calls = [(" ".join(sql.split()), params) for sql, params in ch.execute_calls]
     stamp, embeddings, summaries, (links, link_params), (refs, ref_params), *rest = calls
-    cache, precedents, code, (memory, memory_params), (own, own_params) = rest
+    cache, no_key, precedents, code, (memory, memory_params), (own, own_params) = rest
     assert stamp[0].startswith("ALTER TABLE loom.memory UPDATE tombstoned_at")
     assert embeddings[0].startswith("DELETE FROM loom.memory_embeddings")
     assert summaries[0].startswith("ALTER TABLE loom.memory UPDATE tombstoned_at")
     assert "loom.memory_code_links" in links and link_params["ids"] == [("ns", topic)]
     assert "loom.memory_event_refs" in refs and ref_params["ids"] == [("ns", topic)]
     assert "loom.llm_response_cache" in cache[0] and cache[1]["keys"] == ["t"]
+    # then the org's cached responses that list no key
+    assert "loom.llm_response_cache" in no_key[0] and "empty(window_keys)" in no_key[0]
+    assert "keys" not in no_key[1]
     assert "loom.memory_ask_precedents" in precedents[0]
     assert "DELETE FROM loom.code_answers" in code[0] and code[1]["keys"] == ["t"]
     assert memory.startswith("DELETE FROM loom.memory WHERE")

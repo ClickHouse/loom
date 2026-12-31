@@ -580,12 +580,15 @@ Loom omits the database details from `Server-Timing` if the request:
   outside a private check;
 - clears a row's namespace on a miss, as `memory.get_by_id` does;
 - calls `audit.list` with filters that allow `memory.sensitive_read`;
+- calls `memory.list` with `instruction_state`, `memory.instructions_sync` or
+  `memory.instructions_plan`;
 - calls `memory.delete_version` on a key that moved on after the caller's read, whose
   recovery reads the key's head or that holds no head the caller is served;
 - deletes one version of a key of a searchable type (`memory.delete_version`, and the
   deletes `memory.apply` and `memory.set_from_messages` make at the version they read),
   whose put-back of the chunks that version shares reads rows the caller may not be served;
 - sweeps with a blacklist pattern (`blacklist.sweep`, or `blacklist.add` with `sweep`);
+- calls `cost.summary` with `compute` among its `measures`;
 - reads memory by key, id or working-memory block under a label scope that can leave out a
   version at the key;
 - reads the document `knowledge.get` serves at an address (as `knowledge.get`,
@@ -598,9 +601,12 @@ Loom omits the database details from `Server-Timing` if the request:
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a
 narrowed or marked request. The row of a held request, one that Loom omits them for in the
-list above, leaves out the statement figures too
+list above, leaves out the statement figures too and holds `store_parts_withheld = "true"`,
+and `cost.summary` counts its compute only for an org admin
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
-statements in `system.query_log` by request id.
+statements in `system.query_log` by request id. A compute summary's measure reads are
+private work: their statements carry `cost.summary` in `log_comment` and no request id, and
+an operator finds them by that comment within the request's time window.
 
 A browser client on another origin sees only the response headers the CORS
 policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
