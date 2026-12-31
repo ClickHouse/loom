@@ -771,7 +771,7 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
     from server.memory.app import reinforcement as R
 
     sql = R.reinforcement_lookup_sql()
-    params = {"org": "ci-reinforcement", "ns": "ns", "keys": ["k1", "k2"]}
+    params = {"org": "ci-reinforcement", "nss": ["ns"], "keys": ["k1", "k2"]}
     ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = R.build_reinforcement_row(
