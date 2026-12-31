@@ -42,8 +42,6 @@ if TYPE_CHECKING:
 
 
 # The leases this module takes (the fault gate's census reads it): none.
-# ClickHouse's migration files run under the provider configuration lock, which
-# `server.insights.store.provider_lock` takes.
 LEASE_KINDS: tuple[str, ...] = ()
 
 

@@ -537,8 +537,8 @@ MECHANISMS: tuple[Mechanism, ...] = (
         leases=("instance-transfer",),
         workers=("instance_transfers",),
         reason=(
-            "it reads and writes the deployment's own tables, a bundle and an absorb's source,"
-            " and no content shard while no creation hook places a namespace on one"
+            "it reads and writes the deployment's own tables and document bucket, a bundle and"
+            " an absorb's source, and no content shard while no creation hook places a namespace on one"
         ),
     ),
     # The release leg's part on content shards, whose cases (cases.PLAN) land with the
