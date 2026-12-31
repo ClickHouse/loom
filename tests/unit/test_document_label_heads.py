@@ -420,6 +420,71 @@ def test_the_paged_delete_goes_on_past_a_page_a_legal_hold_keeps_whole(
     assert "deleted 2; left 1" in capsys.readouterr().out
 
 
+class _PageReads:
+    """`ch`, counting the page reads of the paged delete of the label heads left."""
+
+    def __init__(self, ch: clickhouse_local.KeptCH) -> None:
+        self.ch, self.pages = ch, 0
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        self.pages += " ORDER BY k LIMIT " in sql
+        return await self.ch.query_all(sql, params, **kw)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.ch, name)
+
+
+@_LOCAL
+def test_each_run_of_a_held_scopes_pages_lists_only_the_heads_it_may_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the delete of the label heads a namespace erasure left reads, in each
+    run `beside_holds` makes of a held scope (outside the held namespaces, then one per
+    page of its erasable documents), every head left in the scope, which costs the
+    square of the scope: the namespace is held, its first page holds `doc://a` and
+    `doc://b`, its second `doc://c` and `doc://d`, written since. One key a delete page:
+    only the second page's run, whose rows that stay are its own `doc://d`, pages, and
+    it reads its one head left and an empty page after it."""
+    monkeypatch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
+    monkeypatch.setattr(steps_memory, "LABEL_HEADS_LEFT_PAGE", 1)
+    keys: dict[str, int] = {}
+
+    async def beside(_org: str, _st: str, _scope: Any, run: Any, **_: Any) -> int:
+        with erasure_mutations.doc_filter_scope(DocFilter(mode="outside", namespaces=("team",))):
+            n = int(await run())
+        for uris in (("doc://a", "doc://b"), ("doc://c", "doc://d")):
+            page = DocFilter(
+                mode="include",
+                doc_keys=(tuple(keys[u] for u in uris),),
+                docs=tuple(("team", u) for u in uris),
+            )
+            with erasure_mutations.doc_filter_scope(page):
+                n += int(await run())
+        return n
+
+    monkeypatch.setattr(saga_steps, "beside_holds", beside)
+    older = {"id": ERASURE, "org": "acme", "steps_completed": ["documents.tombstone"]}
+
+    async def scenario() -> tuple[int, int, list[dict[str, Any]]]:
+        ch = _client(tmp_path)
+        await _write(ch, _WRITERS)
+        await _merged(ch)
+        await steps_memory.delete_documents_by_namespace("acme", ["team"], ch=ch)
+        await _write(ch, (("doc://d", 11, "u1"),))
+        for r in await ch.query_all(
+            f"SELECT DISTINCT source_uri, cityHash64(namespace, source_uri) AS k FROM {HEADS}"
+        ):
+            keys[str(r["source_uri"])] = int(r["k"])
+        counted = _PageReads(ch)
+        left = await hygiene._label_heads_left(
+            cast(Any, counted), older, "namespace", ["team"], resume=True
+        )
+        return left, counted.pages, await ch.query_all(_STORED)
+
+    assert asyncio.run(scenario()) == (0, 2, _stored(("doc://d", 11, "u1")))
+    assert "deleted 3; left 0" in capsys.readouterr().out
+
+
 _SINCE = datetime(2026, 1, 2, 3, 4, 5)
 _AFTER, _BEFORE = "'2026-01-02 04:00:00'", "'2026-01-02 02:00:00'"
 _RELEASE_USER = "00000000-0000-0000-0000-0000000004e2"

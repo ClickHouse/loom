@@ -2739,16 +2739,20 @@ async def delete_label_heads_left(
     rows it deletes; past `LABEL_HEADS_KEPT_MAX` of them, the keys of the rows left are
     read in key order and deleted a page at a time, each page after the last key of the
     one before, so a page whose rows a legal hold keeps, which its delete leaves, does
-    not stop the pages after it. Every statement is a decision, its reads sequentially
-    consistent. A document written between a read and its delete loses its head until
-    its next write, which keeps its held values out. The rows deleted."""
+    not stop the pages after it. Both reads take the legal hold filter the run is under
+    (`beside_holds`), as the delete does: a run of a held scope's pages lists only the
+    rows it may delete, and under one page's filter the rows that stay are that page's
+    alone. Every statement is a decision, its reads sequentially consistent. A document
+    written between a read and its delete loses its head until its next write, which
+    keeps its held values out. The rows deleted."""
     client = ch or _default_client()
     where, params = _heads_scope(scope_type, scope)
-    scoped = {"org": org, **params}
+    held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
+    scoped = {"org": org, **params, **held_params}
     with sequential_reads(), decision_reads():
         kept = await client.query_all(
             f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
-            f"WHERE org = {{org:String}} AND {where} AND {_heads_kept(where)} "
+            f"WHERE org = {{org:String}} AND {where} AND {_heads_kept(where)}{held} "
             "LIMIT {n:UInt32}",
             params={**scoped, "n": LABEL_HEADS_KEPT_MAX + 1},
         )
@@ -2768,7 +2772,7 @@ async def delete_label_heads_left(
             page = await client.query_all(
                 f"SELECT DISTINCT {_HEAD_KEY} AS k FROM {LABEL_HEADS_TABLE} "
                 f"WHERE org = {{org:String}} AND {where} AND NOT {_heads_kept(where)}"
-                f"{past} ORDER BY k LIMIT {{n:UInt32}}",
+                f"{held}{past} ORDER BY k LIMIT {{n:UInt32}}",
                 params=paged,
             )
             if not page:
@@ -2846,9 +2850,11 @@ async def delete_label_heads_left_at(
 ) -> int:
     """Delete the rows `label_heads_left_at` counts: for each part of `source_uris` one
     parameter carries, the keys of its rows left are read and bound, so no delete holds
-    a subquery, which a replicated table refuses. Every statement is a decision, its
-    reads sequentially consistent. The rows deleted."""
+    a subquery, which a replicated table refuses. The read takes the legal hold filter
+    the run is under (`beside_holds`), as the delete does. Every statement is a
+    decision, its reads sequentially consistent. The rows deleted."""
     client = ch or _default_client()
+    held, held_params = doc_filter_sql(LABEL_HEADS_TABLE)
     deleted = 0
     for part in chunks(sorted(set(source_uris))):
         params: dict[str, Any] = {"ns": namespace, "uris": part}
@@ -2858,8 +2864,8 @@ async def delete_label_heads_left_at(
             rows = await client.query_all(
                 "SELECT DISTINCT cityHash64(source_uri, version) AS k "
                 f"FROM {LABEL_HEADS_TABLE} WHERE org = {{org:String}} "
-                f"AND {_heads_at(user_id)} AND {_head_gone(user_id)}",
-                params={"org": org, **params},
+                f"AND {_heads_at(user_id)} AND {_head_gone(user_id)}{held}",
+                params={"org": org, **params, **held_params},
             )
             for keys in chunks(sorted(int(r["k"]) for r in rows)):
                 deleted += await delete_scoped(

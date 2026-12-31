@@ -443,18 +443,19 @@ class _SettingsRecorder:
 
 
 @asynccontextmanager
-async def _first_read_answers(
-    client: _SettingsRecorder, rows: list[dict[str, Any]]
+async def _reads_answer(
+    client: _SettingsRecorder, *answers: list[dict[str, Any]]
 ) -> AsyncIterator[None]:
-    """`client`, whose first `query_all` answers `rows` and every later one none, so a
-    funnel that reads keys or places first sends the statements they lead to."""
-    answers = [rows]
+    """`client`, whose first `query_all` calls answer `answers` in order and every later
+    one none, so a funnel that reads keys or places first sends the statements they
+    lead to."""
+    left = list(reversed(answers))
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         await _SettingsRecorder.query_all(client, sql, params, settings)
-        return answers.pop() if answers else []
+        return left.pop() if left else []
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
@@ -463,8 +464,8 @@ async def _first_read_answers(
 
 async def _label_heads_released_deleted(client: _SettingsRecorder) -> None:
     """The delete of the label heads a release left, whose read finds one key left: the
-    delete's own count and statement follow it."""
-    async with _first_read_answers(client, [{"k": 1}]):
+    delete's own count follows it."""
+    async with _reads_answer(client, [{"k": 1}]):
         await steps_memory.delete_label_heads_left_at(
             "acme",
             "docs",
@@ -481,8 +482,23 @@ async def _label_heads_fill(client: _SettingsRecorder) -> None:
         {"org": "acme", "namespace": "docs", "month": 202601, "n": 1},
         {"org": "acme", "namespace": "wiki", "month": 202601, "n": large},
     ]
-    async with _first_read_answers(client, places):
+    async with _reads_answer(client, places):
         await document_label_heads.fill(client, progress=lambda _: None)  # type: ignore[arg-type]
+
+
+async def _label_heads_left_paged(client: _SettingsRecorder) -> None:
+    """The delete of the label heads an erasure left past the rows that stay one delete
+    binds: its read of those rows finds more of them, its page read one key left, and
+    the delete's own count follows it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_memory, "LABEL_HEADS_KEPT_MAX", 0)
+        async with _reads_answer(client, [{"k": 1}], [{"k": 2}]):
+            await steps_memory.delete_label_heads_left(
+                "acme",
+                "namespace",
+                ["docs"],
+                ch=client,  # type: ignore[arg-type]
+            )
 
 
 async def _access_sets_count(client: _SettingsRecorder) -> None:
@@ -4542,6 +4558,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["docs"],
         ch=c,  # type: ignore[arg-type]
     ),
+    "label heads an erasure left, deleted a page at a time": _label_heads_left_paged,
     # The hold waits whose release finished since: the addresses whose heads it checks.
     "hold waits released since": lambda c: hold_waits.released_since(
         datetime(2026, 1, 2),
