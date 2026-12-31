@@ -889,3 +889,168 @@ async def test_first_backfill_waits_for_a_published_head(state: dict[str, Any]) 
             assert any("tour_index_updating" in note for note in degradations.current())
     finally:
         _MAP_CACHE.clear()
+
+
+class _CountedProject(_Project):
+    """A ranked entry with a test importing it and no card text."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entry = "src/index.ts"
+        self.test = "tests/channel.spec.ts"
+        self.summaries = [
+            dict(scope_path=p, summary=" ", pagerank=0.1, in_degree=i)
+            for i, p in enumerate([self.entry, *(f"src/file{i}.ts" for i in range(59))])
+        ]
+        self.callers = [dict(path=f"src/lib{i}.ts", callers=i + 1) for i in range(20)]
+        self.cards: dict[str, str] = {}
+        self.target = self.entry
+        self.tier = "treesitter"
+        self.entry_source = "export const channel = createChannel();"
+        self.test_source = [
+            "it('sends', () => {",
+            "  channel.send(item);",
+            "  expect(log).toEqual([item]);",
+        ]
+
+    async def cards_for_paths(self, *args: Any, **kw: Any) -> dict[str, str]:
+        return self.cards
+
+    async def edges_for_symbols(
+        self, org: str, ns: str, ids: list[str], **kw: Any
+    ) -> list[dict[str, Any]]:
+        self.reads += 1
+        assert (org, ns) == ("o", "code-chan")
+        assert ids == [file_symbol_id(self.entry)]
+        assert kw["tests_only"] and kw["direction"] == "callers" and kw["min_confidence"] == 1.0
+        return [dict(path=self.test, to_qualified_name=self.target, tier=self.tier)]
+
+    async def chunks_for_paths(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:
+        assert kw["source_only"]
+        return [
+            dict(path=self.entry, kind="file", start_line=7, end_line=7, content=self.entry_source),
+            dict(
+                path=self.test,
+                kind="file",
+                start_line=20,
+                end_line=22,
+                content="\n".join(self.test_source),
+            ),
+        ]
+
+    async def render(self, budget: int = 0, prefix: str = "") -> str:
+        return await _build_map_text(self, "o", "code-chan", prefix, budget)  # type: ignore[arg-type]
+
+
+@pytest.mark.usefixtures("_graph_only")
+@pytest.mark.parametrize("with_callers", [False, True])
+async def test_blank_cards_make_room_for_source_without_losing_counts(
+    monkeypatch: pytest.MonkeyPatch, with_callers: bool
+) -> None:
+    from server.code.app import fan_in
+    from server.code.app.context import blend_map_entries
+    from server.code.domain.units import reply_chars
+
+    async def stats(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            dict(qualified_name="queue::send", fan_in_nontest=23, caller_files=6, path="queue.ts")
+        ]
+
+    monkeypatch.setattr(fan_in, "top_under", stats)
+    project = _CountedProject()
+    if not with_callers:
+        project.callers.clear()
+    original = "\n".join(blend_map_entries(project.summaries, project.callers, {}))
+    text = await project.render()
+    assert "7 export const channel = createChannel();" in text
+    assert f"`{project.test}` imports `{project.entry}`" in text
+    assert "21 channel.send(item);" in text and "22 expect(log).toEqual([item]);" in text
+    assert "## Runtime tour" not in text
+    assert "queue::send` — 23 call sites in 6 files (queue.ts)" in text
+    counts = text.split("\n", 1)[1].split("\n\n## Most-called symbols")[0]
+    assert len(counts) <= len(original) and reply_chars(counts) <= reply_chars(original)
+    assert all(f"`{r['scope_path']}` {r['in_degree']} include" in counts for r in project.summaries)
+    if with_callers:
+        assert all(f"`{r['path']}` {r['callers']} caller" in counts for r in project.callers)
+        assert counts.index("`src/lib0.ts`") < counts.index("`src/file0.ts`")
+    assert project.reads == 1
+
+
+@pytest.mark.usefixtures("_graph_only")
+@pytest.mark.parametrize(
+    "case", ["summary", "caller", "prefix", "budget", "few", "other_language", "unranked"]
+)
+async def test_counted_maps_skip_unhelpful_source_reads(case: str) -> None:
+    project = _CountedProject()
+    if case == "summary":
+        project.summaries[1]["summary"] = "File card."
+    if case == "caller":
+        project.cards = {"src/lib0.ts": "File card."}
+    if case == "few":
+        project.summaries = project.summaries[:2]
+        project.callers.clear()
+    if case == "other_language":
+        project.summaries[0]["scope_path"] = "main.py"
+    if case == "unranked":
+        project.summaries[0]["pagerank"] = 0
+    text = await project.render(100 if case == "budget" else 0, "src/" if case == "prefix" else "")
+    assert "included by" in text and project.reads == 0
+    if case in {"caller", "summary"}:
+        assert "File card." in text
+
+
+@pytest.mark.usefixtures("_graph_only")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unlinked",
+        "wrong_tier",
+        "stale",
+        "next_suite",
+        "no_source",
+        "oversize",
+        "publishing",
+        "error",
+    ],
+)
+async def test_counted_maps_keep_every_original_line_on_a_missing_example(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from server.code.app.context import blend_map_entries
+    from server.observability import degradations
+
+    project = _CountedProject()
+    if case == "unlinked":
+        project.target = project.impl
+    if case == "wrong_tier":
+        project.tier = "scip"
+    if case == "stale":
+        from unittest.mock import AsyncMock
+
+        monkeypatch.setattr(project, "live_paths_present", AsyncMock(return_value=set()))
+    if case == "next_suite":
+        project.test_source[2] = "describe('another suite', () => {"
+    if case == "no_source":
+        project.entry_source = "// no indexed statement"
+    if case == "oversize":
+        project.entry_source = "channel('" + "雪" * 120 + "');"
+    if case == "publishing":
+
+        async def publishing(*args: Any) -> dict[str, Any]:
+            return {
+                "git_head": {"value": project.head},
+                "commit_slice": {"value": project.head + "..next:1"},
+            }
+
+        monkeypatch.setattr(project, "all_state", publishing)
+    if case == "error":
+
+        async def fail(*args: Any, **kw: Any) -> None:
+            raise ConnectionError("source unavailable")
+
+        monkeypatch.setattr(project, "chunks_for_paths", fail)
+    with degradations.scoped():
+        text = await project.render()
+        assert text.splitlines()[1:] == blend_map_entries(project.summaries, project.callers, {})
+        assert bool(degradations.current()) == (case in {"publishing", "error"})
+    assert project.reads == (0 if case == "publishing" else 1)

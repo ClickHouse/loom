@@ -39,6 +39,12 @@ def source(path: str) -> bool:
     )
 
 
+def ranked_entries(rows: list[Row], callers: list[Row]) -> list[str]:
+    """Try only conventional source entries already named by the file rankings."""
+    paths = [str(r["scope_path"]) for r in rows] + [str(r["path"]) for r in callers]
+    return list(dict.fromkeys(p for p in paths if re.fullmatch(ENTRY_FILES, p) and source(p)))[:4]
+
+
 def roots(
     declared: tuple[str, ...], files: list[Row], readers: list[Row], *, repository: str
 ) -> list[str]:
@@ -620,6 +626,28 @@ def _select_snippets(
         if len(chosen) >= limit:
             break
     return [f"{n} {chosen[n]}" for n in sorted(chosen)]
+
+
+def entry_example(test: Row, excerpts: Excerpts) -> list[str]:
+    """Keep the example only when both files yield numbered source."""
+    path = test["to_qualified_name"]
+    usage = test_calls([test], excerpts)
+    entry = _snippets(excerpts.get(path, {}), usage, 3)
+    example = _example(excerpts.get(test["path"], {}), usage)[:3]
+    if (
+        not entry
+        or len(example) < 3
+        or not re.match(r"^\d+ (?:it|test)\s*\(", example[0])
+        or any(_TEST.match(line.partition(" ")[2]) for line in example[1:])
+    ):
+        return []
+    return [
+        "## Entry candidate and importing test (indexed source)",
+        f"- {_label(path)}",
+        *(f"  {_label(line)}" for line in entry),
+        f"- {_label(test['path'])} imports {_label(path)}",
+        *(f"  {_label(line)}" for line in example),
+    ]
 
 
 def _example(source: dict[int, str], usage: Counter[str]) -> list[str]:
