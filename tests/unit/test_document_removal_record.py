@@ -204,7 +204,7 @@ async def test_a_record_written_before_a_refused_tombstone_stays(
     async def counts(*a: Any, **kw: Any) -> dict[str, int]:
         return {URI: 1, orphan: 1}
 
-    async def retire_orphans(org: str, namespace: str, uris: list[str], now: Any) -> Any:
+    async def retire_orphans(org: str, namespace: str, uris: list[str], now: Any, **_: Any) -> Any:
         log.append(("retire", list(uris)))
         return {u: 1 for u in uris}
 

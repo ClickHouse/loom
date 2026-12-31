@@ -440,14 +440,20 @@ def test_a_bulk_delete_deletes_again_a_served_tombstone_below_a_head_it_is_not_s
     assert store.documents[ONE] == tombstone
 
 
-def test_a_bulk_delete_retires_orphans_below_a_head_it_is_not_served_as_with_none(
-    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+@pytest.mark.parametrize("older", [(1,), ()], ids=["an older orphan below", "none below"])
+def test_a_bulk_delete_leaves_the_chunks_of_a_head_it_is_not_served_and_retires_older_orphans(
+    store: _Kept,
+    monkeypatch: pytest.MonkeyPatch,
+    records: list[dict[str, Any]],
+    older: tuple[int, ...],
 ) -> None:
-    """ONE holds no document row in ClickHouse and a chunk older than the orphan age, and
-    its head is one the read of the document leaves out that carries a removal the caller
-    does not hold. Fails when the call leaves that chunk and answers none, where the same
-    call with no head there retires it as an orphan and answers it: the answer, the chunks
-    retired, the governance records and the commits match that call's."""
+    """ONE holds no document row in ClickHouse, and its head is one the read of the
+    document leaves out that carries a removal the caller does not hold. ClickHouse holds
+    that head's chunk at its version, as a restore whose backup caught the chunks before
+    the row keeps it, and with `older` a chunk below it older than the orphan age. Fails
+    when the call counts or retires the head's chunk: the answer, the chunks retired, the
+    governance records and the commits match the same call's with no head there and only
+    the older chunks, so the head's chunk stays live and an older one goes as an orphan."""
     _lacks_the_removal(monkeypatch)
 
     async def mark_docs_superseded(
@@ -457,7 +463,7 @@ def test_a_bulk_delete_retires_orphans_below_a_head_it_is_not_served_as_with_non
             store._retire(uri, below, when)
 
     monkeypatch.setattr(knowledge_repo, "mark_docs_superseded", mark_docs_superseded)
-    store.chunks.append({"namespace": "a", "source_uri": ONE, "doc_version": 1})
+    store.chunks.extend({"namespace": "a", "source_uri": ONE, "doc_version": v} for v in older)
     before = set(store.retired)
 
     def call() -> tuple[Any, ...]:
@@ -468,9 +474,11 @@ def test_a_bulk_delete_retires_orphans_below_a_head_it_is_not_served_as_with_non
         return seen
 
     alone = call()
+    store.chunks.append({"namespace": "a", "source_uri": ONE, "doc_version": HEAD})
     store.kept[ONE], store.kept_removed[ONE] = HEAD, (REMOVAL,)
     assert call() == alone
-    assert alone[0]["deleted"][0]["chunks_tombstoned"] == 1 and alone[1] == {("a", ONE, 1)}
+    assert alone[0]["deleted"][0]["chunks_tombstoned"] == len(older)
+    assert alone[1] == {("a", ONE, v) for v in older}
 
 
 def test_a_bulk_delete_refuses_an_unpublished_head_its_caller_is_served(

@@ -892,7 +892,7 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
         return len(rows)
 
     async def count_active_by_uri(
-        org: str, namespace: str, uris: list[str], *, before_version: int | None = None
+        org: str, namespace: str, uris: list[str], *, before_version: int | None = None, **_: Any
     ) -> dict[str, int]:
         s.counted.append((namespace, tuple(uris)))
         return {u: n for u in uris if (n := s.chunks.get((namespace, u), 0))}

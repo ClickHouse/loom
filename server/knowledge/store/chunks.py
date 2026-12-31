@@ -936,10 +936,12 @@ async def count_active_by_uri(
     source_uris: list[str],
     *,
     before_version: int | None = None,
+    below: Mapping[str, int] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Per-uri active chunk counts in one CH query, with `before_version` only those of
-    older versions.
+    older versions, and with `below` only those of each source it names older than its
+    version there.
 
     URIs with no active chunks are omitted from the result — callers
     should default-zero on miss.
@@ -952,6 +954,14 @@ async def count_active_by_uri(
     if before_version is not None:
         older = " AND doc_version < {before:UInt64}"
         params["before"] = before_version
+    if below:
+        bounded = sorted(below)
+        older += (
+            " AND doc_version < transform(source_uri, {bounded:Array(String)},"
+            " {below:Array(UInt64)}, toUInt64(18446744073709551615))"
+        )
+        params["bounded"] = bounded
+        params["below"] = [int(below[u]) for u in bounded]
     rows = await ch.query_all(
         """
         SELECT source_uri, count() AS n

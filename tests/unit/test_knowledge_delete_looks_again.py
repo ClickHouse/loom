@@ -10,7 +10,7 @@ import asyncio
 import contextvars
 import itertools
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -98,13 +98,22 @@ class _Deletes(DocumentWrites):
         return self._counted(uri, None)
 
     async def count_active_by_uri(
-        self, org: str, namespace: str, uris: list[str], *, before_version: int | None = None
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        before_version: int | None = None,
+        below: Mapping[str, int] | None = None,
     ) -> dict[str, int]:
         if before_version is not None:
             self.log.append("chunk versions read")
             if self.fails == "read":
                 raise RuntimeError("the read was cut off")
-        counts = {u: self._counted(u, before_version) for u in uris}
+        bounds = {
+            u: [b for b in (before_version, (below or {}).get(u)) if b is not None] for u in uris
+        }
+        counts = {u: self._counted(u, min(bounds[u], default=None)) for u in uris}
         return {u: n for u, n in counts.items() if n}
 
     async def mark_doc_superseded(
