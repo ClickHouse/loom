@@ -754,10 +754,11 @@ gone is kept with `kept_by = restored`.
 per address, the served decisions mined from it alone that a removal would retire or
 delete (`decisions_unfrozen`) and those it would keep (`decisions_frozen`). The
 namespace report's `cascade` and `knowledge.source.inspect`'s `cascade` and `decisions`
-count the cascade's edges by state. The source list and inspect answer a source's counts
-only to a caller whose labels hide no row of the namespace, since a decision carries the
-removal entries of the document it was mined from
-([labels](labels.md#reading-labelled-rows)).
+count the cascade's edges by state. Each of the three, and the source list's `cascade`, is
+counted only for a caller whose scope keeps every row of the namespace and of its derived
+shadow, since a decision carries the removal entries of the document it was mined from;
+anyone else is answered `counts_withheld: true`, with a null `cascade` in the namespace
+report and the list and zero counts in inspect ([labels](labels.md#reading-labelled-rows)).
 
 ### Metrics
 

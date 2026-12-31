@@ -13,8 +13,8 @@ namespace source and one assigned to a worker subject with namespace access:
 `source_passes.counts_shown`) shows every caller of its progress only the documents they
 may read, which `knowledge.catalog` counts and `knowledge.source.list` and
 `knowledge.source.inspect` leave null; the passes recorded in its mirror go to no caller.
-So does one assigned with namespace access to a caller whose label scope of the namespace
-may hide one of its copies (`every_copy_served`): a copy there carries its upload's label,
+So does one assigned with namespace access to a caller whose label scope may hide a row of
+the namespace or of its shadow (`every_copy_served`): a copy there carries its upload's label,
 and a turn counts every copy once for every reader. A source's last good passes go only to
 a caller shown its sync block, which says when it synced and why, and of them only their
 codes and times where its counts are not shown."""
@@ -70,23 +70,45 @@ async def record(records: Sequence[passes.PassRecord]) -> None:
 
 async def every_copy_served(org: str, namespace: str, srcs: Iterable[KnowledgeSource]) -> bool:
     """Whether the caller's label scope of `namespace` serves every copy a source of `srcs`
-    stores there under its upload's label (`passes.copies_labelled`): it leaves no row of
-    the namespace itself out (`LabelScope.leaves_out`), so it holds every removal entry such
-    a copy can carry, and the removals were read. A turn counts those copies once, for every
-    reader, so a caller this answers False for is shown none of the counts
-    (`counts_shown_to`); a scope that cannot be read fails the request. True, reading no
-    scope, when no source of `srcs` stores such a copy."""
+    stores there under its upload's label (`passes.copies_labelled`): it keeps every row of
+    the namespace and of its derived shadow (`scope_serves_every_row`). A turn counts those
+    copies once, for every reader, so a caller this answers False for is shown none of the
+    counts (`counts_shown_to`); a scope that cannot be read fails the request. True,
+    reading no scope, when no source of `srcs` stores such a copy."""
     if not any(passes.copies_labelled(s) for s in srcs):
         return True
     return await scope_serves_every_row(org, namespace)
 
 
 async def scope_serves_every_row(org: str, namespace: str) -> bool:
-    """Whether the caller's label scope of `namespace` leaves none of its rows out, with
-    the removals read (`LabelScope.leaves_out`); a scope that cannot be read fails the
-    request."""
-    labels = await label_scope.scope(org, [namespace])
-    return not labels.leaves_out(namespace)
+    """Whether the caller's label scope keeps every row of `namespace` and of its derived
+    shadow (`label_scope.keeps_every_row`), decided by the label state alone, never by a
+    row; a scope that cannot be read fails the request. The scope is taken inside
+    `request_work.uncollected()`: the decision serves no row, so the run's record takes
+    none of the sets the scope lets in."""
+    with request_work.uncollected():
+        labels = await label_scope.scope(org, [namespace])
+    return label_scope.keeps_every_row(labels, namespace)
+
+
+async def counts_served(org: str, namespace: str, *, op: str) -> bool:
+    """Whether a source read (`op`) answers its caller the counts it makes at the request
+    over the rows a source holds in `namespace`, each of which can carry a removal entry
+    or sit in the derived shadow under a label set: only where the caller's scope keeps
+    every row there (`scope_serves_every_row`), decided before any count is read, so no
+    answer depends on a row the caller cannot read. Where it answers True, the request's
+    store figures are held back (`request_work.withhold_store_parts_in`): the counts read
+    the namespace under its plain filter, whose granules can hold a shadow's rows. A scope
+    that cannot be read answers False, noted in `degraded` (`label_scope_unread`): the
+    counts are withheld and the read is still answered."""
+    try:
+        served = await scope_serves_every_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the counts, not the read
+        degradations.partial(op, "label_scope_unread", e)
+        return False
+    if served:
+        await request_work.withhold_store_parts_in(org)
+    return served
 
 
 def counts_shown_to(src: KnowledgeSource, *, every_copy: bool) -> bool:

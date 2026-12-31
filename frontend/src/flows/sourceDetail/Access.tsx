@@ -64,7 +64,7 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
   const summary = retentionSummary(detail);
   const firstRun = windowLine(detail);
   const effective = effectiveRetentionLine(detail.effective_retention);
-  const cascade = cascadeLine(detail.cascade);
+  const cascade = cascadeLine(detail.cascade, detail.counts_withheld === true);
   return (
     <section>
       <SectionHeading label={PRIVACY_WORDS.title} level={4} />
@@ -172,7 +172,7 @@ export function Access({
   // channel names it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const excludesNothing = !unreadable && (exclusions?.length ?? 0) === 0 && ruleTotal === 0 && !optout;
-  const cascade = cascadeLine(detail.cascade);
+  const cascade = cascadeLine(detail.cascade, detail.counts_withheld === true);
   const mapped = Object.entries(detail.reads_as ?? {});
   const persons = new Set(detail.reads_as_person ?? []);
   const unchecked = new Set(detail.reads_as_unchecked ?? []);

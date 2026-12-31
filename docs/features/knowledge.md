@@ -5750,10 +5750,11 @@ legal hold keeps back, as `listing` with no count or digest.
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
 digest, how many documents it retired). For a source whose copies live in a mirror, no
-caller is answered them, and no admin whose labels may hide a document of the namespace
-is, since the records count every document. `loom knowledge source inspect` prints them as a
-block, each digest cut to its first 8 characters, and the dashboard's source details show
-them under **Retirements**:
+caller is answered them, and no admin whose labels may hide a row of the namespace is,
+since the records count every document: inspect then answers `counts_withheld: true`, and
+`loom knowledge source inspect` prints the retirements and the decision counts as not
+counted. Otherwise the CLI prints them as a block, each digest cut to its first 8
+characters, and the dashboard's source details show them under **Retirements**:
 
 ```text
 retirements (30 days):
@@ -10919,9 +10920,10 @@ value, or a purge of a released one, is refused (422, `reason` `held_item_purged
 a mirrored source a value of a document the admin may not read, answer 404 alike; a
 mirrored source's list leaves out such values with no count, and `held_now` is null for
 it. Every source's list leaves out the values of a document your labels hide, so `held_now`
-is null for every source when your labels may hide a document of the namespace. A value that cannot be opened, because the secret it was sealed under is not set,
-answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
-false` and no retry hint; nothing is written. Until every replica screens, the op answers
+is null for every source when your labels may hide a row of the namespace, with the
+entry's `counts_withheld` true. A value that cannot be opened, because the secret it was
+sealed under is not set, answers 503 `BACKEND_UNAVAILABLE` with
+`reason: "sealing_unavailable"`, `retryable: false` and no retry hint; nothing is written. Until every replica screens, the op answers
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
 every replica runs the build whose purge of older versions keeps a decision: an older
 build's purge deletes it.

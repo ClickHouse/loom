@@ -99,6 +99,7 @@ from server.knowledge.app import (
     links_read,
     marks_read,
     source_access,
+    source_passes,
     source_publication,
     source_titles,
 )
@@ -1691,7 +1692,10 @@ async def _effects_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutp
 
 
 async def _cascade(org: str, namespace: str) -> CascadeCounts:
-    """The namespace's decisions the cascade retired, deleted or kept."""
+    """The namespace's decisions the cascade retired, deleted or kept, counted over every
+    decision of the namespace: the report reads them only where the caller's scope keeps
+    every row of it (`source_passes.counts_served`), since a decision mined from a document
+    carries its removal entries."""
     t = await decision_lineage.cascade_counts(org, namespace)
     return CascadeCounts(retired=t.retired, deleted=t.deleted, kept=t.kept)
 
@@ -1920,7 +1924,16 @@ async def _ordinary_inspect(
         anchors, repositories = await run.living(listed, computed_at.date())
         for t in repositories:
             t.precision = run.precision.get(t.repo)
-        cascade = await run.guarded("cascade", lambda: _cascade(input.org, input.namespace), None)
+        # Decided from the scope before the count is read: None, and `counts_withheld`,
+        # where the caller's labels may hide a row of the namespace.
+        counted = await source_passes.counts_served(
+            input.org, input.namespace, op="knowledge.inspect"
+        )
+        cascade = (
+            await run.guarded("cascade", lambda: _cascade(input.org, input.namespace), None)
+            if counted
+            else None
+        )
         return KnowledgeInspectOutput(
             org=input.org,
             namespace=input.namespace,
@@ -1943,6 +1956,7 @@ async def _ordinary_inspect(
             anchors=anchors,
             repositories=repositories,
             cascade=cascade,
+            counts_withheld=None if counted else True,
             skipped=run.skipped,
         )
     finally:

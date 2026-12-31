@@ -163,9 +163,9 @@ export function DocumentInspection({ result }: { result: KnowledgeInspection }) 
           ) : (
             <p className="text-text-muted">The decisions could not be read.</p>
           )}
-          {cascadeLine(result.cascade) && (
+          {cascadeLine(result.cascade, result.counts_withheld === true) && (
             <p className="text-text-muted" data-testid="docs-decisions-cascade">
-              {cascadeLine(result.cascade)}
+              {cascadeLine(result.cascade, result.counts_withheld === true)}
             </p>
           )}
         </section>

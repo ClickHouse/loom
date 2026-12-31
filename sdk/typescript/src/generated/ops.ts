@@ -12881,6 +12881,8 @@ export interface KnowledgeInspectOutput {
   check_results?: CheckTextResult[];
   removal_effects?: RemovalEffect[];
   cascade?: CascadeCounts | null;
+  /** True when your labels may hide a row of the namespace, or could not be read, so `cascade`, which counts every decision of the namespace, was not counted and is… */
+  counts_withheld?: boolean | null;
   skipped?: string[];
 }
 
@@ -16268,7 +16270,9 @@ export interface KnowledgeSourceInspectOutput {
   propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  /** How many of the source's documents you read a legal hold preserves; namespace admins only, null for other callers and when the count could not be read. */
   documents_on_hold?: number | null;
+  /** Per cause, how many deletions of the source's documents wait on a legal hold; namespace admins only, null for other callers, when the count could not be read… */
   deferred_deletions?: Record<string, number> | null;
   hold_counts_withheld?: boolean | null;
   retirements?: SourceRetirements | null;
@@ -16320,6 +16324,8 @@ export interface KnowledgeSourceInspectOutput {
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
+  /** True when your labels may hide a row of the namespace, or could not be read, so the read did not count over the namespace's rows: `cascade` and `decisions`… */
+  counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its… */
@@ -16447,7 +16453,9 @@ export interface KnowledgeSourceEntry {
   propose?: KnowledgeSourcePropose | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  /** How many of the source's documents you read a legal hold preserves; namespace admins only, null for other callers and when the count could not be read. */
   documents_on_hold?: number | null;
+  /** Per cause, how many deletions of the source's documents wait on a legal hold; namespace admins only, null for other callers, when the count could not be read… */
   deferred_deletions?: Record<string, number> | null;
   hold_counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
@@ -16496,6 +16504,8 @@ export interface KnowledgeSourceEntry {
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
   cascade?: CascadeCounts | null;
+  /** True when your labels may hide a row of the namespace, or could not be read, so the read did not count over the namespace's rows: `sync.held_now` and `cascade`… */
+  counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its… */

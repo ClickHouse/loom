@@ -157,6 +157,7 @@ INSPECT_UNPRINTED = (
     "mirrored",
     "deferred_deletions",
     "retirements",
+    "counts_withheld",
     "profile",
     "profile_version",
     "unread",
@@ -404,13 +405,14 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def show(out: dict[str, Any]) -> None:
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
-        worded = _who_reads_worded(_stuck_worded(out))
+        worded = _uncounted_left_out(_who_reads_worded(_stuck_worded(out)))
         for line in _text(worded, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
         for line in (
             _history_fields(out)
             + _overlaps(out)
             + _deferred(out)
+            + _uncounted(out)
             + _retirements(out)
             + _profile_block(out)
             + mining_lines(out.get("mining"))
@@ -721,6 +723,29 @@ def _deferred(out: dict[str, Any]) -> list[str]:
         f"deferred_deletions: {sum(counts.values())}",
         *(f"  {cause_words(cause, kind)}\t{n}" for cause, n in sorted(counts.items())),
     ]
+
+
+# The counts an inspect answer did not make for its caller (`counts_withheld`): their
+# zeros are no answer, so they print as not counted.
+UNCOUNTED_BLOCKS = ("cascade", "decisions")
+# Why an inspect answer made none of its counts over the namespace's rows.
+_UNCOUNTED = "not counted: your labels may hide a document of this namespace"
+
+
+def _uncounted_left_out(out: dict[str, Any]) -> dict[str, Any]:
+    """`out` without the blocks of the counts it did not make (`counts_withheld`), which
+    `_uncounted` words; `out` itself otherwise."""
+    if out.get("counts_withheld") is not True:
+        return out
+    return {k: v for k, v in out.items() if k not in UNCOUNTED_BLOCKS}
+
+
+def _uncounted(out: dict[str, Any]) -> list[str]:
+    """One line naming the decision counts and the retirements an answer did not make for
+    its caller (`counts_withheld`), so no zero reads as none; nothing otherwise."""
+    if out.get("counts_withheld") is not True:
+        return []
+    return [f"cascade, decisions, retirements: {_UNCOUNTED}"]
 
 
 def _retirements(out: dict[str, Any]) -> list[str]:

@@ -27493,6 +27493,7 @@ class KnowledgeInspectOutput(TypedDict, total=False):
     check_results: NotRequired[list["CheckTextResult"]]
     removal_effects: NotRequired[list["RemovalEffect"]]
     cascade: NotRequired[Optional["CascadeCounts"]]
+    counts_withheld: NotRequired[Optional[bool]]
     skipped: NotRequired[list[str]]
 
 
@@ -31148,6 +31149,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
+    counts_withheld: NotRequired[Optional[bool]]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
@@ -32013,6 +32015,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     excluded_items: NotRequired[dict[str, int]]
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
+    counts_withheld: NotRequired[Optional[bool]]
     card: NotRequired[Optional["SourceCardSummary"]]
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]

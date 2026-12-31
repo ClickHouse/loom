@@ -6533,6 +6533,11 @@ fn knowledge_inspect() {
         "knowledge.inspect:cascade"
     );
     assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.inspect:counts_withheld"
+    );
+    assert_eq!(
         encoded["skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.inspect:skipped"
@@ -7835,6 +7840,11 @@ fn knowledge_source_inspect() {
         encoded["decisions"],
         serde_json::from_str::<serde_json::Value>("{\"unfrozen\":0,\"frozen\":0}").unwrap(),
         "knowledge.source.inspect:decisions"
+    );
+    assert_eq!(
+        encoded["counts_withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:counts_withheld"
     );
     assert_eq!(
         encoded["card"],

@@ -2168,12 +2168,15 @@ async def fill_sources(org: str, namespace: str, entries: Sequence[Any]) -> Held
     name documents whatever a reader may see: an admin whose labels may hide a row of the
     namespace is answered none (`label_scope.keeps_every_row`), and
     `hold_counts_withheld`. The store figures are held back before the counts are read
-    (`request_work.withhold_store_parts_in`)."""
+    (`request_work.withhold_store_parts_in`). The scope is taken inside
+    `request_work.uncollected()`: the counts serve no row, so the run's record takes none
+    of the sets the scope lets in."""
     held = (await admin_held_sets(org, [namespace])).get(namespace)
     if held is None:
         return None
     await request_work.withhold_store_parts_in(org)
-    scope = await label_scope.scope(org, [namespace])
+    with request_work.uncollected():
+        scope = await label_scope.scope(org, [namespace])
     whole = label_scope.keeps_every_row(scope, namespace)
     counts = await documents_on_hold(org, namespace, held, scope)
     waiting = await deferred_by_source(org, namespace) if whole else None

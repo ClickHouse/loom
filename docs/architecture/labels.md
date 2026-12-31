@@ -1273,35 +1273,45 @@ counts, and a revocation's counts and the legal holds that deferred a copy. Nor 
 copies a removal leaves be counted for one caller: its retirement takes every copy, hidden
 ones included, in pages in address order until its time runs out, so which served copies
 are left depends on the hidden ones, and the same holds of the copies a legal hold keeps
-from a removal. These go only to a caller whose scope of the namespace leaves none of its
-rows out (`source_passes.every_copy_served`, `LabelScope.leaves_out`), so it holds every
-removal entry a copy can carry. Anyone else, a namespace admin too, is answered zeros,
-empty lists, no holds and no access counts, `progress.scope` `admitted` with no figure,
-and a removal's `documents_pending` and `documents_on_hold` 0 with `documents_withheld`,
-restorable or for good; every caller is answered so while the removals cannot be read. A
-namespace admin's role holds no removal entry, so it is no exception. The scope decides
-before any read, from the removal summary, and reads no copy or record; the request loads
-it once, and only where the namespace holds such a source. The catalogue's card counts
-every copy, so its progress passes no admitted figure for such a source to such a caller.
+from a removal. These go only to a caller whose scope keeps every row of the namespace and
+of its derived shadow (`source_passes.every_copy_served`, `label_scope.keeps_every_row`),
+so it holds every removal entry a copy can carry and reads every label set one can be
+stored under. Anyone else, a namespace admin too, is answered zeros, empty lists, no holds
+and no access counts, `progress.scope` `admitted` with no figure, and a removal's
+`documents_pending` and `documents_on_hold` 0 with `documents_withheld`, restorable or for
+good. Every caller is answered so where the removals are not read: after a failed read, and
+in an org that holds more than `label_removals_max` of them, a standing state. A namespace
+admin's role holds no removal entry, so it is no exception. The scope decides before any
+read, from the label state, and reads no copy or record. A removal loads it only for such a
+source; list and inspect load it once a request for any source, and take the same decision
+for the counts below. The catalogue's card counts every copy, so its progress passes no
+admitted figure for such a source to such a caller.
 
-What list and inspect count at the request over the namespace's stored rows by a source's
-name takes every document of the source, and a document of any source can carry a removal
-entry, a native source's too: a labelled write over the address of a native source's
-document can leave a removal entry on the row in the namespace, and the sync's later writes
-keep the row's label (`documents.STICKY_COLUMNS`). Those counts are the values the
-documents hold aside (`held_now`), whose list leaves out the values of a document the
-caller's labels hide; the documents a legal hold keeps and the deletions waiting on one
-(`documents_on_hold`, `deferred_deletions`); the source's retirement records and newest
-listing decision (`retirements`); and the decisions mined from its documents (`cascade`,
-`decisions`), each stored in the namespace itself with the removal entries of the documents
-it was mined from. They go only to a caller whose scope of the namespace leaves none of its
-rows out (`sources._row_counts_served`, `source_passes.scope_serves_every_row`), whatever
-the source. Anyone else, a namespace admin too, is answered a null `held_now`, `cascade`,
-`documents_on_hold` and `deferred_deletions` in the list and the last two in inspect, both
-of which still name the holds on the source, and no `retirements` and zero `cascade` and
-`decisions` in inspect; every caller is answered so while the removals cannot be read. The
-scope decides before any of these counts is read, and list and inspect load it once a
-request, a list of no source excepted.
+What list and inspect count at the request over the namespace's rows by a source's name
+takes every document of the source, and a document of any source can carry a removal entry,
+a native source's too: a labelled write over the address of a native source's document can
+leave a removal entry on the row in the namespace, and the sync's later writes keep the
+row's label (`documents.STICKY_COLUMNS`). Those counts are the values the documents hold
+aside (`held_now`), whose list leaves out the values of a document the caller's labels hide;
+the source's retirement records and newest listing decision (`retirements`); and the
+decisions mined from its documents (`cascade`, `decisions`), each stored with the removal
+entries of the documents it was mined from. `knowledge.inspect`'s namespace report counts
+every decision of the namespace the same way (`cascade`). They go only to a caller whose
+scope keeps every row of the namespace and of its derived shadow
+(`source_passes.counts_served`, `label_scope.keeps_every_row`), whatever the source,
+decided from the label state before any of them is read. Anyone else, a namespace admin
+too, is answered a null `held_now` and `cascade` in the list, no `retirements` and zero
+`cascade` and `decisions` in inspect, and a null `cascade` in `knowledge.inspect`, each
+answer with `counts_withheld: true`, so a client says the counts were not made instead of
+reading a zero. Every caller is answered so where the removals are not read, as above, and
+where the scope cannot be read, which `degraded` names (`label_scope_unread`) without
+failing the read. The holds that name a source and the held documents the caller reads are
+still answered; the deletions waiting on a hold follow the hold counts' own rule
+([legal holds](legal-holds.md#counts-and-labels)). The decision takes the scope inside
+`request_work.uncollected()`, as the hold counts do: it serves no row, so a run that lists
+the sources records none of the sets the scope lets in. Where the counts are made, they
+read the namespace under its plain filter, so the request holds its store figures back
+where the org may hold a labelled row (`request_work.withhold_store_parts_in`).
 
 A switch preview's narrowing (`decision_narrowing.preview`) answers `decisions` null, its
 counts and its list of affected keys withheld, to a caller whose scope leaves a row of the

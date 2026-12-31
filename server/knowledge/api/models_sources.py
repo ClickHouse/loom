@@ -450,12 +450,34 @@ _ADMIN_FIELDS = (
     "rate",
     "rate_budget",
 )
-# Dropped from a source read when None: the admin fields, and the tier of a source that
-# inherits it on a deployment that checks none, so such a read carries no tier key.
-_OMITTED = (*_ADMIN_FIELDS, "tier", "tier_check")
+# Dropped from a source read when None: the admin fields, the tier of a source that
+# inherits it on a deployment that checks none, so such a read carries no tier key, and
+# the flag of counts not made.
+_OMITTED = (*_ADMIN_FIELDS, "tier", "tier_check", "counts_withheld")
 # Left out of a list entry when None: those, and the unresolved-reference report a list
 # adds only with `unresolved`.
 _ENTRY_OMITTED = (*_OMITTED, "unresolved")
+_DOCUMENTS_ON_HOLD = (
+    "How many of the source's documents you read a legal hold preserves; namespace admins "
+    "only, null for other callers and when the count could not be read."
+)
+_DEFERRED_DELETIONS = (
+    "Per cause, how many deletions of the source's documents wait on a legal hold; "
+    "namespace admins only, null for other callers, when the count could not be read and "
+    "when your labels may hide a document of the namespace (`hold_counts_withheld`)."
+)
+_COUNTS_WITHHELD_LISTED = (
+    "True when your labels may hide a row of the namespace, or could not be read, so the "
+    "read did not count over the namespace's rows: `sync.held_now` and `cascade` are null, "
+    "and a namespace assignment's turn, revocation and access counts are left out or zero; "
+    "absent otherwise."
+)
+_COUNTS_WITHHELD_INSPECTED = (
+    "True when your labels may hide a row of the namespace, or could not be read, so the "
+    "read did not count over the namespace's rows: `cascade` and `decisions` read zero, "
+    "`retirements` is null, and a namespace assignment's turn, revocation and access counts "
+    "are left out or zero; absent otherwise."
+)
 _TIER = (
     "The source's environment tier as stored (production, staging or development); absent "
     "when it takes the deployment's."
@@ -2550,8 +2572,8 @@ class KnowledgeSourceSync(BaseModel):
         "(`hold` secret policy), counted to 201: `knowledge.source.held` lists them. "
         "`knowledge.source.list` fills it; null there for a source whose copies are in a "
         "mirror, whose list leaves out the documents a reader may not read, for every source "
-        "when your labels may hide a document of the namespace, and when the count could not "
-        "be read (noted in `degraded`); null on every other read.",
+        "where the entry's `counts_withheld` is true, and when the count could not be read "
+        "(noted in `degraded`); null on every other read.",
     )
     dependency_hold: DependencyHoldOut | None = Field(
         default=None,
@@ -3621,8 +3643,8 @@ class KnowledgeSourceEntry(BaseModel):
     # address), and per cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
-    documents_on_hold: int | None = None
-    deferred_deletions: dict[str, int] | None = None
+    documents_on_hold: int | None = Field(default=None, description=_DOCUMENTS_ON_HOLD)
+    deferred_deletions: dict[str, int] | None = Field(default=None, description=_DEFERRED_DELETIONS)
     # True when your labels may hide a document of the namespace, so `deferred_deletions`,
     # which counts every document's records, is left out; absent otherwise.
     hold_counts_withheld: bool | None = None
@@ -3692,8 +3714,9 @@ class KnowledgeSourceEntry(BaseModel):
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
         "for good or kept after their document was removed; null when the counts could not "
-        "be read, and when your labels may hide a document of the namespace.",
+        "be read, and when they were not made (`counts_withheld`).",
     )
+    counts_withheld: bool | None = Field(default=None, description=_COUNTS_WITHHELD_LISTED)
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
     table_contract: KnowledgeSourceTableContract | None = Field(
@@ -5641,15 +5664,14 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # address), and per cause the deletions of its documents that wait on a hold.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
-    documents_on_hold: int | None = None
-    deferred_deletions: dict[str, int] | None = None
+    documents_on_hold: int | None = Field(default=None, description=_DOCUMENTS_ON_HOLD)
+    deferred_deletions: dict[str, int] | None = Field(default=None, description=_DEFERRED_DELETIONS)
     # True when your labels may hide a document of the namespace, so `deferred_deletions`,
     # which counts every document's records, is left out; absent otherwise.
     hold_counts_withheld: bool | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
-    # for a mirrored source, and to an admin whose labels may hide a document of the
-    # namespace.
+    # for a mirrored source, and where the counts were not made (`counts_withheld`).
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
@@ -5722,14 +5744,15 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "namespace admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
-    # good or kept after their document was removed; zero when your labels may hide a
-    # document of the namespace.
+    # good or kept after their document was removed; zero, not counted, where
+    # `counts_withheld` is true.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
     # Decisions mined from this source's live documents, those a removal would retire or
-    # delete and those a person stands behind that would stay; zero when your labels may
-    # hide a document of the namespace. Approximate: a row a person edited counts as
-    # unfrozen here; knowledge.inspect `decisions_of` is exact.
+    # delete and those a person stands behind that would stay; zero, not counted, where
+    # `counts_withheld` is true. Approximate: a row a person edited counts as unfrozen
+    # here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
+    counts_withheld: bool | None = Field(default=None, description=_COUNTS_WITHHELD_INSPECTED)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
     table_contract: KnowledgeSourceTableContract | None = Field(

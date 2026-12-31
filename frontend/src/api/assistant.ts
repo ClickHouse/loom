@@ -878,8 +878,11 @@ export interface KnowledgeInspection {
   /** Absent from a server that does not report anchors. */
   anchors?: AnchorTotals;
   /** The decisions the cascade retired, deleted for good and kept after their document was
-   *  removed; null when unread, absent from a server a release behind. */
+   *  removed; null when unread or not counted, absent from a server a release behind. */
   cascade?: CascadeCounts | null;
+  /** True when the caller's labels may hide a row of the namespace, or could not be read,
+   *  so `cascade` was not counted. Absent otherwise and from an older server. */
+  counts_withheld?: boolean | null;
   skipped: string[];
   /** Inputs this server does not know (a release behind), named rather than refused. */
   ignored_args?: string[];

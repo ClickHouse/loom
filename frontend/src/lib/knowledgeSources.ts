@@ -236,8 +236,8 @@ export interface KnowledgeSourceSync {
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
   /** How many values the source's documents hold aside, counted to 201; null for a
-   *  source whose copies are in a mirror or when the count could not be read, absent
-   *  from an older server. */
+   *  source whose copies are in a mirror, where the entry's `counts_withheld` is true and
+   *  when the count could not be read, absent from an older server. */
   held_now?: number | null;
   /** Credential-shaped values the last turn masked. Absent from an older server. */
   secrets_masked?: number;
@@ -892,6 +892,10 @@ export interface KnowledgeSource {
   /** True when the admin's labels may hide a document of the namespace: the documents a
    *  hold preserves count only those they read, and `deferred_deletions` is left out. */
   hold_counts_withheld?: boolean | null;
+  /** True when the caller's labels may hide a row of the namespace, or could not be read:
+   *  the counts the read makes over every row (`sync.held_now`, the cascade and decision
+   *  counts, the retirements) were not made. Absent otherwise and from an older server. */
+  counts_withheld?: boolean | null;
   /** Days after an item's own time its copy is deleted for good (0: none), and what that
    *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
    *  from an older server. */
@@ -1711,11 +1715,12 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  one; absent for anyone else, for a crawl source and from an older server. */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** Decisions mined from its documents that the cascade retired, deleted for good or kept
-   *  after their document was removed. Absent from an older server. */
+   *  after their document was removed; zeros, not counted, where `counts_withheld` is
+   *  true. Absent from an older server. */
   cascade?: CascadeCounts;
   /** Decisions mined from its live documents: those a removal would retire and those a
-   *  person stands behind (approximate: an edit by a person is not read). Absent from an
-   *  older server. */
+   *  person stands behind (approximate: an edit by a person is not read); zeros, not
+   *  counted, where `counts_withheld` is true. Absent from an older server. */
   decisions?: { unfrozen: number; frozen: number };
   /** Its meeting and chat documents by the time precision of their turn maps: `turn`,
    *  `marker`, `section`, and `pending` for those with no map (an older build's transcript

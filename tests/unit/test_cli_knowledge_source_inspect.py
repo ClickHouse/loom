@@ -191,6 +191,25 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
 
 
+def test_decision_counts_the_server_did_not_make_print_as_not_counted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer whose counts were not made for its caller (`counts_withheld`)
+    prints its zero decision counts as none, or prints the flag as a bare field: the
+    decision counts and the retirements print as not counted."""
+    answer = _plain(
+        cascade={"retired": 0, "deleted": 0, "kept": 0},
+        decisions={"unfrozen": 0, "frozen": 0},
+        counts_withheld=True,
+    )
+    lines = _shown(monkeypatch, capsys, answer)
+    assert (
+        "cascade, decisions, retirements: not counted: your labels may hide a document of "
+        "this namespace" in lines
+    )
+    assert not any(line.startswith(("cascade:", "decisions:", "counts_withheld")) for line in lines)
+
+
 def test_a_chat_source_s_archive_imports_print_a_row_each(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

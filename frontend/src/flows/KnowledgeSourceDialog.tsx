@@ -1486,9 +1486,8 @@ export function RetireSourceDialog({
   access: KnowledgeSource["access"];
   /** The kind of a worker source: its copies always go with it, whatever the request asks. */
   worker?: WorkerKind | null;
-  /** Its documents a legal hold preserves, as the list answers a namespace admin; absent
-   *  for anyone else, and for an admin whose labels may hide one of an assigned source's
-   *  copies, whose removal then withholds its counts. */
+  /** Its documents a legal hold preserves that the caller reads, as the list answers a
+   *  namespace admin; absent for anyone else and when the count could not be read. */
   documentsOnHold?: number | null;
   /** Its retention and the changes that delete its documents once their hour has passed,
    *  as the list answers them: retiring it without its documents ends both. */
@@ -1510,13 +1509,14 @@ export function RetireSourceDialog({
   const always = access === "mirrored" || worker !== null || removalPurges;
   const retireDocuments = always || forGood;
   // What retiring its documents does to the decisions mined from them, read as it opens; a
-  // failed read says nothing of them.
+  // failed read says nothing of them, and counts the server did not make for the caller
+  // (`counts_withheld`) are said to be uncounted rather than read as zeros.
   const [decisions, setDecisions] = useState("");
   useAbortableEffect(
     async (signal, live) => {
       if (!open) return;
       const got = await inspectKnowledgeSource({ org, namespace }, name, { signal }).catch(() => null);
-      if (live()) setDecisions(retireEffects(got?.decisions));
+      if (live()) setDecisions(retireEffects(got?.decisions, got?.counts_withheld === true));
     },
     [open, org, namespace, name],
   );

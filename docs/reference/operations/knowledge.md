@@ -1040,7 +1040,8 @@ Report a namespace's documents, read-only.
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `removal_effects` | `list[RemovalEffect]` | With `decisions_of`: one per address, in request order; empty otherwise. |
-| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed; null with `source_uri` or `decisions_of`, or when unread. |
+| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed; null with `source_uri` or `decisions_of`, when unread, and when not counted (`counts_withheld`). |
+| `counts_withheld` | `bool \| None` | True when your labels may hide a row of the namespace, or could not be read, so `cascade`, which counts every decision of the namespace, was not counted and is null; absent otherwise. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.legal_hold.get`
@@ -2165,10 +2166,10 @@ One document source: its items, sync state, documents and who reads its copies.
 | `propose` | `KnowledgeSourcePropose \| None` | Slack only, to a caller shown the items: the propose item's patterns, its last listing and, to an admin, its offers counted; null without a propose item. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of the documents you read of it any hold preserves (by the source or by… |
 | `hold_ids` | `list[str] \| None` |  |
-| `documents_on_hold` | `int \| None` |  |
-| `deferred_deletions` | `dict[str, int] \| None` |  |
+| `documents_on_hold` | `int \| None` | How many of the source's documents you read a legal hold preserves; namespace admins only, null for other callers and when the count could not be read. |
+| `deferred_deletions` | `dict[str, int] \| None` | Per cause, how many deletions of the source's documents wait on a legal hold; namespace admins only, null for other callers, when the count could not be read and when your labels may hide a document of the namespace… |
 | `hold_counts_withheld` | `bool \| None` | True when your labels may hide a document of the namespace, so `deferred_deletions`, which counts every document's records, is left out; absent otherwise. |
-| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, and for a mirrored source. |
+| `retirements` | `SourceRetirements \| None` | The source's retirements and removals over the last 30 days, by mechanism and cause, and its newest listing decision, for its namespace's admins; absent for other callers, for a mirrored source, and where the counts were not made… |
 | `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
 | `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
 | `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
@@ -2192,8 +2193,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rule_counts` | `dict[str, int]` | Active exclusion rules by kind; served to every reader. |
 | `excluded_items` | `dict[str, int]` | Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. |
 | `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. |
-| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed; zero when your labels may hide a document of the namespace. |
-| `decisions` | `SourceDecisions` | Decisions mined from this source's live documents, those a removal would retire or delete and those a person stands behind that would stay; zero when your labels may hide a document of the namespace. |
+| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed; zero, not counted, where `counts_withheld` is true. |
+| `decisions` | `SourceDecisions` | Decisions mined from this source's live documents, those a removal would retire or delete and those a person stands behind that would stay; zero, not counted, where `counts_withheld` is true. |
+| `counts_withheld` | `bool \| None` | True when your labels may hide a row of the namespace, or could not be read, so the read did not count over the namespace's rows: `cascade` and `decisions` read zero, `retirements` is null, and a namespace assignment's turn, revocation and… |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
 | `contract` | `ContractView \| None` | The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualification and why a word is unproven; null when its card could not be read. |
 | `table_contract` | `KnowledgeSourceTableContract \| None` | The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its detail; null for any other source, and until a turn on the source's current… |

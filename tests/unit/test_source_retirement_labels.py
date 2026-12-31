@@ -43,6 +43,8 @@ from server.knowledge.app import removal_audit
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import removals
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.sources import source_tag
 from server.knowledge.store.document_removals import ListingRecord, RetirementTally
 from server.memory.app import decision_lineage, decision_narrowing
 from server.observability import audit
@@ -234,8 +236,10 @@ def test_a_removal_for_good_counts_no_held_copy_for_a_hidden_caller_or_in_its_au
 def _counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
     """The source's records, lineage and legal holds counting `n` copies: its retirement
     summary and last listing, the decisions the cascade retired and those mined from its
-    live copies, and the copies a hold keeps and whose deletion waits on one, beside the
-    hold that names the source. The reads made of the records and the lineage, in order."""
+    live copies, and the copies whose deletion waits on a hold, beside the hold that names
+    the source and the copies it keeps that the caller's scope keeps (one of two where the
+    scope hides the second). The reads made of the records, the lineage and the waiting
+    deletions, in order."""
     from server.knowledge.app import legal_holds
 
     made: list[str] = []
@@ -260,18 +264,24 @@ def _counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
         made.append("source_decisions")
         return decision_lineage.SourceTally(unfrozen=n)
 
-    async def holds(org: str, namespace: str, entries: Any, *, counted: bool) -> None:
-        for e in entries:
-            e.on_hold, e.hold_ids = True, ["H-1"]
-            if counted:
-                e.documents_on_hold, e.deferred_deletions = n, {"store_retired": n}
+    async def held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
+        return {ns: HeldSet(sources={"notes": (1,)}, docs={}) for ns in namespaces}
+
+    async def on_hold(org: str, namespace: str, held: Any, scope: LabelScope) -> dict[str, int]:
+        return {source_tag("notes"): n - (n > 1 and scope.leaves_out(namespace))}
+
+    async def deferred(org: str, namespace: str) -> dict[str, dict[str, int]]:
+        made.append("deferred_by_source")
+        return {"notes": {"store_retired": n}}
 
     monkeypatch.setattr(source_ops.removals_store, "retirement_summary", summary)
     monkeypatch.setattr(source_ops.removals_store, "last_listing", last)
     monkeypatch.setattr(decision_lineage, "cascade_by_source", cascade)
     monkeypatch.setattr(decision_lineage, "cascade_by_sources", cascades)
     monkeypatch.setattr(decision_lineage, "source_decisions", live)
-    monkeypatch.setattr(legal_holds, "fill_sources", holds)
+    monkeypatch.setattr(legal_holds, "admin_held_sets", held_sets)
+    monkeypatch.setattr(legal_holds, "documents_on_hold", on_hold)
+    monkeypatch.setattr(legal_holds, "deferred_by_source", deferred)
     return made
 
 
@@ -279,11 +289,12 @@ def _counted(monkeypatch: pytest.MonkeyPatch, n: int) -> list[str]:
 def test_a_sources_retirements_and_decisions_go_to_no_admin_whose_scope_may_hide_a_copy(
     registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, copy: str
 ) -> None:
-    """The retirement records, the listing decision, the decision counts and the copies a
-    legal hold keeps count every copy: 2 in the world with the hidden copy, 1 without.
-    Fails when a namespace admin whose scope may hide a copy is answered any of them by
-    inspect or the list, or when either reads the records or the lineage for it; the hold
-    that names the source is still answered."""
+    """The retirement records, the listing decision, the decision counts and the deletions
+    waiting on a legal hold count every copy: 2 in the world with the hidden copy, 1
+    without. Fails when a namespace admin whose scope may hide a copy is answered any of
+    them by inspect or the list, or when either reads them for it, or is not told they
+    were not made; the hold that names the source, and the one copy it keeps that the
+    admin reads, are still answered."""
     source_id = _assign().source_id
     registry.put(source_id, "page-1", *(["page-2"] if copy == "hidden" else []))
     worlds.removed[assigned_uri(source_id, "page-2")] = (ENTRY,)
@@ -293,9 +304,10 @@ def test_a_sources_retirements_and_decisions_go_to_no_admin_whose_scope_may_hide
     listed, inspected = _shown(registry, ADMIN)
     assert listed.cascade is None
     assert (listed.on_hold, listed.hold_ids) == (True, ["H-1"])
-    assert (listed.documents_on_hold, listed.deferred_deletions) == (None, None)
+    assert (listed.documents_on_hold, listed.deferred_deletions) == (1, None)
     assert inspected.retirements is None
     assert (inspected.cascade, inspected.decisions) == (CascadeCounts(), SourceDecisions())
+    assert (listed.counts_withheld, inspected.counts_withheld) == (True, True)
     assert made == []
 
 
@@ -312,6 +324,7 @@ def test_a_sources_retirements_and_decisions_go_to_an_admin_served_every_copy(
     assert sorted(made) == [
         "cascade_by_source",
         "cascade_by_sources",
+        "deferred_by_source",
         "last_listing",
         "retirement_summary",
         "source_decisions",
