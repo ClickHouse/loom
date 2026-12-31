@@ -162,8 +162,11 @@ class ProvisioningContracts(unittest.TestCase):
         self.assertEqual(git(source, "for-each-ref"), "")
 
     def test_source_git_reads_a_checkout_that_another_user_owns(self):
+        # Host git configuration stays out, so a trusted '*' there cannot hide a regression.
+        isolated = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
         def git(*args):
-            subprocess.run(["git", "-C", str(self.source), *args], check=True)
+            subprocess.run(["git", "-C", str(self.source), *args], check=True, env=isolated)
 
         git("init", "-q")
         identity = ["-c", "user.name=agent", "-c", "user.email=agent@example.com"]
@@ -174,7 +177,7 @@ class ProvisioningContracts(unittest.TestCase):
         def foreign(command, **kwargs):
             # Git's own test switch makes the checkout look owned by another user.
             commands.append(command)
-            kwargs["env"] = {**os.environ, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+            kwargs["env"] = {**isolated, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
             return subprocess.run(command, **kwargs)
 
         self.provision.run = foreign
@@ -562,6 +565,10 @@ class ProvisioningContracts(unittest.TestCase):
         private.write_text("hidden-answer-sentinel")
         self.run.return_value.stdout = "\0".join(tracked) + "\0"
         context = self.provision._build_context()
+        # The source list comes through the helper that names the checkout as safe.
+        self.assertEqual(
+            self.run.call_args.args[0][:3], ["git", "-c", f"safe.directory={source.resolve()}"]
+        )
         dockerfile = (context / "Dockerfile").read_text()
         self.assertIn("FROM py-builder AS local-models\n", dockerfile)
         # The production builder takes the pinned toolchain image instead of its apt step.
