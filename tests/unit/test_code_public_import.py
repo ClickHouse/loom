@@ -133,6 +133,11 @@ def test_an_uncertain_module_definition_cannot_prove_the_import(tail: str) -> No
         {"query": "How does Store.message handle an empty request?"},
         {"query": "How do one.message and two.message differ?"},
         {"query": "Given self.client.message(), what happens if request is empty?"},
+        {"query": "What does client.Queue._private() return?"},
+        {"query": "What does client.sub.message() return?"},
+        {"query": "What does client.Queue.Part.message() return?"},
+        {"query": "How do client.Queue.message and client.Other.message differ?"},
+        {"query": "Which methods call client.Queue.message()?"},
         {"query": "My client sends a request. How does client::message() handle an empty request?"},
     ],
 )
@@ -161,6 +166,187 @@ def test_verified_import_changes_source_only() -> None:
     assert [item["path"] for item in old] == [item["path"] for item in new]
     assert new[1]["symbol"] == OWNER
     assert estimate_json_tokens(new) <= estimate_json_tokens(old)
+
+
+_METHOD_QUERY = "How does client.Queue.message handle an empty request?"
+_METHOD = "    def message(self, request):\n        if not request:\n            return None\n        return request[0]\n"
+
+
+def _method_sources(case: str, out: CodeSearchOutput) -> dict[str, bytes]:
+    package = "client/channels"
+    if case == "direct":
+        package = "client"
+    elif case == "cross_package":
+        package = "widget"
+    path = f"src/{package}/_queue.py"
+    symbol = f"src.{package.replace('/', '.')}._queue::Queue::message"
+    row = out.results[1].model_copy(
+        update=dict(
+            path=path,
+            symbol=symbol,
+            body=_METHOD,
+            start_line=2,
+            end_line=5,
+        )
+    )
+    out.results[1] = row
+    sources = {
+        PUBLIC: b"from widget import Queue\n"
+        if case == "cross_package"
+        else b"from .channels import Queue\n",
+        f"src/{package}/__init__.py": b"from ._queue import Queue as Queue\n",
+        path: b"class Queue:\n" + _METHOD.encode(),
+    }
+    if case == "shadow":
+        sources["src/client/channels.py"] = b"class Queue: pass\n"
+    if case == "missing_init":
+        del sources["src/client/channels/__init__.py"]
+    if case == "leaf_conflict":
+        sources["src/client/channels/Queue.py"] = b"value = 2\n"
+    if case == "other_module":
+        sources[PUBLIC] = b"from .other import Queue\n"
+    if case == "import_replaces":
+        sources[PUBLIC] += b"Queue.message = lambda self, request: None\n"
+    if case == "initializer_deletes":
+        sources["src/client/channels/__init__.py"] += b"delattr(Queue, 'message')\n"
+    if case == "intermediate":
+        sources[PUBLIC] = b"from .channels._queue import Queue\n"
+        sources["src/client/channels/__init__.py"] += b"Queue.message = other\n"
+    if case == "qualified":
+        sources[PUBLIC] += b"from . import channels\nchannels.Queue.message = other\n"
+    if case == "module_binding":
+        sources[PUBLIC] = b"from . import channels\nchannels.Queue = Other\n" + sources[PUBLIC]
+    if case == "alias":
+        sources[PUBLIC] += b"Alias = Queue\nAlias.message = other\n"
+    if case == "aliased_import":
+        sources[PUBLIC] += b"from .channels import Queue as Q\nsetattr(Q, 'message', other)\n"
+    if case == "wrong_owner":
+        sources[path] = b"class Other:\n" + _METHOD.encode()
+    if case == "wrong_extent":
+        row.end_line -= 1
+        row.body = _METHOD.rsplit("        return request[0]", 1)[0]
+    if case == "wrong_text":
+        row.body = _METHOD.replace("None", "True")
+    if case == "same_module_twice":
+        out.results[0] = row.model_copy()
+    if case == "several_subpackages":
+        out.results[0] = row.model_copy(
+            update={
+                "path": path.replace("channels", "other"),
+                "symbol": symbol.replace("channels", "other"),
+            }
+        )
+    return sources
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "direct",
+        "via_subpackage",
+        "cross_package",
+        "shadow",
+        "missing_init",
+        "import_replaces",
+        "initializer_deletes",
+        "intermediate",
+        "qualified",
+        "module_binding",
+        "alias",
+        "aliased_import",
+        "other_module",
+        "wrong_owner",
+        "wrong_extent",
+        "wrong_text",
+        "wrong_head",
+        "same_module_twice",
+        "leaf_conflict",
+        "several_subpackages",
+    ],
+)
+async def test_public_method_needs_a_matching_class_and_definition(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    req = _request(query=_METHOD_QUERY)
+    assert req._public_spelling == ("client", "Queue.message")
+    out = _page()
+    sources = _method_sources(case, out)
+    symbol = out.results[1].symbol
+    files = {
+        p: dict(indexed_commit=HEAD, index_error="", blob_sha=blob_sha(data), loc=data.count(b"\n"))
+        for p, data in sources.items()
+    }
+    monkeypatch.setattr(
+        lookup, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=WHOLE_TREE)
+    )
+    monkeypatch.setattr(lookup, "present_dir", AsyncMock(return_value="checkout"))
+    read = AsyncMock(side_effect=lambda commit, path, **kw: sources[path])
+    monkeypatch.setattr(gitrepo.LocalBlobBatch, "read", read)
+    index = SimpleNamespace(
+        get_state=AsyncMock(return_value="b" * 40 if case == "wrong_head" else HEAD),
+        file_rows_for_paths=AsyncMock(
+            side_effect=lambda org, ns, paths: {p: files[p] for p in paths if p in files}
+        ),
+    )
+    monkeypatch.setattr(lookup, "CodeRepo", lambda: index)
+    monkeypatch.setattr(lookup, "_MAX_SECONDS", 10.0)
+    proof = await lookup.check_public_import("o", "ns", req, out, time.monotonic())
+    if case not in {"direct", "via_subpackage", "cross_package"}:
+        assert proof is None
+        return
+    assert proof == (symbol, "client.Queue.message")
+    assert read.await_count <= 3
+    args = {"query": _METHOD_QUERY}
+    ordinary = mcp_op_result("code.search", out.model_dump(), args, None)["results"]
+    focused = mcp_op_result("code.search", out.model_dump(), args, None, public_import=proof)[
+        "results"
+    ]
+    assert "body" not in ordinary[1]
+    assert focused[1]["symbol"] == symbol and focused[1]["body"] == _METHOD
+    assert estimate_json_tokens(focused) <= estimate_json_tokens(ordinary)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "    message = alias\n",
+        "    del message\n",
+        "    if enabled:\n        def message(self, request): pass\n",
+        "    from .other import message\n",
+        "Queue = build(Queue)\n",
+        "class Queue: pass\n",
+        "from .other import Queue\n",
+        "Queue.message = replacement\n",
+        "del Queue.message\n",
+        "setattr(Queue, 'message', other)\n",
+        "delattr(Queue, name)\n",
+        "Alias = Queue\ndel Alias.message\n",
+        "Alias = Queue\nsetattr(Alias, 'message', other)\n",
+        "import builtins\nbuiltins.setattr(Queue, 'message', other)\n",
+    ],
+)
+def test_a_rebound_class_or_method_cannot_prove_a_public_export(tail: str) -> None:
+    out = _page()
+    sources = _method_sources("direct", out)
+    row = out.results[1]
+    module = sources[row.path].decode()
+    assert lookup._definition(row, module, "Queue", "message")
+    assert not lookup._definition(row, module + tail, "Queue", "message")
+
+
+@pytest.mark.parametrize("decorator", ["owner", "method"])
+def test_the_export_must_be_an_undecorated_class_and_method(decorator: str) -> None:
+    out = _page()
+    sources = _method_sources("direct", out)
+    row = out.results[1]
+    row.start_line += 1
+    row.end_line += 1
+    module = sources[row.path].decode()
+    if decorator == "owner":
+        module = "@decorate\n" + module
+    else:
+        module = module.replace(_METHOD, "    @decorate\n" + _METHOD)
+    assert not lookup._definition(row, module, "Queue", "message")
 
 
 def _modules(case: str) -> tuple[dict[str, bytes], dict[str, dict[str, Any]]]:

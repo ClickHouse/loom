@@ -1,7 +1,8 @@
-"""An erasure receipt: the codes of one whose counts include a mirror, the record of
-every store its saga reached (`copies_reached`), kept in the ledger row's `detail`, and
-the reach of a person receipt. Also the person hashes a user saga pins in that `detail`
-(`pin_detail`, `pinned_person_hashes`)."""
+"""An erasure receipt: the codes of one whose counts include a mirror, a session
+erasure's without a count, the record of every store its saga reached
+(`copies_reached`), kept in the ledger row's `detail`, and the reach of a person receipt.
+Also the person hashes a user saga pins in that `detail` (`pin_detail`,
+`pinned_person_hashes`)."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from typing import Any, Final
 
 from server.core.datetimes import to_naive_utc_second
 from server.core.naming import is_reserved_name
+from server.erasure.domain.failure_reason import uncounted_reason
 
 # A stale unmarked writer cannot supersede a receipt that already counted mirrors.
 MIRROR_VERSION_BIT = 1 << 63
@@ -349,9 +351,35 @@ def codes_only(receipt: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def uncounted(receipt: dict[str, Any]) -> dict[str, Any]:
+    """A session erasure's receipt as every reader gets it: its state, steps, times and
+    codes without a count. Its census counts the org's instance-transfer rows, which only a
+    platform admin reads, and its steps delete the derived shadow's turns of every label
+    set, so a count could tell its requester or a namespace's admin of a row they cannot
+    read. The ledger row keeps the counts for the recovery worker."""
+    result = dict(receipt)
+    for name, value in {
+        "residue_count": 0,
+        "residue": {},
+        "census": None,
+        COPIES_REACHED: None,
+    }.items():
+        if name in result:
+            result[name] = value
+    if isinstance(result.get("steps"), list):
+        result["steps"] = [{**s, "rows_affected": 0} for s in result["steps"]]
+    for name in ("failure_reason", "error", "last_error"):
+        if isinstance(result.get(name), str):
+            result[name] = uncounted_reason(result[name])
+    return result
+
+
 def audit_subject(row: Mapping[str, Any], subject: dict[str, Any]) -> dict[str, Any]:
-    """An audit row outlives the mirror and is readable by the namespace's admin."""
-    return codes_only(subject) if row.get("mirror_marked") else subject
+    """An audit row outlives the mirror and is readable by the namespace's admin, so a
+    session erasure's keeps no count (`uncounted`)."""
+    if row.get("mirror_marked"):
+        return codes_only(subject)
+    return uncounted(subject) if row.get("scope_type") == "session" else subject
 
 
 def reached_namespaces(

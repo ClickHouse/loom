@@ -6,7 +6,8 @@ key of the version's newest head row, in one keyed statement on each shard that 
 (more when their keys pass what one statement's parameters carry), on the shard's search
 service, and the source keys those heads name in one Postgres statement; it unwraps each
 document key and opens the segments. `text_at` joins them. A version the shard does not
-hold, whose newest head holds no key (an erased one), whose source key was deleted, or whose
+hold, whose newest head holds no key (an erased one), whose source key was deleted and which
+neither a legal hold's kept source key nor a document hold's `held_keys` row opens, or whose
 segments are not all there, even past the ones a preview opens, is left out, and its caller
 answers it as missing. A wrapped key or a segment that does not open is an internal error
 (`content_seal.SealBroken`). ClickHouse-only and Loom Lite never call this module.
