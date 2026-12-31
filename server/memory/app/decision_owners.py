@@ -33,6 +33,7 @@ from typing import Final, NamedTuple
 
 from server.auth import revocation, scim
 from server.core import org_registry
+from server.core.ch import uncounted_in_request
 from server.core.datetimes import to_naive_utc
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
@@ -138,10 +139,14 @@ async def inactive_keys(org: str) -> InactiveOwners:
 
 
 async def _read_inactive(org: str) -> InactiveOwners:
+    """The org's people who left, read in the single flight's task as the request's private
+    work (`ch.uncounted_in_request`): the directory's users and their person keys are every
+    caller's."""
     generation = _inactive.generation
-    # Every org of one SCIM scope reads the same users: under ClickHouse alone, the cell's.
-    departed = await _departed_users(revocation.scim_org(org))
-    keys = await _keys_of(org, [email for email, _ in departed.users])
+    with uncounted_in_request():
+        # Every org of one SCIM scope reads the same users: under ClickHouse alone, the cell's.
+        departed = await _departed_users(revocation.scim_org(org))
+        keys = await _keys_of(org, [email for email, _ in departed.users])
     people = tuple(Inactive(keys[email], since) for email, since in departed.users if keys[email])
     found = InactiveOwners(people, departed.capped, owner_tags(people))
     _inactive.put(org, found, started=departed.started, generation=generation)
@@ -168,8 +173,10 @@ async def _departed_users(scope: str) -> _Departed:
 
 
 async def _read_departed(scope: str) -> _Departed:
+    """The scope's departed users, read as the request's private work."""
     generation, started = _departed.generation, time.monotonic()
-    users = await scim.inactive(scope, INACTIVE_MAX + 1)
+    with uncounted_in_request():
+        users = await scim.inactive(scope, INACTIVE_MAX + 1)
     found = _Departed(tuple(users[:INACTIVE_MAX]), len(users) > INACTIVE_MAX, started)
     _departed.put(scope, found, started=started, generation=generation)
     return found

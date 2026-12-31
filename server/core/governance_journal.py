@@ -785,6 +785,18 @@ _PATHS: dict[str, PathRule] = {
             "batch logs since bring them back; what ended them was recorded"
         ),
     ),
+    # A split's source shard (`server/knowledge/app/content_move.py`): the rows of the
+    # buckets it moved, once a backup of the target holds them.
+    "content.move": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "cli",
+        reason=(
+            "deletes from a split's source shard the rows of the writer buckets the split "
+            "moved, once a backup of the target that holds them is complete; every read "
+            "serves those buckets from the target since the flip"
+        ),
+    ),
     # A dropped content namespace's batch logs, term statistics and org lists' records,
     # once its shard rows are gone (`content_masking.finish_drops`), from the masking pass
     # or `loom content restore`.

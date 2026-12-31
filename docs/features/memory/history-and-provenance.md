@@ -1239,12 +1239,12 @@ live head of that time. The redacted version row stays as the marker. A record a
 its record op writes with it are stored in the namespace itself: a write of a decision's
 or another kind's row under a label apart from the namespace is refused
 (`label_too_wide`), and so is a copy of one (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) whose label would store it apart. A `memory.move`, a correction plan's
-item, a disclosure's copy of a kept row or a `namespace.restore` can still store such a
-row in the derived shadow, where it pairs with no record. A record
-goes with the version it was written with among the key's versions under the target,
-found by its stamp and the text it states, once that version is redacted, by this call or
-an earlier one, and is not of the live head's run of copies. The record of a version no
+copy rule's run) whose label would store it apart. A correction plan's item, a
+disclosure's copy of a kept row or a `namespace.restore` can still store such a row in the
+derived shadow, where it pairs with no record. A record goes with the version it was
+written with among the key's versions under the target, found by its stamp and the text it
+states, once that version is redacted, by this call or an earlier one, and is not of the
+live head's run of copies. The record of a version no
 redaction scrubbed stays even when it states the redacted text. A record that could be
 either of two versions with its text, an earlier one and a later one, goes only once both
 are redacted. A record whose text no version under the target holds, written beside a
@@ -1312,16 +1312,17 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   line of it names the memory, or a session passage whose extraction served that memory
   first. No answer is cached from an entity summary, which restates memories and carries
   none of their keys. A precedent lists the key when a hit of its window had the memory's
-  key, and none is stored for a window that holds an entity summary, or a hit that quotes
-  or names a memory under another key (a chunk with a parent memory, a digest of memories
-  it names, an observation, a derived aggregate, the note on code that moved, changed or
-  went) while no hit of the window has that memory's key. For a profile key it reaches, the
-  deletion is org-wide: every user's profile has the same key, so it clears every cached
-  answer and precedent in the org whose window held that key, in every namespace.
-  `cache_rows_deleted` and `precedent_rows_deleted` count the deleted rows of the memory's
-  own namespace alone (the `memory.ask` answers and precedents asked there and the
-  `code.ask` answers written from its memory): a row of another namespace that listed the
-  key is deleted and not counted.
+  key, or when a ranked row its window leaves out had it or quotes the memory, as a cached
+  answer lists such a row; none is stored for a window that holds an entity summary, or a
+  hit that quotes or names a memory under another key (a chunk with a parent memory, a
+  digest of memories it names, an observation, a derived aggregate, the note on code that
+  moved, changed or went) while no hit of the window has that memory's key. For a profile
+  key it reaches, the deletion is org-wide: every user's profile has the same key, so it
+  clears every cached answer and precedent in the org that lists that key, in every
+  namespace. `cache_rows_deleted` and `precedent_rows_deleted` count the deleted rows of
+  the memory's own namespace alone (the `memory.ask` answers and precedents asked there and
+  the `code.ask` answers written from its memory): a row of another namespace that listed
+  the key is deleted and not counted.
 - The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
   in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
   refusal answers `redacted=false`, not 403.
@@ -2015,7 +2016,8 @@ operation.
 - `memory.publish_request`
   ([reference](../../reference/operations/memory.md#memorypublish_request)) lets
   you ask someone who can check the sources to publish a memory kept for you.
-  Open the memory, choose **Request publication…** and pick the destination.
+  In the dashboard, open the memory, choose **Request publication…** and pick
+  the destination.
   Loom shows who can publish there before you send the request. You can also
   use `loom call memory.publish_request`. This action requires a person and is
   unavailable over MCP.

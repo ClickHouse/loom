@@ -15,7 +15,7 @@ from clickhouse_connect.driver.external import ExternalData
 from server.core import pg, pg_groups, write_deadline
 from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.event_source import ALL_EVENTS
-from server.core.naming import ANONYMOUS_IDS
+from server.core.naming import ANONYMOUS_IDS, FINAL_SKIPS_RESERVED
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
 from server.settings import settings
@@ -815,4 +815,4 @@ async def agent_summary_rows(
         ORDER BY cost_usd DESC
         LIMIT 5000
     """
-    return list(await ch.query_all(sql, params=params))
+    return list(await ch.query_all(sql, params=params, settings=FINAL_SKIPS_RESERVED))

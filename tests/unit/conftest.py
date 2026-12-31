@@ -1835,18 +1835,14 @@ async def pg_clock(
     function loop (`pytest.mark.asyncio(loop_scope="function")`): on the session loop, or
     in a plain function under that mark, those clocks would never move. A task the test
     leaves on that loop is cancelled and fails the test."""
-    marker = request.node.get_closest_marker("asyncio")
-    if marker is None or marker.kwargs.get("loop_scope") != "function":
-        pytest.fail("pg_clock needs pytest.mark.asyncio(loop_scope='function')")
-    if not pytest_asyncio.is_async_test(request.node):
-        pytest.fail("pg_clock needs an async test function, not a plain one under the mark")
+    # Not imported at module level: the import-binding guard's tests import it first.
+    from tests.unit.clock_fake import ManualClock, idle_time, needs_function_loop
+
+    needs_function_loop(request)
     from server.cli import cell_control
     from server.core import pg
     from server.core.schema import pg_migrate
     from server.insights.app import provider_barrier
-
-    # Not imported at module level: the import-binding guard's tests import it first.
-    from tests.unit.clock_fake import ManualClock, idle_time
 
     # Not 0: a deadline read before any wait must not be falsy (`end or default`).
     clock = ManualClock(t=1000.0)
@@ -2451,16 +2447,18 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
         namespace_labels._load = _none  # type: ignore[assignment]
         namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
         namespace_labels._load_any_set = _no_set  # type: ignore[assignment]
-    # A test that boots the token state installs the label scope loader and its bot
-    # resolver; the next one starts without them.
-    loader, bot_of = label_scope._loader, namespace_labels._bot_of
+    # A test that boots the token state installs the label scope loader, with its check of
+    # an org's labelled rows, and its bot resolver; the next one starts without them.
+    loader, possible = label_scope._loader, label_scope._labels_possible
+    bot_of = namespace_labels._bot_of
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
     namespace_labels._load_any_set = any_set  # type: ignore[assignment]
     namespace_labels._unread_at.clear()
     namespace_labels._sets_unread_at.clear()
-    label_scope._loader, namespace_labels._bot_of = loader, bot_of
+    label_scope._loader, label_scope._labels_possible = loader, possible
+    namespace_labels._bot_of = bot_of
 
 
 @pytest.fixture(autouse=True)
