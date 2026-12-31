@@ -1205,11 +1205,19 @@ search guidance and the worklist reach, and the rule's ladder and Postgres heads
 that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
 and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
 `records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
-a block not yet sent reads the same with and without hidden decisions) and a render of
-working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
-plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
-lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
+a block not yet sent reads the same with and without hidden decisions), a render of
+working-memory blocks (`working_memory._render_rows`) and the reads `curator.status` makes at
+keys, ids and stored revisions (`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`,
+`shown_chars` and `cited_evidence`). A write that passes one of them the plain filter of
+the names it decides on has the figures held back where labels may be, as a read does. The
+curator's reads decide before they look at what they were asked for, an empty list
+included: the keys and ids a section asks for can come from rows the caller is not served,
+the keys a failed run or the read record names and the ids the served-read log holds, so a
+`pin` section whose log names only a hidden fact reads the same as one whose log names
+none. Their read of the served-read log by id (`curator.served_days_of`) names no label
+and holds the figures back where the org may hold a labelled row. The namespaces a
+decision part's bare key is hinted in are found by an org-wide lookup
+(`records.namespaces_holding`) that holds nothing back: its statement counts, and the
 rows and bytes it reads grow with the active decision records at the key that the caller's
 labels admit in namespaces the caller does not read. By the same sort as above, a read under
 the plain filter at a key in a granule at the edge of its namespace's rows reads the rows

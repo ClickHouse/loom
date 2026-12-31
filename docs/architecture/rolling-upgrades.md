@@ -30582,6 +30582,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1167. **The curator's reads at keys, ids and stored revisions hold the request's store
+      figures back** (no migration, no setting, no wire field; no statement and no stored
+      row changes; `curator.rows_by_key`, `curator.rows_by_identity`,
+      `curator.unpinned_ids`, `curator.shown_chars`, `curator.cited_evidence`,
+      `curator.served_days_of`). N holds them back for each of these reads by the request's
+      label scope, and where the org may hold a labelled row, before the read looks at
+      what it was asked for. So under a scope whose condition reads a label column, and in
+      an org that may hold a labelled row, a `curator.status` call that asks for `stale`,
+      `pin`, `primer` or `unpin` carries no `ch` part in `Server-Timing` on N, and its
+      ledger row no statement figures, unless the section stops before such a read
+      ([store figures](curator.md#store-figures)); N-1 carried both where neither its harm
+      read nor its read of usage labels held them back. The answer is the same on both.
+      While both serve, the same call can carry the part on one replica and not on the
+      other. A rollback needs no step. `tests/unit/test_reads_at_keys_store_figures.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
