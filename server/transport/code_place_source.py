@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import re
+from collections.abc import Iterator
 from io import StringIO
 from typing import Any
 
@@ -255,6 +257,71 @@ def _focus_order(
     return order
 
 
+def _defaults_supplied(signature: str, query: str) -> bool:
+    """Keep defaults unless one explicit call supplies them all by name."""
+    if signature.lstrip().startswith("@"):
+        return False
+    if "=" not in signature:
+        return True
+    if len(signature) > 1024 or len(query) > 1024 or re.search(r"\bdefaults?\b", query, re.I):
+        return False
+    try:
+        node = ast.parse(signature.strip() + "\n    pass").body[0]
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
+            return False
+        # Count nested calls too. Only a single, simple call can replace a default.
+        starts = list(re.finditer(rf"\b{re.escape(node.name)}\s*\(", query))
+        if len(starts) != 1:
+            return False
+        text, end, _ = query[starts[0].start() :].partition(")")
+        call = ast.parse(text + end, mode="eval").body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    if not isinstance(call, ast.Call) or node.args.posonlyargs:
+        return False
+    args = node.args
+    defaults = {a.arg for a in args.args[len(args.args) - len(args.defaults) :]}
+    defaults.update(
+        a.arg for a, v in zip(args.kwonlyargs, args.kw_defaults, strict=True) if v is not None
+    )
+    return defaults <= {kw.arg for kw in call.keywords}
+
+
+def _complete_after_docstring(
+    lines: list[str],
+    prefix: int,
+    doc: range,
+    kept: dict[int, str],
+    hits: list[tuple[int, int, bool]],
+    cap: int,
+    query: str,
+) -> Iterator[list[int]]:
+    """Try the executable lines together before settling for a cut branch."""
+    body = {i for i in range(doc.stop, len(lines)) if lines[i].strip()}
+    if body <= kept.keys() or not PLACE_MATCHING_LINES < len(body) <= cap:
+        return
+    if any(len(lines[i]) > PLACE_LINE_CHARS for i in body | kept.keys()):
+        return
+    if len(body | kept.keys()) <= cap:
+        yield sorted(body | kept.keys())
+    # A match can start an explanation that wraps onto a line with no match.
+    visible = {i for i in kept if i in doc and lines[i].strip() not in {'"""', "'''"}}
+    keep_doc = any(
+        i in visible and (specific or rank < PLACE_MATCHING_LINES)
+        for rank, (_, i, specific) in enumerate(hits)
+    )
+    required = body | visible if keep_doc else body
+    signature = {i for i in kept if i < doc.start}
+    if len(required | signature) <= cap:
+        yield sorted(required | signature)
+    if (
+        signature
+        and len(required) <= cap
+        and _defaults_supplied("\n".join(lines[prefix : doc.start]), query)
+    ):
+        yield sorted(required)
+
+
 def _statement_window(
     physical: list[str],
     prefix: int,
@@ -262,12 +329,14 @@ def _statement_window(
     places: list[dict[str, Any]],
     budget: int,
     target: int,
+    query: str,
 ) -> bool:
     """Keep the source matches, then expand around the strongest matching statement."""
     place = places[target]
     # A docstring can describe the nearby branch, but a code example inside
     # it must not draw the excerpt away from the implementation.
     doc = range(0)
+    header = None
     if place["path"].endswith(PYTHON_SUFFIXES):
         header = python_definition_header(physical[prefix:])
         if header:
@@ -299,10 +368,16 @@ def _statement_window(
         kept[i] = lines[i]
         place["lines"] = [f"{first + j}: {text}" for j, text in sorted(kept.items())]
         if estimate_json_tokens(places) > budget:
+            del kept[i]
             break
         accepted = place["lines"]
         if len(accepted) == cap:
             break
+    if doc and header and header.closed and len(accepted) > PLACE_MATCHING_LINES:
+        for selection in _complete_after_docstring(lines, prefix, doc, kept, hits, cap, query):
+            place["lines"] = [f"{first + j}: {lines[j]}" for j in selection]
+            if estimate_json_tokens(places) <= budget:
+                return True
     place["lines"] = accepted
     return len(accepted) > PLACE_MATCHING_LINES
 
@@ -447,7 +522,9 @@ def focus_named_function(
         place["body"] = source
         if estimate_json_tokens(focused) > budget:
             del place["body"]
-    if "body" not in place and not _statement_window(lines, prefix, words, focused, budget, target):
+    if "body" not in place and not _statement_window(
+        lines, prefix, words, focused, budget, target, query
+    ):
         return places
     _related_matches(rows, places, focused, budget, target)
     _helper_source(rows, focused, target, budget)

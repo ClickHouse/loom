@@ -1142,6 +1142,10 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   assignment or return. A separate option or comment can bring its neighbors too.
   The lines keep their indentation and source order. A jump in numbers means
   lines were omitted. Use `code.read` for the surrounding code.
+- When a Python docstring leaves a branch cut off, the excerpt can instead
+  show all nonblank lines after the docstring in the indexed span. It keeps
+  matching documentation. A signature match with default values stays
+  unless the question supplies those arguments by name.
 - Caller questions keep the ordinary matches. For a behavior question, MCP
   reserves matching lines in possible helpers before expanding the source.
   Other results can still show matching lines that mention the function by name.
