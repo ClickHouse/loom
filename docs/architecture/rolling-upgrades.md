@@ -34614,7 +34614,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_guard.py` and `tests/unit/test_past_time_name_lines.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1303. **Where a row may be hidden from the request, a window of the worklist's walk is one
+1314. **Where a row may be hidden from the request, a window of the worklist's walk is one
       statement** (no migration, no setting, no stored form, no wire field;
       `operator_edges.edge_window`). In every namespace of an org that may hold a labelled
       row, N-1 reads where a window ends over every edge row, then, where that finds one,
