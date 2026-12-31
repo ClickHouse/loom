@@ -8,18 +8,17 @@ import re
 from typing import Any
 
 from server.code.app.search.entries import _PAGE_RESERVE_MS, lead_units
+from server.code.app.search.preview import preview_source_path
 from server.code.app.search.priors import (
     _QUERY_STOPWORDS,
     _noise_path,
     asks_for_implementation,
-    is_generated_file,
     is_orientation_query,
 )
 from server.code.app.search.state import _SearchState
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.package_entries import is_ci_or_docs_path
-from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN, is_test_unit_path
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.observability import degradations
@@ -82,10 +81,8 @@ async def _definitions(
         for r in rows
         if _stem(r["path"]) in words
         and not _noise_path(r["path"], prose=True)
-        and not is_test_unit_path(r["path"])
-        and not re.search(TEST_PAYLOAD_PATH_PATTERN, r["path"])
         and not is_ci_or_docs_path(r["path"])
-        and not is_generated_file(r["path"])
+        and preview_source_path(r["path"])
     ]
     if not paths:
         return {}

@@ -110,6 +110,10 @@ async def test_one_defining_chunk_keeps_its_fan_in_and_retrieval_legs(
     [
         "tests/parse.ts",
         "e2e/parse.ts",
+        "e2e/parse.py",
+        "src/integration-tests/parse.ts",
+        "Tests/Parse.java",
+        "spec/parse.rb",
         "cypress/parse.ts",
         "Tests/ParserTests/Parse.swift",
         "fixtures/parse.ts",
