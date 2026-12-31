@@ -591,14 +591,15 @@ async def _committing(monkeypatch: pytest.MonkeyPatch, *, locale: str = "") -> A
             await pg.close_pool()
 
 
-async def _commit_as(key: str, earlier: str, writer: str) -> tuple[str, str, int]:
-    """Commit, under `writer`, a version of memory `key` of namespace "n" whose row names
-    `earlier` as its writer, as a copy of another writer's memory (a tombstone or a pin)
-    keeps it; its delivery held by the commit (`follow_ups`). Its (org, namespace, seq)."""
+async def _commit_as(memory_key: str, earlier: str, writer: str) -> tuple[str, str, int]:
+    """Commit, under `writer`, a version of memory `memory_key` of namespace "n" whose row
+    names `earlier` as its writer, as a copy of another writer's memory (a tombstone or a
+    pin) keeps it; its delivery held by the commit (`follow_ups`). Its (org, namespace,
+    seq)."""
     from server.memory.store import rows
     from tests.integration._review_rule import rules_off
 
-    value = f"the deploy window of {key} is friday"
+    value = f"the deploy window of {memory_key} is friday"
     row = rows.build_first_version_row(
         {
             "org": ORG,
@@ -606,7 +607,7 @@ async def _commit_as(key: str, earlier: str, writer: str) -> tuple[str, str, int
             "agent": "a",
             "user_id": "-",
             "session_id": "-",
-            "memory_key": key,
+            "memory_key": memory_key,
             "memory_type": "semantic",
             "value": value,
             "confidence": 0.9,

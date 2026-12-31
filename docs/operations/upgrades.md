@@ -3115,7 +3115,8 @@ Upgrading to the first release after 1.4 does not roll: it is
 
     ```sql
     SELECT id, org, scope_value, completed_at FROM loom.erasure_requests FINAL
-    WHERE scope_type = 'user_id' AND status = 'completed' AND completed_at >= '<start>'
+    WHERE scope_type = 'user_id' AND status = 'completed'
+      AND completed_at >= toDateTime('<start>', 'UTC')
     ORDER BY completed_at
     ```
 
@@ -4386,9 +4387,8 @@ labels, or the namespace's usage events; run it again once the newer build serve
 step 19 (rule 72).
 
 Under the Postgres authority, a user erasure the previous build runs leaves the user's
-name as who committed the revisions of the memory deliveries and delivery markers the
-newer build wrote; run it again once the newer build serves alone, as in step 28
-(rule 1141).
+name as the writer of the memory deliveries and delivery markers the newer build wrote;
+run it again once the newer build serves alone, as in step 28 (rule 1141).
 
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves
