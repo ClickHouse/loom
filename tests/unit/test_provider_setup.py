@@ -141,11 +141,21 @@ def test_unknown_job_cannot_change_arbitrary_server_settings() -> None:
 def test_one_model_defaults_keep_verification_enabled() -> None:
     settings = llm_setup_settings("anthropic", "claude-test", {}, None)
     assert settings["llm_model"] == "claude-test"
+    assert settings["memory_extract_model"] == ""
     assert settings["memory_extract_verify_models"] == "claude-test"
     assert settings["session_brief_llm_model"] == ""
     assert settings["tracker_dupcheck_rerank_model"] == ""
     assert settings["retrieval_judge_model"] == ""
     assert settings["memory_ask_synth_model_cheap"] == ""
+
+
+def test_extraction_override_keeps_verification_on_the_main_model() -> None:
+    setup = LLMSetup(
+        provider="openai", model="gpt-test", overrides={"memory_extract_model": "gpt-small"}
+    )
+    settings = llm_setup_settings(setup.provider, setup.model, {**setup.overrides}, None)
+    assert settings["memory_extract_model"] == "gpt-small"
+    assert settings["memory_extract_verify_models"] == settings["llm_model"] == "gpt-test"
 
 
 def test_advanced_jobs_and_explicit_verifier_disable() -> None:

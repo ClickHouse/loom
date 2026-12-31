@@ -4,10 +4,10 @@ import { listConnections, type ConnectionEntry, type ConnectionKind } from "../a
 import { Alert } from "../components/ui/Alert";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { Loading } from "../components/ui/Loading";
-import { humanizeError } from "../lib/errorWords";
+import { humanizeError, SIGN_IN_SESSION_LINES } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
-import { PROVIDER_LABELS } from "../lib/connections";
+import { lacksSignInSession, PROVIDER_LABELS } from "../lib/connections";
 import { canCallOwnConnections } from "../lib/ownConnections";
 
 /** Refresh renews the stamp, and so invalidates a prior probe, even when consent returns
@@ -18,7 +18,10 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
   const identityOrg = useStore((s) => s.identity?.org);
   const authed = useStore((s) => s.authed);
   const expired = useStore((s) => s.sessionExpired);
-  const allowed = authed && !expired && identityOrg === org && canCallOwnConnections(whoami) && whoami?.org === org;
+  const person = authed && !expired && identityOrg === org && canCallOwnConnections(whoami) && whoami?.org === org;
+  // The server refuses the list to a token with no sign-in session, so none is read for it.
+  const needsSession = person && lacksSignInSession();
+  const allowed = person && !needsSession;
   const scope = JSON.stringify([org, whoami?.subject, kind, enabled, allowed]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
@@ -78,6 +81,7 @@ export function useSourceAccount(org: string, kind: ConnectionKind | null, enabl
   const error = current ? state.error : undefined;
   return {
     allowed,
+    needsSession,
     expired,
     entry,
     reading,
@@ -97,6 +101,7 @@ export function SourceAccountField({
 }) {
   const label = PROVIDER_LABELS[kind];
   if (account.expired) return <p role="status">Your session ended: sign in again to choose your connected account.</p>;
+  if (account.needsSession) return <p role="status">{SIGN_IN_SESSION_LINES.signIn}</p>;
   if (!account.allowed) return <p role="status">Sign in with a personal account to choose your connected account.</p>;
   return (
     <section aria-label="Source account" aria-busy={account.reading} className="space-y-2 text-sm">

@@ -12,17 +12,20 @@ calls move: the deployment's language model still reads the content and the quer
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
 
-# The embedder a route stands in for: "served", the deployment's embedder.
-RouteRole = Literal["served"]
+# The embedder a route stands in for: "served", the deployment's embedder; "content", the
+# content namespaces' own endpoint under the Postgres authority
+# (LOOM_CONTENT_EMBEDDING_PROVIDER=compatible).
+RouteRole = Literal["served", "content"]
 # What a route does now: verified for the deployment's current embedding space, not
 # verified for it, failing (verified, but a call to it failed since it was saved and it has
 # not answered since), held by a platform admin, or unused while the deployment requires
@@ -32,6 +35,8 @@ RouteState = Literal["none", "verified", "not_verified", "failing", "held", "gat
 
 class OrgSetEmbeddingEndpointInput(PerItemInput, AudienceInput):
     org: str
+    # Which route: "served" embeds for the deployment's embedding model, "content" for the
+    # content embedding model under the Postgres authority.
     role: RouteRole = "served"
     # The endpoint's API root (https, one host, no credentials, query or fragment), whose
     # `/embeddings` answers the OpenAI embeddings request; "" clears the route.
@@ -45,10 +50,15 @@ class OrgSetEmbeddingEndpointInput(PerItemInput, AudienceInput):
     # Calls at once one Loom process sends the endpoint, 1 to the deployment's
     # embedding_route_max_concurrency.
     concurrency: int = Field(default=4, ge=1, le=256)
+    # The route's `generation` as `org.embedding_endpoint` read it: the save answers 409
+    # PRECONDITION_FAILED with nothing stored when the route changed since. Left out, only a
+    # change made while the save verifies the endpoint refuses it.
+    expected_generation: int | None = Field(default=None, ge=0)
 
 
 class OrgEmbeddingEndpointInput(PerItemInput, AudienceInput):
     org: str
+    # Which route: "served" or "content", as `org.set_embedding_endpoint` takes it.
     role: RouteRole = "served"
 
 
@@ -64,12 +74,19 @@ class VerifiedSpace(ClosedModel):
 class OrgEmbeddingEndpointOutput(AudienceEcho):
     org: str
     role: RouteRole = "served"
-    # The endpoint's API root; "" when no route is set.
-    base_url: str = ""
+    # The path can carry text the org admin chose, beyond the admitted host.
+    base_url: Annotated[str, CONTENT] = ""
     # Whether a key is stored; the key itself is never returned.
     has_key: bool = False
     fallback_to_deployment: bool = False
+    # Calls at once one Loom process sends the endpoint: the saved number, or the
+    # deployment's embedding_route_max_concurrency when that is lower.
     concurrency: int = 0
+    # The model name the endpoint is sent and must answer as, for the deployment's current
+    # embedding space; "" while the deployment's embedder takes no route.
+    model: str = ""
+    # The width of the vectors the endpoint must return; 0 while no route can be set.
+    dims: int = 0
     # The embedding spaces the endpoint passed verification for.
     spaces: list[VerifiedSpace] = Field(default_factory=list)
     state: RouteState = "none"
@@ -82,6 +99,11 @@ class OrgEmbeddingEndpointOutput(AudienceEcho):
     admitted_private: bool = False
     # What the route moves: embedding calls only.
     note: str = ""
+    # Moves when the route's URL, key or verified spaces change, when it is cleared and when
+    # a recheck stores a new failure: a save sends it back as `expected_generation`.
+    generation: int = 0
+    # The org admin who last set or cleared the route, and when; a call's failure, a recheck
+    # and a platform admin's change move neither.
     updated_by: str = ""
     updated_at: datetime | None = None
 

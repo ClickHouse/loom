@@ -15,8 +15,9 @@ import pytest_asyncio
 from server.core import leases
 from server.memory import store as memory_repo
 from server.memory.store import MemoryRow, key_write_lock
+from tests._inner_run import INNER_TIMEOUT_S
 from tests.unit.claims_fake import fake_key_locks
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, needs_function_loop
 from tests.unit.conftest import _REPO
 from tests.unit.memory_store import stub_key_heads, stub_status_before
 
@@ -37,14 +38,10 @@ async def _key_locks(
     a plain function under that mark, the clock would never move, and a wait for a key
     another holder keeps would never end. A plain function with no `asyncio` mark gets
     nothing from it: the fixture reaches it only because it is autouse."""
-    marker = request.node.get_closest_marker("asyncio")
-    if marker is None:
+    if request.node.get_closest_marker("asyncio") is None:
         yield
         return
-    if marker.kwargs.get("loop_scope") != "function":
-        pytest.fail("_key_locks needs pytest.mark.asyncio(loop_scope='function')")
-    if not pytest_asyncio.is_async_test(request.node):
-        pytest.fail("_key_locks needs an async test function, not a plain one under the mark")
+    needs_function_loop(request)
     before = set(asyncio.all_tasks())
     loop = asyncio.get_running_loop()
     clock = ManualClock(t=loop.time())
@@ -481,7 +478,7 @@ def test_the_key_clock_refuses_a_case_off_its_loop_and_gives_a_plain_function_no
     )
     pytester.makepyfile(test_inner=_KEY_LOCKS_TESTS)
     result = pytester.runpytest_subprocess(
-        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=INNER_TIMEOUT_S
     )
     # A conftest that fails at import ends the run with no summary line for the outcomes.
     assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()

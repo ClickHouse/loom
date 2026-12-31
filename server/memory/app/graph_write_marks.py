@@ -308,7 +308,8 @@ def end_pending(
         return
     end = _end(org, namespace, token, begun, certain)
     try:
-        _ends.spawn(end, name="loom-graph-end", detached=True)
+        # The write's keys: a projection's end runs in a copy of its write's context.
+        _ends.spawn(end, name="loom-graph-end", keep_keys=True)
     except RuntimeError:
         # No loop: the record goes stale after STALE_PENDING_S.
         note_write(org, namespace)
@@ -317,7 +318,7 @@ def end_pending(
 async def _end(org: str, namespace: str, token: str, begun: float, certain: bool) -> None:
     from server.core.ch import set_query_tag
 
-    set_query_tag(END_QUERY_TAG)  # a detached task: its own context
+    set_query_tag(END_QUERY_TAG)  # a detached task: its own context, the write's keys
     try:
         # The write first: a walk that sees the projection ended sees its write.
         await graph_projections.note_writes([(org, namespace)])

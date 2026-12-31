@@ -378,16 +378,18 @@ def test_a_job_split_by_its_parts_runs_every_share() -> None:
 #   3 minutes of setup: a part of 36 minutes takes about 51 of the limit's 60, and the 9
 #   left are for part 2, which also runs the governance outbox file against a second server.
 # - integration-postgres: one process takes about 1.3 times a part's recorded seconds: a part
-#   of 50 minutes takes about 65 of the limit's 120, before the setup, the reconcile drills
+#   of 50 minutes takes about 65 of the limit's 150, before the setup, the reconcile drills
 #   and part 1's steps (the cases without the latch and the durability drills).
-_FIT = {"unit": (40, 40), "integration": (36, 60), "integration-postgres": (50, 120)}
+_FIT = {"unit": (40, 40), "integration": (36, 60), "integration-postgres": (50, 150)}
 
 
 def _part_limit(job: dict[str, Any]) -> int:
     """The `timeout-minutes` of a numbered part: the number, or the second one of an
     expression that gives the isolation part another."""
     limit = str(job["timeout-minutes"])
-    numbered = re.fullmatch(r"\$\{\{ matrix\.part == 'isolation' && \d+ \|\| (\d+) \}\}", limit)
+    numbered = re.fullmatch(
+        r"\$\{\{ matrix\.(?:part|profile) == 'isolation' && \d+ \|\| (\d+) \}\}", limit
+    )
     return int(numbered.group(1) if numbered else limit)
 
 

@@ -331,8 +331,8 @@ def newer_sql(live: str, copy: str, key: list[str], version: str, count: bool = 
 
 _LIGHTWEIGHT_DELETE = "UPDATE _row_exists = 0 WHERE "
 # The tag an erasure step adds to its WHERE to find its own mutation again
-# (`server/erasure/store/mutations.py`): `erasure:<saga>:<digest>`, the digest its own on
-# each table, or `erasure:<uuid>` outside a saga.
+# (`server/erasure/store/mutations.py`): `erasure:<saga>:<hex>`, where the hex after the
+# saga can differ on each table and at each send, or `erasure:<uuid>` outside a saga.
 _ERASURE_DIGEST = re.compile(r"'erasure:([^':]+):[0-9a-f]+'")
 _KEEP = re.compile(r"\bfinished_mutations_to_keep\s*=\s*(\d+)")
 # What a next step that names a delete says of running it again.
@@ -413,9 +413,10 @@ def mutation_body(command: str) -> str:
 
 
 def mutation_key(body: str) -> str:
-    """`body` as the two tables are compared by: an erasure saga's tag without the digest
-    it takes on each table, so one saga's delete on both reads as one, and a later erasure
-    of the same rows, under its own saga, as another. Pure."""
+    """`body` as the two tables are compared by: an erasure saga's tag without the hex
+    after the saga, which can differ on each table and at each send, so one saga's delete
+    on both reads as one, and a later erasure of the same rows, under its own saga, as
+    another. Pure."""
     return _ERASURE_DIGEST.sub(r"'erasure:\1'", body)
 
 

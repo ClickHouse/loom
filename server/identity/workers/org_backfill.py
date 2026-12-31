@@ -7,10 +7,9 @@ does nothing.
    that has none, in batches; the router answers the feed's last seq of the cell's orgs.
    The pass writes no loom.orgs row: the sync worker applies the rows.
 2. With LOOM_ORG_REGISTRY_REQUIRED on and no `required_at` yet, it reads the heartbeats
-   itself (in the workers child only its own read fills what `every_live_replica_at`
-   reads), and once every live process runs the gate (`org_registry.GATE_MIGRATION`) and
-   the sync worker has applied the seq of step 1, it writes the required row, which is set
-   once and never cleared.
+   itself, for the live processes as of this pass, and once every live process runs the
+   gate (`org_registry.GATE_MIGRATION`) and the sync worker has applied the seq of step 1,
+   it writes the required row, which is set once and never cleared.
 3. The closing pass, once `required_at` is set and `backfilled_at` is not, waits one whole
    `org_registry.fence_window()` after it saw the required row committed, measured on the
    cell Postgres's clock. A process whose gate is still open by then has applied a read

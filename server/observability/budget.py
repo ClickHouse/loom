@@ -691,13 +691,19 @@ _bot_unread = LogEvery(60.0)
 
 async def _load_bot_spend(key: _Key) -> _BotSpend:
     """Read the bot's spend now and keep it, unless a `forget` ran meanwhile; a failed read
-    backs the bot off."""
-    from server.core.ch import get_client, set_query_tag
+    backs the bot off. Every call of the bot shares the read, and the read behind a stale
+    entry runs in a task of its own: charged to the org and counted under its key in the
+    pools' tenant reserve."""
+    from server.auth.context import org_quota_key
+    from server.core import tenant_pool
+    from server.core.ch import get_client, set_query_tag, set_quota_key
 
     set_query_tag("budget.bot_spend")
+    org, bot = key
+    set_quota_key(org_quota_key(org))
+    tenant_pool.set_key(org)
     generation = _bot_spends.generation
     started = time.monotonic()
-    org, bot = key
     try:
         row = await get_client().query_one(BOT_SPEND_SQL, params={"org": org, "bot": bot})
     except Exception as e:  # backed off and counted, then raised to the caller

@@ -1861,6 +1861,12 @@ class _Pass(_RepoWithBlobs):
         self.rows3 = [r for r in self.rows3 if r[0] not in paths]
         return list(paths)  # one entry a path it tombstoned, as `_tombstone_gone` returns
 
+    async def orphan_paths(self, org, ns, table, grace_s, limit):
+        return []  # no facet row outlived its file
+
+    async def oversize_leftover_paths(self, org, ns, model, prefix, grace_s, limit):
+        return []
+
 
 async def _one_pass(monkeypatch, repo, cfg, files):
     """`_steady_state`, the walk an ingest pass owes the entry, over a head that holds
