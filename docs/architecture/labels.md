@@ -3173,8 +3173,8 @@ address's row's label alone, and leaves out the draft's hash where that label ma
 removal the text was written under: always for a draft that records nothing, whose
 author's label is not known, and for a `carried` draft once it is outdated, as it was
 written over a revision the address no longer holds, whose label may carry a removal the
-row there now lacks, and a merge of `loom.documents` keeps a document's newest version
-alone, so no read is sure to find that revision's row. The erasure of a label namespace
+row there now lacks. A merge of `loom.documents` keeps a document's newest version alone,
+so no read is sure to find that revision's row. The erasure of a label namespace
 leaves drafts ([erasure](#erasure)).
 
 ### Reading a shadow

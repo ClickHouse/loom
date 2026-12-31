@@ -1498,8 +1498,8 @@ async def _record(
     of its text, so the row carries `label` when it is labelled, and a reader the label
     leaves out is not served it: the label columns of the row the draft's publish stores,
     or would store over the address's row (`_published_columns`). A row whose label may
-    lack a removal of the revision the text was written over leaves the hash out
-    (`hashed` False, `_reject`)."""
+    lack a removal the text was written under leaves the hash out (`hashed` False,
+    `_reject`)."""
     entry = audit_label.label_of(label, input.namespace)
     await audit.emit_strict(
         "knowledge.draft_decide",
@@ -1564,10 +1564,11 @@ async def _reject(
     draft that records none of its own (`carried`, or nothing a build that records no
     label wrote). The audit row leaves out the draft's hash where that label may lack a
     removal the text was written under: for a draft that records nothing, whose author's
-    label is not known, as its publish is refused (`_label_unknown`); and for a `carried`
-    draft once outdated, written over a revision the address no longer holds, whose
-    label may carry a removal the row there now lacks. A merge of `loom.documents` keeps
-    a document's newest version alone, so no read is sure to find that revision's row."""
+    label is not known, the reason its publish is refused (`_label_unknown`); and for a
+    `carried` draft once outdated, written over a revision the address no longer holds,
+    whose label may carry a removal the row there now lacks. A merge of `loom.documents`
+    keeps a document's newest version alone, so no read is sure to find that revision's
+    row."""
     async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
         draft, prior, rows = await _claimed_reads(input)
         live = live_of(prior)
