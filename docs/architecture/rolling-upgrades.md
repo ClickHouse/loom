@@ -29333,28 +29333,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       requirement's, hypothesis's or experiment's row, or of a row tagged a decision,
       whose label, joined with that of the version of the key it is served, names a
       namespace, a person or items (`memory.set`, `memory.pin`, a labelled
-      `memory.bulk_set` entry, the kind and decision ops, `memory.user_corrections.accept`,
-      `memory.import_curated`, and a held restatement that keeps a decision's type), and
-      a revision or a restore of such a row stored in the derived shadow
-      (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`,
-      `memory.restore`). N-1 stores such a write's row in the shadow and its typed record
-      in the namespace, and revises and restores such a row there. So during the upgrade
-      the same write lands on N-1 and is refused on N, by the replica that answers; a
-      client that reads the refusal saves the text under a type of no kind, or from a call
-      that reads none of the label. A row N-1 stored in the shadow stays: N serves,
-      deletes and redacts it and refuses to revise or restore it, while a
-      `memory.consolidate` summary and `namespace.restore` still store one there on both
-      builds. N's `memory.redact` reads a kind's records under the target, whichever name
-      holds the redacted version, and pairs them with the target's versions alone. A record
-      N-1 wrote beside a shadow row states a text no target version holds, so N pairs it
-      with no version and purges it only when that shadow version is redacted, which names
-      its text; N-1 reads records under the redacted version's own name and purges none for
-      a shadow version. N counts in `records_deleted` the purged records the caller's labels
-      admit, judged by their own removal entries and, under ClickHouse, by their writer's
-      newest memory row at the key, and N-1 every purged record. A redaction on N also
-      purges the records of the versions an earlier redaction scrubbed on either build, once
-      they are not of the live head's run. After a rollback N-1 stores such rows again and
-      leaves the records of the redactions it serves; a rollback needs no step.
+      `memory.bulk_set`, `memory.import` or `memory.set_from_messages` entry, the kind and
+      decision ops, `memory.user_corrections.accept`, `memory.import_curated`,
+      `memory.move`, and a held restatement that keeps a kind's type), and a revision or a
+      restore of such a row stored in the derived shadow (`memory.update_by_id`,
+      `memory.update`, `memory.apply_everywhere`, an accept on
+      `memory.change_request_decide`, `memory.restore`). N-1 stores such a write's row in
+      the shadow, and the key's typed records stay in the namespace; it revises and
+      restores such a row there. So during the upgrade the same write lands on N-1 and is
+      refused on N, by the replica that answers; a client that reads the refusal saves the
+      text under a type of no kind, or from a call that reads none of the label. A row N-1
+      stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
+      or restore it. A `memory.consolidate` summary and `namespace.restore` store one there
+      on both builds, and `memory.move` does on N-1, while N refuses the move as it refuses
+      any such write. N's `memory.redact` reads a kind's records under the target, whichever
+      name holds the redacted version, and pairs them with the target's versions alone. A
+      record N-1 wrote beside a shadow row whose text no target version holds is paired with
+      no version, and N purges it only when that shadow version is redacted, which names its
+      text; one that restates a target version's text goes with that version. N-1 reads
+      records under the redacted version's own name and purges none for a shadow version. N
+      counts in `records_deleted` the purged records the caller's labels admit, judged by
+      their own removal entries and, under ClickHouse, by their writer's newest memory row
+      at the key, and N-1 every purged record. A redaction on N also purges the records of
+      the versions an earlier redaction scrubbed on either build, once they are not of the
+      live head's run. After a rollback N-1 stores such rows again and leaves the records of
+      the redactions it serves; a rollback needs no step.
       `tests/unit/test_label_one_version.py`, `tests/unit/test_restore_labelled_key.py` and
       `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version gate
       does not check this rule.
@@ -30218,10 +30221,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `memory.clean_up`, `memory.instructions_plan`, `namespace.restore`, `question.ask`,
       `decision.precedents`, `knowledge.inspect` and `ops.projection_failures.retry` among
       them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts
-      them, so while both builds serve, the figures N-1 reports for such a request still
-      grow with a row at an asked key that the caller is not served. Both builds answer the
-      same body and write the same rows. A rollback needs no step.
+      `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1
+      counts them, so while both builds serve, the figures N-1 reports for such a request
+      still grow with a row at an asked key that the caller is not served. Both builds
+      answer the same body and write the same rows. A rollback needs no step.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
@@ -31722,6 +31726,63 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/integration/test_analysis_isolation.py` runs the label term as the analyst;
       the mixed-version gate checks that the stored entities are at N's version while both
       builds answer `insights.query`.
+
+1208. **The change read and the reads of where a namespace's history starts hold the
+      request's store figures back under a scope whose condition reads a label column, and
+      under the plain filter where the org may hold a labelled row** (no migration, no
+      setting, no stored form, no wire field; `past_time.changed_keys`, `change_counts`,
+      `knowledge.store.past_time.retained_from` and `skills.first_acts` call
+      `request_work.withhold_store_parts_under` before their statements). N holds back the
+      statement count, rows and bytes read of such a request: `memory.changes`,
+      `namespace.history_coverage` at an instant and for a period, and a `knowledge.get` or
+      `knowledge.search` at a past time, whose coverage reads where the namespace's
+      documents start. Its `Server-Timing` carries no `ch` or `pg` part, its ledger row no
+      `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+      `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms` and
+      holds `store_parts_withheld = "true"`, so `cost.summary` counts its compute for an
+      org admin alone (rule 1146). N-1 holds them back for a `memory.changes` page only
+      once the page names a key, whose heads it then reads; for a `knowledge.get` at a past
+      time once it reads the document's head, which it does not at a withheld copy's
+      address; for a `knowledge.search` at a past time once it reads the heads of the
+      documents it judges, which it does not when it ranks no hit and finds no ingestion
+      under another embedding model, or when every copy it ranked is withheld; and never
+      for `namespace.history_coverage`. So while both builds serve, the figures N-1 reports
+      for such a request still grow with the rows the caller cannot read in the namespace's
+      versions, skill acts and chunks: another person's kept versions, the rows of a
+      shadow's set the caller does not read and the rows that carry a removal it does not
+      hold. Both builds answer the same body and write the same rows. A rollback needs no
+      step. `tests/unit/test_change_read_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1209. **A decision write tells a value it keeps from one its caller set by the field's
+      name alone, `decision.record` judges the values its people step does not set before
+      that step, and a success or failure tag is built only for a `success` that is a
+      boolean** (no migration, setting or wire field; the answer to such a write and the
+      tags of a decision row differ by build). A `decision.review` correction or accept,
+      or a version a source states, over a stored record that holds a value its field
+      refuses in another form than the write builds when it keeps it (a category, a
+      person's name or a due text with a blank either side, alternatives that are not in
+      their cleaned form) stores the version on N with that field `absent`, where N-1
+      answers the field's 400 (`BAD_FIELD_VALUE`) for a field its caller did not send. A
+      correction that changes one field and gives another as the stored record holds it
+      answers that 400 on N when the field refuses the value, where N-1 stores the version
+      with the field `absent`. A `decision.record` that sends a value its field refuses
+      answers the 400 on N before it checks its evidence or looks up the people it names,
+      where N-1 does both first: a call the people step refuses too answers the value's
+      400 on N and that step's refusal on N-1 (503 `rollout_incomplete`, or the 422 of the
+      blacklist check before the evidence is read), and a call that holds a refused person
+      field and another refused field names the other field on N, where N-1 names the
+      first of the two in the fields' order (a decision maker before a `run_id`, the
+      alternatives before an owner); both builds store nothing. A `decision.outcome` that
+      sends no verdict over a stored `success` that is not a boolean but a value the field
+      takes (0, 1, `yes` or `no`) writes a row with neither `decision:success` nor
+      `decision:failure` on N, where N-1 tags it a failure for 0 and a success for the
+      others; a row either build writes is an ordinary row to the other. N-1 here holds
+      rule 1181; a build without it answers these writes as that rule says of its N-1.
+      `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_decision_review_revisions.py`,
+      `tests/unit/test_decision_revision.py` and `tests/unit/test_decision_narrowing.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 1208. **A narrowed caller's decision reads hold the request's store figures back** (no
       migration, no setting, no stored form, no wire field; `decision_targets.resolve_refs`,

@@ -54,6 +54,7 @@ from unittest import mock
 import numpy as np
 
 from bench import content_scale_corpus as corpus
+from bench import content_scale_rig as rig
 from bench.content_scale_gates import NEIGHBOUR_COUNTS
 from server.core import ch, content_directory, content_placement, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -783,7 +784,14 @@ def search_of(
 
     async def run() -> content_search.ContentAnswer:
         return await content_search.search(
-            ORG, list(namespaces), text, caller, limit=10, whole_org=whole_org, early=early
+            ORG,
+            list(namespaces),
+            text,
+            caller,
+            limit=10,
+            lexical_weight=rig.LEXICAL_WEIGHT,
+            whole_org=whole_org,
+            early=early,
         )
 
     return run
