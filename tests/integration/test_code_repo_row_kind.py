@@ -145,6 +145,15 @@ async def test_the_registry_answers_only_once_read(
     assert (org, "code-page") in {(c.org, c.namespace) for c in repos.configured_repos()}
 
 
+async def test_one_read_lists_the_registered_namespaces_of_each_org_asked(org: str) -> None:
+    await _add(org, "code-a")
+    await _add(org, "code-b")
+    absent = unique_org("row-kind")
+    found = await reg.registered_namespaces_of([org, absent])
+    assert found == {org: {"code-a", "code-b"}}
+    assert await CodeRepo().registered_repository_namespaces_of([]) == {}
+
+
 async def test_an_operator_entry_over_an_inactive_access_row_writes_a_fresh_one(org: str) -> None:
     # The entry's own token stays in the configuration, never in the access row.
     entry = dataclasses.replace(_entry(org, "code-entry"), github_token="entry-token")

@@ -743,6 +743,17 @@ namespace. The same reconcile publishes or deletes the head, and the erasure com
 when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume`
 does once recovery has stopped retrying it.
 
+Under either authority a removal the funnel refuses for a document written or deleted
+after the removal read it fails its step with `SpeakerDocumentsWrittenSince`, in the same
+steps: the removal's delete tombstones an address only at the version the removal read
+([removal records](decision-lineage.md#removal-records)), and under the Postgres authority
+the removal is refused before it writes a record over a head a write committed after its
+read. The same rows name the step and that kind, and the server log names the namespace.
+No reconcile applies: the recovery worker runs the step again, or
+`loom erasure-re-verify --id <id> --resume` does once recovery has stopped retrying it,
+and the step reads the address again and decides on what it reads there then. A step that
+fails with either kind counts as one of the erasure's five attempts.
+
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
 the record a page at a time, one kind of row after another (the run hashes 20 rows a
@@ -2089,6 +2100,9 @@ Under the Postgres authority a release whose removal the privacy removal funnel 
 over a head at a version ClickHouse does not hold fails that call of the runner with
 `SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
 the next pass; the same holds for the release of a row added from the identifier search.
+Under either authority a release whose removal the funnel refuses for a document written
+or deleted after the removal read it fails that call with `SpeakerDocumentsWrittenSince`,
+and its rows stay waiting the same way.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:

@@ -4769,6 +4769,15 @@ class OrgOps:
             await self._agent.call("org.domain.verify", body, **options),
         )
 
+    async def embedding_endpoint(
+        self, body: _ops.OrgEmbeddingEndpointBody | None = None, /, **options: Any
+    ) -> _ops.OrgEmbeddingEndpointOutput:
+        """`org.embedding_endpoint`."""
+        return cast(
+            "_ops.OrgEmbeddingEndpointOutput",
+            await self._agent.call("org.embedding_endpoint", body, **options),
+        )
+
     async def export_ontology(
         self, body: _ops.OrgExportOntologyBody | None = None, /, **options: Any
     ) -> _ops.NamespaceExportOntologyOutput:
@@ -4915,6 +4924,15 @@ class OrgOps:
         """`org.scim.revoke`."""
         return cast(
             "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
+        )
+
+    async def set_embedding_endpoint(
+        self, body: _ops.OrgSetEmbeddingEndpointBody | None = None, /, **options: Any
+    ) -> _ops.OrgEmbeddingEndpointOutput:
+        """`org.set_embedding_endpoint`."""
+        return cast(
+            "_ops.OrgEmbeddingEndpointOutput",
+            await self._agent.call("org.set_embedding_endpoint", body, **options),
         )
 
     async def set_identity_source(

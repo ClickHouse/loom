@@ -1,20 +1,20 @@
 """The keyed reads beside the point reads of `test_keyed_read_store_figures.py`: reads at
-keys, ids or a block's identity that prune by the names alone and judge the rows after,
-over memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the
-others below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`)
-and at a past time (`past_time.scope_filled`, `holders_at`, `key_of_id`), the upstream
-rule's ladder (`upstream_reads._ladder`, `pg_head_versions`), decision rows, records and
-run records (`records._in_scope`, `active_decision_records`, `_run_records`), working
-memory (`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's
-pair (`source_claims.document_pair`). The rows and bytes such a read takes grow with a row
-at the key its caller is not served, so a request whose label scope reads a label column
-holds its store figures back (`request_work.withhold_store_parts_under`). Under the plain
-filter the request holds them back in an org that may hold a labelled row
-(`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the
-parts merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow
-sorted beside it, which a read at any key there reads too. A read or a write that takes
-the rows whatever its caller reads, both names among them, holds them back in such an org
-as well.
+keys, ids or a block's identity that prune by the names alone and judge the rows after, over
+memory (`reads.kind_heads`, `rows_at_keys`, `heads_at_keys`, `actors_by_key` and the others
+below), its history (`history.list_history`, `versions_by_hashes`, `key_versions`) and at a
+past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `key_of_id`,
+`_authority_heads`), the upstream rule's ladder and change reads (`upstream_reads._ladder`,
+`pg_head_versions`, `changed_upstreams`), decision rows, records and run records
+(`records._in_scope`, `active_decision_records`, `_run_records`), working memory
+(`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
+(`source_claims.document_pair`). The rows and bytes such a read takes grow with a row at the
+key its caller is not served, so a request whose label scope reads a label column holds its
+store figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
+request holds them back in an org that may hold a labelled row
+(`request_work.withhold_store_parts_in`): a table sorts by namespace name, so once the parts
+merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow sorted
+beside it, which a read at any key there reads too. A read or a write that takes the rows
+whatever its caller reads, both names among them, holds them back in such an org as well.
 
 A defect these fail on: any of these reads whose request keeps its `ch` or `pg` figures
 under a scope that reads a label set of the shadow or leaves rows of the namespace out by
@@ -148,6 +148,15 @@ SERVED: dict[str, Read] = {
     "upstream ladder_versions_by_name": lambda ch: upstream_reads.ladder_versions_by_name(
         ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch
     ),
+    "upstream version_states": lambda ch: upstream_reads.version_states(
+        ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch
+    ),
+    "upstream keys_of_ids": lambda ch: upstream_reads.keys_of_ids(
+        ORG, NS, [MID], scope=WHOLE_NAMESPACE, ch=ch
+    ),
+    "upstream changed_upstreams": lambda ch: upstream_reads.changed_upstreams(
+        ORG, NS, {"k": datetime(2026, 1, 1, tzinfo=UTC)}, scope=WHOLE_NAMESPACE, limit=5, ch=ch
+    ),
     "records key_row_facts": lambda ch: records.key_row_facts(
         ORG, NS, [DECISION_KEY], scope=WHOLE_NAMESPACE, ch=ch
     ),
@@ -194,6 +203,9 @@ SERVED: dict[str, Read] = {
 PG_SERVED: dict[str, Read] = {
     "upstream pg_head_versions": lambda ch: upstream_reads.pg_head_versions(
         ORG, NS, ["k"], scope=WHOLE_NAMESPACE
+    ),
+    "past bounds_and_heads' Postgres heads": lambda ch: past_time._authority_heads(
+        ORG, NS, [KEY], WHOLE_NAMESPACE
     ),
 }
 
@@ -478,6 +490,7 @@ async def test_the_postgres_authority_holds_served_reads_back_by_the_scope(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", no_heads)
+    monkeypatch.setattr(pg_memory, "key_heads_by_name", no_heads)
     monkeypatch.setattr(pg_memory, "holds_readable_fact", no_fact)
     monkeypatch.setattr(pg_memory, "guidance_heads_in", no_heads)
     monkeypatch.setattr(pg_memory, "head_versions_at_keys", _nothing)

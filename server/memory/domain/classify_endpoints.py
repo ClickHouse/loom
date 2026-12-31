@@ -23,7 +23,7 @@ from server.settings import settings
 from server.settings.catalog import ascii_host, is_bare_host, url_host
 
 
-def _one_host(url: str) -> tuple[str, SplitResult | None, str]:
+def one_host(url: str) -> tuple[str, SplitResult | None, str]:
     """(refusal, parts, host): `url` as `urlsplit` parts and the one host httpx (the
     gateway check, the model call) and `urlsplit` (the off-gateway call,
     `webhooks.pinned_target`) both read, as `ascii_host` spells it. Refused when they
@@ -54,7 +54,7 @@ def classify_route(url: str) -> tuple[str, bool]:
     url = url.strip()
     if not url:
         return "", False
-    refusal, parts, host = _one_host(url)
+    refusal, parts, host = one_host(url)
     if parts is None:
         return refusal, False
     # The call drops them, and namespace.get would hand the credential back.

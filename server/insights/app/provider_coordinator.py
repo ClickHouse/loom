@@ -8,6 +8,7 @@ from uuid import UUID
 
 from server.core import embedding_space, instances
 from server.core.secrets_at_rest import seal, unseal
+from server.core.token_counter import TokenCounter
 from server.insights.app.provider_barrier import (
     SHUTDOWN_RETIRE_S,
     acknowledge_drain,
@@ -18,7 +19,7 @@ from server.insights.app.provider_barrier import (
 from server.insights.app.provider_credentials import open_configuration
 from server.insights.app.provider_rebuild_backend import ClickHouseRebuildBackend
 from server.insights.app.provider_rebuild_runner import Write, run_rebuild_step
-from server.insights.app.provider_rebuild_target import rebuild_target
+from server.insights.app.provider_rebuild_target import rebuild_target, target_space
 from server.insights.app.provider_runtime import environment_embedding
 from server.insights.domain.provider_setup import pending_configuration
 from server.insights.domain.provider_views import RebuildView
@@ -57,6 +58,26 @@ def _target(row: dict[str, Any]) -> tuple[Any, tuple[str, str, int, str, bool]]:
         embedding.base_url,
         embedding.send_dimensions,
     )
+
+
+async def queued_target() -> tuple[str, str, TokenCounter] | None:
+    """The embedding space a queued or running model change moves to, the model label its
+    rows are stored under and its target embedder; None when no change is pending, for a
+    target no embedding route can stand in for (bedrock, gemini), and for one whose
+    target cannot be built (its run fails on it). An org's embedding route is verified for
+    it too, so a verified route serves the change's rebuild."""
+    candidate = pending_configuration(await configurations())
+    if candidate is None or candidate["state"] == "failed":
+        return None
+    try:
+        setup, identity = _target(candidate)
+        provider, model, dim, _, _ = identity
+        if provider in ("bedrock", "gemini"):
+            return None
+        target = rebuild_target(identity, setup).target
+    except (ValueError, RuntimeError, KeyError):
+        return None
+    return target_space(identity), embedding_space.served_label(provider, model, dim), target
 
 
 async def _freeze_recipe(

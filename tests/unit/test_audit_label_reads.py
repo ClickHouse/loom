@@ -153,10 +153,10 @@ async def test_a_read_of_heads_by_id_notes_the_heads_it_serves(
         reach_removed=[REMOVAL],
     )
 
-    async def heads(*_: Any, **__: Any) -> dict[str, memory_repo.MemoryRow]:
-        return {MEMORY_ID: _memory(), OTHER_ID: removed}
+    async def stored(*_: Any, **__: Any) -> list[memory_repo.MemoryRow]:
+        return [_memory(), removed]
 
-    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(reads, "_clickhouse_rows_by_ids", stored)
     _scope(
         monkeypatch,
         LabelScope(targets=(TARGET,), shadows={SHADOW: (READ_SET,)}, unheld={TARGET: (REMOVAL,)}),
