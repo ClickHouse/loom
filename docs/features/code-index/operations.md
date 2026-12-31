@@ -1114,6 +1114,11 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 Over MCP a `code.search` reply lists places unless the call passes
 `bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
+Use places to locate code. When an answer depends on the order of checks,
+a return value or an exception, use `bodies: "auto"` to request source.
+This can cost more tokens. If you already know the file and line range,
+request just the missing lines with `code.read`.
+
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind` and a `reason`.
 It normally shows up to two matching `lines` of at most 120 characters each.
 
@@ -1155,6 +1160,13 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   ordinary matches. If a Python function sets a default from another argument
   and later rejects a combination of the two, naming both arguments can put
   the default and the exception in the same excerpt. Both must fit.
+- When a Python class outline and the next result repeat a method signature,
+  MCP can show the method body once. After a call with a path argument,
+  a question can ask both what a later call shows and what value a field
+  will have. If the method assigns that field and its indexed span
+  reaches the end of the class, its body can
+  take the space of other outlines and secondary matches. The class keeps
+  its declaration and every result keeps its location.
 - When a Python docstring leaves a branch cut off, the excerpt can instead
   show all nonblank lines after the docstring in the indexed span. It keeps
   matching documentation. A signature match with default values stays
