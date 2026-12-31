@@ -2671,24 +2671,39 @@ it, so the write stores only what such a record can carry:
   versions of its key alone. A write of one whose label, joined with that of the version
   of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
   `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
-  curated document's import, `memory.move`, each setting `MemorySetInput._kind_row`,
-  judged by the type a classify hook gives) is refused 422 `label_too_wide` with
-  `cause: record` and `limit: 0`, naming the label's namespaces
-  (`write._set_fetch_existing`). So is one a held restatement makes a kind's row by
-  keeping the held head's type (`_as_held`), judged again by its final type and tags, and
-  a revision or a restore of one stored in the shadow, naming none
-  (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its source's type
-  and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`, a copy
-  rule's run) whose own label names a namespace or a person is refused too, naming them
-  (`labels.label_for_copy`). It is judged by the source row the caller is served and the
-  label the copy computes, before the destination is read, so the refusal says nothing of
-  what the destination holds; a copy rule's run reports the row `refused` with
+  curated document's import, `memory.move`, a correction plan's item, a kept row's
+  disclosure copy, each setting `MemorySetInput._kind_row`, judged by the type a classify
+  hook gives) is refused 422 `label_too_wide` with `cause: record` and `limit: 0`, naming
+  the label's namespaces (`write._set_fetch_existing`). So is one a held restatement makes a
+  kind's row by keeping the held head's type (`_as_held`), judged again by its final type
+  and tags, and a revision, a `memory.amend` or a restore of one stored in the shadow,
+  naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy keeps its
+  source's type and tags, so a copy of such a row (`memory.copy_to`, `memory.cross_promote`,
+  a copy rule's run) whose own label names a namespace or a person is refused too, naming
+  them (`labels.label_for_copy`). It is judged by the source row the caller is served and
+  the label the copy computes, before the destination is read, so the refusal says nothing
+  of what the destination holds; a copy rule's run reports the row `refused` with
   `kind_row_apart` ([copy rules](./copy-rules.md#refusals-and-failures)). A correction
-  plan's item, a disclosure's copy of a kept row and `namespace.restore` judge no kind's
-  row and still store one there when its label is stored apart. Such a row pairs with no
-  record, and the key's records stay paired with its versions under the target, so a
-  redaction of the target version a record was written with purges the record even while
-  the row in the shadow states its text.
+  plan's item and a disclosure write under their row's type and tags: the plan's check
+  refuses the plan, and its accept records the item `refused`
+  ([corrections](corrections.md#checks-at-submission)); the disclosure's preview and confirm
+  are refused, a kept row's copy and a labelled row rewritten in place alike, and so is a
+  request for a kept row's publication ([disclosure](#disclosure)). Which applies turns on
+  whether the caller reads the row. A write the caller makes to publish a row it reads (a
+  share, a disclosure, a request for its publication) is refused, since the refusal tells it
+  nothing it does not read. A maintenance write and `governance.declassify`, whose caller
+  may not read the row, rewrite it in place with its text unchanged: a touch, a verify, an
+  unpin, an item re-point (`labels._repoint_rows`), and a declassification that leaves a
+  namespace in such a row's label ([declassify](#declassify)), where a refusal would tell
+  its caller the type of a row it may not read. A curator draft's promotion and rewrite
+  write a `semantic` row only where the reviewer is served no live row, so they store no
+  kind's row. `memory.consolidate` stores a summary under its last member's type and its
+  members' tags, in the shadow when a member is labelled, and `namespace.restore` writes a
+  snapshot's rows under the names they were stored under: neither judges a kind's row, so
+  each can still store one there. Such a row pairs with no record, and the key's records
+  stay paired with its versions under the target, so a redaction of the target version a
+  record was written with purges the record even while the row in the shadow states its
+  text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.
@@ -6303,6 +6318,10 @@ sends one. Its checks run in order, and each refusal names no item and stores no
    otherwise, since no share, disclosure or publication request removes such an entry.
 6. No version it replaces under the other name is one a person pinned or verified: 423
    `LOCKED`, as `memory.set` over such a version answers (`protection_gate.refuse_early`).
+7. The row is no decision's or other kind's row (`labels.is_kind_row`): a kept row lies in
+   the shadow, where a revision of one is refused 422 `label_too_wide`, cause `record`,
+   naming no namespace ([typed records](#typed-records)), so its label view offers no
+   Share.
 
 The shared row is the kept row's next version, with the same items and namespace entries
 and without the kept entry: its label set is stored before it, and it is served to every
@@ -6488,25 +6507,29 @@ content it did not write, and the selection's writer filter and a listed row's `
 on naming who wrote it. It is not atomic across rows: a row that fails stops the confirm
 and leaves the rows before it declassified, and a row that changed after the confirm's
 selection was read, or a document another write holds at that moment, is left as it was,
-so `declassified` counts fewer rows than `count` and the next dry run shows it. A row
-counts as rewritten once its new version is stored. A memory row's version under the other
-name that fails to retire is logged and left, and the confirm goes on: reads resolve the
-two names by the version served. A later confirm that selects such a version, older than
-the key's live one under the other name, retires it as the write over it would have and
-counts it as not rewritten. A moved memory row whose embedding fails to queue stops the
-confirm, counted as rewritten; a document the move refuses for any reason but another
-write holding it stops the confirm with nothing of it changed. A failed relabel of a row's
-vectors or chunks, or of the rows a document owns, is logged and leaves them under the old
-label, which serves fewer readers. The confirm writes one `governance.declassified` audit
-row (the id of each row it wrote, by kind, a digest of the selector, counts, never a
+so `declassified` counts fewer rows than `count` and the next dry run shows it. A decision's
+or another kind's memory row whose new label still names a namespace is rewritten in the
+shadow as any row is, its text unchanged, as a touch, a verify, an unpin and an item
+re-point write such a row's versions there ([typed records](#typed-records)): the confirm's
+answer never depends on the type of a row its caller may not read. Once the drop empties its
+label it moves to the target, beside its record. A row counts as rewritten once its new
+version is stored. A memory row's version under the other name that fails to retire is
+logged and left, and the confirm goes on: reads resolve the two names by the version served.
+A later confirm that selects such a version, older than the key's live one under the other
+name, retires it as the write over it would have and counts it as not rewritten, a
+decision's or another kind's included. A moved memory row whose embedding fails to queue
+stops the confirm, counted as rewritten; a document the move refuses for any reason but
+another write holding it stops the confirm with nothing of it changed. A failed relabel of a
+row's vectors or chunks, or of the rows a document owns, is logged and leaves them under the
+old label, which serves fewer readers. The confirm writes one `governance.declassified`
+audit row (the id of each row it wrote, by kind, a digest of the selector, counts, never a
 title) and a widening governance journal record for the rows it wrote (counts alone: the
 ids, up to `declassify_rows_max`, are more than a journal record holds), also when a later
-row failed, each counting those rows, and only then lowers the estimates, a failure of
-which is logged. A journal record that fails leaves the rows rewritten, logged and counted
-as any widening record written after its change is, so the confirm still answers what it
-wrote, or the refusal that stopped it. A reader of the target is named the namespaces the
-audit row holds in `dropped` only where it reads them, with the others counted in
-`dropped_hidden`
+row failed, each counting those rows, and only then lowers the estimates, a failure of which
+is logged. A journal record that fails leaves the rows rewritten, logged and counted as any
+widening record written after its change is, so the confirm still answers what it wrote, or
+the refusal that stopped it. A reader of the target is named the namespaces the audit row
+holds in `dropped` only where it reads them, with the others counted in `dropped_hidden`
 ([reading the trail](../features/observability/audit.md#reading-the-trail)). The selection
 and the reviewed confirm's read of the audit log decide what a confirm does, so they read
 with the decision settings and sequential consistency. The lists decide nothing and read
@@ -6518,8 +6541,8 @@ live row of the target and its shadow, and the rows and bytes it reads grow with
 label sets it neither lists nor counts. A declassification therefore holds the request's
 store figures back before its first statement where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`): its `Server-Timing` carries no `ch` or `pg` part
-and its ledger row no statement figures. In an org with no label set and no removal entry
-it keeps them.
+and its ledger row no statement figures. In an org with no label set and no removal entry it
+keeps them.
 
 With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
 target's Declared complete writes of that run reviewed as they are, which rewrites
@@ -6692,22 +6715,33 @@ The confirm then writes:
   (`declassify.drop_items`), its namespace entries and removals kept, its item set
   dropped; once the label names nothing, it moves from the shadow to the target, and the
   target's webhooks are sent `memory.revised` when the key's version there is live or is
-  the deletion the row's revision left unannounced, else `memory.written`;
+  the deletion the row's revision left unannounced, else `memory.written`. A decision's or
+  another kind's row whose label, without its item set, still names a namespace would
+  stay in the shadow, and is refused at the preview and the confirm, as a kept row's copy
+  is (below); the rewrite leaves one that became such a row since the read, and the
+  confirm is refused 409 `preview_changed`;
 - a kept row: a copy into the target over `memory.set`'s path with neither its items nor
   its kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own
-  name, where the copy is its next version. The copy declares the row's class where that
-  is `external`, `imported` or `derived`, and `imported` for a row that stores none, so
-  text its publisher did not state stays marked. The copy of an `extracted` or `observed`
-  row carries a trace prefix that implies the class and names nothing; any other copy
-  carries no trace, since its new readers may not be served what a trace names. The copy
-  of a profile built under agent `-` keeps its trace in the row's own target:
-  `memory.redact` of a memory there finds the profiles built from it by the ids the trace
-  names. It finds no copy in another target or in the target's shadow. A copy that merges
-  into a row of the target that states the value already stores nothing, and the confirm
-  is refused 409 `already_stated`, with nothing recorded. A value whose text the read did
-  not carry cannot be copied as it is: once the checks above pass, the preview and the
-  confirm refuse it 422;
+  name, where the copy is its next version. A decision's or another kind's row whose copy
+  would be stored there is refused 422 `label_too_wide` with `cause: record`, naming the
+  label's namespaces; the row is not copied and no disclosure is recorded, since its typed
+  record is stored in the namespace ([typed records](#typed-records)). Once the checks
+  above pass, the preview and the confirm refuse the row they read, before the confirm
+  stores anything; the copy's write judges again the version of the key it is served, so a
+  confirm over a kept version that moved since the read is refused there, leaving the item
+  set its record would have named stored and named by nothing. The copy declares the row's
+  class where that is `external`, `imported` or `derived`, and `imported` for a row that
+  stores none, so text its publisher did not state stays marked. The copy of an
+  `extracted` or `observed` row carries a trace prefix that implies the class and names
+  nothing; any other copy carries no trace, since its new readers may not be served what a
+  trace names. The copy of a profile built under agent `-` keeps its trace in the row's
+  own target: `memory.redact` of a memory there finds the profiles built from it by the
+  ids the trace names. It finds no copy in another target or in the target's shadow. A
+  copy that merges into a row of the target that states the value already stores nothing,
+  and the confirm is refused 409 `already_stated`, with nothing recorded. A value whose
+  text the read did not carry cannot be copied as it is: once the checks above pass, the
+  preview and the confirm refuse it 422;
 - a new write: stored in the target with neither the items nor a kept entry. A write that
   merges into a row the target already states stores nothing, and its confirm is refused
   409 `already_stated` as a copy's is. A write sent with `proposed` is refused 422
@@ -6762,9 +6796,14 @@ target it was computed for, set exactly when `can_disclose` is; and `can_share`,
 person of a kept row of their own in a target's shadow who writes the target, while its
 items are within `write_label_max_items`. A row carrying an audience person entry offers
 neither, and so does a row whose target's writer check cannot be read, which is still
-served whole; the writer check marks nothing there. The drawer offers Publish from
-`can_disclose`, never from `whoami.declassifies`, which keys on the label namespaces a
-per-item label does not carry.
+served whole; the writer check marks nothing there. A decision's or another kind's row the
+disclosure would store apart offers no `can_disclose`, since its disclosure is refused
+([disclosure](#disclosure)), and no `can_request_publication`; a decision's or another
+kind's row offers no `can_share` either, since a share revises it in its shadow, which is
+refused ([typed records](#typed-records)). A kept row that offers neither Share nor
+Request publication shows no kept line and no publication request in the drawer, one an
+earlier build opened included. The drawer offers Publish from `can_disclose`, never from
+`whoami.declassifies`, which keys on the label namespaces a per-item label does not carry.
 
 ### Publication requests
 
@@ -6799,25 +6838,28 @@ A `dry_run` stores nothing and answers the holders and the open or last request 
 target. Only a dry run may leave `target` out, which answers the last
 request to any target and, while it is open, who could publish the row to its target now,
 as the drawer reads it for a row kept in a personal collection, which has no target of its
-own. A row any other caller sends is answered `found: false`, as
-a missing row is, and a row carrying an audience person entry is refused
-`audience_person_entry`. A request opens only once every live replica runs migration 493
-(`machines.require_fleet`); until then the call is refused 503 `rollout_incomplete`, after
-its dry run is answered. One request is open per row and target: its id derives from the
-row, the target, the version and the row's last request there, so two calls that read the
-same last request store one request, which Postgres inserts once and ClickHouse keeps once
-under its sort key, and a request asked again after it closed is a new one. ClickHouse stores
-an open request at the lowest version and each close at its insert time, so the second of
-those calls, landing after a holder declined or published the request, never opens it again.
-A call on the version an open request names, when the people who could publish it are no
-longer those the request names, withdraws it and opens a new one naming them, so no request
-is left naming only people who cannot act on it; the drawer offers **Request publication…**
-then. A call that finds the row's open request on another version than the row's, which a
-path that closes none leaves open (a rollback that brings back another version, a
-withdrawal that failed), answers it as withdrawn, so the drawer offers **Request
-publication…** again. Only a call that opens the next request, past every refusal, closes it
-as `withdrawn` first: a dry run stores nothing, and until then a holder's Requests list or
-worklist closes it (below), so its holders stop counting it.
+own. A row any other caller sends is answered `found: false`, as a missing row is, a row
+carrying an audience person entry is refused `audience_person_entry`, and a kept
+decision's or another kind's row whose copy would be stored apart is refused 422
+`label_too_wide` with `cause: record`, its dry run too, since no holder could publish it
+(`disclosure.kind_disclosure_refusal`), in words that say no request was opened
+(`publish_requests.KIND_ROW_REQUEST_TEXT`). A request opens only once every live replica
+runs migration 493 (`machines.require_fleet`); until then the call is refused 503
+`rollout_incomplete`, after its dry run is answered. One request is open per row and target:
+its id derives from the row, the target, the version and the row's last request there, so
+two calls that read the same last request store one request, which Postgres inserts once and
+ClickHouse keeps once under its sort key, and a request asked again after it closed is a new
+one. ClickHouse stores an open request at the lowest version and each close at its insert
+time, so the second of those calls, landing after a holder declined or published the
+request, never opens it again. A call on the version an open request names, when the people
+who could publish it are no longer those the request names, withdraws it and opens a new one
+naming them, so no request is left naming only people who cannot act on it; the drawer
+offers **Request publication…** then. A call that finds the row's open request on another
+version than the row's, which a path that closes none leaves open (a rollback that brings
+back another version, a withdrawal that failed), answers it as withdrawn, so the drawer
+offers **Request publication…** again. Only a call that opens the next request, past every
+refusal, closes it as `withdrawn` first: a dry run stores nothing, and until then a holder's
+Requests list or worklist closes it (below), so its holders stop counting it.
 
 A request names one version of the row: `loom.publication_requests` (Postgres under its
 authority) holds the shadow, the memory id, the label set, the content hash, the target,
@@ -6920,20 +6962,23 @@ later list. The worklist leaves out a declined request whose row `memory.publish
 answers `found: false`, which no new request can settle: the row's live head in its shadow
 is not kept for its person, is one that person's label scope leaves out, or is gone; a read
 by id answers the live head of its id in the row's target, which is not older; or the row's
-namespace is soft-deleted, where an op addressed by an id finds no id. A share leaves a head
-that is not kept, and so does a disclosure's copy that replaced the kept row. The person's
-own disclosure of a kept row whose label names no namespace keeps the row and stores its
-copy in the row's target under its id. A declined request whose row's id is live in a second
-namespace its person reaches, as `namespace.restore` leaves it, is listed, though the op
-answers `found: false`: the list reads one namespace. The list reads one head of an id in
-each name, the newest: where a restore under another agent left an id under two keys of one
-name, and the newest of them is a head the person's label scope leaves out, the op reads on
-to the older head, which the list does not. Under the Postgres authority a close updates
-only a request still open; in ClickHouse it stores a new version of each request it reads
-open just before. The person's drawer shows the request's state from one dry run of the
-row's own target, with beside it one naming no target, whose request it shows too when that
-names another target; a row kept in a personal collection, which has no target of its own,
-reads the second alone. The worklist of a request's target lists it as
+namespace is soft-deleted, where an op addressed by an id finds no id. It leaves out, too, a
+declined request on a decision's or another kind's row whose disclosure would store it
+apart, which `memory.publish_request` refuses: judged on the head it read
+(`disclosure.kind_disclosure_refusal`), a row the person's label scope admits. A share
+leaves a head that is not kept, and so does a disclosure's copy that replaced the kept row.
+The person's own disclosure of a kept row whose label names no namespace keeps the row and
+stores its copy in the row's target under its id. A declined request whose row's id is live
+in a second namespace its person reaches, as `namespace.restore` leaves it, is listed,
+though the op answers `found: false`: the list reads one namespace. The list reads one head
+of an id in each name, the newest: where a restore under another agent left an id under two
+keys of one name, and the newest of them is a head the person's label scope leaves out, the
+op reads on to the older head, which the list does not. Under the Postgres authority a close
+updates only a request still open; in ClickHouse it stores a new version of each request it
+reads open just before. The person's drawer shows the request's state from one dry run of
+the row's own target, with beside it one naming no target, whose request it shows too when
+that names another target; a row kept in a personal collection, which has no target of its
+own, reads the second alone. The worklist of a request's target lists it as
 `publication_requested` to its holders. The worklist of the namespace that keeps the row
 lists it, once declined, as `publication_declined` to its person, whichever target it names
 (`publish_requests.declined_waiting`). Asking again for the same row and target takes a

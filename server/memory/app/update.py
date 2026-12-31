@@ -702,7 +702,7 @@ def _update_embedding_row(
 def _refuse_unrevisable(input: Any, existing: MemoryRow, *, op: str) -> None:
     """The checks a revision of `existing` runs before it reads or writes anything more: a
     kind's or a decision's row stored in a derived shadow, which a previous build, a
-    correction plan's item, a disclosure's copy or namespace.restore stored there
+    memory.consolidate summary or namespace.restore stored there
     (`labels.refuse_kind_row_in_shadow`, the revision's tags judged), a lock on its value,
     an expired row revised without `revive`, a stale hash precondition."""
     tags = _revised_tags(input, existing)
