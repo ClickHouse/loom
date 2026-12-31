@@ -237,7 +237,9 @@ async def jit_provision_for_email(
         ) as held:
             if not held:
                 log.warning("oidc jit: sign-up of %r in %s still running elsewhere", ident, org)
-                raise login.SignInUnavailable
+                raise login.SignInUnavailable(
+                    "the sign-up of this address is still running elsewhere"
+                )
             return await _provision_jit(
                 org,
                 ident,
@@ -253,10 +255,10 @@ async def jit_provision_for_email(
         log.warning(
             "oidc jit: sign-up of %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
         )
-        raise login.SignInUnavailable from e
+        raise login.SignInUnavailable(f"the store did not answer ({type(e).__name__})") from e
     except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: sign-up of %r in %s failed: %s", ident, org, e, exc_info=True)
-        raise login.SignInUnavailable from e
+        raise login.SignInUnavailable(f"the sign-up failed ({type(e).__name__})") from e
 
 
 async def finish_unfinished_account(email: str, *, org: str = "", platform_org: str = "") -> None:
@@ -289,10 +291,10 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         log.warning(
             "oidc jit: finishing %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
         )
-        raise login.SignInUnavailable from e
+        raise login.SignInUnavailable(f"the store did not answer ({type(e).__name__})") from e
     except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: finishing %r in %s failed: %s", ident, org, e, exc_info=True)
-        raise login.SignInUnavailable from e
+        raise login.SignInUnavailable(f"finishing the account failed ({type(e).__name__})") from e
 
 
 @pg_registry.landing()

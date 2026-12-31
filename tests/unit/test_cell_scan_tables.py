@@ -229,6 +229,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_record_versions",
         "loom.memory_records",
         "loom.memory_reinforcement",
+        "loom.memory_folds",
         "loom.memory_schema_fields",
         "loom.memory_schemas",
         "loom.memory_served_daily",

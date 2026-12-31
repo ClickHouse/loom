@@ -13,8 +13,9 @@ versions and named in one refusal, which counts the names past the bound on list
 mirrored copy in its namespace's mirror and an inactive source's document are sealed under
 their own sources; the shard heads answer as their Postgres twins; the sync consumer's
 members read the same, a head with no source id left out; a copy verified is not run again,
-one stopped before it verified copies again from the start, and one that built fewer rows
-than main holds or a shard that holds other rows does not verify."""
+one stopped before it verified copies again from the start, one refused under one served
+model copies under the next, and one that built fewer rows than main holds or a shard that
+holds other rows does not verify."""
 
 from __future__ import annotations
 
@@ -622,6 +623,53 @@ async def test_a_stopped_copy_copies_again_from_the_start(
     entry = await _entry(org)
     assert set((await _versions(entry, "heads")).values()) == {1}
     assert set((await _versions(entry, "segments")).values()) <= {1, 2, 3}
+
+
+async def test_a_namespace_refused_under_one_served_model_copies_under_the_next(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace refused under one served model keeps that model in its
+    directory row, so a run after the served embedder changed reads main under the old
+    model and refuses again. Main keeps doc://both's chunks under the served model and
+    another, and doc://served's under the served model alone: a run under the other model
+    copies doc://both and refuses doc://served; the next run, under the served model,
+    copies both, and no vector of the other model stays on the shard."""
+    org = unique_org("cutover-model")
+    v = time.time_ns()
+    texts = {uri: f"text of {uri}\nkept by main\n" for uri in ("doc://both", "doc://served")}
+    for uri, text in texts.items():
+        await _main_version(org, uri, v, text, revision=1)
+        await _main_head(org, uri, v, text, revision=1, chunks=v)
+    both = texts["doc://both"]
+    await _main_chunks(org, "doc://both", v, both, revision=1, model="other-model")
+    served = settings.content_provider_model()
+    parsed = parse_prefix_label(served)
+    assert parsed is not None
+    other = f"prefix:{parsed[0]}:other-model"
+
+    with monkeypatch.context() as m:
+        m.setattr(type(settings), "content_provider_model", lambda _self: other)
+        refusal = "do not hold their text, 1 in all: 'doc://served'$"
+        with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
+            await content_cutover.cutover_namespace(org, NS)
+    assert not await store.done(org, NS)
+    [entry] = await content_directory.org_entries(org, [NS])
+    assert entry.models == (other,)
+    model_sql = (
+        "SELECT DISTINCT model FROM vectors "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+    )
+    assert [r["model"] for r in await _shard_rows(entry, model_sql)] == [other]
+
+    assert await content_cutover.cutover_namespace(org, NS)
+    assert await store.done(org, NS)
+    [entry] = await content_directory.org_entries(org, [NS])
+    assert (entry.models, entry.retired) == ((served,), ())
+    assert [r["model"] for r in await _shard_rows(entry, model_sql)] == [served]
+    assert set(await _versions(entry, "heads")) == {
+        (doc_address("doc://both"), v),
+        (doc_address("doc://served"), v),
+    }
 
 
 @pytest.mark.parametrize("left_out", ["vectors", "segments"])

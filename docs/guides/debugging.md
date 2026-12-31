@@ -49,10 +49,11 @@ delete of one version of a key of a searchable type (`memory.delete_version`, an
 deletes `memory.apply` and `memory.set_from_messages` make at the version they read), whose
 put-back of the chunks that version shares reads rows the caller may not be served, for a
 blacklist sweep (`blacklist.sweep`, or `blacklist.add` with `sweep`), which also removes
-matches its caller cannot read, for a request narrowed to a user or a session that resolves
-a document's `decisions:` entries or reads the decisions a document names, whose reads take
-other users' decision rows or records at the key ([decision
-states](../architecture/decision-lineage.md#a-decisions-version-and-digests)), and for
+matches its caller cannot read, for a request whose read scope is narrowed to a user or a
+session, by an audience, or does not resolve, whatever it reads, the MCP primer of a token
+narrowed to a user or a session included, since the granules it reads hold other users'
+rows beside its own ([the request
+ledger](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and for
 `cost.summary` with `compute` among its `measures`,
 as a second guard behind the private work its compute read runs as, should a statement of
 that read count on the request: what it leaves out is the figures of the summary's ledger
@@ -112,13 +113,14 @@ header, and a request that reads below the whole namespace (a token pinned to a 
 an `own_user` or `own_session`
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
 [marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
-ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
-request and of a marked one carries the same figures as `out_provider_wait_ms`, `out_ch_*`,
-`out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+ledger row of a request that reads the whole namespace, over HTTP or MCP, and of a marked
+one carries the same figures as `out_provider_wait_ms`, `out_ch_*`, `out_pg_statements`,
+`out_pg_elapsed_ms` and `out_pg_wait_ms`. A narrowed op request is a held one (below); a
+narrowed `/v1/me/*` request only drops the two parts, and its row keeps the figures.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list`, instruction-file refs, `memory.delete_version`, a version delete,
-a blacklist sweep, a narrowed caller's decision reads, a compute summary, a label scope,
+a blacklist sweep, a narrowed read scope, a compute summary, a label scope,
 or a read, a scan (of a
 namespace's range too: `memory.changes`, `namespace.history_coverage`, the history
 start a document read at a past time reports), a knowledge write by address or a
