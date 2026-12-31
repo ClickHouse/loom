@@ -45,7 +45,10 @@ The legs (`--leg`, every one of the rung's by default):
   share of `gates.FILTERED_SHARES`, readers granted groups beside the namespace-wide
   documents until their rows are within 5% of f, as many draws as the share needs (rung L's
   count at the narrowest, from the model file); each draw's readable share as the server
-  counts it, and the rows its IVF records scan for recall 0.95.
+  counts it, and the rows its IVF records scan for recall 0.95. A share that no grant of
+  whole groups reaches is recorded as such and the leg goes on. Each share's draws are saved
+  as they are measured, and how far the directory deal follows topic is recorded beside them
+  (`directory_deal`).
 - latency, at H1: whole-org searches at each thread count of `gates.HOSTED_THREADS`; each
   keyed round's GETs and times with the shards' caches dropped and warm, read from every
   replica's query log by the tables each statement reads, the postings ranges from searches
@@ -74,10 +77,9 @@ The legs (`--leg`, every one of the rung's by default):
   query drawn the same way, beside K neighbour orgs, each in a process of its own keeping
   `--neighbour-concurrency` whole-org searches running over a share of the held-out
   queries of its own (`share`), for K = 0 and each of `gates.NEIGHBOUR_COUNTS`.
-A search's reader reads every group of the fixed layout, so all of each namespace in it,
-and in the two namespaces it reads through grants alone, dealt in proportion and by
-directory, the groups of the same numbers, at least the narrowest share the design serves
-of their groups (`Run.caller`).
+A search's reader is granted groups 0 to N - 1, N the fixed layout's group count or
+`gates.NARROWEST` of a granted namespace's groups, whichever is larger: every group of a
+fixed namespace and a narrow slice of the proportional and directory ones (`Run.caller`).
 
 The results are saved after the load, each checkpoint and each leg, so a run that fails
 keeps what it measured. On the way out, whether the run ended or failed, it logs its spend,
@@ -146,6 +148,9 @@ REPLICAS_POLL_S = 5.0
 # fixed count, which it reads whole.
 GRANTED = (DIRECTORY, PROPORTIONAL)
 WHOLE_READ = tuple(ns for ns in load.NAMESPACES if ns not in GRANTED)
+# The directory namespace's first groups, whose documents are counted by directory: a sample
+# as uniform as the digest that deals directories to groups (`directory_deal`).
+DEAL_SAMPLE = 4096
 FAILED_PAUSE_S = 1.0  # a neighbour's wait after a failed search
 NEIGHBOUR_POLL_S = 0.5  # how often the victim checks its neighbours have started
 PROGRESS_S = 60.0
@@ -205,10 +210,11 @@ def refusal(args: argparse.Namespace) -> str | None:
     if args.corpus == "real":
         if not args.texts:
             return "a real corpus is read from --texts"
-        # Every leg reads the directory layout, the filtered leg's draws and the other
-        # legs' reader alike, so every real run needs its documents' paths.
+        # The load deals the directory namespace for every leg, by each document's path: one
+        # with none, read here, refuses the run rather than stopping its load partway.
         try:
-            next(texts(Path(args.texts)), None)
+            for _ in texts(Path(args.texts)):
+                pass
         except (OSError, ValueError) as e:
             return str(e)
     if args.corpus == "generator":
@@ -353,15 +359,13 @@ async def real_source(
     if len(queries) < count:
         raise SystemExit(f"{path} holds {len(queries)} documents to hold out, {count} needed")
 
-    async def documents(
-        taken: list[tuple[int, list[str]]], directories: dict[int, str]
-    ) -> list[corpus.Document]:
-        flat = [c for _, chunks in taken for c in chunks]
+    async def documents(taken: list[tuple[int, list[str], str]]) -> list[corpus.Document]:
+        flat = [c for _, chunks, _ in taken for c in chunks]
         vectors = await embedded(embedder, flat, concurrency)
         docs, at = [], 0
-        for i, chunks in taken:
+        for i, chunks, directory in taken:
             found = vectors[at : at + len(chunks)]
-            docs.append(corpus.Document(i, -1, found, tuple(chunks), directory=directories[i]))
+            docs.append(corpus.Document(i, -1, found, tuple(chunks), directory=directory))
             at += len(chunks)
         return docs
 
@@ -372,9 +376,9 @@ async def real_source(
             if not read:
                 raise SystemExit(f"{path} ran out with {left:,} documents to load")
             left -= len(read)
-            if taken := [(i, chunk_texts(t, embedder)) for i, t, _ in read if wanted(i)]:
-                directories = {i: d for i, _, d in read}
-                yield Batch(taken, functools.partial(documents, taken, directories))
+            if taken := [(i, chunk_texts(t, embedder), d) for i, t, d in read if wanted(i)]:
+                chunks = [(i, c) for i, c, _ in taken]
+                yield Batch(chunks, functools.partial(documents, taken))
 
     return Source(fits.SELF_HOSTED, queries, batches)
 
@@ -409,6 +413,11 @@ class Run:
     # as loaded; and its rows that landed.
     group_rows: dict[str, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
     wide_rows: Counter[str] = field(default_factory=Counter)
+    # The directory namespace's documents by directory, in each of its first `DEAL_SAMPLE`
+    # groups.
+    directories: dict[int, Counter[str | None]] = field(
+        default_factory=lambda: defaultdict(Counter)
+    )
     rows: Counter[str] = field(default_factory=Counter)
     points: Points = field(default_factory=list)
     io_pool: int = 0  # the search service's `max_io_thread_pool_size`, for the latency leg
@@ -418,11 +427,13 @@ class Run:
 
     @functools.cached_property
     def caller(self) -> frozenset[bytes]:
-        """The latency and org legs' reader: every group of the fixed layout, so all of a
-        namespace in it, and in each namespace read through grants the groups of the same
-        numbers, at least `gates.NARROWEST` of its groups, beside its namespace-wide
-        documents: the narrowest share the design serves. All of such a namespace's groups
-        would be a principal a group, ten million at H2."""
+        """The latency and org legs' reader: groups 0 to N - 1, N the fixed layout's group
+        count or `gates.NARROWEST` of a granted namespace's groups, whichever is larger.
+        That is every group of a fixed namespace and a narrow slice of the proportional and
+        directory ones, beside their namespace-wide documents. In the proportional namespace
+        the slice holds about that share of the rows; the directory namespace's groups
+        differ in size, so there it holds what their directories do. All of a granted
+        namespace's groups would be a principal a group, ten million at H2."""
         narrow = max(math.ceil(self.layouts[ns].groups * gates.NARROWEST) for ns in GRANTED)
         return load.reader(range(max(self.layouts[FIXED].groups, narrow)))
 
@@ -616,8 +627,7 @@ async def _on_stack(
     save(results)
     rng = np.random.default_rng(args.seed)
     if "filtered" in chosen:
-        results["filtered_rows"] = await filtered(run, rng)
-        save(results)
+        await filtered(run, rng)
     if "latency" in chosen:
         results["latency"] = await (latency(run) if args.rung == "H1" else peak(run, rng))
 
@@ -675,6 +685,8 @@ async def load_corpus(
                     run.wide_rows[ns] += len(d.texts)
                 else:
                     run.group_rows[ns][g] += len(d.texts)
+                    if ns == DIRECTORY and g < DEAL_SAMPLE:
+                        run.directories[g][d.directory] += 1
         run.chunks = done.chunks
         await mirror(run, docs[:copies])
         done.seconds = time.monotonic() - started
@@ -812,11 +824,33 @@ def reader_scope(entry: content_directory.Entry, groups: Sequence[int]) -> Acces
     return AccessScope(load.reader(groups), ordinary=frozenset({entry.ns_id}))
 
 
-async def filtered(run: Run, rng: np.random.Generator) -> list[dict[str, Any]]:
-    """Each layout's draws at each filtered share: the share the server reads for the draw,
-    and the rows its records scan for recall 0.95, None where it never reaches it or, said
-    by `past_ranking`, where its top 10 lies past the rows ranked."""
-    rows = []
+def directory_deal(run: Run) -> dict[str, float]:
+    """How far the directory namespace's groups follow topic, over its first `DEAL_SAMPLE`
+    groups: its documents a directory, its directories a group, and the share of a group's
+    documents its largest directory holds. A group of one directory follows topic as far as
+    the directory does; one of many single-document directories is near the index deal's."""
+    groups = [found for found in run.directories.values() if found]
+    documents = sum(sum(found.values()) for found in groups)
+    if not documents:
+        return {}
+    directories = sum(len(found) for found in groups)
+    return {
+        "groups": len(groups),
+        "documents_a_directory": documents / directories,
+        "directories_a_group": directories / len(groups),
+        "largest_directory_share": sum(max(found.values()) for found in groups) / documents,
+    }
+
+
+async def filtered(run: Run, rng: np.random.Generator) -> None:
+    """Each layout's draws at each filtered share, in the results and saved as each share's
+    are measured, beside the directory deal: the share the server reads for the draw, and
+    the rows its records scan for recall 0.95, None where it never reaches it or, said by
+    `past_ranking`, where its top 10 lies past the rows ranked. A share no grant of the
+    layout's whole groups reaches is recorded with `granted` false, and the leg goes on."""
+    run.results["directory_deal"] = directory_deal(run)
+    rows: list[dict[str, Any]] = []
+    run.results["filtered_rows"] = rows
     target = fits.rows_for_recall(gates.RECALL)
     for layout, ns in FILTERED.items():
         entry, lists = await _lists(run, ns)
@@ -826,12 +860,13 @@ async def filtered(run: Run, rng: np.random.Generator) -> list[dict[str, Any]]:
         ranked = await slices.top_rows(search, entry, lists, run.vectors, depth)
         orders = slices.orders(lists, run.vectors)
         for share in gates.FILTERED_SHARES:
-            draws = []
+            draws, granted = [], True
             for _ in range(gates.filtered_draws(share, run.model) or 0):
-                granted = corpus.grant(run.group_rows[ns], share, rng, held=run.wide_rows[ns])
-                if granted is None:
-                    raise SystemExit(f"no draw of {layout} groups reaches f = {share:g}")
-                scope = reader_scope(entry, granted)
+                grant = corpus.grant(run.group_rows[ns], share, rng, held=run.wide_rows[ns])
+                if grant is None:
+                    granted = False
+                    break
+                scope = reader_scope(entry, grant)
                 stats = await vector_codes.slice_stats(
                     search, entry.org_id, {entry.ns_id: model}, scope
                 )
@@ -840,15 +875,16 @@ async def filtered(run: Run, rng: np.random.Generator) -> list[dict[str, Any]]:
                 scanned = None if found is None else target(found)
                 draws.append(
                     {
-                        "groups": len(granted),
+                        "groups": len(grant),
                         "share_read": stats[entry.ns_id].share,
                         "rows": scanned if scanned is not None and math.isfinite(scanned) else None,
                         "past_ranking": found is None,
                     }
                 )
-            rows.append({"layout": layout, "share": share, "draws": draws})
-            print(f"filtered {layout} f={share:g}: {[d['rows'] for d in draws]}", flush=True)
-    return rows
+            rows.append({"layout": layout, "share": share, "draws": draws, "granted": granted})
+            run.save(run.results)
+            got = [d["rows"] for d in draws] if granted else "no grant reaches f"
+            print(f"filtered {layout} f={share:g}: {got}", flush=True)
 
 
 # --- latency ------------------------------------------------------------------------------

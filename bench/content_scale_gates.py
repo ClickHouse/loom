@@ -1034,16 +1034,25 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
     """At each share, the filtered rows scanned for recall 0.95, a cell's mean over its
     draws, at most `FILTERED_BAND` over the model's prediction, with each draw's readable
     share within `FILTERED_SHARE_BAND` of f and enough draws; with groups at a fixed count,
-    in proportion to the namespace's size and by directory, the worst deciding. A
-    directory cell's miss takes `DIRECTORY_REMEDY`."""
+    in proportion to the namespace's size and by directory, the worst deciding. A cell that
+    no grant of whole groups reached fails, a directory cell's miss takes
+    `DIRECTORY_REMEDY`, and how far the directory deal followed topic is recorded."""
     rows = results.get("filtered_rows") or []
-    checks, then = [], []
+    checks, then = [_directory_deal(results.get("directory_deal"))], []
     for layout in GROUP_LAYOUTS:
         for share in FILTERED_SHARES:
             name = f"{layout} groups at f={share:g}"
             cell = [r for r in rows if r.get("layout") == layout and r.get("share") == share]
             if not cell:
                 checks.append(_missing(name))
+                continue
+            if cell[0].get("granted") is False:
+                checks.append(Check(f"{name}: grant", "fail", "no grant of whole groups reads f"))
+                then.append(
+                    f"{name}: {DIRECTORY_REMEDY}"
+                    if layout == "directory"
+                    else f"{name}: load more documents, so whole groups can read f"
+                )
                 continue
             draws = cell[0]["draws"]
             found = _filtered_cell(name, share, draws, model)
@@ -1060,6 +1069,19 @@ def filtered_rows(results: Results, model: Model) -> GateResult:
                 if share == NARROWEST:
                     then.append(NARROW_LAYOUT)
     return outcome("filtered_rows", checks, then)
+
+
+def _directory_deal(deal: Mapping[str, float] | None) -> Check:
+    if not deal:
+        return _missing("directory deal")
+    return Check(
+        "directory deal",
+        "recorded",
+        f"{deal['documents_a_directory']:.1f} documents a directory, "
+        f"{deal['directories_a_group']:.1f} directories a group, "
+        f"{deal['largest_directory_share']:.0%} of a group's documents in its largest "
+        f"directory, over {deal['groups']:,.0f} groups",
+    )
 
 
 def _filtered_cell(

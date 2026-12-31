@@ -17,8 +17,10 @@ neighbour orgs' copies, the whole-org searches at each checkpoint, the searches 
 peak's rate and the victim beside its neighbours, each query drawn from every held-out one
 and each neighbour's from a share of its own, each giving the section its gate line reads.
 The directory namespace's documents dealt by directory, a generated one's topic and a real
-one's path's parent, and a real corpus refused without its paths. Fakes stand in for the
-services: no server and no spend."""
+one's path's parent, the first groups' documents counted by directory for the deal's
+figures, and a real corpus refused with any document that names no path. A filtered share
+that no grant reaches is recorded while the leg goes on, and each share is saved as it is
+measured. Fakes stand in for the services: no server and no spend."""
 
 from __future__ import annotations
 
@@ -158,11 +160,16 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
         )
 
     assert "--hourly-usd" in hosted.refusal(_args(*READY[:-2], "--texts", "c.jsonl"))
-    # Every leg reads the directory layout, so a real corpus names each document's path.
+    # The load deals the directory namespace for every leg, so every document of a real
+    # corpus names its path, the last as the first, before any spend.
     pathless = _texts(tmp_path, {"text": ""}, {"text": "a b"}, name="pathless.jsonl")
     for chosen in ([], ["--leg", "growth", "--leg", "latency"]):
         found = hosted.refusal(_args(*READY, "--texts", pathless, "--model", model, *chosen))
         assert found == f"{pathless}, line 2: a document names its path"
+    named = [{"text": f"t{i}", "path": f"repo/d{i}/f.md"} for i in range(3)]
+    late = _texts(tmp_path, *named, {"text": "a b"}, name="late.jsonl")
+    found = hosted.refusal(_args(*READY, "--texts", late, "--model", model))
+    assert found == f"{late}, line 4: a document names its path"
     missing = str(tmp_path / "missing.jsonl")
     assert missing in hosted.refusal(_args(*READY, "--texts", missing, "--model", model))
     assert "--cloud-org and --service" in hosted.refusal(_args("--hourly-usd", "9"))
@@ -411,6 +418,7 @@ async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
         raise AssertionError(n)
 
     monkeypatch.setattr(load, "write_batch", write_batch)
+    monkeypatch.setattr(hosted, "DEAL_SAMPLE", 2)
     run = _run()
     run.source = hosted.generator_source(SPEC, 400, 3, 50)
     run.layouts = hosted.layouts(400)
@@ -422,14 +430,34 @@ async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
     assert docs and all(d.directory == str(d.topic) for d in docs)
     by_topic: dict[int, set[int | None]] = {}
     rows: Counter[int] = Counter()
+    sampled: dict[int, Counter[str | None]] = {}
     for d in docs:
         g = layout.group_of(d.index, d.directory)
         by_topic.setdefault(d.topic, set()).add(g)
         if g is not None:
             rows[g] += len(d.texts)
+        if g is not None and g < 2:
+            sampled.setdefault(g, Counter())[d.directory] += 1
     assert len(by_topic) > 1 and all(len(found - {None}) == 1 for found in by_topic.values())
     # The filtered leg's draws grant the groups the rows were counted in.
     assert run.group_rows[hosted.DIRECTORY] == rows
+    # The first groups' documents are counted by directory, for the deal's figures.
+    assert sampled and run.directories == sampled
+
+
+def test_the_directory_deal_says_how_far_its_groups_follow_directories() -> None:
+    run = _run()
+    run.directories[0] = Counter({"a": 3, "b": 1})
+    run.directories[5] = Counter({"c": 2})
+    assert not run.directories[9]  # a group that holds no document is left out
+
+    assert hosted.directory_deal(run) == {
+        "groups": 2,
+        "documents_a_directory": 2.0,
+        "directories_a_group": 1.5,
+        "largest_directory_share": 5 / 6,
+    }
+    assert hosted.directory_deal(_run()) == {}
 
 
 async def test_the_real_corpus_holds_out_documents_of_distinct_first_words(
@@ -636,9 +664,15 @@ async def test_filtered_draws_take_each_shares_count_and_read_the_servers_share(
     monkeypatch.setattr(slices, "readable_groups", readable_groups)
     for entry in run.entries.values():
         entry.models = ("m",)
+    saved: list[int] = []
+    run.save = lambda results: saved.append(len(results["filtered_rows"]))
 
-    found = await hosted.filtered(run, np.random.default_rng(0))
+    await hosted.filtered(run, np.random.default_rng(0))
 
+    found = run.results["filtered_rows"]
+    # Each share's draws are saved as they are measured.
+    assert saved == list(range(1, len(found) + 1))
+    assert all(r["granted"] for r in found)
     # One ranking and one probe order a layout, for every draw of every share.
     assert depths == [slices.depth_for(gates.NARROWEST)] * 3
     assert len(probe_orders) == 3
@@ -658,6 +692,57 @@ async def test_filtered_draws_take_each_shares_count_and_read_the_servers_share(
         (None, True),
         (None, False),
     ]
+
+
+async def test_a_share_no_grant_reaches_is_recorded_and_the_leg_goes_on(monkeypatch) -> None:
+    run = _run(seed=0)
+    for ns in hosted.FILTERED.values():
+        run.group_rows[ns] = Counter({g: 10 for g in range(10_000)})
+        run.wide_rows[ns] = 50
+    # One directory holds the namespace: no grant of whole groups reads any share of it.
+    run.group_rows[hosted.DIRECTORY] = Counter({0: 100_000})
+    run.directories[0] = Counter({"repo": 10_000})
+    reached = np.asarray([[[0.5, 1.0], [10.0, 30.0]]], dtype=np.float32)
+
+    async def lists_of(run_: Any, ns: str) -> Any:
+        return run.entries[ns], SimpleNamespace(total=200_050)
+
+    async def clients(run_: Any, ns: str = hosted.FIXED) -> Any:
+        return "search", "writer"
+
+    async def top_rows(client, entry, lists_, queries, depth):
+        return ["ranked"]
+
+    async def slice_stats(client, org_id, models, scope):
+        [ns_id] = models
+        return {ns_id: SliceStats(ns_id, "m", 4, 10_000, 3_000)}
+
+    async def readable_groups(client, org_id, ns_id, scope):
+        return frozenset({1})
+
+    monkeypatch.setattr(hosted, "_lists", lists_of)
+    monkeypatch.setattr(hosted, "_clients", clients)
+    monkeypatch.setattr(slices, "top_rows", top_rows)
+    monkeypatch.setattr(slices, "orders", lambda lists_, queries: "order")
+    monkeypatch.setattr(slices, "records", lambda lists_, orders_, ranked, groups: reached)
+    monkeypatch.setattr(vector_codes, "slice_stats", slice_stats)
+    monkeypatch.setattr(slices, "readable_groups", readable_groups)
+    saved: list[int] = []
+    run.save = lambda results: saved.append(len(results["filtered_rows"]))
+
+    await hosted.filtered(run, np.random.default_rng(0))
+
+    found = run.results["filtered_rows"]
+    assert [(r["layout"], r["share"], r["granted"]) for r in found] == [
+        (layout, share, layout != "directory")
+        for layout in gates.GROUP_LAYOUTS
+        for share in gates.FILTERED_SHARES
+    ]
+    assert all(r["draws"] for r in found if r["granted"])
+    assert all(r["draws"] == [] for r in found if not r["granted"])
+    # Each cell is saved as it is measured, and the deal is recorded beside them.
+    assert saved == list(range(1, len(found) + 1))
+    assert run.results["directory_deal"]["documents_a_directory"] == 10_000
 
 
 # --- the slices trained at their rows -----------------------------------------------------
@@ -810,7 +895,6 @@ async def test_the_run_trains_the_slices_its_legs_read_and_measures_the_whole_co
 
     async def filtered(run, rng):
         log.append(("filtered", settings.content_writer_idle_release_seconds))
-        return []
 
     monkeypatch.setattr(load, "place", place)
     monkeypatch.setattr(hosted, "real_source", real_source)
@@ -1957,7 +2041,8 @@ async def test_h2_places_its_neighbours_and_runs_each_leg_on_the_load(monkeypatc
         trained.append(list(namespaces))
 
     async def filtered(run, rng):
-        return [{"layout": "fixed"}]
+        run.results["filtered_rows"] = [{"layout": "fixed"}]
+        run.save(run.results)
 
     async def peak(run, rng):
         return {"mixes": []}

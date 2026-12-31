@@ -312,8 +312,8 @@ class Layout:
         and a group spreads over every namespace. Its high half picks the namespace-wide
         documents and its low half the group, so the two are independent. By directory,
         the index still picks the namespace-wide documents, so both deals hold the same
-        ones, and the low half of a mix of a digest of `directory` picks the group, so a
-        directory's documents share it. ValueError for a document with no directory."""
+        ones, and a digest of `directory` picks the group, so a directory's documents share
+        it. ValueError for a document with no directory."""
         mixed = _mix(d)
         if (mixed >> 32) % self.wide_every == 0:
             return None
@@ -321,7 +321,7 @@ class Layout:
             return mixed % self.groups
         if directory is None:
             raise ValueError(f"document {d} names no directory to be dealt by")
-        return (_mix(_digest(directory)) & _LOW) % self.groups
+        return _digest(directory) % self.groups
 
 
 def proportional_layout(documents: int) -> Layout:
@@ -337,7 +337,6 @@ def directory_layout(documents: int) -> Layout:
 
 
 _MASK = (1 << 64) - 1
-_LOW = (1 << 32) - 1
 
 
 def _digest(directory: str) -> int:

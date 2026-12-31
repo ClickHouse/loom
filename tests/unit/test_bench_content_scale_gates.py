@@ -158,10 +158,21 @@ def passing_results() -> dict[str, Any]:
             ]
         },
         "filtered_rows": [
-            {"layout": layout, "share": share, "draws": [_draw(share)] * _draws(share)}
+            {
+                "layout": layout,
+                "share": share,
+                "draws": [_draw(share)] * _draws(share),
+                "granted": True,
+            }
             for layout in gates.GROUP_LAYOUTS
             for share in gates.FILTERED_SHARES
         ],
+        "directory_deal": {
+            "groups": 4096,
+            "documents_a_directory": 6.0,
+            "directories_a_group": 1.6,
+            "largest_directory_share": 0.8,
+        },
         "visibility": {
             "vector_p99_s": 300.0,
             "write_p99_ms": 400.0,
@@ -1369,6 +1380,44 @@ def test_a_directory_cell_is_judged_as_the_others_and_its_miss_amends_the_design
     results["filtered_rows"].remove(cell)
     checks = {c.name: c for c in _line("filtered_rows", results).checks}
     assert checks[f"directory groups at f={share:g}"].detail == "not measured"
+
+
+@pytest.mark.parametrize(
+    ("layout", "then"),
+    [
+        ("directory", gates.DIRECTORY_REMEDY),
+        ("proportional", "load more documents, so whole groups can read f"),
+    ],
+)
+def test_a_cell_no_grant_reached_fails_on_the_grant_alone(layout, then) -> None:
+    results = passing_results()
+    [cell] = [r for r in results["filtered_rows"] if r["layout"] == layout and r["share"] == 0.01]
+    cell.update(draws=[], granted=False)
+
+    found = _line("filtered_rows", results)
+
+    assert [(c.name, c.detail) for c in found.checks if c.verdict == "fail"] == [
+        (f"{layout} groups at f=0.01: grant", "no grant of whole groups reads f")
+    ]
+    assert found.then == f"{layout} groups at f=0.01: {then}"
+
+
+def test_filtered_rows_record_how_far_the_directory_deal_followed_topic() -> None:
+    results = passing_results()
+
+    found = _line("filtered_rows", results)
+
+    deal = {c.name: c for c in found.checks}["directory deal"]
+    assert (deal.verdict, deal.detail) == (
+        "recorded",
+        "6.0 documents a directory, 1.6 directories a group, 80% of a group's documents in "
+        "its largest directory, over 4,096 groups",
+    )
+    assert found.verdict == "pass"
+    del results["directory_deal"]
+    found = _line("filtered_rows", results)
+    assert found.verdict == "fail"
+    assert {c.name: c for c in found.checks}["directory deal"].detail == "not measured"
 
 
 def test_filtered_rows_name_a_truth_past_the_ranking_apart_from_a_recall_never_reached() -> None:
