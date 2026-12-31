@@ -442,7 +442,7 @@ def _shadow_rollback(
 
     async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
         found = [version(namespace, a.memory_key, plans[namespace][a.memory_key]) for a in actions]
-        # At the version the plan read, or the rollback leaves the key.
+        # At the version the plan read, or the rollback leaves a shadow's key.
         now = {"value": "head", "version": 2, **head}
         return [(r, r.model_copy(update=now)) for r in found]
 
