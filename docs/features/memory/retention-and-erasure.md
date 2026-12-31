@@ -176,8 +176,10 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
   `locked_skipped`, and so do
   [protected memories](./conflicts-and-refusal.md#protected-memories), in
-  `skipped_protected`, unless a person clears them on their own call. Cleared values
-  receive the same permanent refusal as a point deletion.
+  `skipped_protected`, unless a person clears them on their own call. In an org that may
+  hold labelled rows the answer leaves its counts out (`rows_affected` `{}`, and `total`,
+  `locked_skipped` and `skipped_protected` 0): a count would include rows the caller
+  cannot read. Cleared values receive the same permanent refusal as a point deletion.
 - A decision the extractor mined only from documents that have all been deleted, moved
   or retired is tombstoned by the decision cascade with no refusal. Restoring its
   document within 14 days brings it back; `memory.restore` brings it back alone, and it

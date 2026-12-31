@@ -185,6 +185,50 @@ async def test_clear_zero_rows_is_well_formed(
     assert all(v == 0 for v in out.rows_affected.values())
 
 
+@pytest.mark.parametrize(
+    ("possible", "counted"),
+    [(True, False), (False, True)],
+    ids=["an org that may hold a labelled row", "an org that holds none"],
+)
+async def test_a_clear_answers_its_counts_only_where_no_row_it_counts_can_be_hidden(
+    monkeypatch: pytest.MonkeyPatch, possible: bool, counted: bool
+) -> None:
+    """Fails when a clear in an org that may hold a labelled row answers its counts: it
+    tombstones every live head of its filter, and leaves the locked and protected ones,
+    whatever its caller is served, so a count would tell them of a head a removal they do
+    not hold keeps from them. In an org that holds none every reader is served every head,
+    and the counts are answered."""
+    from server.core import label_scope
+    from server.memory import store as memory_repo
+    from server.memory.api.models_crud import MemoryClearInput
+    from server.memory.app.handlers import handle_memory_clear
+
+    asked: list[str] = []
+
+    async def check(org: str) -> bool:
+        asked.append(org)
+        return possible
+
+    async def fake_bulk(**_kw):
+        return {
+            "loom.memory": 3,
+            "loom.memory_embeddings": 2,
+            "locked_skipped": 1,
+            "skipped_protected": 1,
+        }
+
+    monkeypatch.setattr(label_scope, "_labels_possible", check)
+    monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", fake_bulk)
+    out = await handle_memory_clear(
+        MemoryClearInput(org="acme", namespace="chat", user_id="u1", confirm_subject="u1")
+    )
+    counts = {"loom.memory": 3, "loom.memory_embeddings": 2} if counted else {}
+    left = (1, 1) if counted else (0, 0)
+    assert (out.rows_affected, out.total) == (counts, sum(counts.values()))
+    assert (out.locked_skipped, out.skipped_protected) == left
+    assert asked == ["acme"]
+
+
 @pytest.mark.asyncio
 async def test_clear_star_agent_tombstones_without_an_agent_filter(
     monkeypatch: pytest.MonkeyPatch,

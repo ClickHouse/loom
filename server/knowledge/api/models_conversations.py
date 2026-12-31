@@ -364,7 +364,9 @@ class ConversationDeleteOutput(BaseModel):
     status: ErasureStatus
     # When the delete finished (UTC); None while it has not.
     deleted_at: datetime | None = None
-    # {saga step: rows it deleted}; {} for a delete already running.
+    # {saga step: rows it deleted}; {} for a delete already running, and in an org that may
+    # hold a row not every reader of its namespace reads, where a count could tell of one
+    # the caller is not served.
     rows_affected: dict[str, int] = Field(default_factory=dict)
     # Sum of `rows_affected`.
     total: int = 0

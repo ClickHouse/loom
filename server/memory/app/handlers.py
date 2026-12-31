@@ -3093,6 +3093,12 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     UI-dropdown accidents).
 
     Same tombstone semantics as `memory.delete`.
+
+    The clear tombstones every live head of its filter, and leaves the locked and protected
+    ones, whatever the caller is served, so the answer counts them only in an org that
+    holds no labelled row (`label_scope.may_hold_labelled_rows`, decided before the clear):
+    elsewhere a count would tell the caller of a head a removal they do not hold keeps
+    from them.
     """
     import server.memory.store as memory_repo
 
@@ -3132,6 +3138,7 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     async def announce_page(rows: list[dict[str, Any]]) -> None:
         await webhooks.announce([("memory.tombstoned", row) for row in rows])
 
+    counted = not await label_scope.may_hold_labelled_rows(input.org)
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
     # The record names the filter, not the rows: the clear tombstones what it finds. An
@@ -3165,6 +3172,8 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
         )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
     skipped_protected = int(counts.pop("skipped_protected", 0) or 0)
+    if not counted:
+        counts, locked_skipped, skipped_protected = {}, 0, 0
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),
         rows_affected=counts,
