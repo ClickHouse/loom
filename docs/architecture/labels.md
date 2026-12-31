@@ -4914,7 +4914,24 @@ tombstoned one included.
   [living documents](living-documents.md#replaces)). Mark
   state is shared by every reader of a document: a mark closed because a live document
   replaces it (`how: replaced`, with `by`) is served to each reader of the target, one who
-  cannot read the replacer included. `knowledge.outline`, `knowledge.citations.check`
+  cannot read the replacer included. Such a reader is served the target without the marks
+  the close ended, and a mark's history tells it that the document was replaced, when and
+  by whose write (`by`, `by_kind`, `by_channel`), never by which document. The close is not
+  judged again for each reader because what is stored no longer holds the marks a world
+  without the replacer would serve. The close writes the mark's closed version over its
+  open row, which every list and count of open marks reads (a stale list, the worklist,
+  reminders, a namespace's open counts, an inspection's totals, the document check), adds
+  the close events an inspection and the document check count, and stores the close's time
+  as the mark's `changed_at` on the one row its episode keeps, so the open state before it
+  is stored nowhere. While the edge is live, the follow leg, a source observation and a
+  write whose writer reads the replacer raise no part on the target, so its marks stay
+  where the close left them. A write whose writer cannot read the replacer opens them as a
+  new episode, and the links leg, which writes for no one, closes that one `replaced` when
+  its cycle next reaches the edge, as it closes every open mark of a target a live edge
+  names, those the replacer's own write left open included (`link_pass`). A read that
+  reopened the closed mark would serve a state neither world holds, and every count of
+  open marks would have to judge each closed mark's replacer for its reader.
+  `knowledge.outline`, `knowledge.citations.check`
   and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each
