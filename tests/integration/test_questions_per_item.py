@@ -140,7 +140,9 @@ async def test_a_question_a_reader_is_left_out_of_is_kept_for_its_person(
 
 async def test_a_labelled_question_reaches_the_readers_its_items_admit(
     asking: Asking,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
     at = asking
     await at.read("x", at.w.item_p)
     asked = await at.ask(QUESTION, per_item_outcome="labelled")
@@ -151,7 +153,10 @@ async def test_a_labelled_question_reaches_the_readers_its_items_admit(
     # for l.
     assert await at.served_to("l", qid) == every_read(1) | {"for_me": False, "worklist": False}
     assert await at.served_to("r", qid) == no_read(0)
-    out = await at.answer("l", qid, choice="other", text="Raise it by two percent")
+    # Listing the question recorded its item for l. Share the answer under that list too.
+    out = await at.answer(
+        "l", qid, choice="other", text="Raise it by two percent", per_item_outcome="labelled"
+    )
     assert out.status_code == 200 and out.json()["answer"]["decision_key"] == "", out.text
     polled = (await at.poll("x", qid)).json()
     assert polled["answer"]["label"] == "Raise it by two percent", polled
@@ -160,35 +165,44 @@ async def test_a_labelled_question_reaches_the_readers_its_items_admit(
 
 async def test_an_answer_whose_items_its_question_does_not_carry_reads_as_answered_privately(
     asking: Asking,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """l read `P` and answers questions x asked before any per-item read. Asked for
-    `labelled`, the answer is served to x, whom `P`'s list admits, and r, whom it leaves
-    out, still reads the question and its answer as answered privately. Kept for l, every
-    reader but l, its asker among them, reads it so."""
+    """l read `P` and labels the answer. x reads the answer. r reads only the question."""
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
     at = asking
     await at.read("l", at.w.item_p)
-    first = (await at.ask(QUESTION))["question_id"]
-    out = await at.answer("l", first, choice="b", per_item_outcome="labelled")
+    qid = (await at.ask(QUESTION))["question_id"]
+    out = await at.answer("l", qid, choice="b", per_item_outcome="labelled")
     assert out.status_code == 200 and out.json()["withheld_from_readers"] == 1, out.text
     private = {"answered_privately": True}
-    seen = await at.task("r", first)
+    seen = await at.task("r", qid)
     assert seen is not None and seen["outcome"] == private
-    assert (await at.served_to("r", first))["list"]
-    whole = await at.task("x", first)
+    assert (await at.served_to("r", qid))["list"]
+    whole = await at.task("x", qid)
     assert whole is not None and whole["outcome"]["choice"] == "b"
     assert "answer_set" not in whole["outcome"]
-    assert (await at.poll("x", first)).json()["answer"]["label"] == "Raise it now"
+    assert (await at.poll("x", qid)).json()["answer"]["label"] == "Raise it now"
 
-    second = (await at.ask("Which supplier do we ask first?"))["question_id"]
-    out = await at.answer("l", second, choice="b")
+
+async def test_a_kept_answer_is_private_even_to_the_asker(
+    asking: Asking,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Start with a fresh session. Even asking an earlier question can serve x an item."""
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
+    at = asking
+    await at.read("l", at.w.item_p)
+    qid = (await at.ask("Which supplier do we ask first?"))["question_id"]
+    out = await at.answer("l", qid, choice="b")
+    assert out.status_code == 200, out.text
     held = out.json()["withheld"]
-    assert out.status_code == 200 and held["kept_in"] == {"namespace": ENG, "user_id": "l"}
+    assert held["kept_in"] == {"namespace": ENG, "user_id": "l"}
     for who in ("x", "r"):
-        seen = await at.task(who, second)
-        assert seen is not None and seen["outcome"] == private, who
-    polled = (await at.poll("x", second)).json()
+        seen = await at.task(who, qid)
+        assert seen is not None and seen["outcome"] == {"answered_privately": True}, who
+    polled = (await at.poll("x", qid)).json()
     assert polled["status"] == "answered" and polled["answer"]["answered_privately"], polled
-    own = await at.task("l", second)
+    own = await at.task("l", qid)
     assert own is not None and own["outcome"]["kept_for"] == "l"
 
 

@@ -279,16 +279,18 @@ def _shared_put(model: str, key: str, text: str, vec: list[float], org: str) -> 
     async def _bg() -> None:
         global shared_errors
         try:
-            from server.core.ch import get_client, set_query_tag
+            from server.core.ch import get_client, set_query_tag, without_quota_key
 
             set_query_tag(PUT_QUERY_TAG)  # detached: no request tag to inherit
-            await get_client().insert(
-                SHARED_TABLE, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
-            )
+            # Every caller's puts share one async-insert buffer: no quota key.
+            with without_quota_key():
+                await get_client().insert(
+                    SHARED_TABLE, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
+                )
         except Exception:  # noqa: BLE001 — a lost cache write costs one provider call later
             shared_errors += 1
 
-    _SHARED_TASKS.spawn(_bg(), name="embedding-cache-put", detached=True)
+    _SHARED_TASKS.spawn(_bg(), name="embedding-cache-put", keep_keys=True)
 
 
 def clear_for_model_transition() -> None:

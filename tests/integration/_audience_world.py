@@ -177,6 +177,15 @@ def audience_world(
         world = _WORLDS[base, with_s]
         world.token, world.idp = _tokens(mint, world.org, world.session)
         return world
+    world = fresh_audience_world(base, mint, ch_client, with_s=with_s)
+    _WORLDS[base, with_s] = world
+    return world
+
+
+def fresh_audience_world(
+    base: str, mint: Callable[..., str], ch_client: Any, *, with_s: bool = True
+) -> World:
+    """An org of its own for a case that changes what an audience can find."""
     org, tag, session = unique_org("audience"), uuid.uuid4().hex[:6], uuid.uuid4().hex
     person_accounts(ch_client, org, READER, OTHER)
     token, idp = _tokens(mint, org, session)
@@ -233,7 +242,6 @@ def audience_world(
         },
     )
     _memory_namespaces(world)
-    _WORLDS[base, with_s] = world
     return world
 
 

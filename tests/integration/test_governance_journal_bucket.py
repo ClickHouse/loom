@@ -197,9 +197,13 @@ async def test_a_writer_killed_between_its_object_and_markers_is_repaired_by_the
     assert (await verify_range(following)).ok
 
 
-async def test_two_writers_racing_on_one_bucket_keep_one_chain(bucket: Bucket) -> None:
+async def test_two_writers_racing_on_one_bucket_keep_one_chain(
+    bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when two writers both take an object number, or one drops the other's records:
     the store's refusal of the second create-if-absent write is the only arbiter."""
+    # Two batches of marker reads contend for the same eight transfer slots.
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10_000)
     one, two = BucketStore(), BucketStore()
     await one.append([genesis_pending(bucket.ring)])
     mine, theirs = _rows(70), _rows(70, start=T0 + timedelta(minutes=1))

@@ -330,20 +330,95 @@ def test_a_documents_bucket_is_the_first_8_bytes_of_its_shard_key() -> None:
     assert content_directory.doc_bucket(bytes([0x40]) + bytes(15), 4) == 1
 
 
-def test_writer_buckets_take_up_to_16_on_one_shard_and_64_spread() -> None:
-    with pytest.raises(ShardRefused):
+def test_writer_buckets_take_up_to_16_on_one_shard_and_64_on_each_shard_spread() -> None:
+    with pytest.raises(ShardRefused, match="1 to 16"):
         content_directory.check_ranges(content_directory.one_entry(5, 17), 17)
-    with pytest.raises(ShardRefused):
-        content_directory.check_ranges((ShardRange(0, 64, 5), ShardRange(65, 65, 6)), 66)
-    # Entries that split the buckets on one shard count as one shard.
-    with pytest.raises(ShardRefused, match="on 1 shard"):
-        content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 5)), 64)
-    content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 15, 5)), 16)
-    content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 6)), 64)
+    with pytest.raises(ShardRefused, match="at most 64"):
+        content_directory.check_ranges((ShardRange(0, 64, 5), ShardRange(65, 129, 6)), 130)
+    # No cap on the total: three shards of 64.
+    spread = (ShardRange(0, 63, 5), ShardRange(64, 127, 6), ShardRange(128, 191, 7))
+    content_directory.check_ranges(spread, 192)
+    content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 47, 6)), 48)
+    with pytest.raises(ShardRefused, match="a multiple of 3"):
+        content_directory.check_ranges(
+            (ShardRange(0, 9, 5), ShardRange(10, 19, 6), ShardRange(20, 31, 7)), 32
+        )
+    # A shard holds one contiguous range: two entries on one shard are refused, apart or
+    # side by side.
+    with pytest.raises(ShardRefused, match="one contiguous range"):
+        content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 15, 5)), 16)
+    with pytest.raises(ShardRefused, match="one contiguous range"):
+        content_directory.check_ranges(
+            (ShardRange(0, 7, 5), ShardRange(8, 15, 6), ShardRange(16, 23, 5)), 24
+        )
     with pytest.raises(ShardRefused, match="once, in order"):
         content_directory.check_ranges((ShardRange(0, 3, 5), ShardRange(5, 7, 6)), 8)
     with pytest.raises(ShardRefused, match="every writer bucket"):
         content_directory.check_ranges((ShardRange(0, 3, 5),), 8)
+
+
+def test_a_bucket_ranges_keys_are_those_its_documents_begin_with() -> None:
+    """A split's copies, checks and drop select a range's rows by the first 8 bytes of
+    their document keys, so the range's keys are exactly those `doc_bucket` places in it."""
+    for n, first, last in ((16, 8, 15), (48, 24, 31), (48, 0, 0), (7, 3, 5), (64, 63, 63)):
+        lo, hi = content_directory.bucket_keys(first, last, n)
+
+        def bucket(key8: int, n: int = n) -> int:
+            return content_directory.doc_bucket(key8.to_bytes(8, "big") + bytes(8), n)
+
+        assert (bucket(lo), bucket(hi)) == (first, last)
+        if first:
+            assert bucket(lo - 1) == first - 1
+        if last < n - 1:
+            assert bucket(hi + 1) == last + 1
+    assert content_directory.bucket_keys(0, 15, 16) == (0, (1 << 64) - 1)
+
+
+def test_a_split_moves_the_start_or_the_end_of_one_shards_range() -> None:
+    entry = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
+    assert content_directory.moved_ranges(entry, 8, 15, 6) == (
+        ShardRange(0, 7, 5),
+        ShardRange(8, 15, 6),
+    )
+    assert content_directory.moved_ranges(entry, 0, 7, 6) == (
+        ShardRange(0, 7, 6),
+        ShardRange(8, 15, 5),
+    )
+    assert content_directory.moved_ranges(entry, 0, 15, 6) == (ShardRange(0, 15, 6),)
+    with pytest.raises(ShardRefused, match="start or end"):
+        content_directory.moved_ranges(entry, 4, 11, 6)
+    with pytest.raises(ShardRefused, match="on that shard already"):
+        content_directory.moved_ranges(entry, 8, 15, 5)
+    spread = _entry(shards=(ShardRange(0, 23, 5), ShardRange(24, 47, 6)), writer_buckets=48)
+    assert content_directory.moved_ranges(spread, 32, 47, 7) == (
+        ShardRange(0, 23, 5),
+        ShardRange(24, 31, 6),
+        ShardRange(32, 47, 7),
+    )
+    with pytest.raises(ShardRefused, match="one shard's entry"):
+        content_directory.moved_ranges(spread, 20, 27, 7)
+    with pytest.raises(ShardRefused, match="on that shard already"):
+        content_directory.moved_ranges(spread, 32, 47, 5)
+    # 15 buckets cannot spread over two shards: a bucket count that is not a multiple of the
+    # shards is refused.
+    odd = _entry(shards=content_directory.one_entry(5, 15), writer_buckets=15)
+    with pytest.raises(ShardRefused, match="a multiple of 2"):
+        content_directory.moved_ranges(odd, 8, 14, 6)
+
+
+def test_a_shard_owns_the_keys_of_its_buckets_of_a_spread_namespace() -> None:
+    one = _entry(shards=content_directory.one_entry(5, 16), writer_buckets=16)
+    spread = _entry(ns_id=12, shards=(ShardRange(0, 7, 5), ShardRange(8, 15, 6)), writer_buckets=16)
+    assert one.owned(5) is None
+    assert spread.owned(5) == content_directory.bucket_keys(0, 7, 16)
+    assert spread.owned(6) == content_directory.bucket_keys(8, 15, 16)
+    assert spread.owned(7) is None
+    assert content_directory.owned_keys([one, spread], 6) == {12: spread.owned(6)}
+
+
+def test_neighbouring_entries_on_one_shard_merge() -> None:
+    ranges = (ShardRange(0, 7, 5), ShardRange(8, 11, 5), ShardRange(12, 15, 6))
+    assert content_directory.merged(ranges) == (ShardRange(0, 11, 5), ShardRange(12, 15, 6))
 
 
 def test_a_namespaces_writer_leases_name_each_bucket() -> None:
@@ -1177,7 +1252,7 @@ CALLER_ROLES = {
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
-    ("server/knowledge/app/content_capacity.py", "_org_chunks"): "writer",
+    ("server/knowledge/app/content_capacity.py", "_namespace_chunks"): "writer",
     ("server/knowledge/app/content_shard_add.py", "add"): "writer",
     ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
@@ -1194,6 +1269,10 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
     ("server/knowledge/app/content_move_abort.py", "drop_aborted"): "writer",
     ("server/knowledge/app/content_move.py", "_check_target"): "writer",
+    # The placement rows of each shard the namespace spans, which the flip moves to the
+    # next generation.
+    ("server/knowledge/app/content_move.py", "_drain"): "writer",
+    ("server/knowledge/app/content_move.py", "_next_generation"): "writer",
     ("server/knowledge/app/content_move.py", "_open"): "writer",
     # The source writer service's endpoint, which the target reads it at.
     ("server/knowledge/app/content_move.py", "_reach"): "writer",

@@ -684,15 +684,21 @@ under the row's own key deletes those answers with it: a verbatim chunk
 and a namespace-wide copy (its key). Such a step first stamps its rows as deleted
 (`tombstoned_at`), so the retrieval of a `memory.ask` sent after that reads none of them,
 then reads their keys, deletes the answers that list one, deletes the rows, and deletes
-those answers once more. The match is by key within the org.
+those answers once more. The match is by key within the org. A `user_id` erasure also
+deletes every cached model response of the org that lists no key (an empty `window_keys`;
+[which calls store one](../../architecture/llm-architecture.md#response-cache)): such a
+row names no user, so the step that deletes the cached answers by key deletes them after
+those, and the step that deletes the user's memory rows does so again. The census counts
+the ones stored up to the second the erasure was requested in.
 
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
-whose window names a memory row of it or of its derived namespace, and the cached
-`memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
-org's write mark before their first step and again once the steps that delete what an
-answer can quote have run, so an answer stored before then is served only after a fresh
-retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
-write of one is logged and does not fail the erasure.
+that list a row of it or of its derived namespace (a memory row of their window, or a
+ranked row their window leaves out), and the cached `memory.ask` answers asked in it. A
+`user_id` and a `namespace` erasure each move the org's write mark before their first step
+and again once the steps that delete what an answer can quote have run, so an answer
+stored before then is served only after a fresh retrieval
+([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed write of
+one is logged and does not fail the erasure.
 
 ### Removing a person
 

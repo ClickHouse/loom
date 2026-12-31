@@ -46,7 +46,7 @@ from uuid import UUID
 
 from server.core import content_directory, content_placement, leases, pg
 from server.core.ch_errors import is_throw_if_refusal
-from server.core.content_directory import Entry
+from server.core.content_directory import Entry, ShardRange
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
 from server.core.listed_names import quoted_name
 from server.knowledge.app import content_writer
@@ -285,29 +285,29 @@ async def apply_rule(entry: Entry, holds: Holds) -> int:
         await mark_recount(
             c, org_id=entry.org_id, ns_id=entry.ns_id, org=entry.org, namespace=entry.namespace
         )
-    for shard_id in await content_moves.draining(entry.org, entry.namespace, entry.ns_id):
-        written += await _rule_on_source_copy(entry, shard_id, sql, params)
+    for moved in await content_moves.draining(entry.org, entry.namespace, entry.ns_id):
+        written += await _rule_on_source_copy(entry, moved, sql, params)
     return written
 
 
 async def _rule_on_source_copy(
-    entry: Entry, shard_id: int, sql: str, params: dict[str, Any]
+    entry: Entry, moved: ShardRange, sql: str, params: dict[str, Any]
 ) -> int:
-    """The hold rule `sql` on every writer bucket of the source copy on `shard_id` of
-    `entry`'s flipped move, which holds them all, as on the namespace's shards: the copy
-    holds the step's kept keys (`write_held_keys`), and it serves again if a restore of the
-    target sets the namespace back. A copy whose guard refuses the rule because its drop
-    began is left (`content_writer.refuse_unless_drop_began`), and the recount mark goes
-    only where a head went, so none lands on a copy being dropped. The heads written."""
-    c = await content_directory.writer_client(shard_id)
+    """The hold rule `sql` on each writer bucket of the source copy of `entry`'s flipped
+    move, the buckets `moved` names, as on the namespace's shards: the copy holds the step's
+    kept keys (`write_held_keys`), and it serves them again if a restore of the target sets
+    them back. A copy whose guard refuses the rule because its drop began is left
+    (`content_writer.refuse_unless_drop_began`), and the recount mark goes only where a head
+    went, so none lands on a copy being dropped. The heads written."""
+    c = await content_directory.writer_client(moved.shard)
     written = 0
     try:
-        for bucket in range(entry.writer_buckets):
+        for bucket in range(moved.first, moved.last + 1):
             bounds = bucket_params(bucket, entry.writer_buckets)
             written += await store.apply_rule(c, sql, {**params, **bounds})
     except Exception as e:
         if is_throw_if_refusal(e, content_placement.GUARD_MESSAGE):
-            await content_writer.refuse_unless_drop_began(c, entry, shard_id)
+            await content_writer.refuse_unless_drop_began(c, entry, moved.shard)
             return written
         raise
     if written:
