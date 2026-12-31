@@ -202,7 +202,8 @@ class _SearchState:
     kind_explain: str = ""
     tiebreak_applied: bool = False
     saturation_explain: str = ""
-    # what the deadline dropped of the package entries, for the budget once ranking is done
+    # Record each optional lookup the deadline cut once ranking is done.
+    definitions_cut: str = ""
     entries_cut: str = ""
 
 

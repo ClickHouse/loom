@@ -3,11 +3,13 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
+from server.core.embedding_space import fingerprint, public_identity
 from server.core.provider_keys import environment_provider_key
 from server.core.token_counter import TokenCounter
 from server.embedding._provider import fit_query
 from server.embedding.bedrock import BedrockEmbedder
 from server.embedding.compatible import CompatibleEmbedder
+from server.embedding.embedder import Embedder
 from server.embedding.fake import FakeNGramEmbedder
 from server.embedding.gemini import GeminiEmbedder
 from server.embedding.local import LocalEmbedder
@@ -43,7 +45,7 @@ class RebuildEmbedder:
         dim: int,
         document: Fetch,
         query: Fetch,
-        counter: TokenCounter,
+        counter: Embedder,
         *,
         search: Fetch | None = None,
         root: str = "",
@@ -56,6 +58,11 @@ class RebuildEmbedder:
     @property
     def max_input_tokens(self) -> int | None:
         return self._counter.max_input_tokens
+
+    @property
+    def target(self) -> Embedder:
+        """The target embedder the fetches belong to, as `rebuild_target` built it."""
+        return self._counter
 
     def count_tokens(self, text: str) -> int:
         return self._counter.count_tokens(text)
@@ -101,23 +108,38 @@ def _as_query(fetch: Fetch, counter: TokenCounter) -> Fetch:
     return query
 
 
+def target_space(identity: tuple[str, str, int, str, bool]) -> str:
+    """The embedding space of a rebuild's target, as an org's embedding route is verified
+    for it: the fingerprint of the target's public identity, not the settings'."""
+    provider, model, dim, url, send_dimensions = identity
+    values = {
+        "embedding_provider": provider,
+        "embedding_model": model,
+        "embedding_dim": dim,
+        "embedding_base_url": url,
+        "embedding_send_dimensions": send_dimensions,
+    }
+    return fingerprint(*public_identity(values))
+
+
 def rebuild_target(
     identity: tuple[str, str, int, str, bool], setup: ProviderSetupInput | None
 ) -> RebuildEmbedder:
     provider, model, dim, url, send_dimensions = identity
+    space = target_space(identity)
     key = (
         setup.keys[provider].get_secret_value()
         if setup is not None and provider in setup.keys
         else environment_provider_key(provider)
     )
-    target: TokenCounter
+    target: Embedder
     search: Fetch | None = None  # a search's query cut as any other's
     root = ""
     if provider == "bedrock":
         target = bedrock = BedrockEmbedder(model=model, dim=dim)
         document, query = bedrock._embed_document_raw, _as_query(bedrock._embed_one_raw, target)
     elif provider == "openai":
-        target = openai = OpenAIEmbedder(model=model, dim=dim, api_key=key)
+        target = openai = OpenAIEmbedder(model=model, dim=dim, api_key=key, space=space)
         document, query = openai._embed_one_raw, _as_query(openai._embed_one_raw, target)
     elif provider == "gemini":
         target = gemini = GeminiEmbedder(model=model, dim=dim, api_key=key)
@@ -126,16 +148,21 @@ def rebuild_target(
         # No stated limit: the deployment's names the endpoint it serves from, which a
         # rebuild may be moving away from.
         target = compatible = CompatibleEmbedder(
-            model=model, dim=dim, base_url=url, send_dimensions=send_dimensions, api_key=key
+            model=model,
+            dim=dim,
+            base_url=url,
+            send_dimensions=send_dimensions,
+            api_key=key,
+            space=space,
         )
         document = compatible._embed_one_raw
         query = _as_query(compatible._embed_one_raw, target)
         root = url
     elif provider == "fake":
-        target = fake = FakeNGramEmbedder(dim=dim)
+        target = fake = FakeNGramEmbedder(dim=dim, space=space)
         document, query = fake._embed_document_raw, fake.embed
     elif provider == "local":
-        target = local = LocalEmbedder(spec=model)
+        target = local = LocalEmbedder(spec=model, space=space)
         document, query = local._embed_document_raw, local._embed_query_raw
         search = local._embed_search_raw
     else:

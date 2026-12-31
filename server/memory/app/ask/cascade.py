@@ -13,7 +13,7 @@ from server.core.background import create_deferred_task
 from server.core.diagnostics import codes_only
 from server.knowledge.app.source_corpus import LostCorpus
 from server.llm import endpoint_posture
-from server.memory.app.ask.pool import _AskRun
+from server.memory.app.ask.pool import _AskRun, _measured_rows, _omitted_rows
 from server.memory.app.ask.reader import _AskReader
 from server.memory.app.ask.result import _keys_cited, _keys_of
 from server.memory.app.ask.retrieval_legs import _order_window_turns
@@ -27,6 +27,7 @@ from server.memory.app.ask.state import (
 from server.memory.app.ask.synthesis import (
     _holds_unkeyed_text,
     _listed_by_their_own_keys,
+    _listed_outside,
     _not_recorded_second,
     _synthesize,
     _uncached_when,
@@ -91,7 +92,8 @@ def _route_tier(
     mid_routes: str | None,
 ) -> tuple[str, str, Any, str]:
     """Pick the synthesis tier from the retrieval signals (services.
-    synth_policy). Returns (tier, reason, client, stage)."""
+    synth_policy), the top similarity being the window's first measured row's
+    (`_measured_rows`). Returns (tier, reason, client, stage)."""
     _settings = run.settings
     # Tier routing. Without a cheap client this is the single-model path,
     # labelled so the audit trail can tell it apart.
@@ -101,7 +103,11 @@ def _route_tier(
     client = llm
     stage = "ask_synthesize"
     if llm_cheap is not None or llm_mid is not None:
-        _sims = [float(getattr(m, "similarity", 0.0) or 0.0) for m in run.memories[:2]]
+        # The top hit is the window's first measured row (`_measured_rows`): a row at a
+        # constant similarity says nothing of how well the question matched, and a
+        # governed definition is served for its term whatever it scores.
+        _measured = _measured_rows(run.memories)[:2]
+        _sims = [float(getattr(m, "similarity", 0.0) or 0.0) for m in _measured]
         _top = _sims[0] if _sims else 0.0
         _second = _sims[1] if len(_sims) > 1 else 0.0
         decision = _policy.decide(
@@ -627,7 +633,10 @@ async def _audit_answer(
     # memory it rests on changed under: settling that note changes no row either. Nor one
     # over a hit that prints text no memory key names, or that quotes a memory whose key
     # no hit of the window has: a precedent lists each hit under its own key alone, and a
-    # delete by the key of a memory the hit quotes or restates would not find the row.
+    # delete by the key of a memory the hit quotes or restates would not find the row. It
+    # lists the ranked rows outside its window as a cache row does (`_listed_outside`),
+    # and none is stored when the scopes its key was hashed from leave out a row of the
+    # window or one of those rows (`precedents.outside_scopes`).
     _precedent_eligible = bool(
         precedent_key
         and marked_cited
@@ -644,6 +653,7 @@ async def _audit_answer(
     def _store_precedent() -> None:
         from server.memory.app import precedents as _prec
 
+        left_out = _omitted_rows(run)
         _prec.schedule_store(
             precedent_key,
             org=getattr(search_input, "org", "") or "",
@@ -653,6 +663,8 @@ async def _audit_answer(
             answer=_prec_answer,
             cited_keys=_prec_cited,
             window=list(run.memories),
+            left_out=left_out,
+            outside=_listed_outside(left_out, getattr(search_input, "namespace", "") or ""),
             synth_model=_prec_synth_model,
             retrieved_at=run.retrieved_at,
             scopes=run.precedent_scopes,

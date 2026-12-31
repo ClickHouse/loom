@@ -217,7 +217,8 @@ def judging_now() -> bool:
 def require_publication() -> Iterator[None]:
     """Leave publication to the commit check. A move retires its source and a
     correction records its item as applied. Neither may do that for a proposal
-    still waiting for review."""
+    still waiting for review. A revision stored apart from its row is refused there
+    as a revision in place is."""
     token = _must_publish.set(True)
     try:
         yield
@@ -579,6 +580,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.list",
             "org.domain.add",
             "org.domain.list",
+            "org.embedding_endpoint",
             "org.export_ontology",
             "org.get",
             "org.identity_source",
@@ -814,6 +816,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.register_ontology",
             "org.scim.issue",
             "org.scim.revoke",
+            "org.set_embedding_endpoint",
             "org.set_identity_source",
             "org.set_inherited_ontology",
             "org.set_model_calls",
