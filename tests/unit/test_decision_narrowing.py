@@ -728,7 +728,8 @@ async def test_a_whole_purge_asks_before_the_rows_of_the_change_end(
         asked.append((namespace, key, list(edges)))
         return frozenset()
 
-    async def purged_whole(*_a: Any) -> None:
+    async def purged_whole(*_a: Any, head: Any) -> None:
+        assert head is read.head  # the receipt takes its label from the head read
         raise OverloadedError("a mutation is short of memory", retry_after_s=1)
 
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
@@ -786,19 +787,28 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
     """The settle drops another source's edge that supports only a version that leaves
     with the source's: that document, never one of the source's, is asked to be mined
     again once the edges are dropped, as a whole purge asks, and counted on the run when
-    the ask did not reach it."""
+    the ask did not reach it. The settle and the removal's receipt after the purge each
+    take the head read again under the lease, whose label their audit rows carry."""
     steps: list[Any] = []
     own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
     wide = SimpleNamespace(address=WIDE, state="live")
     head = SimpleNamespace(memory_id="m-1", version=3, tags=())
     read = dn._Read(KEY, head, [], [own, wide], frozenset({own.address}), SETTLED)  # type: ignore[arg-type]
-    leased["fresh"] = read
+    leased["fresh"], leased["queueing"] = read, _queued()
 
     def narrowing_plan(*_a: Any, **_k: Any) -> Any:
         return SimpleNamespace(rederived=(), dropped=(own, wide))
 
     async def wrote(name: str, *_a: Any, **_k: Any) -> None:
         steps.append(name)
+
+    async def settle(_org: str, _key: Any, _plan: Any, *, row: Any) -> None:
+        assert row is head  # the settle's audit row takes its label from the head read
+        steps.append("settle")
+
+    async def after_purge(_org: str, _key: Any, q: Any, *_a: Any, head: Any) -> None:
+        assert head is read.head  # the receipt takes its label from the head read
+        steps.append(("receipt", q))
 
     async def drop_edges(_org: str, edges: list[Any], **_k: Any) -> None:
         steps.append(("drop", edges))
@@ -808,8 +818,9 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
         return frozenset(e.address for e in edges)
 
     monkeypatch.setattr(dn, "narrowing_plan", narrowing_plan)
-    monkeypatch.setattr(dn.decision_purge, "settle_versions", functools.partial(wrote, "settle"))
+    monkeypatch.setattr(dn.decision_purge, "settle_versions", settle)
     monkeypatch.setattr(dn.decision_purge, "purge_versions", functools.partial(wrote, "purge"))
+    monkeypatch.setattr(dn.decision_rederive, "after_purge", after_purge)
     monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
     monkeypatch.setattr(dn, "_links", functools.partial(wrote, "links"))
@@ -819,6 +830,7 @@ async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_drop
     assert steps == [
         "settle",
         "purge",
+        ("receipt", leased["queueing"]),
         ("drop", [own, wide]),
         ("mine", COLLECTION, KEY, [wide]),
         "links",

@@ -429,18 +429,23 @@ async def _supersede_other_name(
 ) -> None:
     """Once the restore's row is in at `version` with `status`, under the name `restored` is
     stored under: the key's live versions under the other name below `version`, tombstoned
-    with their vectors and chunks as a keyed write's are (`labels.supersede_other_name`), so
-    the key has one current version across both names, the restored one. They are read
-    whatever the caller may read, as a keyed write reads them. A plain `memory.set` takes
-    no key lock, so one under the other name may land after the restore's row: a version
-    above `version` is newer than the restore and stays. A kept version stays, as does a
-    version only a person may change when the call is not a person's
-    (`protection_gate.left_to`), which a delete leaves too. A kept restored row supersedes
-    none, as it sits beside the shared one; nor does a row restored `superseded` (a retired
-    row a by-id tombstone removed), which serves nothing, so the key keeps its current
-    version; and a restored proposal retires no accepted fact, as a proposal's write
-    retires none. A failure is logged and leaves the restored row: reads resolve the two
-    names by the served version. Idempotent: a retry finds nothing left to supersede."""
+    with their vectors and chunks as a keyed write's are, so the key has one current
+    version across both names, the restored one. They are read whatever the caller may
+    read, as a keyed write reads them, and split by the request's label scope of the
+    target, which is read whatever the key holds: those the caller is served are judged
+    and tombstoned on the request (`labels.supersede_other_name`), and the rest are judged
+    and tombstoned the same way as private work (`_supersede_unserved`), so the request
+    sends and counts what the same restore of a key with none of them does. A plain
+    `memory.set` takes no key lock, so one under the other name may land after the
+    restore's row: a version above `version` is newer than the restore and stays. A kept
+    version stays, as does a version only a person may change when the call is not a
+    person's (`protection_gate.left_to`), which a delete leaves too. A kept restored row
+    supersedes none, as it sits beside the shared one; nor does a row restored
+    `superseded` (a retired row a by-id tombstone removed), which serves nothing, so the
+    key keeps its current version; and a restored proposal retires no accepted fact, as a
+    proposal's write retires none. A failure is logged, from no request for a version the
+    caller is not served, and leaves the restored row: reads resolve the two names by the
+    served version. Idempotent: a retry finds nothing left to supersede."""
     import server.memory.store as memory_repo
     from server.memory.app import labels
 
@@ -450,6 +455,7 @@ async def _supersede_other_name(
         heads = await memory_repo.live_heads_of_key(
             _identity(input), input.memory_key, scope=WHOLE_NAMESPACE, strong=True
         )
+        current = await label_scope.scope(input.org, [naming.target_of(input.namespace)])
         others = [
             h
             for h in heads
@@ -458,13 +464,34 @@ async def _supersede_other_name(
             and not label_rules.holds_kept(h)
             and not (status == PROPOSED_STATUS and review_policy.holds_fact(h))
         ]
-        others = await protection_gate.left_to(others, "delete") if others else []
+        # As the key's own read judges a row: the caller's own version is served under the
+        # per-item mode `own` too.
+        served = [h for h in others if label_scope.admits(h, current, table="loom.memory")]
+        hidden = [h for h in others if not label_scope.admits(h, current, table="loom.memory")]
+        served = await protection_gate.left_to(served, "delete")
     except Exception as e:  # noqa: BLE001 — the restored row stands; reads resolve the pair
         log.warning(
             "memory.restore: the version under the other name was left: %s", error_summary(e)
         )
         return
-    await labels.supersede_other_name(others, "memory.restore")
+    await labels.supersede_other_name(served, "memory.restore")
+    await labels.remove_unserved(
+        "memory.restore", len(hidden), functools.partial(_supersede_unserved, hidden)
+    )
+
+
+async def _supersede_unserved(rows: list[MemoryRow]) -> None:
+    """Tombstone `rows`, versions under the other name the request is not served, as
+    superseded, less those only a person may change when the call is not a person's
+    (`protection_gate.left_to`). Run as private work (`labels.remove_unserved`), so the
+    read of the protection rule, which only such a version takes, counts for no request
+    either. Raises a failure, which the private work logs for the operator from no request."""
+    from server.memory.app.handlers import tombstone_unannounced
+
+    left = await protection_gate.left_to(rows, "delete")
+    await tombstone_unannounced(
+        left, trace=label_rules.SUPERSEDED_TRACE, op="memory.restore", superseded=True
+    )
 
 
 async def _unsupersede(input: MemoryRestoreInput, namespace: str, status: str, *, ch: Any) -> None:

@@ -926,7 +926,8 @@ class MemorySetInput(
     _renamed_label: RowLabel = PrivateAttr(default=UNLABELLED)
     # Not on the wire: the row a rename writes again (memory.move's source's) is stored
     # apart, so its label alone, which the new row keeps whatever the call reads, stores the
-    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so).
+    # new row apart too (`write._judge_kind_again` words a held restatement's refusal so,
+    # and `write._refuse_kind_row_apart` that of a move over a kind's row).
     _renamed_apart: bool = PrivateAttr(default=False)
     # Not on the wire: for memory.move with a `value`, the user of the row it renames, which
     # the move retires for this one: the row is stored only under that user, with the kept
@@ -1574,7 +1575,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # the same time fields and filters as the first request: every page then reads the
     # first page's record time. `limit` may change. None = the first page.
     cursor: str | None = Field(default=None, max_length=4096, json_schema_extra=MCP_HIDDEN)
-    # Only rows carrying any one of these tags, in any case; empty = no tag filter.
+    # Only rows carrying any one of these tags, in any case, and no `high` row when one
+    # of them is a `decision:owner:` or `decision:maker:` tag; empty = no tag filter.
     tags: list[str] = Field(default_factory=list, max_length=64)
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
@@ -1641,11 +1643,11 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # The `namespace_version` a previous answer
     # carried. When this answer's would still be that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" reads the namespace's newest version and
-    # loads the request's label scope, and reads once more for a request that reads
-    # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
-    # kept sets in place of the namespace's newest version and is refused where a
-    # `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
+    # — a poll that learns "nothing moved" loads the request's label scope and reads
+    # the newest version among the namespace's rows it may read, and reads once more
+    # for a request that reads rows of the namespace's derived shadow. A `kept_only`
+    # poll loads the person's kept sets in place of the namespace's version and is
+    # refused where a `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
     # `deleted_only`, `origin`, `owner`, `decision_maker` or `instruction_state`
     # never answers `unchanged`: the rows it matches change with no write to the
     # namespace. A full answer reads the version twice, before its rows and after
@@ -1769,6 +1771,8 @@ class _MemoryListEntry(
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
+    # The row's tags; a `high` row's without its `decision:owner:` and `decision:maker:`
+    # tags, which memory.get serves with the value.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Writer's identity tuple, so cross-agent list views (agent="*") can re-issue
@@ -1859,10 +1863,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
     today: int = 0
-    # The later of the namespace's newest memory version (any agent, any status) and the
-    # newest among the rows of its derived shadow the request may read: a write stored in
-    # the derived shadow for other readers alone does not move it. A `kept_only` list's is
-    # the newest among the rows it lists. Send it back as `known_version` to learn cheaply
+    # The newest memory version (any agent, any status) among the rows of the namespace
+    # and of its derived shadow the request may read: a write to a row hidden from the
+    # request does not move it. A `kept_only` list's is the newest among the rows it
+    # lists. Send it back as `known_version` to learn cheaply
     # whether it moved. "" when there is no such version, the read did not compute it, or
     # a write landed while the rows were read.
     namespace_version: str = ""
@@ -2531,9 +2535,9 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    # Short justification; the audit row keeps its length alone. "person erasure" and
-    # "source removal" are refused: the scrubs of a person erasure and of a decision
-    # source's removal store them.
+    # Short justification; the audit row keeps its length alone. "person erasure",
+    # "source removal" and a reason that starts with "expired:anonymize" are refused: a
+    # person erasure's scrub, a decision source's removal and an expiry store them.
     reason: str = ""
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 

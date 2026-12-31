@@ -680,7 +680,10 @@ _LADDER_ROWS = rows_by_substring(
                 "aside": 0,
                 "moved": "",
             }
-        ]
+        ],
+        # A window of the walk ends past the namespace's first edge rows, so the bound's
+        # judged read runs where a row may be hidden from the request.
+        "OFFSET {rows:UInt32}": [{"from_key": "k9"}],
     }
 )
 
@@ -717,10 +720,13 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the oldest version of each row the scope admits.
     await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
-    await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
-    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
-    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
-    await operator_edges.any_counted_edge(ORG, NS, ch=ch)
+    # The worklist's walk: each edge read, under a scope bound below the namespace, takes
+    # only the edges out of keys holding a row the request reads.
+    await operator_edges.edges_into(ORG, NS, ["k1"], scope=scope, ch=ch)
+    await operator_edges.window_end(ORG, NS, after="", rows=100_000, scope=scope, ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", scope=scope, ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, scope=scope, ch=ch)
+    await operator_edges.any_counted_edge(ORG, NS, scope=scope, ch=ch)
     since = datetime(2026, 1, 1, tzinfo=UTC)
     # Whether the namespace holds kind rows, and the changes with and without their states.
     await upstream_reads.holds_state_rows(ORG, NS, scope=scope, ch=ch)
@@ -756,13 +762,12 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a list's page: the versions without their text, then the text of the ones it serves
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
-    # the versions held of the keys a run was served, the versions at or below the
-    # ones it names with the text of those alone, today's rows of those that changed,
+    # the versions held of the keys a run was served, the versions at or below each
+    # one it names with the text of those alone, today's rows of those that changed,
     # and the passages of its documents
     await past_time.ladder(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
-    await past_time.versions_naming(
-        ORG, NS, [(ids[0], 3), (ids[1], 1)], record_ns, scope=scope, ch=ch
-    )
+    named = [(ids[0], 3), (ids[1], 1), (ids[0], 5)]
+    await past_time.versions_naming(ORG, NS, named, whole=named[:2], scope=scope, ch=ch)
     await past_time.rows_today(ORG, NS, ids, scope=scope, ch=ch)
     from server.knowledge.store import past_time as documents_then
 
@@ -872,6 +877,23 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             world=world,
             ch=ch,
         )
+    # the first page again under a tag filter that names a people tag, which names no key
+    # that is `high` in any version
+    people = past_time.HeadFilters(
+        served=("active", "conflicted"),
+        tag_filter=TagFilter(("kind:lesson", "decision:owner:k1"), "folded_any"),
+    )
+    await past_time.keys_at(
+        past_time.ScopeQuery(ORG, NS, "*", "*", "*", head=people),
+        record_ns,
+        scope=scope,
+        after=None,
+        limit=101,
+        since_s=1_700_000_000,
+        margin_s=60,
+        world=None,
+        ch=ch,
+    )
 
 
 async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1847,7 +1869,9 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
     memory = (NS, AGENT, "u1", "s1", "k", _REF_MID)
     await code_links.heads_by_identity(ORG, [memory], scope=WHOLE_NAMESPACE, ch=ch)
-    # the heads behind a hit's code state, read by the identity
+    # the links of a hit's memory, by the ids served at its identity, and the heads behind
+    # its code state, read by the identity
+    await code_links.live_links(ORG, [memory[:5]], ch=ch)
     await code_links.served_heads(ORG, [memory[:5]], scope=WHOLE_NAMESPACE, ch=ch)
     if c["scoped"]:
         # a session-start slot narrowed to one session: its refs, its gap check, its heads,

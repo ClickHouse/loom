@@ -1088,14 +1088,16 @@ async def test_a_named_version_reads_as_if_the_kept_version_were_absent(
 
     async def named_read(ch: _Local, label: LabelScope) -> tuple[Any, Any, list[Any]]:
         served_by(ch, label)
-        listed = await store.versions_naming(ORG, NS, named, V4, scope=WHOLE_NAMESPACE)
+        listed = await store.versions_naming(
+            ORG, NS, [(KEY_ID, V4)], whole=named, scope=WHOLE_NAMESPACE
+        )
         read = await past_time.read_versions(
             ORG, NS, named, started_s=int(START.timestamp()), admitted=True
         )
         return listed, read, ch.sent
 
     listed, read, sent = await named_read(_with_kept(kept), READER)
-    assert [r.version for r in listed[KEY_ID]] == [V1]
+    assert [r.version for r in listed[(KEY_ID, V4)]] == [V1]
     answer = read.answers[(KEY_ID, V1)]
     assert answer.serves_value and answer.row is not None and not answer.high
     absent = await named_read(_without_kept(), READER)
@@ -1106,7 +1108,7 @@ async def test_a_named_version_reads_as_if_the_kept_version_were_absent(
         absent[2],
     )
     held, _, _ = await named_read(_with_kept(kept), HOLDER)
-    assert [r.namespace for r in held[KEY_ID]] == [SHADOW] * len(kept) + [NS]
+    assert [r.namespace for r in held[(KEY_ID, V4)]] == [SHADOW] * len(kept) + [NS]
 
 
 @ALL_KEPT

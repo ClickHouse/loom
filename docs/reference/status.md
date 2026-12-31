@@ -161,7 +161,7 @@ default is `off`) are not listed here.
 | `LOOM_MCP_CODE_TOOLS` | List code.* tools on the MCP surface (core toolset union). |
 | `LOOM_MCP_CODE_UPLOAD_TOOLS` | Serve the upload ops (code.scip_ingest, code.scip_status, code.paths_ingest, code.paths_status) over MCP, which hides them when off. |
 | `LOOM_MEMORY_ASK_CONSISTENCY_CHECK` | After synthesis one judge call (the cheap client when the cascade is on, else the synth client) labels the answer entailed / neutral / contradicted against the memories it cites (consistency… |
-| `LOOM_MEMORY_ASK_PRECEDENTS` | Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and… |
+| `LOOM_MEMORY_ASK_PRECEDENTS` | Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key, and for a superseded row… |
 | `LOOM_MEMORY_ASK_PREMISE_CHECK` | When the window holds a pinned or human-verified memory, one judge call asks whether the question presupposes something it contradicts; if so the synthesizer holds the trusted fact and corrects the… |
 | `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS` | Whether extraction files an assistant's rules about itself as learnings to review; a request can only turn it off. |
 | `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` | Whether memory.set_from_messages takes a declared `source_class` downgrade (`imported`); false refuses it. |

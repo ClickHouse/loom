@@ -559,10 +559,10 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     async def admitted(*_a: Any, **_k: Any) -> None:
         return None
 
-    named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
-        named.extend(asked)
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
+        whole.extend(kw["whole"])
         return {}
 
     mine = _listed(("writer-a", "-", "-", "k"), V1, H1)
@@ -590,8 +590,8 @@ async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
     [revision] = content.revisions[(MEMORY, "k")]
     assert (revision.match, revision.served) == ("none", None)
     assert content.nearest is False and content.cut == {"memory"}
-    # No version is named for its text: a key read for its guards alone names none.
-    assert [(key[0], version) for key, version in named if version] == []
+    # No version is read for its text: a key read for its guards alone names none whole.
+    assert whole == []
     assert content.not_recorded == {"memory": 1}
 
 
@@ -642,12 +642,12 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         return read
 
     named: list[tuple[Any, int]] = []
+    whole: list[tuple[Any, int]] = []
 
-    async def versions_naming(
-        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
-    ) -> dict:
+    async def versions_naming(org: str, namespace: str, asked: Any, **kw: Any) -> dict:
         named.extend(asked)
-        return {holder: [r for r in history if r.version <= record_ns]}
+        whole.extend(kw["whole"])
+        return {(key, v): [r for r in history if r.version <= v] for key, v in asked}
 
     bounds = store.KeyBounds(
         newest=V3,
@@ -686,8 +686,8 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     assert (revision.match, revision.served) == ("none", None)
     today = content.now[(MEMORY, "k")]
     assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
-    # The key's versions are read with no version named for its text.
-    assert named == [(holder, 0)]
+    # The key's versions are read at its newest version, with no version read for its text.
+    assert (named, whole) == ([(holder, V3)], [])
 
 
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:

@@ -54043,6 +54043,8 @@ pub struct ErasureListRow {
     pub residue_count: Integer,
     #[serde(default = "default_erasure_list_row_verified_at")]
     pub verified_at: Option<String>,
+    #[serde(default = "default_erasure_list_row_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_list_row_held_skipped")]
     pub held_skipped: Option<Integer>,
     #[serde(default = "default_erasure_list_row_waiting_on_holds")]
@@ -54314,6 +54316,8 @@ pub struct ErasureRequestOutput {
     pub failure_reason: String,
     #[serde(default = "default_erasure_request_output_steps_completed")]
     pub steps_completed: Vec<String>,
+    #[serde(default = "default_erasure_request_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_request_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_erasure_request_output_memories_written_left")]
@@ -55404,6 +55408,8 @@ pub struct ErasureStatusOutput {
     pub census: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_status_output_copies_reached")]
     pub copies_reached: Option<Vec<CopyReachedOut>>,
+    #[serde(default = "default_erasure_status_output_counts_withheld")]
+    pub counts_withheld: bool,
     #[serde(default = "default_erasure_status_output_storage_clear_at")]
     pub storage_clear_at: Option<String>,
     #[serde(default = "default_erasure_status_output_keys_retired")]
@@ -147222,6 +147228,12 @@ pub struct OrgDeleteInput {
         deserialize_with = "present_value"
     )]
     pub reissue_receipt: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub version: Option<Option<Integer>>,
 }
 impl OrgDeleteInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -147230,6 +147242,7 @@ impl OrgDeleteInput {
             immediate: None,
             reason: None,
             reissue_receipt: None,
+            version: None,
         }
     }
     pub fn immediate(mut self, immediate: bool) -> Self {
@@ -147242,6 +147255,14 @@ impl OrgDeleteInput {
     }
     pub fn reissue_receipt(mut self, reissue_receipt: bool) -> Self {
         self.reissue_receipt = Some(reissue_receipt);
+        self
+    }
+    pub fn version(mut self, version: impl Into<Integer>) -> Self {
+        self.version = Some(Some(version.into()));
+        self
+    }
+    pub fn version_null(mut self) -> Self {
+        self.version = Some(None);
         self
     }
     pub async fn send(

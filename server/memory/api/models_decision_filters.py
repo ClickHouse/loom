@@ -18,12 +18,12 @@ from server.memory.api.models_trust import Origin
 class DecisionFilterFields(BaseModel):
     """Decision filters, each ANDed with the others and with the op's own filters."""
 
-    # Only decisions this person owns, named by a person address (entity:<kind>/<key>, as
-    # `owner_address` serves it) or an email a Loom account holds verified; any other value
-    # is a 422. Unset = any owner.
+    # Only decisions this person owns and that are not `high`; the person is named by a
+    # person address (entity:<kind>/<key>, as `owner_address` serves it) or an email a Loom
+    # account holds verified, and any other value is a 422. Unset = any owner.
     owner: str | None = Field(default=None, max_length=1024)
-    # Only decisions this person made, in the forms `owner` takes. Unset = any decision
-    # maker.
+    # Only decisions this person made and that are not `high`, in the forms `owner` takes.
+    # Unset = any decision maker.
     decision_maker: str | None = Field(default=None, max_length=1024)
     # Only decisions mined from a meeting, chat, email, issue or document while a source of
     # that origin is still read or kept, or `recorded` ones (written by decision.record, or

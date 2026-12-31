@@ -186,7 +186,7 @@ SERVED: dict[str, Read] = {
         ORG, NS, [KEY], 10, scope=WHOLE_NAMESPACE, ch=ch
     ),
     "past versions_naming": lambda ch: past_time.versions_naming(
-        ORG, NS, [(KEY, 1)], 10, scope=WHOLE_NAMESPACE, ch=ch
+        ORG, NS, [(KEY, 1)], whole=[(KEY, 1)], scope=WHOLE_NAMESPACE, ch=ch
     ),
     "past version_rows": lambda ch: past_time.version_rows(
         ORG, NS, [(KEY, 1)], scope=WHOLE_NAMESPACE, ch=ch

@@ -20,7 +20,17 @@ documents while the searches run, each batch on its schedule, into a namespace a
 no reader is granted, so the truth holds and the shard still takes the writes; the rate it
 reached is recorded. The writer is a process of its own (`start_writer`): its documents'
 drawing and its batches' work never hold up the loop that times the searches, which start
-once its first batch has landed.
+once its first batch has landed. Beside the batches, which it does not time, the writer adds
+one document and then writes it again as a new version every `TIMED_EVERY_S`, each a write
+of one document as a knowledge.add and an upsert are. It times each one's batch from once it
+holds its bucket's lock (`content_writer.run`), so its wait behind the batches is not
+counted, and the writer's steps (1) to (6) within it, each around the writer's function that
+makes its store call. The write_chain section holds each step's p50 and p99 in the order the
+steps ran, the chain's p50, p99 and count, and the p99 and count of adds and of upserts
+apart. The writer draws its documents and builds their writes and vectors in threads, off
+the loop that times the writes, so a timed write that resumes during that work waits a few
+milliseconds for the interpreter's lock, not for the whole of the work. Without
+`--ingest-rate` no writer runs and the run writes no write_chain section.
 
 Each (class, share, cache) cell searches every query for its early page in one pass, then
 for its complete answer in another. A warm cell first runs every complete search once,
@@ -33,6 +43,10 @@ early page with the early page's recall, how often the complete top 10 differs f
 early one, how many answers came back short with no coverage note, and whether the writer
 was ingesting throughout. The results are saved again after each row, so a run that stops
 keeps the rows it finished.
+
+After the cells, the one-namespace class's readers of f = 1 and f = 0.01 each get up to
+1,000 documents they read by address (`shard_reads.get`), warm: every get once untimed, then
+each one timed. The get section holds each reader's p50, p99 and count.
 """
 
 from __future__ import annotations
@@ -40,16 +54,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import itertools
 import multiprocessing
 import queue
 import secrets
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 from typing import Any, NamedTuple
+from unittest import mock
 
 import numpy as np
 
@@ -58,7 +76,8 @@ from bench import content_scale_gates as gates
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from server.core import ch, content_directory, pg
-from server.knowledge.app import content_search
+from server.knowledge.app import content_search, shard_reads
+from server.knowledge.app import content_writer as cw
 from server.settings import settings
 
 SCOPES = {
@@ -72,6 +91,26 @@ TRUTH_BATCH = 4096  # documents a truth batch
 # give up its leases before it is killed.
 STOP_POLL_S = 1.0
 STOP_WAIT_S = 120.0
+# Beside its batches, the writer adds one document and then writes it again as a new version
+# every `TIMED_EVERY_S`: the write chain's timed writes, one document each, as a
+# knowledge.add and an upsert are. A pair waits for its vectors' batch twice, so up to
+# `TIMED_IN_FLIGHT` run at once. Their documents lie `TIMED_PAST` past the batches' first,
+# farther than any batches of a run reach.
+TIMED_EVERY_S = 2.0
+TIMED_IN_FLIGHT = 32
+TIMED_PAST = 1 << 40
+# The content writer's steps (1) to (6), as its module docstring numbers them, under the
+# write_chain gate's names: each is timed around the writer's function that makes its store
+# call.
+STEP_CALLS = {
+    "heads read": "_heads",
+    "keys and holds": "_keys",
+    "batch log": "_write_log",
+    "rows": "_send_before_heads",
+    "heads": "_insert_heads",
+    "lease re-check": "_recheck",
+}
+GETS = 1000  # documents each reader of the get gate gets at most
 
 Results = dict[str, Any]
 
@@ -238,13 +277,128 @@ class BatchLanded(NamedTuple):
     documents: int
 
 
+class StepTimed(NamedTuple):
+    """A writer step of a timed write: when it first started within the write, and its time
+    in all, in ms."""
+
+    step: str
+    start_ms: float
+    ms: float
+
+
+class ChainTimed(NamedTuple):
+    """A timed write's batch (`content_writer.run`), from once it holds its bucket's lock:
+    its kind, an upsert when its entry names a head, its time in ms, and each step it ran,
+    in the order the steps started."""
+
+    kind: str
+    ms: float
+    steps: tuple[StepTimed, ...]
+
+
 class WriterFailed(NamedTuple):
     """The error that stopped the writer."""
 
     error: str
 
 
-Told = BatchLanded | WriterFailed
+Told = BatchLanded | ChainTimed | WriterFailed
+
+
+@dataclass
+class _Chain:
+    started: float
+    steps: dict[str, tuple[float, float]] = field(default_factory=dict)  # first start, seconds
+
+
+# Set in a timed write's task (`timed_pair`): the content writer batch it runs is timed.
+_TIMED: ContextVar[bool] = ContextVar("content_ladder_timed", default=False)
+# The timed batch a step's call runs within, in the task that runs it; None outside one.
+_CHAIN: ContextVar[_Chain | None] = ContextVar("content_ladder_chain", default=None)
+
+
+def _timed_step(step: str, call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    async def timed(*args: Any, **kwargs: Any) -> Any:
+        chain = _CHAIN.get()
+        if chain is None:
+            return await call(*args, **kwargs)
+        started = time.monotonic()
+        try:
+            return await call(*args, **kwargs)
+        finally:
+            first, seconds = chain.steps.get(step, (started - chain.started, 0.0))
+            chain.steps[step] = (first, seconds + time.monotonic() - started)
+
+    return timed
+
+
+def _timed_run(
+    run: Callable[..., Awaitable[list[Any]]], tell: Callable[[Told], None]
+) -> Callable[..., Awaitable[list[Any]]]:
+    async def timed(bucket: Any, entries: list[Any]) -> list[Any]:
+        if not _TIMED.get():
+            return await run(bucket, entries)
+        chain = _Chain(time.monotonic())
+        token = _CHAIN.set(chain)
+        try:
+            refused = await run(bucket, entries)
+        finally:
+            _CHAIN.reset(token)
+        ms = (time.monotonic() - chain.started) * 1000
+        kind = "upsert" if any(e.over is not None for e in entries) else "add"
+        steps = tuple(
+            StepTimed(step, first * 1000, seconds * 1000)
+            for step, (first, seconds) in chain.steps.items()
+        )
+        tell(ChainTimed(kind, ms, steps))
+        return refused
+
+    return timed
+
+
+@contextlib.contextmanager
+def timed_chain(tell: Callable[[Told], None]) -> Iterator[None]:
+    """Each timed write's batch in this process (`timed_pair`) told as it returns, timed
+    from once it holds its bucket's lock (`content_writer.run`) and by step (`STEP_CALLS`).
+    The batches' writes are not timed, nor a write's wait for the lock, and a write that
+    raises is not told."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(cw, "run", _timed_run(cw.run, tell)))
+        for step, name in STEP_CALLS.items():
+            timed = _timed_step(step, getattr(cw, name))
+            stack.enter_context(mock.patch.object(cw, name, timed))
+        yield
+
+
+def chain_section(timed: Sequence[ChainTimed]) -> Results | None:
+    """The write_chain section from the writes `timed`: each step's p50 and p99, the steps
+    in the order they ran, by their median start; the chain's p50, p99 and count; and each
+    kind's p99 and count. None when nothing was timed."""
+    if not timed:
+        return None
+    starts: defaultdict[str, list[float]] = defaultdict(list)
+    times: defaultdict[str, list[float]] = defaultdict(list)
+    for t in timed:
+        for s in t.steps:
+            starts[s.step].append(s.start_ms)
+            times[s.step].append(s.ms)
+    order = sorted(times, key=lambda s: float(np.median(starts[s])))
+    kinds = {k: [t.ms for t in timed if t.kind == k] for k in gates.WRITE_KINDS}
+    return {
+        "steps": [
+            {"step": s, "p50_ms": _q(times[s], 0.5), "p99_ms": _q(times[s], 0.99)} for s in order
+        ],
+        "p50_ms": _q([t.ms for t in timed], 0.5),
+        "p99_ms": _q([t.ms for t in timed], 0.99),
+        "count": len(timed),
+        "kinds": {k: {"p99_ms": _q(ms, 0.99), "count": len(ms)} for k, ms in kinds.items() if ms},
+    }
+
+
+async def draw(spec: corpus.Spec, start: int, count: int) -> list[corpus.Document]:
+    """`count` documents of the corpus from `start` on, drawn in a thread: the writer's loop
+    times the writes (`timed_chain`)."""
+    return await asyncio.to_thread(lambda: list(corpus.documents(spec, start, count)))
 
 
 async def ingest(
@@ -261,7 +415,7 @@ async def ingest(
         due = k * job.batch / job.rate
         started = max(due, time.monotonic() - began)
         await asyncio.sleep(max(0.0, began + due - time.monotonic()))
-        docs = list(corpus.documents(job.spec, job.start + k * job.batch, job.batch))
+        docs = await draw(job.spec, job.start + k * job.batch, job.batch)
         got = await load.write_batch(entry, docs, job.layout, group_index=hidden)
         landed(BatchLanded(k, started, got.documents))
 
@@ -272,6 +426,33 @@ async def ingest(
             k += 1
 
     await load.bounded(batches(), job.in_flight)
+
+
+async def timed_pair(entry: content_directory.Entry, job: Ingest, j: int) -> None:
+    """The timed writes of pair `j` (`timed_chain`), in the group `ingest` writes: document
+    `job.start + TIMED_PAST + 2j` added alone, then written alone again as a new version,
+    with the content of the document after it."""
+    hidden = job.layout.groups
+    added, again = await draw(job.spec, job.start + TIMED_PAST + 2 * j, 2)
+    token = _TIMED.set(True)
+    try:
+        await load.write_batch(entry, [added], job.layout, group_index=hidden)
+        again = replace(again, index=added.index)
+        await load.write_batch(entry, [again], job.layout, group_index=hidden, upserts=True)
+    finally:
+        _TIMED.reset(token)
+
+
+async def timed_writes(entry: content_directory.Entry, job: Ingest) -> None:
+    """The timed writes beside `ingest`'s batches until cancelled: pair j is due
+    `TIMED_EVERY_S` times j seconds in, at most `TIMED_IN_FLIGHT` at once."""
+    began = time.monotonic()
+
+    async def pair(j: int) -> None:
+        await asyncio.sleep(max(0.0, began + j * TIMED_EVERY_S - time.monotonic()))
+        await timed_pair(entry, job, j)
+
+    await load.bounded((pair(j) for j in itertools.count()), TIMED_IN_FLIGHT)
 
 
 def reached_rate(landed: Mapping[int, BatchLanded], batch: int, rate: float) -> float:
@@ -299,19 +480,29 @@ async def write_until(
 ) -> None:
     """The writer process's work: its own Postgres pool and ClickHouse clients, the INGEST
     namespace's writer leases taken and given up (`load.writing`), and `ingest` run until
-    `stopped`. It tells each landed batch, and the error that stopped it."""
+    `stopped`, and `timed_writes` beside it. It tells each landed batch, each timed write
+    (`timed_chain`), and the error that stopped it."""
     await pg.open_pool()
     cell = ch.get_client()
     try:
         await cell.connect()
         async with load.writing():
             entry = (await content_directory.resolve(load.ORG, [INGEST])).placed[INGEST]
-            task = asyncio.create_task(ingest(entry, job, tell))
-            while not task.done() and not stopped():
-                await asyncio.wait({task}, timeout=STOP_POLL_S)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            with timed_chain(tell):
+                tasks = [
+                    asyncio.create_task(ingest(entry, job, tell)),
+                    asyncio.create_task(timed_writes(entry, job)),
+                ]
+                while not stopped() and not any(t.done() for t in tasks):
+                    await asyncio.wait(
+                        tasks, timeout=STOP_POLL_S, return_when=asyncio.FIRST_COMPLETED
+                    )
+                for t in tasks:
+                    t.cancel()
+                # A cancelled task's CancelledError is no Exception.
+                for ended in await asyncio.gather(*tasks, return_exceptions=True):
+                    if isinstance(ended, Exception):
+                        raise ended
     except Exception as e:  # noqa: BLE001 — a dead writer is told, and the searches go on
         tell(WriterFailed(f"{type(e).__name__}: {e}"))
     finally:
@@ -333,7 +524,7 @@ def _writer_main(job: Ingest, events: Queue[Told], stop: Event) -> None:
 @dataclass
 class Writer:
     """The writer process that adds documents while the searches run, and what it told: each
-    landed batch's start and documents, and the error that stopped it."""
+    landed batch's start and documents, each timed write, and the error that stopped it."""
 
     process: BaseProcess
     events: Queue[Told]
@@ -341,6 +532,7 @@ class Writer:
     rate: float
     batch: int
     landed: dict[int, BatchLanded] = field(default_factory=dict)
+    chains: list[ChainTimed] = field(default_factory=list)
     error: str = ""
 
     def poll(self) -> None:
@@ -353,6 +545,8 @@ class Writer:
             match event:
                 case BatchLanded():
                     self.landed[event.k] = event
+                case ChainTimed():
+                    self.chains.append(event)
                 case WriterFailed(error):
                     self.error = error
 
@@ -372,6 +566,10 @@ class Writer:
             "docs_per_s": reached_rate(self.landed, self.batch, self.rate),
             "error": error,
         }
+
+    def write_chain(self) -> Results | None:
+        """The write_chain section, as of the last poll."""
+        return chain_section(self.chains)
 
     def close(self) -> None:
         """The process stopped: asked to give up its leases, killed when it does not."""
@@ -554,12 +752,72 @@ async def _on_stack(
                         writer.poll()
                     row["ingesting"] = writer is not None and writer.alive
                     results["searches"].append(row)
-                    results["ingest"] = None if writer is None else writer.summary()
+                    _writers(results, writer)
                     save(results)
+        results["get"] = await timed_gets(layout, grants["one"], args.seed)
+        if writer is not None:
+            writer.poll()
+        _writers(results, writer)
+        save(results)
     finally:
         if writer is not None:
             writer.close()
     return results
+
+
+def _writers(results: Results, writer: Writer | None) -> None:
+    """The writer's sections as of its last poll; without a writer, none."""
+    results["ingest"] = None if writer is None else writer.summary()
+    results["write_chain"] = None if writer is None else writer.write_chain()
+
+
+def get_documents(
+    layout: corpus.Layout, groups: Collection[int], count: int, seed: int
+) -> list[int]:
+    """`count` documents, or every one when fewer, drawn at random from those of the
+    one-namespace class's namespace that a reader granted `groups` reads."""
+    namespace = SCOPES["one"][0]
+    held = set(groups)
+    readable = [
+        d
+        for d in range(layout.documents)
+        if load.namespace_of(d) == namespace and ((g := layout.group_of(d)) is None or g in held)
+    ]
+    picked = np.random.default_rng(seed).choice(len(readable), min(count, len(readable)), False)
+    return [readable[int(i)] for i in picked]
+
+
+async def _get(namespace: str, d: int, caller: frozenset[bytes]) -> None:
+    found = await shard_reads.get(load.ORG, namespace, corpus.uri_of(d), caller)
+    if found.document is None:
+        raise SystemExit(f"a get of document {d}, which its reader reads, found nothing")
+
+
+async def timed_gets(
+    layout: corpus.Layout, grants: Mapping[float, list[int] | None], seed: int
+) -> list[Results]:
+    """The get section: the one-namespace class's reader of each of `gates.GET_SHARES`, as
+    `grants` grant them, getting up to `GETS` documents it reads by address
+    (`shard_reads.get`), warm: every get once untimed, then each one timed. Each share's
+    p50, p99 and count."""
+    namespace = SCOPES["one"][0]
+    rows = []
+    for share in gates.GET_SHARES:
+        granted = grants[share]
+        groups = range(layout.groups) if granted is None else granted
+        caller = load.reader(groups)
+        docs = get_documents(layout, groups, GETS, seed)
+        for d in docs:
+            await _get(namespace, d, caller)
+        ms = []
+        for d in docs:
+            started = time.monotonic()
+            await _get(namespace, d, caller)
+            ms.append((time.monotonic() - started) * 1000)
+        rows.append(
+            {"share": share, "p50_ms": _q(ms, 0.5), "p99_ms": _q(ms, 0.99), "count": len(ms)}
+        )
+    return rows
 
 
 async def reached(shard: int, cell: Any) -> list[Any]:

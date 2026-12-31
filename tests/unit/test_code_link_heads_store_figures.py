@@ -17,15 +17,20 @@ namespace's scope and the org itself before it reads (`event_refs._shown`).
 
 The link read of the hits a search annotates, a session start lists and `memory.ask`
 grounds (`code_links.live_links`) holds them the same way, by the scope of the hits'
-targets and the org: it finds links by their key in every namespace, a shadow's among them,
-and the reads after it run on links the answer leaves out (into a repository the caller may
-not read, or of another memory at the hit's identity).
+targets and the org: it finds links by the ids of the memories served at the hits'
+identities, a shadow's kept version's among them, and the reads after it run on links the
+answer leaves out (into a repository the caller may not read). In an org that holds no
+labelled row it holds nothing back, and it reads the link of another namespace's memory
+stored under a hit's key only when that memory shares the id (a restored copy) or links
+code beside a hit's link.
 
 A defect these fail on: a heads read, or a caller path to one, whose `Server-Timing` or
 ledger row differs between two worlds that differ by one memory its caller is not served,
 or by one link an annotated hit leaves out,
 under a scope that reads a label set of the shadow or under the plain filter in an org that
-may hold a labelled row; and one that holds the figures back in an org that holds none.
+may hold a labelled row; one that holds the figures back in an org that holds none; and a
+link read whose figures there grow with the link of another namespace's memory of
+another id at a hit's key, to code in a file of its own.
 """
 
 from __future__ import annotations
@@ -336,13 +341,17 @@ def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
 
 
 # Each read that finds memories by their links or refs and then reads their heads, built
-# over a link or ref read that finds the hidden memory's row or none, and the answer it
-# gives in both worlds.
-CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any]] = {
-    "symbol lessons": (_symbol_lessons, []),
-    "path hints": (_path_hints, set()),
-    "memory.for_file links": (_for_file_links, {}),
-    "out-of-date marks": (_marked, ([], False)),
+# over a link or ref read that finds the hidden memory's row or none; the answer it gives
+# in both worlds; and the statements its request counts where nothing holds them back. The
+# links reads of a symbol's lessons, of a path hint and of `memory.for_file` take the links
+# of every memory namespace linked to the file, so they count in no figure of the request
+# (`ch.uncounted_in_request`) and those entries count the heads read alone; the ref read
+# of out-of-date marks counts beside its heads read.
+CALLERS: dict[str, tuple[Callable[[pytest.MonkeyPatch, bool], Read], Any, int]] = {
+    "symbol lessons": (_symbol_lessons, [], 1),
+    "path hints": (_path_hints, set(), 1),
+    "memory.for_file links": (_for_file_links, {}, 1),
+    "out-of-date marks": (_marked, ([], False), 2),
 }
 
 
@@ -366,7 +375,7 @@ async def test_a_link_or_ref_of_a_hidden_memory_leaves_the_figures_as_none(
     `Server-Timing` and ledger row, with no store figures."""
     scope_of(scope)
     org_labels(possible)
-    make, answer = CALLERS[name]
+    make, answer, _ = CALLERS[name]
     figures = {}
     for hidden in (False, True):
         ch = _world(monkeypatch, hidden)
@@ -382,15 +391,18 @@ async def test_in_an_org_that_holds_no_labelled_row_a_caller_keeps_its_figures(
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """No row there is hidden from any reader, so a link or ref read that finds a row and
-    the heads read after it, which finds none, both count."""
+    """No row there is hidden from any reader, so the heads read after a link or ref read
+    that finds a row counts, though it finds none, and so does the ref read. The links read
+    of a symbol's lessons, of a path hint and of `memory.for_file` takes the links of every
+    memory namespace linked to the file, so it counts in no figure of the request in any
+    org (`ch.uncounted_in_request`): those callers count their heads read alone."""
     scope_of(PLAIN)
     asked = org_labels(False)
-    make, answer = CALLERS[name]
+    make, answer, counted = CALLERS[name]
     _world(monkeypatch, False)
     found, timing, ledger = await _figures(make(monkeypatch, True))
     assert found == answer
-    assert "ch;" in timing and ledger["out_ch_statements"] == "2"
+    assert "ch;" in timing and ledger["out_ch_statements"] == str(counted)
     assert set(asked) == {ORG}
 
 
@@ -458,13 +470,12 @@ def _write(path: Path, heads: str) -> None:
 
 
 class _LocalFigures:
-    """clickhouse-local over the database kept under `path`, which `_write` wrote with
-    `heads`. Each statement's rows and bytes read, as ClickHouse reports them, are folded
-    into the request as the client folds them."""
+    """clickhouse-local over the database kept under `path`, which the caller wrote. Each
+    statement's rows and bytes read, as ClickHouse reports them, are folded into the
+    request as the client folds them."""
 
-    def __init__(self, path: Path, heads: str) -> None:
+    def __init__(self, path: Path) -> None:
         self.path = path
-        _write(path, heads)
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         rows, summary = summarized([], sql, params, path=self.path)
@@ -516,38 +527,35 @@ async def test_on_the_production_table_a_hidden_head_leaves_the_figures_as_no_he
     figures = {}
     for case, heads in _SHADOW_HEADS.items():
         with tempfile.TemporaryDirectory() as path:
-            ch = _LocalFigures(Path(path), heads)
+            _write(Path(path), heads)
+            ch = _LocalFigures(Path(path))
             figures[case] = await _figures(partial(_asked_heads, ch))
     assert figures["no row"] == figures["a hidden row"] == ([READABLE[5]], "app;dur=1", {})
 
 
 # A repository the caller may not read, beside CODE_NS, which it reads.
 CODE_UNREAD = "code-vault"
-OTHER_MID = "00000000-0000-0000-0000-000000000003"
-# The served memory of NS at the identity the hits name, and the links at that identity
-# the answer leaves out: its link into a repository the caller may not read, and the link
-# of another memory once stored under the identity.
-HIT_LINKS = {
-    "a link into a repository the caller may not read": code_links.link_row(
-        namespace=NS, agent="a", memory_key="k", memory_id=MID, code_namespace=CODE_UNREAD
-    ),
-    "the link of another memory at the identity": code_links.link_row(
-        namespace=NS, agent="a", memory_key="k", memory_id=OTHER_MID, code_namespace=CODE_NS
-    ),
-}
+# The link of the served memory of NS at the identity the hits name that the answer leaves
+# out: its link into a repository the caller may not read.
+UNREAD_REPO_LINK = code_links.link_row(
+    namespace=NS, agent="a", memory_key="k", memory_id=MID, code_namespace=CODE_UNREAD
+)
 
 
 class _HitLinksCH:
     """A ClickHouse client whose link table holds `link` at the hits' identity, or nothing;
     every other statement (the heads, the policies) answers no row. The link read's rows
-    and bytes grow with the link."""
+    and bytes grow with the link. `asked` holds the identities each link read named."""
 
     def __init__(self, link: code_links.LinkRow | None) -> None:
         self.link = link
         self.statements = 0
+        self.asked: list[tuple[str, ...]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.statements += 1
+        if code_links.TABLE in sql:
+            self.asked += [tuple(i) for i in params["ids"]]
         if self.link is None or code_links.TABLE not in sql:
             _note(0)
             return []
@@ -566,12 +574,17 @@ _REQUEST = SimpleNamespace(org=ORG, namespace=NS)
 NS_OTHER = "ops"
 
 
-def _search_hits() -> Read:
+def _search_hits(stored: str = NS) -> Read:
     """`memory.search`'s annotation of hits read from the memories' own rows, of NS and of
-    another namespace searched."""
+    another namespace searched; NS's row stored under `stored` (its shadow for a labelled
+    one)."""
     hits = [
         SimpleNamespace(
-            namespace=ns, memory_key="k", _row_identity=("a", "-", "-"), content_excerpt="retry"
+            namespace=ns,
+            memory_key="k",
+            _row_identity=("a", "-", "-"),
+            _row_namespace=stored if ns == NS else ns,
+            content_excerpt="retry",
         )
         for ns in (NS, NS_OTHER)
     ]
@@ -583,11 +596,13 @@ def _search_hits() -> Read:
     return read
 
 
-def _startup_listing() -> Read:
+def _startup_listing(stored: str = NS) -> Read:
     """A session start's listed rows, as `context.pack` hands them to the annotation: no
-    namespace of their own, the request's."""
+    namespace of their own, the request's, and their row stored under `stored`."""
     hit = SimpleNamespace(
-        row=SimpleNamespace(value="retry"), memory_key="k", _row_identity=("a", "-", "-")
+        row=SimpleNamespace(value="retry", namespace=stored),
+        memory_key="k",
+        _row_identity=("a", "-", "-"),
     )
 
     async def read() -> list[dict[str, Any]]:
@@ -597,8 +612,9 @@ def _startup_listing() -> Read:
     return read
 
 
-def _ask_grounding() -> Read:
-    """`memory.ask`'s grounding note of the hits the search did not annotate."""
+def _ask_grounding(stored: str = NS) -> Read:
+    """`memory.ask`'s grounding note of the hits the search did not annotate, NS's row
+    stored under `stored`."""
     from server.memory.app import code_grounding
 
     hits = [
@@ -607,6 +623,7 @@ def _ask_grounding() -> Read:
             memory_key="k",
             memory_type="fact",
             _row_identity=("a", "-", "-"),
+            _row_namespace=stored if ns == NS else ns,
             _code_links=None,
         )
         for ns in (NS, NS_OTHER)
@@ -621,7 +638,7 @@ _TWO_NAMESPACES = (tuple(sorted((NS, NS_OTHER))), (NS,))
 # Each reader of the hits' links (`code_links.live_links`), the statements it sends once
 # that read finds a link (the heads, and for the annotation the namespaces' policies too),
 # and the target lists of the scopes it loads.
-HIT_READERS: dict[str, tuple[Callable[[], Read], int, tuple[tuple[str, ...], ...]]] = {
+HIT_READERS: dict[str, tuple[Callable[..., Read], int, tuple[tuple[str, ...], ...]]] = {
     "memory.search annotation": (_search_hits, 3, _TWO_NAMESPACES),
     "context.pack startup listing": (_startup_listing, 3, ((NS,),)),
     "memory.ask grounding": (_ask_grounding, 2, _TWO_NAMESPACES),
@@ -638,7 +655,6 @@ def _hit_world(monkeypatch: pytest.MonkeyPatch, link: code_links.LinkRow | None)
     return ch
 
 
-@pytest.mark.parametrize("link", sorted(HIT_LINKS))
 @pytest.mark.parametrize("name", sorted(HIT_READERS))
 @pytest.mark.parametrize(
     ("scope", "possible"),
@@ -646,7 +662,6 @@ def _hit_world(monkeypatch: pytest.MonkeyPatch, link: code_links.LinkRow | None)
     ids=["a scope that reads a set", "the plain filter where labels may be"],
 )
 async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
-    link: str,
     name: str,
     scope: LabelScope,
     possible: bool,
@@ -655,15 +670,15 @@ async def test_a_link_the_hit_annotation_leaves_out_leaves_the_figures_as_none(
     org_labels: Callable[[bool], list[str]],
 ) -> None:
     """The link read at the hits' identities finds, in one world, a link the answer leaves
-    out, and in the other none; the heads read only in the first. The read takes every
-    link at the hits' memory keys, a shadow's among them, so the request decides its
-    figures by the scope of the hits' targets and the org before it: both worlds answer
-    the same body, `Server-Timing` and ledger row, with no store figures."""
+    out, and in the other none; the heads read only in the first. The read finds the links
+    of the served memories' ids, a shadow's kept version's among them, so the request
+    decides its figures by the scope of the hits' targets and the org before it: both
+    worlds answer the same body, `Server-Timing` and ledger row, with no store figures."""
     make, statements, targets = HIT_READERS[name]
     scope_of(scope, targets)
     org_labels(possible)
     figures = {}
-    for found in (None, HIT_LINKS[link]):
+    for found in (None, UNREAD_REPO_LINK):
         ch = _hit_world(monkeypatch, found)
         figures[found is not None] = await _figures(make())
         assert ch.statements == (statements if found else 1)
@@ -683,20 +698,55 @@ async def test_in_an_org_that_holds_no_labelled_row_the_hit_annotation_keeps_its
     make, statements, targets = HIT_READERS[name]
     scope_of(PLAIN, targets)
     asked = org_labels(False)
-    _hit_world(monkeypatch, HIT_LINKS["the link of another memory at the identity"])
+    _hit_world(monkeypatch, UNREAD_REPO_LINK)
     _, timing, ledger = await _figures(make())
     assert "ch;" in timing and ledger["out_ch_statements"] == str(statements)
     assert set(asked) == {ORG}
+
+
+@pytest.mark.parametrize("name", sorted(HIT_READERS))
+@pytest.mark.parametrize(
+    ("scope", "possible"),
+    [(READS_A_SET, False), (PLAIN, True)],
+    ids=["a scope that reads a set", "the plain filter where labels may be"],
+)
+async def test_a_labelled_hits_links_are_read_in_its_shadow_under_its_targets_hold(
+    name: str,
+    scope: LabelScope,
+    possible: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[..., None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """A labelled hit's links are read at the identity of its row in the derived shadow,
+    where the link worker wrote them, and the request still decides its figures by the
+    scope of the hit's target, NS, and the org, before the read (`scope_of` fails a hold
+    decided by the shadow's name): a link the answer leaves out at the shadow identity and
+    none answer the same body, `Server-Timing` and ledger row."""
+    make, statements, targets = HIT_READERS[name]
+    scope_of(scope, targets)
+    org_labels(possible)
+    figures = {}
+    for found in (None, UNREAD_REPO_LINK | {"namespace": SHADOW}):
+        ch = _hit_world(monkeypatch, found)
+        figures[found is not None] = await _figures(make(SHADOW))
+        assert (SHADOW, "a", "-", "-", "k") in ch.asked
+        assert (NS, "a", "-", "-", "k") not in ch.asked
+        assert ch.statements == (statements if found else 1)
+    assert figures[False] == figures[True]
+    assert figures[True][1:] == ("app;dur=1", {})
 
 
 _LINK_COLUMNS = (
     "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, namespace, "
     "memory_id, memory_key, agent, state)"
 )
-# Other memories' links in the repository, a part each, as links written over time hold them.
+# Other memories' links in the repository, a part each, as links written over time hold
+# them. The ids are fixed, so each world's skip indexes hold the same bits for these rows.
 _OTHER_LINKS = [
     f"{_LINK_COLUMNS} SELECT '{ORG}', '{CODE_NS}', concat('src/m', toString(number % 50), '.py'), "
-    f"concat('f', toString(number)), if(number % 2 = 0, '{NS}', '{SHADOW}'), generateUUIDv4(), "
+    f"concat('f', toString(number)), if(number % 2 = 0, '{NS}', '{SHADOW}'), "
+    f"reinterpretAsUUID(MD5(concat('o', toString(number * 4 + {part})))), "
     f"concat('o', toString(number * 4 + {part})), 'b', 'fresh' FROM numbers(2000)"
     for part in range(4)
 ]
@@ -705,29 +755,121 @@ _SERVED_LINK = (
     f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', '{PATH}', 'app.f', '{NS}', '{MID}', 'k', 'a', "
     "'fresh')"
 )
-# A labelled memory of the shadow stored under the same key, to code elsewhere, a part of
-# its own: no hit names its identity.
-_SHADOW_LINK = (
-    f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_UNREAD}', 'src/vault.py', 'vault.g', '{SHADOW}', "
-    f"'{OTHER_MID}', 'k', 'a', 'fresh')"
+_SERVED_MEMORY = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    f"memory_id, value, version, status, created_at) VALUES ('{ORG}', '{NS}', 'a', '-', '-', "
+    f"'k', '{MID}', 'retry', 1, 'active', '{CREATED}')"
 )
+# A namespace no hit is read from, which the caller may not read.
+NS_UNREAD = "vault"
+
+
+def _same_id(namespace: str, label_set: int) -> list[str]:
+    """A memory of `namespace` that keeps the served memory's id and key, and its link to
+    the same code, written together, a part each: no hit names its identity."""
+    return [
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, value, version, status, label_set_id, created_at) VALUES ('{ORG}', "
+        f"'{namespace}', 'a', '-', '-', 'k', '{MID}', 'retry', 2, 'active', {label_set}, "
+        f"'{CREATED}')",
+        f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', '{PATH}', 'app.f', '{namespace}', "
+        f"'{MID}', 'k', 'a', 'fresh')",
+    ]
+
+
+# The memories that keep the served memory's id elsewhere: the shadow's kept version, and
+# a copy restored into a namespace the caller may not read.
+SAME_ID = {"a kept version": _same_id(SHADOW, 1), "a restored copy": _same_id(NS_UNREAD, 0)}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_shadow_link_at_a_hit_key_grows_the_rows_the_link_read_reads() -> None:
-    """Why the hits' link read holds the figures back: `live_links`' statement, run on
-    clickhouse-local over the production table, answers the served memory's link either
-    way, and reads more rows and bytes with a shadow memory's link stored under the same
-    key, a part of its own, than with none: the key's index finds that link's granule, and
-    the identity drops it only after."""
+@pytest.mark.parametrize("case", sorted(SAME_ID))
+async def test_a_link_of_the_served_id_elsewhere_grows_the_rows_the_link_read_reads(
+    case: str,
+) -> None:
+    """`live_links`' statement, run on clickhouse-local over the production tables,
+    answers the served memory's link either way, and reads more rows and bytes with the
+    link of another memory that keeps its id, a part of its own, than with none: the id's
+    index finds that link's granule, and the identity drops it only after. For the
+    shadow's kept version this is why the request holds the figures back where labels may
+    be; a copy restored into another namespace in an org that holds no labelled row is
+    read the same way, and nothing holds it back there."""
     ch = RecordingCH(strict=False)
     await code_links.live_links(ORG, [(NS, "a", "-", "-", "k")], ch=ch)  # type: ignore[arg-type]
     (call,) = ch.calls
     read: dict[str, dict[str, int]] = {}
-    for case, rows in {"no shadow link": [], "a shadow link": [_SHADOW_LINK]}.items():
-        setup = [ddl("memory_code_links"), *_OTHER_LINKS, _SERVED_LINK, *rows]
+    for world, rows in {"none": [], case: SAME_ID[case]}.items():
+        setup = [ddl("memory"), ddl("memory_code_links"), "SYSTEM STOP MERGES"]
+        setup += [*_OTHER_LINKS, _SERVED_MEMORY, _SERVED_LINK, *rows]
         with tempfile.TemporaryDirectory() as path:
-            answer, read[case] = summarized(setup, call.sql, call.params, path=Path(path))
-        assert [(r["namespace"], r["memory_id"]) for r in answer] == [(NS, MID)], case
-    assert read["a shadow link"]["read_rows"] > read["no shadow link"]["read_rows"], read
-    assert read["a shadow link"]["read_bytes"] > read["no shadow link"]["read_bytes"], read
+            answer, read[world] = summarized(setup, call.sql, call.params, path=Path(path))
+        assert [(r["namespace"], r["memory_id"]) for r in answer] == [(NS, MID)], world
+    assert read[case]["read_rows"] > read["none"]["read_rows"], read
+    assert read[case]["read_bytes"] > read["none"]["read_bytes"], read
+
+
+_MEMORY_COLUMNS = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    "memory_id, value, version, status, actor, created_at)"
+)
+# An org that holds no labelled row: memories of the namespaces searched and their links,
+# the served memory of NS at the hits' identity and its link, the two tables merged as
+# links written over time are. The ids are fixed, so each world's skip indexes hold the
+# same bits for the rows both hold.
+_SEARCHED = [
+    f"{_MEMORY_COLUMNS} SELECT '{ORG}', if(number % 2 = 0, '{NS}', '{NS_OTHER}'), 'b', '-', "
+    "'-', concat('o', toString(number)), reinterpretAsUUID(MD5(concat('o', toString(number)))), "
+    f"repeat('x', 300), 1, 'active', 'human:bo', '{CREATED}' FROM numbers(4000)",
+    f"{_LINK_COLUMNS} SELECT org, '{CODE_NS}', "
+    "concat('src/m', toString(cityHash64(memory_key) % 50), '.py'), concat('f', memory_key), "
+    "namespace, memory_id, memory_key, agent, 'fresh' FROM loom.memory",
+    _SERVED_MEMORY,
+    _SERVED_LINK,
+    "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES "
+    + ", ".join(f"('{ORG}', '{ns}', 'ana@example.com')" for ns in (NS, NS_OTHER, NS_UNREAD)),
+]
+# The world beside it: a memory of NS_UNREAD of another id stored under the hits' key,
+# linked to code in a file of its own, which sorts after every other link and memory, so
+# no granule a read takes for the served memory holds it.
+OTHER_MID = "00000000-0000-0000-0000-000000000003"
+_UNREAD_AT_THE_KEY = [
+    f"{_MEMORY_COLUMNS} VALUES ('{ORG}', '{NS_UNREAD}', 'a', '-', '-', 'k', '{OTHER_MID}', "
+    f"'vault', 1, 'active', 'human:vi', '{CREATED}')",
+    f"{_LINK_COLUMNS} VALUES ('{ORG}', '{CODE_NS}', 'src/zz.py', 'zz.g', '{NS_UNREAD}', "
+    f"'{OTHER_MID}', 'k', 'a', 'fresh')",
+]
+_PARTS_MERGED = ["OPTIMIZE TABLE loom.memory FINAL", "OPTIMIZE TABLE loom.memory_code_links FINAL"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("name", sorted(HIT_READERS))
+async def test_another_namespaces_link_at_a_hit_key_leaves_the_figures_as_none(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_of: Callable[..., None],
+    org_labels: Callable[[bool], list[str]],
+) -> None:
+    """In an org that holds no labelled row the request holds nothing back, so the link
+    read must not read the link of another namespace's memory of another id stored under a
+    hit's key, linked to code in a file of its own: each statement run on clickhouse-local
+    over the production tables, its real rows and bytes read folded into the request, both
+    worlds answer the same body with the same statement count, `Server-Timing` and ledger
+    row, and those carry the figures."""
+    from server.code.app import memory_links
+
+    make, statements, targets = HIT_READERS[name]
+    scope_of(PLAIN, targets)
+    org_labels(False)
+    monkeypatch.setattr(memory_links, "code_namespaces", lambda: [CODE_NS, CODE_UNREAD])
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", _readable_code)
+    figures = {}
+    for case, rows in {"none": [], "another namespace's": _UNREAD_AT_THE_KEY}.items():
+        with tempfile.TemporaryDirectory() as path:
+            setup = [ddl("memory"), ddl("memory_code_links"), ddl("namespaces")]
+            run([*setup, *_SEARCHED, *rows, *_PARTS_MERGED], "SELECT 1", path=Path(path))
+            ch = _LocalFigures(Path(path))
+            monkeypatch.setattr(code_links, "_default_client", lambda ch=ch: ch)
+            figures[case] = await _figures(make())
+    _, timing, ledger = figures["none"]
+    assert "ch;" in timing and ledger["out_ch_statements"] == str(statements)
+    assert figures["another namespace's"] == figures["none"]
