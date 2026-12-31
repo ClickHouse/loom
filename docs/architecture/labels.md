@@ -6333,6 +6333,16 @@ admin's later erasure of the name erases those rows. A rerun recomputes the same
 whatever merged since, and the residue census counts the scope alone, since those rows live
 outside it.
 
+An erasure's counts take rows no reader is served whole: the shadow's rows of every label
+set, which each namespace and user step deletes and each census counts, the reached rows
+`derived_outside_scope` counts, and the org's idempotency and transfer rows. So a caller with
+a principal reads a namespace, namespace-list or user erasure's receipt without its counts,
+and every reader a session erasure's, decided by the scope and the caller before any count
+is read (`receipts.counts_withheld`). The answer sets `counts_withheld`, and the audit rows
+of those scopes keep no count ([counts
+withheld](../features/memory/retention-and-erasure.md#counts-withheld)). With auth off no
+reader is hidden a row, and the counts stay.
+
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
 bot's form, in any case, under any spelling the directory ties to the user that their

@@ -29915,6 +29915,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_conversation_delete.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1146. **A namespace, namespace-list or user erasure's receipt holds no count for a caller
+      with a principal, and its audit rows hold none** (no migration, no setting;
+      `receipts.counts_withheld`, `receipts.uncounted`, `receipts.audit_subject`; the
+      field `counts_withheld` on `erasure.request`, `erasure.status` and each
+      `erasure.list` row). N answers such a receipt to a caller with a principal with
+      `residue_count` 0, `residue` `{}`, `census`, `copies_reached` and
+      `derived_outside_scope` null, each step's `rows_affected` 0, each owner notice's
+      `documents` null, `reversals_count` 0, a residue failure as
+      `verify.residue: ErasureResidueError` and `counts_withheld` true, a session
+      erasure's and a mirror's with `counts_withheld` true for every reader, and holds back
+      the store figures of `erasure.request` with a principal. With auth off it answers
+      the counts. N writes the `erasure.completed`, `erasure.failed` and
+      `erasure.abandoned` audit rows of those scopes without their steps' rows, census,
+      the rows and residue of `reach_extra`, residue count or residue failure counts. N
+      cuts a receipt as it reads the ledger row, so an erasure either build ran answers no
+      count from N. While both builds serve, N-1 still answers those counts to every
+      caller without `counts_withheld`, the audit rows it writes and the rows written
+      before the upgrade keep them, and a dashboard N-1 served reads a failed erasure N
+      answered without counts as having left nothing. A rollback needs no step.
+      `tests/unit/test_erasure_receipt_counts.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

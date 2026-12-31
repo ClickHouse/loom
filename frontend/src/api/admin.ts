@@ -1412,10 +1412,14 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   residue_count: number;
   residue: Record<string, number>;
   verified_at: string | null;
+  /** The answer leaves the receipt's counts out, so an empty residue proves nothing: a
+   *  session erasure's for every reader, and a namespace or user erasure's for a signed-in
+   *  caller, since they count rows the caller may not read; absent from a server a release
+   *  behind, which counts them. */
+  counts_withheld?: boolean;
   /** Every store the saga reached, with what it left; `null` while it runs, without a
-   *  complete census, for a receipt written without it and for a session erasure, whose
-   *  receipt holds no count; `[]` for a withheld mirror receipt; absent from a server a
-   *  release behind. */
+   *  complete census, for a receipt written without it and where `counts_withheld` is
+   *  true; `[]` for a withheld mirror receipt; absent from a server a release behind. */
   copies_reached?: CopyReached[] | null;
   /** For a user erasure: the organization's sources in collections no one can read now
    *  (its present state, no part of the receipt). `null` could not be read; absent from a

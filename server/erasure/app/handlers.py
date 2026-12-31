@@ -100,6 +100,7 @@ from server.erasure.domain.receipts import (
     HELD_OUTSIDE,
     REACHED_AT,
     codes_only,
+    counts_withheld,
     outside_left,
     reached_namespaces,
     reached_stamp,
@@ -346,7 +347,9 @@ async def handle_erasure_request(
 ) -> ErasureRequestOutput:
     """`erasure.request`. `answers_its_id`: as `run_saga` takes it, False for a caller that
     reads an error as its failure (`namespace_purge.erase_namespaces`). A session scope's
-    answer carries no count (`receipts.uncounted`)."""
+    answer carries no count, nor does a namespace, namespace-list or user scope's to a
+    caller with a principal (`receipts.counts_withheld`), whose request holds its store
+    figures back too: its steps read and delete rows the caller is not served."""
     _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
@@ -374,6 +377,9 @@ async def handle_erasure_request(
                 f"of org {quoted_name(input.org)} signed in itself; principal "
                 f"{quoted_name(auth.subject)} doesn't have it"
             )
+    withheld = counts_withheld(input.scope_type, caller=auth is not None)
+    if withheld:
+        request_work.withhold_store_parts()
     if input.scope_type == "session":
         await require_session_rollout()
     if input.reference:
@@ -396,7 +402,7 @@ async def handle_erasure_request(
         )
     if row.get("mirror_marked"):
         return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
-    if input.scope_type == "session":
+    if withheld:
         out = ErasureRequestOutput.model_validate(uncounted(out.model_dump()))
     # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
     with ch.sequential_reads():
@@ -1425,7 +1431,8 @@ async def _authorize_status_read(
 
 async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     """`erasure.status` of one saga as the caller may read it (`_authorize_status_read`); a
-    session erasure's answers no count (`receipts.uncounted`)."""
+    session erasure's answers no count, nor does a namespace, namespace-list or user
+    erasure's to a caller with a principal (`receipts.counts_withheld`)."""
     with repositories_read_once():  # its views and hold waits read the registry once
         return await _erasure_status(input)
 
@@ -1538,7 +1545,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     ).get(out.erasure_id)
     if fields is not None:
         _set_hold_fields(out, fields)
-    if scope_type == "session":
+    if counts_withheld(scope_type, caller=auth is not None):
         return ErasureStatusOutput.model_validate(uncounted(out.model_dump()))
     return out
 
@@ -2160,7 +2167,9 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
     namespaces otherwise. Every answer, an empty one included, says what a user
-    erasure erases; a session erasure's row answers no count (`receipts.uncounted`)."""
+    erasure erases; a session erasure's row answers no count, nor does a namespace,
+    namespace-list or user erasure's to a caller with a principal
+    (`receipts.counts_withheld`)."""
     with repositories_read_once():  # its scope, views and hold waits read the registry once
         out = await _erasure_list(input)
     out.user_erasure_sentence = USER_ERASURE_SENTENCE
@@ -2197,8 +2206,15 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         next_cursor = encode_bound_cursor(
             cursor_scope, rows[-1]["requested_at"], str(rows[-1]["id"])
         )
-    rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
-    rows = [uncounted(r) if r["scope_type"] == "session" else r for r in rows]
+    caller = auth is not None
+    withheld = [
+        bool(r.get("mirror_marked")) or counts_withheld(str(r["scope_type"]), caller=caller)
+        for r in rows
+    ]
+    rows = [
+        codes_only(r) if r.get("mirror_marked") else uncounted(r) if w else r
+        for r, w in zip(rows, withheld, strict=True)
+    ]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
         "erasure.list",
@@ -2225,8 +2241,9 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
                 reversals_count=int(r.get("reversals_count") or 0),
                 residue_count=int(r.get("residue_count") or 0),
                 verified_at=r.get("verified_at"),
+                counts_withheld=w,
             )
-            for r in rows
+            for r, w in zip(rows, withheld, strict=True)
         ],
         next_cursor=next_cursor,
         truncated=next_cursor is not None,

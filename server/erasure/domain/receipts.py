@@ -1,8 +1,8 @@
-"""An erasure receipt: the codes of one whose counts include a mirror, a session
-erasure's without a count, the record of every store its saga reached
-(`copies_reached`), kept in the ledger row's `detail`, and the reach of a person receipt.
-Also the person hashes a user saga pins in that `detail` (`pin_detail`,
-`pinned_person_hashes`)."""
+"""An erasure receipt: the codes of one whose counts include a mirror, one without a
+count for a reader its counts could tell of a row they cannot read (`counts_withheld`),
+the record of every store its saga reached (`copies_reached`), kept in the ledger row's
+`detail`, and the reach of a person receipt. Also the person hashes a user saga pins in
+that `detail` (`pin_detail`, `pinned_person_hashes`)."""
 
 from __future__ import annotations
 
@@ -54,6 +54,24 @@ REACH_NOTES: Final = (
     "ttl",
     "codes_only",
 )
+
+
+# The scopes whose receipt counts rows no caller is served whole: each census counts the
+# org's idempotency rows, of every caller, and its instance-transfer rows, which a platform
+# admin alone reads, and its steps delete the derived shadow's rows of every label set,
+# other namespaces' rows that quote or link the scope's, and a user's rows in namespaces
+# an org admin's read hides. A session's go to no reader (`uncounted`); the others' to a
+# caller with no principal alone (auth off, the CLI, a worker), whom no row is hidden from.
+# A speaker receipt's counts are its own rule's.
+UNCOUNTED_SCOPES: Final = frozenset({"session"})
+CALLER_UNCOUNTED_SCOPES: Final = frozenset({"namespace", "namespace_list", "user_id"})
+
+
+def counts_withheld(scope_type: str, *, caller: bool) -> bool:
+    """Whether a receipt of `scope_type` is answered without its counts (`uncounted`):
+    `caller` says the request has a principal. Decided by the scope and the caller alone,
+    before any count is read."""
+    return scope_type in UNCOUNTED_SCOPES or (caller and scope_type in CALLER_UNCOUNTED_SCOPES)
 
 
 # The copies of a person's words Loom holds no record of, which a person erasure's receipt
@@ -348,26 +366,39 @@ def codes_only(receipt: dict[str, Any]) -> dict[str, Any]:
     # A source's count of copies would count the mirror's.
     if result.get("owner_notices"):
         result["owner_notices"] = [{**n, "documents": None} for n in result["owner_notices"]]
+    if "counts_withheld" in result:
+        result["counts_withheld"] = True
     return result
 
 
 def uncounted(receipt: dict[str, Any]) -> dict[str, Any]:
-    """A session erasure's receipt as every reader gets it: its state, steps, times and
-    codes without a count. Its census counts the org's instance-transfer rows, which only a
-    platform admin reads, and its steps delete the derived shadow's turns of every label
-    set, so a count could tell its requester or a namespace's admin of a row they cannot
-    read. The ledger row keeps the counts for the recovery worker."""
+    """A receipt, an answer or an audit subject, as a reader its counts are withheld from
+    gets it (`counts_withheld`): its state, steps, times and codes without a count. No
+    residue, census, store reached, step's rows or reversal, no rows a label reach plan
+    left outside, no source's copies, no rows or residue of the stores past the census
+    (`reach_extra`), and a residue failure without its counts; `counts_withheld` says so
+    where the answer carries it. The ledger row keeps the counts for the recovery worker
+    and the host's commands."""
     result = dict(receipt)
     for name, value in {
         "residue_count": 0,
         "residue": {},
         "census": None,
         COPIES_REACHED: None,
+        "reversals_count": 0,
+        "derived_outside_scope": None,
+        "counts_withheld": True,
     }.items():
         if name in result:
             result[name] = value
     if isinstance(result.get("steps"), list):
         result["steps"] = [{**s, "rows_affected": 0} for s in result["steps"]]
+    if isinstance(result.get("reach_extra"), list):
+        result["reach_extra"] = [
+            {**e, "residue": None, "rows": None} for e in result["reach_extra"]
+        ]
+    if isinstance(result.get("owner_notices"), list):
+        result["owner_notices"] = [{**n, "documents": None} for n in result["owner_notices"]]
     for name in ("failure_reason", "error", "last_error"):
         if isinstance(result.get(name), str):
             result[name] = uncounted_reason(result[name])
@@ -375,11 +406,13 @@ def uncounted(receipt: dict[str, Any]) -> dict[str, Any]:
 
 
 def audit_subject(row: Mapping[str, Any], subject: dict[str, Any]) -> dict[str, Any]:
-    """An audit row outlives the mirror and is readable by the namespace's admin, so a
-    session erasure's keeps no count (`uncounted`)."""
+    """An audit row outlives the mirror and is readable by the namespace's admin. The saga
+    writes it with no reader to judge, so the row of a scope whose counts any caller is
+    withheld (`counts_withheld`) keeps no count for anyone (`uncounted`)."""
     if row.get("mirror_marked"):
         return codes_only(subject)
-    return uncounted(subject) if row.get("scope_type") == "session" else subject
+    scope_type = str(row.get("scope_type") or "")
+    return uncounted(subject) if counts_withheld(scope_type, caller=True) else subject
 
 
 def reached_namespaces(
