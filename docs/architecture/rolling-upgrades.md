@@ -33138,7 +33138,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_unkeyed_scan_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1258. **A check that could not verify inside a mirror read's private work marks the
+1260. **A check that could not verify inside a mirror read's private work marks the
       answer the server's** (no migration, no setting, no stored form, no wire field;
       `fail_closed.keeping_unverified`, `request_work.mark_answered_unverified`,
       `source_access.prepare`, `ReadPlan.check`, `ReadPlan.admits`,
