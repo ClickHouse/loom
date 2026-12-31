@@ -39,6 +39,8 @@ _STATEMENT = re.compile(
     r"|(?:return|yield|raise|throw|await|break|continue)\b"
     r"""|(?:const |let |var )?[\w.$\[\]'"-]+ [:+\-*/&|?]?=(?!=))"""
 )
+# Not a setting: `code_search_places_source_max_lines` is the operator's bound on the
+# source of a place. Under it, the lines kept around a statement stop at this many.
 _WINDOW_LINES = 14
 _RESULT_QUESTION = re.compile(r"(?:^|[.?!]\s+)(?:what|which|does|do|will|would|can)\b", re.I)
 _LOOKUP = re.compile(
