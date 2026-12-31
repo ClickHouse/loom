@@ -200,7 +200,7 @@ def test_a_started_child_that_gets_ready_and_ends_between_two_looks_is_ready(
                 # The child goes on from here: it writes the file and ends before the
                 # second look.
                 go.close()
-                os.waitid(os.P_PID, started[0].pid, os.WEXITED | os.WNOWAIT)
+                started[0].wait()
             return looks[-1]
 
         program = "import sys; sys.stdin.read(); open(sys.argv[1], 'w').close()"
@@ -208,6 +208,24 @@ def test_a_started_child_that_gets_ready_and_ends_between_two_looks_is_ready(
         with start_inner(argv, looked, stdin=held) as child:
             assert looks == [False, True]
             assert wait_inner(child) == 0
+
+
+@posix
+def test_a_started_child_that_runs_when_its_block_raises_is_killed(
+    started: list[subprocess.Popen[Any]], held_input: int
+) -> None:
+    """The block's error leaves `start_inner` as raised, as a failing assertion of a case
+    does, and the child does not outlive the block."""
+    waits = [sys.executable, "-S", "-c", _WAITS]
+    error = RuntimeError("the block's error")
+    with (
+        pytest.raises(RuntimeError) as raised,
+        start_inner(waits, lambda: True, stdin=held_input),
+    ):
+        raise error
+    assert raised.value is error
+    (child,) = started
+    assert child.returncode == -signal.SIGKILL
 
 
 @posix
