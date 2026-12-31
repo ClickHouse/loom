@@ -31466,7 +31466,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_report_reads_work.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1195. **A document read or search at a past time holds the request's store figures back
+1197. **A document read or search at a past time holds the request's store figures back
       from its start** (no migration, no setting, no wire field, no stored form;
       `past_time._hold_store_figures`). N's `knowledge.get` with `known_as_of` or
       `revision`, `knowledge.search` with `known_as_of` and the knowledge section of a
