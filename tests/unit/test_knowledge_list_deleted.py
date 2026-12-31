@@ -117,6 +117,8 @@ class _World:
             }
 
         async def records_of(org: str, ns: str, uris: Any) -> Any:
+            # the real read refuses more addresses than this
+            assert len(set(uris)) <= document_removals.MAX_ADDRESSES
             return {u: self.records[u] for u in uris if u in self.records}
 
         async def counts(org: str, ns: str, deleted: Any) -> Any:
@@ -366,6 +368,53 @@ async def test_a_page_of_rows_removed_for_privacy_answers_a_full_page_or_none(
     world.rows = world.rows[:3]
     page = await world.page(limit=2)
     assert page.rows == [] and page.next_cursor is None
+
+
+async def test_a_read_past_a_row_removed_for_privacy_reads_its_records_in_parts(
+    world: _World,
+) -> None:
+    """Fails when a read past a document removed for privacy names more addresses in one
+    records read than that read takes (`document_removals.MAX_ADDRESSES`): a page of 500
+    that one such document leaves short reads on 1,002 rows, and the records read refuses
+    them, a 500 that only that hidden document brings."""
+    world.rows = [doc("hidden.md")]
+    world.rows += [doc(f"{i:04}.md", at=AT - timedelta(seconds=i + 1)) for i in range(1501)]
+    _hidden(world, "hidden.md")
+    page = await world.page(limit=500)
+    assert [r["source_uri"] for r in page.rows] == [f"{i:04}.md" for i in range(500)]
+    assert _opened(page.next_cursor)[1:] == ["0499.md", 0]
+
+
+async def test_a_trimmed_reply_that_ends_between_the_two_rows_of_one_delete_continues_with_the_second(
+    world: _World,
+) -> None:
+    """A reply cut after its first row (`_row_cursor`, the cursor of a trimmed reply's
+    next call) between the shadow's row and the namespace's at one address continues with
+    the namespace's row."""
+    world.rows = [doc("a.md", namespace="eng~derived"), doc("a.md")]
+    out = await deleted_documents.list_deleted(
+        KnowledgeListInput(org="acme", namespace="eng", deleted_only=True)
+    )
+    assert [(r.namespace, r.source_uri) for r in out.rows] == [
+        ("eng~derived", "a.md"),
+        ("eng", "a.md"),
+    ]
+    assert out._row_cursor is not None
+    rest = await world.page(cursor=out._row_cursor(0))
+    assert [(r["namespace"], r["source_uri"]) for r in rest.rows] == [("eng", "a.md")]
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["a row hidden", "none hidden"])
+async def test_a_page_holds_its_store_figures_back(world: _World, hidden: bool) -> None:
+    """Fails when a page answers with its store figures: the statements and bytes of the
+    reads past documents removed for privacy would tell them from none in `Server-Timing`
+    and the ledger row, so every page holds them back, whether one was left out or not."""
+    world.rows = [doc("a.md"), doc("b.md", at=AT - timedelta(minutes=1))]
+    if hidden:
+        _hidden(world, "a.md")
+    with request_work.bind(request_work.RequestWork()):
+        await world.page(limit=1)
+        assert request_work.store_parts_withheld()
 
 
 async def test_a_cursor_tells_the_two_rows_apart_and_the_other_build_refuses_it(

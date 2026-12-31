@@ -108,19 +108,20 @@ async def list_deleted(input: KnowledgeListInput) -> KnowledgeListOutput:
             )
 
     async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # A read past such documents can name more addresses than one records read takes.
+        uris = list(dict.fromkeys(r["source_uri"] for r in rows))
+        for start in range(0, len(uris), document_removals.MAX_ADDRESSES):
+            part = uris[start : start + document_removals.MAX_ADDRESSES]
+            records.update(await document_removals.removed_records_of(org, ns, part))
         # Deleted for good for privacy: that very document's record, never a deferred one.
-        found = await document_removals.removed_records_of(org, ns, [r["source_uri"] for r in rows])
-        records.update(found)
         return [
             r
             for r in rows
-            if privacy_removal(found.get(r["source_uri"], []), record_doc_id(r["doc_id"])) is None
+            if privacy_removal(records.get(r["source_uri"], []), record_doc_id(r["doc_id"])) is None
         ]
 
-    # A page reads on past the documents removed for privacy until it holds `limit` rows,
-    # and its cursor stands at the last row it serves: neither a short page nor the cursor
-    # tells of one left out. The statements that takes are held back from the answer's
-    # figures, as they grow with those documents.
+    # The extra reads grow with the documents removed for privacy: hold the store figures
+    # back on every page.
     request_work.withhold_store_parts()
     kept, more = await filled(read, served, _place, after, input.limit, op="knowledge.list")
     with own_write_reads():

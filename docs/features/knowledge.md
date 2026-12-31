@@ -12886,19 +12886,22 @@ document removed for privacy is not listed. `deleted_only` combines with no filt
 order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`).
 A page reads on past the documents removed for privacy until it holds `limit` rows or
 the list ends, and its sealed `cursor` stands at the last row it shows, so neither a
-short page nor the cursor tells of one left out. One delete removes the documents at an
-address in the namespace and in its derived shadow, usually in the same second: of two
-such rows the shadow's is listed first, and a page that ends between them leaves the
-other to the next page. Each row carries `deleted_at`; `deleted_by`, the person whose
-delete, move, exclusion or source removal deleted it, answered to the namespace's
-writers ('' for other callers and for a sync's own delete); `deleted_source`;
-`moved_to`, for a moved document the namespace it went to when the caller reads it;
-`decisions_retired`, the decisions the cascade retired for it; of those and the ones it
-has not retired yet, `decisions_restorable`, the ones a restore now brings back, with
-`decisions_restorable_until` and `decisions_restorable_ids` (at most 50), each counting
-only the decisions whose row the caller is served, and none for a document deleted in
-its namespace's derived shadow, from which no decision is mined; and `deleted_reason`,
-the first that holds:
+short page nor the cursor tells of one left out. The page holds its store figures back:
+neither `Server-Timing` nor the ledger row counts its statements or the bytes they read.
+Only its time grows with the reads past those documents, and with it `latency_ms` and
+`cost.summary`. A page still short after 50,000 rows read refuses with 503 rather than
+answer short. One delete removes the documents at an address in the namespace and in its
+derived shadow, usually in the same second: of two such rows the shadow's is listed
+first, and a page that ends between them leaves the other to the next page. Each row
+carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
+removal deleted it, answered to the namespace's writers ('' for other callers and for a
+sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
+went to when the caller reads it; `decisions_retired`, the decisions the cascade retired
+for it; of those and the ones it has not retired yet, `decisions_restorable`, the ones a
+restore now brings back, with `decisions_restorable_until` and
+`decisions_restorable_ids` (at most 50), each counting only the decisions whose row the
+caller is served, and none for a document deleted in its namespace's derived shadow,
+from which no decision is mined; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
