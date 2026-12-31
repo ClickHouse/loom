@@ -68,7 +68,8 @@ def written(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def none(org: str, docs: Any) -> dict[Any, Any]:
         return {}
 
-    async def replaced(org: str, docs: Any) -> set[Any]:
+    async def replaced(org: str, docs: Any, *, judged: bool) -> set[Any]:
+        assert not judged  # the follow leg writes for no one
         return set(docs) & state["replaced"]
 
     async def for_each_claimed_wave(org: str, docs: Any, plan: Any) -> list[Any]:

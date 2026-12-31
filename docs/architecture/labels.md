@@ -4897,8 +4897,9 @@ tombstoned one included.
   server's, as a label check or a search prior's read that fails does, taking the
   replacers it was to judge as hidden. A write counts a live replaces edge naming a
   document it writes or affects only when its writer's scope over the declaring document's
-  own namespace admits that document, and a worker, which has no caller, counts every live
-  edge (`link_targets.replacing`, [living documents](living-documents.md#replaces)). Mark
+  own namespace admits that document, and the follow leg, the links leg and a worker's
+  parse, which write for no one, count every live edge (`link_targets.replacing`,
+  [living documents](living-documents.md#replaces)). Mark
   state is shared by every reader of a document: a mark closed because a live document
   replaces it (`how: replaced`, with `by`) is served to each reader of the target, one who
   cannot read the replacer included. `knowledge.outline`, `knowledge.citations.check`

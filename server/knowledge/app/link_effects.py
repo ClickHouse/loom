@@ -616,7 +616,7 @@ async def plan_links(
             for i in held
         ]
         raising = [i.key for i, diff in planned if diff.raise_parts]
-        replaced = await link_targets.replaced(wave.org, raising) if raising else set()
+        replaced = await link_targets.replaced(wave.org, raising, judged=True) if raising else set()
     for item, diff in planned:
         row = item.row or item.prior
         assert row is not None  # a held item names a stored or deleted document
@@ -753,13 +753,13 @@ class _Standing:
 
 
 async def _standing(
-    org: str, docs: list[DocKey], effects: Mapping[DocKey, Sequence[Effect]]
+    org: str, docs: list[DocKey], effects: Mapping[DocKey, Sequence[Effect]], *, judged: bool
 ) -> _Standing:
-    """Liveness of `docs`, and the replaces edges naming them that count for the caller
-    when an effect asks (`link_targets.replacing`)."""
+    """Liveness of `docs`, and the replaces edges naming them that count, judged for the
+    caller or not (`link_targets.replacing`), when an effect asks."""
     live = set(await link_targets.document_heads(org, docs))
     asks = any(isinstance(e, ObserveEdges | CloseReplaced) for d in docs for e in effects[d])
-    edges = await link_targets.replacing(org, docs) if asks else []
+    edges = await link_targets.replacing(org, docs, judged=judged) if asks else []
     named = {(e["target_namespace"], e["target_uri"]) for e in edges}
     return _Standing(live, named, {e["edge_id"] for e in edges})
 
@@ -777,6 +777,8 @@ async def _effects_plan(
     effects: Mapping[DocKey, Sequence[Effect]],
     actor: str,
     tally: _Tally,
+    *,
+    judged: bool,
 ) -> WavePlan:
     """One claimed wave of `write_effects`: read once, every effect composed. An
     observation of a page that is not live or that a live document replaces is skipped
@@ -785,7 +787,7 @@ async def _effects_plan(
     wave = LinkWave(org, naive_utc_now_ms())
     await wave.load(docs)
     mine = {d: effects[d] for d in docs}
-    standing = await _standing(org, docs, mine)
+    standing = await _standing(org, docs, mine, judged=judged)
     unread = _unread_targets(wave, mine)
     heads = await link_targets.heads(org, unread) if unread else {}
     close = Close(
@@ -811,17 +813,21 @@ async def write_effects(
     *,
     limit: int | None = INLINE_DOCS_MAX,
     actor: str,
+    judged: bool,
 ) -> EffectsResult:
     """Write the effects on other documents: the first `limit` (None: all) in claim waves,
     each read once under its claims (a document this task already holds is planned
     without a take); those past the limit and those another holder kept go to the
-    reconcile as focus items, which observes them within a pass or two."""
+    reconcile as focus items, which observes them within a pass or two. `judged`: a
+    write's own effects, which count a replaces edge only when its writer's label scope
+    admits the declaring document; a leg's, with none, count every live one
+    (`link_targets.replacing`)."""
     targets = sorted(effects)
     inline = targets if limit is None else targets[:limit]
     tally = _Tally()
 
     async def plan(docs: list[DocKey]) -> WavePlan:
-        p = await _effects_plan(org, docs, effects, actor, tally)
+        p = await _effects_plan(org, docs, effects, actor, tally, judged=judged)
         written = {(r["namespace"], r["source_uri"]) for r in p.links}
         written |= {(t.after.namespace, t.after.source_uri) for t in p.marks.transitions}
         tally.written += len(written)

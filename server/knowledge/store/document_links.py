@@ -268,14 +268,18 @@ async def declaring_namespaces(
 ) -> set[str]:
     """S2's point ranges: the namespaces of the documents that declare a live edge of
     `kind` naming one of `targets`, read from the reverse table's rows alone, so they may
-    hold one whose edge has since ended or names another target with the same key (never
-    fewer than `naming` finds), at most `NAMING_MAX`."""
+    hold one whose edge has since ended or names another target with the same key. Each
+    statement, one per chunk of `targets`, keeps the first `NAMING_MAX` by name: a
+    namespace past them is not returned, so a caller that judges the declaring documents
+    by the namespaces returned (`link_targets.replacing`) counts that namespace's as
+    hidden, with no mark on its answer."""
     keys = sorted({(t[0], rules.target_key(org, *t)) for t in targets})
     out: set[str] = set()
     for part in ch_params.chunks(keys):
         rows = await (ch or _default_client()).query_all(
             f"""
             SELECT DISTINCT namespace {_ranges(" AND tombstoned_at IS NULL")}
+            ORDER BY namespace
             LIMIT {{limit:UInt32}}
             """,
             {"org": org, "kind": kind, "keys": part, "limit": NAMING_MAX},

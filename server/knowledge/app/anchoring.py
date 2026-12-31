@@ -1014,7 +1014,7 @@ async def _replaced(row: DocumentRow) -> bool:
     """Whether a live document replaces `row`'s by an edge that counts for the writer
     (`link_targets.replaced`): then the write opens no part."""
     with sequential_reads():
-        found = await link_targets.replaced(row.org, [(row.namespace, row.source_uri)])
+        found = await link_targets.replaced(row.org, [(row.namespace, row.source_uri)], judged=True)
     return bool(found)
 
 

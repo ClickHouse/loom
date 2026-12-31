@@ -1,15 +1,16 @@
 """Whether a live document replaces the document a write stores decides the marks the
 write opens and answers (`anchoring`), the source part it raises
 (`link_effects.plan_links`) and what its effects observe and close
-(`link_effects.write_effects`). Inside a request a replacing edge counts only when its
-declaring document is one the caller's label scope over that document's own namespace
-admits (`link_targets.replacing`), each scope built apart from the request
-(`namespace_labels.each_scope_apart`). A write whose only replacer is hidden answers,
-opens and writes what it does with no replacer, with the same work, `Server-Timing` and
-notes on the request; a replacer the writer reads still counts, in another namespace's
+(`link_effects.write_effects`). For a write's own planning and effects in a request a
+replacing edge counts only when its declaring document is one the caller's label scope
+over that document's own namespace admits (`link_targets.replacing`), each scope built
+apart from the request (`namespace_labels.each_scope_apart`, `judged_apart`). A write
+whose only replacer is hidden answers, opens and writes what it does with no replacer,
+with the same work, `Server-Timing` and notes on the request, also when a scope's item
+check reads a mirror; a replacer the writer reads still counts, in another namespace's
 shadow too. A scope that could not be built hides its namespace's declarers and marks the
-answer the server's. With no caller (the links leg) every live replacer counts, whatever
-its label.
+answer the server's. The legs that write for no one count every live replacer, whatever
+its label: the links leg with no caller, and the follow leg inside a request too.
 
 The edges and the declaring documents are stored on clickhouse-local, and each statement
 folds what ClickHouse read to answer it into the request's work, as the server's client
@@ -41,6 +42,8 @@ from server.knowledge.domain.document_links import TargetHead, target_key
 from server.knowledge.store import document_links
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, bytes_read, ddl, view
+from tests.unit.test_anchor_subject_replaced import DOC, _write
+from tests.unit.test_anchor_subject_replaced import written as written  # the follow leg
 from tests.unit.test_anchoring import BILLING, GUIDE, T0, _doc, _plan, _World
 from tests.unit.test_anchoring import world as world  # the registry, index and stores
 from tests.unit.test_link_effects import (
@@ -73,10 +76,12 @@ _REPLACED = link_targets.replaced
 @dataclass
 class _LabelState:
     """What the request's loader reads in each world: the targets whose label state a read
-    fails on (`failing`), and those a platform grant admits the caller on (`platform`)."""
+    fails on (`failing`), those a platform grant admits the caller on (`platform`), and
+    those whose item check reads a mirror (`mirrored`)."""
 
     failing: set[str] = field(default_factory=set)
     platform: set[str] = field(default_factory=set)
+    mirrored: set[str] = field(default_factory=set)
 
 
 @pytest.fixture(autouse=True)
@@ -98,6 +103,8 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> _LabelState:
         return LabelScope(targets=names, unheld={t: (REMOVAL,) for t in names})
 
     async def with_shadows(org: str, scope: LabelScope, **_: Any) -> LabelScope:
+        if state.mirrored & set(scope.targets or ()):
+            request_work.mark_mirrored()  # an item check that reads a sourced collection
         shadows = [naming.shadow_of(t) for t in scope.targets or ()]
         return replace(
             scope,
@@ -209,14 +216,17 @@ def _links(
 async def _as(call: Callable[[], Awaitable[Any]]) -> SimpleNamespace:
     """`call` in an HTTP request made by `CALLER`, in a task of its own so the request's
     auth stays out of the test's context: its answer (`out`), and what it left on the
-    request (`left`): the statements and bytes its work counts, its `Server-Timing`, the
-    shadows noted as served, the platform grants kept for the call, and whether the answer
-    is the server's."""
+    request (`left`): the statements and bytes its work counts, past one statement of its
+    own, its `Server-Timing`, the shadows noted as served, the platform grants kept for
+    the call, whether the answer is the server's, and whether it read a mirror."""
 
     async def bound() -> SimpleNamespace:
         set_current_auth(CALLER)
         with request_work.http_owner({}):
             bag = request_work.begin()
+            request_work.note_ch_summary(
+                {"read_rows": "1", "read_bytes": "100", "elapsed_ns": "1000000"}
+            )
             with request_work.collect_served() as served:
                 out = await call()
             left = (
@@ -225,6 +235,7 @@ async def _as(call: Callable[[], Awaitable[Any]]) -> SimpleNamespace:
                 served.admitted,
                 request_work.take_platform_access(),
                 fail_closed.answered_unverified(),
+                bag.mirror_marked,
             )
             return SimpleNamespace(out=out, left=left)
 
@@ -353,7 +364,9 @@ async def _observed(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    done = await _as(lambda: link_effects.write_effects(ORG, effects, actor="human:ada"))
+    done = await _as(
+        lambda: link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
+    )
     (plan,) = waves.plans
     links = [(r["edge_id"], r["state"], r["target_revision_now"]) for r in plan.links]
     return links, plan.marks.transitions, done.out.written, done.left
@@ -389,8 +402,9 @@ async def test_a_hidden_edge_takes_no_place_of_the_limit(
     hidden, readable = HIDDEN_REPLACERS["labelled"], READ_REPLACERS["labelled_read"]
     _links(monkeypatch, PAGE, hidden(PAGE[0]), readable(PAGE[0]))
     # With no caller both count, and the first read is the hidden one at r0.md.
-    assert [e["edge_id"] for e in await link_targets.replacing(ORG, [PAGE])] == [EDGE_ID]
-    done = await _as(lambda: link_targets.replacing(ORG, [PAGE]))
+    edges = await link_targets.replacing(ORG, [PAGE], judged=True)
+    assert [e["edge_id"] for e in edges] == [EDGE_ID]
+    done = await _as(lambda: link_targets.replacing(ORG, [PAGE], judged=True))
     assert [e["edge_id"] for e in done.out] == [_edge_id(1)]
 
 
@@ -419,9 +433,9 @@ async def _closed(
     )
     effects = {OLD: [CloseReplaced(EDGE_ID, close)]}
     if not caller:
-        result = await link_effects.write_effects(ORG, effects, actor=by)
+        result = await link_effects.write_effects(ORG, effects, actor=by, judged=False)
         return result.closed, None
-    done = await _as(lambda: link_effects.write_effects(ORG, effects, actor=by))
+    done = await _as(lambda: link_effects.write_effects(ORG, effects, actor=by, judged=True))
     return done.out.closed, done.left
 
 
@@ -473,7 +487,7 @@ async def test_effects_that_judge_a_replacer_in_another_namespace_note_nothing_o
         store, monkeypatch, READ_REPLACERS["other_shadow_read"](OLD[0]), caller=True
     )
     assert closed == 1
-    assert left[2:] == ({}, [], False)
+    assert left[2:] == ({}, [], False, False)
 
 
 @pytest.mark.parametrize("read", ["other_shadow_read", "plain_elsewhere"])
@@ -486,5 +500,63 @@ async def test_a_scope_that_could_not_be_built_hides_its_namespace_and_marks_the
     alone = await _observed(store, monkeypatch)
     failed = await _observed(store, monkeypatch, READ_REPLACERS[read])
     assert failed[:3] == alone[:3]
-    assert failed[3][:4] == alone[3][:4]
+    assert failed[3][:4] == alone[3][:4] and failed[3][5] == alone[3][5]
     assert (alone[3][4], failed[3][4]) == (False, True)
+
+
+async def test_the_or_across_namespaces_keeps_only_the_declarer_its_own_scope_admits(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the edge read ORs the scopes of the declaring namespaces so that one
+    namespace's scope admits another's declarer: a document of the written page's shadow
+    under a set the writer does not read would count beside one of another namespace's
+    shadow under a set it reads, which that namespace's scope admits."""
+    hidden, readable = HIDDEN_REPLACERS["labelled"], READ_REPLACERS["other_shadow_read"]
+    _links(monkeypatch, PAGE, hidden(PAGE[0]), readable(PAGE[0]))
+    done = await _as(lambda: link_targets.replacing(ORG, [PAGE], judged=True))
+    assert [(e["namespace"], e["edge_id"]) for e in done.out] == [
+        (naming.shadow_of(OTHER), _edge_id(1))
+    ]
+
+
+@pytest.mark.parametrize("hidden", sorted(HIDDEN_REPLACERS))
+async def test_a_scope_build_that_reads_a_mirror_leaves_the_request_unmarked(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, labels: _LabelState, hidden: str
+) -> None:
+    """Fails when the item check of a scope built for a hidden replacer's namespace marks
+    the request as having read a mirror: its `Server-Timing` would lose the `ch` and `pg`
+    parts a write with no replacer keeps, telling that replacer apart from none."""
+    labels.mirrored |= {PAGE[0], OTHER}
+    # A read of the request that takes such a scope marks it.
+    noted = await _as(lambda: label_scope.scope(ORG, [OTHER]))
+    assert noted.left[5] and "ch;" not in noted.left[1]
+    alone = await _observed(store, monkeypatch)
+    assert not alone[3][5] and "ch;" in alone[3][1]
+    assert await _observed(store, monkeypatch, HIDDEN_REPLACERS[hidden]) == alone
+
+
+@pytest.mark.parametrize("replacer", sorted(EVERY_REPLACER))
+async def test_the_follow_leg_inside_a_request_counts_every_replacer_as_a_worker_does(
+    written: dict[str, Any], monkeypatch: pytest.MonkeyPatch, replacer: str
+) -> None:
+    """Fails when the follow leg, run inside a request such as a repository refresh, judges
+    the replacers by that request's caller: it would raise a part into a document a
+    labelled document replaces where the worker's follow leg raises none, so the marks
+    every reader shares would depend on who asked for the refresh, and its read would
+    count in the request's work."""
+    _links(monkeypatch, DOC, EVERY_REPLACER[replacer](DOC[0]))
+    worker, _ = await _write(written)
+    assert worker.marks.transitions == []
+    written["plans"].clear()
+    done = await _as(lambda: _write(written))
+    plan, result = done.out
+    assert (plan.marks.transitions, plan.anchors, result.raised) == (
+        worker.marks.transitions,
+        worker.anchors,
+        0,
+    )
+    _links(monkeypatch, DOC)
+    written["plans"].clear()
+    alone = await _as(lambda: _write(written))
+    assert alone.out[1].raised == 1
+    assert done.left == alone.left

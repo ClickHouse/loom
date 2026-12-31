@@ -166,7 +166,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def namespace_rules(org: str, ns: str) -> NamespaceAnchorRules:
         return w.namespace_rules
 
-    async def unreplaced(org: str, docs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def unreplaced(
+        org: str, docs: Sequence[tuple[str, str]], *, judged: bool
+    ) -> set[tuple[str, str]]:
         return set()  # no live document replaces any of them
 
     monkeypatch.setattr(anchoring, "repositories_by_id", lambda org: dict(w.repos))
@@ -1777,7 +1779,10 @@ async def test_a_write_opens_no_mark_on_a_document_another_one_replaces(
     live document replaces the document: then its rows are planned and no mark opens."""
     reads: list[Any] = []
 
-    async def replacing(org: str, docs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def replacing(
+        org: str, docs: Sequence[tuple[str, str]], *, judged: bool
+    ) -> set[tuple[str, str]]:
+        assert judged  # a write's plan judges for its writer
         reads.append(list(docs))
         return set(docs) if replaced else set()
 

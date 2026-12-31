@@ -214,7 +214,7 @@ class DocumentAnchors:
                 document_anchors.for_documents_many(self.org, wave, code_namespaces=[self.cns]),
                 document_parses.sections_of_many(self.org, wave),
                 document_marks.open_of_documents(self.org, wave),
-                link_targets.replaced(self.org, wave),
+                link_targets.replaced(self.org, wave, judged=False),
             )
             out = WavePlan()
             for key in wave:
