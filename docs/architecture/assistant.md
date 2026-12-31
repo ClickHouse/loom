@@ -2026,10 +2026,9 @@ and a key whose newest version it hides is absent. `memory_usage_totals` and
 `memory_record_conflicts` hold rows judged by rows of other tables, which a report cannot
 test, so a caller whose labels leave out rows of the namespace gets 422
 `VALIDATION_FAILED` with `detail.reason` `labels_leave_rows_out` for a report over either,
-decided before any statement runs. A report
-over one of these four tables holds back the `ch` part of `Server-Timing` and the ledger
-row's statement figures where they could follow a hidden row. The catalog notes of the
-two refused tables say so.
+decided before any statement runs. A report over one of these four tables holds back the
+`ch` part of `Server-Timing` and the ledger row's statement figures where they could follow
+a hidden row. The catalog notes of the two refused tables say so.
 
 A second check runs in ClickHouse. The `loom_analyst` user has column grants for the
 catalog plus the removal timestamps needed by the live-row predicates, `reach_removed`

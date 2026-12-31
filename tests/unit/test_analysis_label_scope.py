@@ -245,8 +245,8 @@ async def test_a_judged_table_is_refused_where_the_scope_leaves_rows_out(
 async def test_a_scope_that_cannot_be_loaded_refuses_before_any_statement(
     table: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails open when a report whose rows a label can hide runs on the plain filter
-    after the caller's label state could not be read."""
+    """Fails when a report whose rows a label can hide runs on the plain filter after the
+    caller's label state could not be read."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         raise LabelStateUnavailable()

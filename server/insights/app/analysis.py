@@ -151,9 +151,6 @@ _probe_waiting = False
 _doc_set_form: DocSetForm | Literal["none"] | None = None
 # not a setting: how soon a probe step ClickHouse refused for the user's cap is sent again
 _CAP_PAUSE_S = 0.25
-# The `detail.reason` of a report refused a table whose rows are judged by rows of another
-# table, for a caller whose labels leave out rows of the namespace (`_label_scope`).
-LABELS_LEAVE_ROWS_OUT = "labels_leave_rows_out"
 # A call past the user's cap, counted on this replica or by ClickHouse.
 _ANALYST_BUSY = "the analyst user already runs as many statements as it may at once; retry"
 
@@ -869,10 +866,8 @@ def _refusal(e: BaseException) -> ValidationError | None:
         return None
     cause, _ = shown_cause(e)
     if code in {158, 159, 241, 307, 396}:
-        # A cap counts what the statement read before its WHERE, the rows a caller's label
-        # condition then leaves out included (`max_rows_to_read` counts them, and their older
-        # versions, since `reach_removed` is not in a sort key): near a cap, this refusal and
-        # the response time can tell a hidden row from none (docs/architecture/labels.md).
+        # Caps count rows read before the WHERE, label-hidden rows included: near a cap
+        # this refusal tells a hidden row from none (docs/architecture/labels.md).
         return ValidationError(
             f"The report exceeds the row, time or memory cap ({cause}). "
             "Add a time or key filter, aggregate, or lower the limit."
@@ -949,7 +944,7 @@ async def _label_scope(input: InsightsQueryInput, report: Report) -> LabelScope 
             f"insights.query does not read {table.name} for a caller whose labels leave out "
             "rows of the namespace: its rows are judged by rows a report cannot test. Count "
             "memory or documents instead.",
-            reason=LABELS_LEAVE_ROWS_OUT,
+            reason="labels_leave_rows_out",
             table=table.name,
         )
     return scope
