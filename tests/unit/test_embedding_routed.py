@@ -1,11 +1,13 @@
 """The send point an org's route stands in at (`server.embedding.routed`), through the fake
 embedder: a routed call's vectors come from the route in batches the reply bound sets,
-cached under the route's own model and metered at no cost; a route's failure falls back
-or holds as its fallback says, and a search's query never reaches the route."""
+cached under the route's own model and metered at no cost, each call under its caller's
+timeout; a route's failure falls back or holds as its fallback says, and a search's query
+never reaches the route."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Iterator
 from typing import Any
 
@@ -16,7 +18,7 @@ from server.core.errors import EmbeddingRouteHeld
 from server.core.hosts import Admission
 from server.embedding import routed
 from server.embedding.fake import FakeNGramEmbedder
-from server.llm import embedding_route
+from server.llm import customer, embedding_route
 from server.llm.embedding_route import Route
 from server.observability import cost_accumulator, genai
 from tests.unit.switch_state import routes_read_now
@@ -116,6 +118,34 @@ def test_the_calls_admission_allows_loopback_only_under_the_development_setting(
         Admission(*admitted),
         Admission(*admitted, loopback=True),
     ]
+
+
+@pytest.mark.parametrize(
+    ("caller", "timeout", "pooled"),
+    [("request", 3.5, True), ("job", 42.0, True), ("verification", 42.0, False)],
+)
+def test_a_call_waits_the_timeout_of_its_caller(
+    endpoint, settings_override, caller: str, timeout: float, pooled: bool
+) -> None:
+    """A request's call takes `embedding_route_request_timeout_s`. A call made for an org
+    outside a request (`customer.for_org`) and a verification's canary take
+    `embedding_route_job_timeout_s`, the canary on a client of its own."""
+    settings_override(embedding_route_request_timeout_s=3.5, embedding_route_job_timeout_s=42.0)
+    routes_read_now({"acme": _route()})
+
+    async def run() -> None:
+        with contextlib.ExitStack() as scopes:
+            if caller == "verification":
+                scopes.enter_context(embedding_route.verifying(_route(spaces=frozenset())))
+            else:
+                if caller == "job":
+                    scopes.enter_context(customer.for_org("acme", namespace="docs"))
+                scopes.enter_context(embedding_route.storing("acme", "docs"))
+            await _embedder().embed_many(["one"])
+
+    asyncio.run(run())
+    [(call, _)] = endpoint.calls
+    assert (call.timeout_s, call.pooled) == (timeout, pooled)
 
 
 def test_a_new_generation_reads_none_of_the_last_ones_cached_vectors(endpoint) -> None:
