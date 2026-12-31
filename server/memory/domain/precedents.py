@@ -14,7 +14,8 @@ a hit. `memory.redact` and a user erasure delete a row by the keys it lists: `me
 stores no precedent over a hit that prints text no memory key names, or that quotes a
 memory under another key while no hit of the window has that key
 (`ask.synthesis._listed_by_their_own_keys`), since a delete by that memory's key would
-not find the row.
+not find the row. A row also lists the ranked rows its window leaves out, under `NAMED`
+(`ask.synthesis._listed_outside`), which `validity` does not read.
 
 This module holds the key, the evidence identity and the validity checks. The
 orchestration is `server.memory.app.precedents`; ClickHouse access lives in
@@ -55,18 +56,26 @@ def precedent_key(question: str, shape_sha256: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# What `window_sha256` holds for a row a precedent lists and no read compares: a ranked
+# row the window leaves out. The prompt printed no text of it, so no hash stands for it.
+NAMED = "named"
+
+
 @dataclass(frozen=True)
 class Evidence:
     """(namespace, memory_key) → content_sha256 for one synthesis window."""
 
     hashes: dict[tuple[str, str], str] = field(default_factory=dict)
+    # The rows listed beside the window (`NAMED`): stored and deleted by, never compared.
+    named: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def verifiable(self) -> bool:
         return bool(self.hashes) and all(h not in _UNHASHED for h in self.hashes.values())
 
     def columns(self) -> tuple[list[str], list[str], list[str]]:
-        items = sorted(self.hashes.items())
+        # A pair the window holds is listed once, under its hash.
+        items = sorted({**dict.fromkeys(self.named, NAMED), **self.hashes}.items())
         return (
             [ns for (ns, _k), _h in items],
             [k for (_ns, k), _h in items],
@@ -77,7 +86,9 @@ class Evidence:
     def from_columns(cls, namespaces: list[str], keys: list[str], hashes: list[str]) -> Evidence:
         if not (len(namespaces) == len(keys) == len(hashes)):
             return cls({})
-        return cls({(ns, k): h for ns, k, h in zip(namespaces, keys, hashes, strict=True)})
+        listed = {(ns, k): h for ns, k, h in zip(namespaces, keys, hashes, strict=True)}
+        named = frozenset(i for i, h in listed.items() if h == NAMED)
+        return cls({i: h for i, h in listed.items() if i not in named}, named)
 
 
 # Planes whose rows live in loom.memory and carry a content_sha256. Every
@@ -90,12 +101,17 @@ def _is_memory_row(h: Any) -> bool:
     return str(getattr(h, "source", "") or "") in _MEMORY_PLANES
 
 
+def row_namespace(hit: Any, default_namespace: str) -> str:
+    """The namespace a precedent lists a row under: where its stored row is
+    (`stored_namespace`), else the one it names, else the request's."""
+    return stored_namespace(hit) or str(getattr(hit, "namespace", "") or "") or default_namespace
+
+
 def window_identity(window: list[Any], default_namespace: str) -> list[tuple[str, str]]:
     """The (namespace, memory_key) pairs of a synthesis window that are
     loom.memory rows, de-duplicated, in window order. A hit carries the namespace
-    its stored row is in (`stored_namespace`), else the one it names, else the
-    request's: a labelled row's is its target's derived shadow, so it never shares
-    an identity with the target's row of the same key.
+    its stored row is in (`row_namespace`): a labelled row's is its target's derived
+    shadow, so it never shares an identity with the target's row of the same key.
     Rows from other planes are identified by `local_evidence` instead — a
     `code_index` row in the window is one no memory read can hash."""
     out: list[tuple[str, str]] = []
@@ -106,8 +122,7 @@ def window_identity(window: list[Any], default_namespace: str) -> list[tuple[str
         key = str(getattr(h, "memory_key", "") or "")
         if not key:
             continue
-        ns = stored_namespace(h) or str(getattr(h, "namespace", "") or "")
-        ident = (ns or default_namespace, key)
+        ident = (row_namespace(h, default_namespace), key)
         if ident not in seen:
             seen.add(ident)
             out.append(ident)
@@ -138,7 +153,7 @@ def outside_scopes(
             continue
         label = getattr(h, "_row_label", None) or getattr(h, "label", None)
         set_id = int(label[0] or 0) if isinstance(label, tuple) and label else 0
-        ns = stored_namespace(h) or str(getattr(h, "namespace", "") or "") or default_namespace
+        ns = row_namespace(h, default_namespace)
         if set_id and not is_shadow(ns):
             ns = shadow_of(target_of(ns))
         if (target := target_of(ns)) not in keyed:

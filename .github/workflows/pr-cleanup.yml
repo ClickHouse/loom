@@ -1,0 +1,84 @@
+name: Cancel unfinished checks on closed pull requests
+
+on:
+  pull_request_target:
+    types: [closed]
+  # Catch reruns and checks that entered the queue after the close event.
+  schedule:
+    - cron: "17,47 * * * *"
+
+permissions: {}
+
+jobs:
+  # Each called workflow takes a PR concurrency group without starting a runner.
+  # ci-pr-closed.yml already covers ci. A rerun must leave a reopened PR alone.
+  retire:
+    if: github.event_name == 'pull_request_target' && github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        prefix:
+          - Dashboard browser smoke
+          - Chat app
+          - clickhouse-nightly
+          - CodeQL extended security
+          - codeql
+          - contributor-lab
+          - Crawl native privacy
+          - dependency review
+          - Dify plugin
+          - docker-smoke
+          - docs site
+          - External documentation links
+          - fault-gate
+          - Go SDK API compatibility
+          - http-contract
+          - endpoint-identity-endpoint identity probes
+          - Langflow extension package
+          - lite
+          - Maven dependency graph
+          - mcp-conformance
+          - MCP source worker deployment smoke
+          - MCP source worker qualification
+          - Coding-agent memory evaluation
+          - n8n-publish
+          - plugin platforms
+          - plugin scanner
+          - Rust dependency advisories
+          - Rust SDK API compatibility
+          - Rust dependency graph
+          - Rust file path validation
+          - native-sdk-native SDK packages
+          - stable contracts
+          - Report tooling failures
+          - TypeScript API report
+          - workflow lint
+          - workflow security findings
+    uses: ./.github/workflows/pr-retire.yml
+    with:
+      prefix: ${{ matrix.prefix }}
+
+  cleanup:
+    # A second close must take the check groups even while an earlier API job waits.
+    concurrency:
+      group: pr-cleanup-${{ github.event.number || 'sweep' }}
+      cancel-in-progress: false
+    if: github.repository == 'ClickHouse/loom'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      # Only the cleanup script on the default branch may use the write token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: /scripts/ops/pr_cleanup.py
+          sparse-checkout-cone-mode: false
+      - name: Cancel runs for pull requests that are still closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ops/pr_cleanup.py

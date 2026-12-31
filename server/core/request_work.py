@@ -1342,16 +1342,18 @@ def withhold_store_parts() -> None:
 
 
 async def withhold_store_parts_in(org: str) -> None:
-    """`withhold_store_parts` for a read of `org` at a key, an id, a block's identity or an
-    address whose condition reads no label column, when `org` may hold a row not every reader of
-    its namespace reads (`label_scope.may_hold_labelled_rows`, a yes when its label state
-    cannot be read): a read under the plain filter, whose merged granule can hold rows of a
-    derived shadow sorted beside its namespace (`withhold_store_parts_under`), and a read
-    or a write's read that takes the rows whatever its caller reads, where what it takes,
-    and what the write does next, can follow a row its caller is not served. In an org with
-    no label set and no removal entry every reader reads every row at the key, and the
-    answer keeps its figures. Outside a request and inside private work there is nothing
-    to hold back and nothing is read."""
+    """`withhold_store_parts` for a read of `org` at a key, an id, a block's identity or
+    an address, or a scan of a namespace, whose condition reads no label column, when
+    `org` may hold a row not every reader of its namespace reads
+    (`label_scope.may_hold_labelled_rows`, a yes when its label state cannot be read): a
+    read under the plain filter, whose merged granule can hold rows of a derived shadow
+    sorted beside its namespace (`withhold_store_parts_under`), and a read or a write's
+    read that takes the rows whatever its caller reads, such as a search's overlay gap
+    read or its read of an entity type's sets by namespace name, where what it takes,
+    and what the write does next, can follow a row its caller is not served. In an org
+    with no label set and no removal entry every reader reads every row at the key or in
+    the namespace, and the answer keeps its figures. Outside a request and inside
+    private work there is nothing to hold back and nothing is read."""
     if codes_only() or (_current.get() is None and _http_owner.get() is None):
         return
     if await label_scope.may_hold_labelled_rows(org):
@@ -1359,26 +1361,36 @@ async def withhold_store_parts_in(org: str) -> None:
 
 
 async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) -> None:
-    """Hold the request's store figures back for a read of `org` at keys, ids or a block's
-    identity under `scope`, decided by the scope and the org before the read, whatever it finds. A
-    read whose condition reads a label column (`LabelScope.reads_labels`) prunes by the
-    names alone and applies the condition after the merge, so the rows and bytes it reads
-    grow with a row at the key its caller is not served, a version of another label set in
-    the shadow; `Server-Timing` and the ledger row would tell that version from no version:
-    it holds them back (`withhold_store_parts`). Any other read, under the plain filter of
-    its targets, over a derived shadow's own name, which keeps every row there, or with a
-    write's own-writer clause, which reads every shadow, holds them back where the org may
-    hold a labelled row (`withhold_store_parts_in`). The plain filter names no shadow, but
-    a table sorts by namespace name, so once its parts merge, a granule at the edge of a
-    namespace's rows can hold rows of a derived shadow sorted beside it, and a read at a
-    key there reads them too, their values' bytes included, whatever key it asks: no
-    condition prunes inside a granule. The org check covers every shadow, beside
-    whichever namespace it sorts. An org that holds no labelled row holds no shadow row,
-    and its reads keep their figures."""
+    """Hold the request's store figures back for a read of `org` at keys, ids or a
+    block's identity, or a scan of a namespace (a list, a count, a search leg), under
+    `scope`, decided by the scope and the org before the read, whatever it finds. A read
+    whose condition reads a label column (`LabelScope.reads_labels`) prunes by the names
+    alone and applies the condition after the merge, so the rows and bytes it reads grow
+    with a row its caller is not served, at the key or in the namespace, a version of
+    another label set in the shadow; `Server-Timing` and the ledger row would tell that
+    row from no row: it holds them back (`withhold_store_parts`). Any other read, under
+    the plain filter of its targets, over a derived shadow's own name, which keeps every
+    row there, or with a write's own-writer clause, which reads every shadow, holds them
+    back where the org may hold a labelled row (`withhold_store_parts_in`). The plain
+    filter names no shadow, but a table sorts by namespace name, so once its parts
+    merge, a granule at the edge of a namespace's rows can hold rows of a derived shadow
+    sorted beside it, and a read at a key or a scan there reads them too, their values'
+    bytes included, whatever key it asks: no condition prunes inside a granule. The org
+    check covers every shadow, beside whichever namespace it sorts. An org that holds no
+    labelled row holds no shadow row, and its reads keep their figures."""
     if scope.reads_labels:
         withhold_store_parts()
     else:
         await withhold_store_parts_in(org)
+
+
+async def scope_and_withhold(org: str, targets: Iterable[str]) -> label_scope.LabelScope:
+    """The request's label scope over `targets` (`label_scope.scope`), with its store
+    figures held back under that scope first (`withhold_store_parts_under`): for a read
+    that renders the scope as loaded."""
+    scope = await label_scope.scope(org, targets)
+    await withhold_store_parts_under(org, scope)
+    return scope
 
 
 def store_parts_withheld() -> bool:

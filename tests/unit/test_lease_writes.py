@@ -22,7 +22,7 @@ from server.core.errors import BackendTimeoutError
 from server.transport._common import _busy_lease
 from tests.unit.ch_fake import server_error
 from tests.unit.claims_fake import FakeLockTable, keys_one_by_one, lease_rows
-from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.clock_fake import ManualClock, idle_time, needs_session_loop
 
 
 @pytest.fixture(autouse=True)
@@ -32,11 +32,12 @@ def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest_asyncio.fixture
-async def idle_loop() -> AsyncIterator[ManualClock]:
+async def idle_loop(request: pytest.FixtureRequest) -> AsyncIterator[ManualClock]:
     """The test's loop on a clock that moves only while every task waits
     (`clock_fake.idle_time`). An admission ends its wait on the module's clock or on the
     loop's, whichever is first: a test that sets the module's clock for an admission that
     waits takes this fixture, so the time its own steps take on the host ends no wait."""
+    needs_session_loop(request)
     loop = asyncio.get_running_loop()
     with idle_time(loop, ManualClock(t=loop.time())) as clock:
         yield clock

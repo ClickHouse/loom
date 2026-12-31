@@ -352,6 +352,35 @@ def test_an_answer_clears_an_error_another_process_stored_at_most_once_a_minute(
     assert kept == ["", ""]
 
 
+def test_a_last_error_is_kept_under_the_callers_tenant_and_quota_keys(
+    directory, monkeypatch
+) -> None:
+    """The error, and its clearing, are stored in tasks with none of the call's context but
+    its keys: they count in the pools' tenant reserve under the caller's org and against
+    its quota. Fails when they count under `-`: the notes of every org's route would then
+    share the slots the tenant reserve leaves one key."""
+    from server.core import tenant_pool
+    from server.core.ch import quota_key_var, set_quota_key
+
+    kept: list[tuple[str, str, str]] = []
+
+    async def keep(route: Route, why: str) -> None:
+        kept.append((why, tenant_pool.current_key(), quota_key_var.get()))
+
+    monkeypatch.setattr(embedding_route, "_keep_error", keep)
+    route = _route()
+
+    async def calls() -> None:
+        tenant_pool.set_key("acme")
+        set_quota_key("acme:alice")
+        embedding_route.failed(route, "answered HTTP 500")
+        embedding_route.answered(route)
+        await asyncio.sleep(0.01)
+
+    asyncio.run(calls())
+    assert kept == [("answered HTTP 500", "acme", "acme:alice"), ("", "acme", "acme:alice")]
+
+
 def test_the_copy_says_whether_a_last_error_is_stored() -> None:
     row = {
         **embedding_routes.empty("acme", ROLE),
