@@ -348,9 +348,12 @@ the stored record as it was, so while the record is its key's active record,
 `memory.record.query`, at present and at a past time, and `memory.record.history` judge it
 by that row too, as the Postgres reads judge a head: they serve no version of a record
 whose writer's row, its newest version at the key, deleted or not, the request's label
-scope leaves out (`record_query.hidden_records`). The check reads the writer and key of
-each active record asked, then those rows' label columns, two reads for the whole page,
-and only for a request whose scope leaves out rows of the namespace. It covers whichever
+scope leaves out. `memory.record.history` reads the writer and key of the record asked,
+then that row's label columns (`record_query.hidden_records`). `memory.record.query`
+judges in its one statement, before its `LIMIT` (`record_query._HIDDEN_BY_WRITER`), so its
+page is that of a namespace that never held the record; the statement then reads the
+schema's records and the namespace's writers' rows. Each reads them only for a request
+whose scope leaves out rows of the namespace. It covers whichever
 write gives the row the removal without that write touching the record: republishing the
 record from each such write would have every memory write path find and rewrite the key's
 active record. A record a later write superseded is judged by the label it was written
@@ -1471,8 +1474,8 @@ The other labelled tables follow the same placement:
   bringing back the record it superseded. A requirement, hypothesis or experiment record
   is its writer's own, and a write supersedes only its writer's records of the key, so the
   record that applied is chosen in each writer's line and judged there, and each line's is
-  served: a hidden one drops that writer's line alone, and a record judged hidden by its
-  writer's row after the read drops its own. Where the record history starts, which a
+  served: a hidden one drops that writer's line alone, and so does a record its writer's
+  row hides, which the statement judges before its `LIMIT`. Where the record history starts, which a
   query at a past time reports, is the oldest version the condition admits, after `FINAL`
   when it reads a label column. While the condition leaves out a removal, the versions of
   each active record whose writer's row carries one are left out too, as the read drops
@@ -1489,22 +1492,35 @@ The other labelled tables follow the same placement:
   ([columns](#every-rewrite-carries-them)). So the head reads that serve
   (`pg_records.kind_heads`, `writer_records`, `heads_of_pairs`, `scoped_heads`, and
   `heads_by_ids` for a record query) leave out a head whose writer's `memory_current` head
-  carries an entry the request does not hold, and a record history or a record query at a
-  past time serves nothing of a record whose head is left out that way (`hidden_heads`). A
-  write reads every head (`live_writer_head`). Where a query at a past time says the
-  record history starts is read from ClickHouse under either authority
-  (`record_query.record_history_start`), which judges a record by ClickHouse's published
-  copy of its writer's row. So a scope that leaves out a removal first waits at the
-  namespace's delivery barrier until ClickHouse holds every memory row the namespace
-  committed, and answers 503 `PROJECTION_BEHIND` past the wait or while a delivery owing
-  one is parked, as a proposal list does (`pg_validation.admit_review_rows`): a writer's
-  row that took a removal is published before the start is read, so its record's versions
-  are not counted.
+  carries an entry the request does not hold, and a record history serves nothing of a
+  record whose head is left out that way (`hidden_heads`). A write reads every head
+  (`live_writer_head`). A record query's statement, at present and at a past time, and
+  where a query at a past time says the record history starts are read from ClickHouse
+  under either authority (`record_query._build_record_query`, `_build_record_query_at`,
+  `record_history_start`), and judge a record by ClickHouse's published copy of its
+  writer's row. So a scope that leaves out a removal first waits at the namespace's
+  delivery barrier until ClickHouse holds every memory row the namespace committed, and
+  answers 503 `PROJECTION_BEHIND` past the wait or while a delivery owing one is parked,
+  as a proposal list does (`past_time_records.admit_record_read`,
+  `pg_validation.admit_review_rows`): a writer's row that took a removal is published
+  before the statement is sent, so its record is neither served nor counted. A record
+  query at present then hydrates its page from the heads (`heads_by_ids`).
 - A ClickHouse record that is its key's active record is judged by its writer's memory row
   at the key beside its own label: a record query, at present and at a past time, and a
   record history serve nothing of one whose writer's newest `loom.memory` row there,
   deleted or not, carries an entry the request does not hold
-  (`record_query.hidden_records`, [columns](#every-rewrite-carries-them)).
+  ([columns](#every-rewrite-carries-them)). A record history reads that row for the record
+  asked (`record_query.hidden_records`). While the condition leaves out rows of the
+  namespace, a record query judges in its statement, before its `LIMIT`: at present it
+  leaves out each active record whose writer's row carries such an entry
+  (`record_query._HIDDEN_BY_WRITER`), and at a past time it serves a record only when the
+  request reads it now, its current row admitted after `FINAL` and its writer's row too
+  (`record_query._read_records`, as the record conflicts judge a record). So the page
+  and its `truncated` are those of a namespace that never held the record, and the
+  request's store figures are held back before the statement
+  (`request_work.withhold_store_parts`). Beside its own read, the statement then reads
+  the schema's records under `FINAL`, twice at present and three times at a past time,
+  and the namespace's writers' memory rows once.
 - A record conflict row carries no label columns and quotes the values of the two
   records its fold compared. While the condition leaves out rows of the namespace,
   `memory.record.conflicts` takes a row only when both of its records are records of the

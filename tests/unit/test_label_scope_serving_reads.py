@@ -150,20 +150,27 @@ async def test_a_record_query_at_a_world_time_judges_the_record_that_applied() -
     """One writer's record r1, ending in the future, then r2 under its key, which the scope
     hides. At a world time inside both, r2 applied: it answers a reader who holds the
     removal, and nothing answers one who does not. Fails when the condition drops r2 before
-    the record that applied is chosen, which serves r1 in its place."""
+    the record that applied is chosen, which serves r1 in its place. The current rows are
+    r1's close and r2, which the reader who lacks the removal does not read now either."""
     columns = (
         "record_id, org, namespace, schema_id, schema_name, memory_key, status, created_at,"
         " valid_to, version, reach_removed"
     )
+    closed = _record_version(
+        _R1, 3, "superseded", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"
+    )
+    current = [_record_version(_R2, 2, "active", "2026-01-01 01:00:00", hidden=True), closed]
     versions = [
         _record_version(_R1, 1, "active", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"),
-        _record_version(_R2, 2, "active", "2026-01-01 01:00:00", hidden=True),
         # The close of r1 keeps the end it stated.
-        _record_version(_R1, 3, "superseded", "2026-01-01 00:00:00", ends="'2026-01-10 00:00:00'"),
+        *current,
     ]
     ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_records"),
         ddl("memory_record_versions"),
         f"INSERT INTO loom.memory_record_versions ({columns}) VALUES " + ", ".join(versions),
+        f"INSERT INTO loom.memory_records ({columns}) VALUES " + ", ".join(current),
     )
     query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
     world = datetime(2026, 1, 5, tzinfo=UTC)

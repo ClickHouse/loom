@@ -2206,6 +2206,14 @@ They answer predicate questions without parsing text.
   whose text the fence passes to a model as data
   ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+- A record a label keeps from the caller, by its own row or, while it is its key's active
+  record, by its writer's memory row at the key, takes no place on a `memory.record.query`
+  page: a page holds `limit` records
+  the caller reads while more follow, and `truncated` says whether more do, as in a
+  namespace that never held the record. Under the Postgres memory authority a caller whose
+  label condition leaves out a removal first waits at the namespace's delivery barrier for
+  memory rows, and is answered 503 `PROJECTION_BEHIND` past the wait
+  ([labels](../../architecture/labels.md#reading-labelled-rows)).
 - Under an audience, `memory.record.query` and `memory.record.history` serve the records
   written for no one user (`user_id` `-`) that both the caller and the audience read, and
   count under `coverage.withheld.label` those a label kept from the audience. A query with

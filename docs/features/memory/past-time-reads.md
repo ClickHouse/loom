@@ -925,6 +925,11 @@ writer's record of a key, so with `as_of` the record that applied is chosen in e
 writer's records of the key, one for each writer: a record the caller may not read, or
 one that serves nothing, leaves out that writer's record alone. A record written with no
 key is its own logical key. Filters and predicates select as they do with no time field.
+A record the caller may not read now, by the label of its current row or, while it is its
+key's active record, of its writer's memory row at the key, is returned at no time, and the
+read judges it before its `limit`:
+a page holds `limit` records the caller reads while more follow, and `truncated` says
+whether more do, as in a namespace that never held the record.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
@@ -1116,11 +1121,11 @@ page lists; `namespace.history_coverage` leaves nothing.
   `PROJECTION_BEHIND`. Content then comes from ClickHouse's version history, and the
   head check and the refusal check read the authority's own heads
   ([storage authority](../../architecture/storage-authority.md)). A past-time
-  `memory.record.query` waits only before it reads where its record history starts, and
-  only for a caller whose label condition leaves out a removal: that statement judges
-  each record by ClickHouse's copy of its writer's memory row. It waits for every memory
-  row the namespace committed, and answers 503 `PROJECTION_BEHIND` while a memory
-  delivery of the namespace is parked.
+  `memory.record.query` waits only for a caller whose label condition leaves out a
+  removal, once, before its first statement: that statement and the one that reads where
+  its record history starts judge each record by ClickHouse's copy of its writer's memory
+  row. It waits for every memory row the namespace committed, and answers 503
+  `PROJECTION_BEHIND` while a memory delivery of the namespace is parked.
 - **An older build.** A server that does not read the time fields serves today's state
   with no past-time `coverage` and names the field in `ignored_args`. Every SDK turns
   that answer into an error ([a client checks the coverage](#a-client-checks-the-coverage)).

@@ -264,10 +264,17 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     judges the record by, then that row's label columns: read only under a scope that
     leaves rows out, which no handler case drives the record reads under. A read by id
     alone, and one keyed by the records' schema and keys. Then where the record history
-    starts, which leaves out the versions of the active records those rows hide, and the
+    starts, which leaves out the versions of the active records those rows hide, the
     record conflicts, whose rows quote only records the request reads, of the namespace
-    and of a schema's key."""
-    from server.memory.api.models_records import MemoryRecordConflictsInput
+    and of a schema's key, and memory.record.query's page, which leaves out those records
+    before its LIMIT: with no time field, with no predicate and with one, and at a past
+    record time and about a world time."""
+    from server.core.past_time import Instants
+    from server.memory.api.models_records import (
+        MemoryRecordConflictsInput,
+        MemoryRecordQueryInput,
+    )
+    from server.memory.app import past_time_records, records
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
@@ -280,6 +287,13 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await record_query.record_conflicts(conflicts, label, ch=ch)
     keyed = conflicts.model_copy(update={"schema_name": "vendor", "memory_key": "k1"})
     await record_query.record_conflicts(keyed, label, ch=ch)
+    query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="vendor")
+    await records._matching(query, label)
+    await records._matching(query.model_copy(update={"filters": {"a": "x"}}), label)
+    record_ns = 1_700_000_000_000_000_000
+    await past_time_records.query_at(query, Instants("record", record_ns))
+    world = datetime(2026, 1, 1, tzinfo=UTC)
+    await past_time_records.query_at(query, Instants("world", record_ns, world=world))
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"

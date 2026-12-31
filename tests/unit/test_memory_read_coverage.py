@@ -18,6 +18,7 @@ import server.memory.app.records as records
 import server.memory.store as memory_repo
 from server.auth import authz, reach
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.core.read_envelope import Coverage
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_crud import (
@@ -285,8 +286,8 @@ def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _by_ids(*_: Any, **__: Any) -> list[MemoryRecordRow]:
         return served
 
-    async def _scope(*_: Any, **__: Any) -> None:
-        return None
+    async def _scope(*_: Any, **__: Any) -> LabelScope:
+        return LabelScope(targets=("support",))
 
     monkeypatch.setattr(records, "_records_by_ids", _by_ids)
     monkeypatch.setattr(records.label_scope, "scope", _scope)

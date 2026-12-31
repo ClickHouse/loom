@@ -59,7 +59,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
-from server.memory.app.past_time_records import query_at
+from server.memory.app.past_time_records import admit_record_read, query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
@@ -1979,20 +1979,19 @@ async def _records_by_ids(
     *,
     history: bool = False,
     schema_name: str = "",
-    memory_keys: Sequence[str] = (),
     shared: bool = False,
 ) -> list[MemoryRecordRow]:
     if not record_ids:
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
-    # No version of the key's active record whose writer's row the request may not read.
-    hidden = await record_query.hidden_records(
-        org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
-    )
-    record_ids = [r for r in record_ids if r not in hidden]
-    if not record_ids:
-        return []
+    if history:
+        # No version of the key's active record whose writer's row the request may not
+        # read. A query's page left those records out in its statement.
+        hidden = await record_query.hidden_records(org, namespace, record_ids)
+        record_ids = [r for r in record_ids if r not in hidden]
+        if not record_ids:
+            return []
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -2152,7 +2151,9 @@ async def handle_memory_record_query(
         return await query_at(input, instants)
     if reach.narrowed():
         return await _query_for_audience(input)
-    rows = await _matching(input, await label_scope.scope(input.org, [input.namespace]))
+    label = await label_scope.scope(input.org, [input.namespace])
+    await admit_record_read(input.org, input.namespace, label)
+    rows = await _matching(input, label)
     served = await _served_page(input, rows)
     return MemoryRecordQueryOutput(
         rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
@@ -2166,6 +2167,7 @@ async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQuer
     among the rows the page would have held (`_near_page`)."""
     with coverage_tally.collect() as tally:
         label = await label_scope.scope(input.org, [input.namespace])
+        await admit_record_read(input.org, input.namespace, label)
         rows, cost = await _beside_audience_cost(
             label,
             _matching(input, label, shared=True),
@@ -2188,24 +2190,26 @@ async def _matching(
     input: MemoryRecordQueryInput, label: label_scope.LabelScope, *, shared: bool = False
 ) -> list[dict[str, Any]]:
     """The records the query matches under `label`, `input.limit` + 1 at most
-    (`_build_record_query`)."""
+    (`_build_record_query`): a decision statement while it judges the records by their
+    writers' memory rows (`record_query.judges_writers`)."""
     sql, params = _build_record_query(input, label, shared=shared)
+    judged = record_query.judges_writers(label, input.namespace)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
-    with caller_shaped():
+    with caller_shaped(), decision_reads() if judged else nullcontext():
         return await get_client().query_all(sql, params=params)
 
 
 async def _served_page(
     input: MemoryRecordQueryInput, rows: Sequence[Mapping[str, Any]]
 ) -> list[MemoryRecordRow]:
-    """The records of the first `input.limit` of `rows` the request reads, whole."""
+    """The records of the first `input.limit` of `rows`, whole: the statement served only
+    records the request reads."""
     page = rows[: input.limit]
     return await _records_by_ids(
         input.org,
         input.namespace,
         [str(r["record_id"]) for r in page],
         schema_name=input.schema_name,
-        memory_keys=[str(r["memory_key"]) for r in page],
     )
 
 
@@ -2294,12 +2298,7 @@ async def handle_memory_record_conflicts(
     which under the Postgres authority trails their commits: the request first waits at
     the namespace's delivery barrier, as where a record history starts is read."""
     label = await label_scope.scope(input.org, [input.namespace])
-    if label.narrows:
-        request_work.withhold_store_parts()
-    if pg.enabled() and record_query.judges_writers(label, input.namespace):
-        from server.memory.app.search import pg_validation
-
-        await pg_validation.admit_review_rows(input.org, [input.namespace])
+    await admit_record_read(input.org, input.namespace, label)
     rows = await record_query.record_conflicts(input, label, ch=get_client())
 
     def _val(raw: Any) -> Any:
