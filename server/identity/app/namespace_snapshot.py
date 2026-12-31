@@ -509,10 +509,14 @@ async def handle_namespace_restore(
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
     pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, [])
+    # The rows the insert left out: their memory turned protected after the plan was checked.
+    left = {memory_snapshot.row_key(r) for r in late}
     # A restored key's version under the other name (target or its derived shadow) goes once
     # the restored one is in: a crash between the two leaves two live versions, which reads
-    # resolve by the served one.
-    await memory_snapshot.supersede_other_names(rows, ch=ch)
+    # resolve by the served one. A row left out restored nothing, so it supersedes nothing.
+    await memory_snapshot.supersede_other_names(
+        [r for r in rows if memory_snapshot.row_key(r) not in left], ch=ch
+    )
 
     await _restore_types(ch, input, now)
 
@@ -540,9 +544,8 @@ async def handle_namespace_restore(
             ch=ch,
         )
     await collection_wide_ack.stamp_written(input.org, found)
-    # Count only the rows written: the insert leaves out a row that became protected
-    # after the plan was checked (`late`).
-    counted, left = restored.counts, {memory_snapshot.row_key(r) for r in late}
+    # Count only the rows written: none of those the insert left out (`left`).
+    counted = restored.counts
     for r, planned in zip(rows, restored.planned, strict=True):
         if memory_snapshot.row_key(r) not in left:
             counted.count(planned)

@@ -34661,13 +34661,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       tombstone fails its restore after the rows are in, with no audit row, so a retry
       restores the snapshot again. So while both builds serve, N-1's write trace row for a
       restore over such a head counts those statements and their spans, and its ledger
-      row's `out_ch_share_wait_ms` and `out_ch_share_peak` can grow with them, where N's
-      do not; over a failed tombstone N-1 answers an error where N answers the restore.
-      Both builds tombstone the same heads and leave the same ones (a kept version, one a
-      person pinned or verified). N reads the request's label scope of the target once for
-      a restore with a key to supersede, a memo hit where the restore read it already. A
-      rollback needs no step. `tests/unit/test_namespace_restore_unserved.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      row's `out_ch_share_wait_ms` and `out_ch_share_peak` can grow with them, and it logs
+      a failure to retire such a head's vectors or chunks with the request id, where N
+      counts none of them and logs that failure from no request; over a failed tombstone
+      N-1 answers an error where N answers the restore. N supersedes only from the rows
+      its insert wrote: a row the insert left out, because its memory turned protected
+      after the plan was checked (`handle_namespace_restore`), supersedes nothing on N,
+      where N-1 tombstones that key's live head under the other name though it wrote
+      nothing at the key. Otherwise both builds tombstone the same heads and leave the
+      same ones (a kept version, one a person pinned or verified). N reads the request's
+      label scope of the target once for a restore with a key to supersede, a memo hit
+      where the restore read it already. A rollback needs no step.
+      `tests/unit/test_namespace_restore_unserved.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 
