@@ -31591,7 +31591,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       is the same row. `tests/unit/test_held_items_labels.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1188. **An `insights.query` report reads under its caller's labels, and the analyst holds
+1203. **An `insights.query` report reads under its caller's labels, and the analyst holds
       the label column** (no migration, no setting, no wire field; `Table.labels` in
       `server/insights/domain/analysis.py`): N's grants for `insights.query` add
       `reach_removed` of `loom.memory` and of `loom.documents`, and the analyst entity
