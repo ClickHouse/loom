@@ -4349,11 +4349,14 @@ async def live_revisions(
     An id-only request cites the newest visible key for each id. Review excludes
     expired rows before choosing the head. Findings can cite them.
     With `noted`, note the served head's label for an audit that names this key. The rows
-    are read under `revision_scope` on loom.memory."""
+    are read under `revision_scope` on loom.memory, whose condition applies to the rows
+    the names prune to, so that scope decides the request's store figures before the read
+    (`request_work.withhold_store_parts_under`)."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
     label = await revision_scope(org, namespace)
+    await request_work.withhold_store_parts_under(org, label)
     ids_only = bool(memory_ids) and not identities
     # The ID limit must follow the same per-key choice on both stores. Otherwise
     # a copy that lost its key can crowd out the only served key for that ID.

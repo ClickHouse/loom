@@ -1242,6 +1242,38 @@ shadow's rows in private work (`namespace_rollback._unseen`), which counts nothi
 `heads_by_ids` decides by its own scope, as above, and `heads_by_ids_for_write` by the org
 check, before the key read on ClickHouse, whose own org check repeats theirs.
 
+Those readers decide only when they are asked a key, so a caller whose keys come from an
+earlier read that takes rows whatever its caller is served decides before that read,
+whatever it finds: otherwise both the earlier read's own figures and whether the keyed read
+runs at all would follow a row the caller is not served. The reads of the edges of the
+decisions mined from documents (`decision_sources.edges_of_documents`, which the removal
+preview of `knowledge.inspect`, `knowledge.restore`, the deleted documents of
+`knowledge.list` and an erasure preview's decisions read) and of a source's decision keys
+(`decision_moves.source_keys`, a narrowing's and its preview's) take the org check before
+they read; so do a person's erasure preview (`speaker_preview.speaker_preview`), before its
+first read of the person's documents, decisions and derived rows, and a belief-source repair
+(`projection_failures._retry_belief_sources`), before it reads the capture's rows. A caller
+that judges what it reads by the request's scope decides by that scope instead
+(`request_work.withhold_store_parts_under`): a page of session digests
+(`summary_pages.verified_summary_page`, for `memory.digests` and `memory.outline`), whose
+number of pages, and which sources it reads, follow the digests it leaves out, and the
+stewardship items a list derives (`stewardship.attention`, for `stewardship.list`,
+`curator.status`, `namespace.worklist` and a `mine` list of `knowledge.list`), read by their
+targets' scope before the items are. The reads that take rows under a scope's names and
+apply its condition to the rows those names prune to decide by that scope too: a report's
+citations and a stewardship item's heads (`reads.live_revisions`), the writers of a session
+that `conversation.delete` and each `deletable` flag of `conversation.get` and
+`conversation.search` read (`session_lexical.session_writers`, under every name of the
+session's namespace, its evidence turns included), a write's conflict check, its first stage
+(`conflict_candidates.peer_candidates`, whatever keys the scope's index proposed, so the
+candidates' rows and the pinned rows past them read after it are covered) and its read of
+the pinned rows outside the writer's scope (`conflicts._foreign_pinned_rows`), and
+`memory.bulk_set`'s read of the keepers an entry folds into
+(`bulk_set._bulk_identity_dupes`), before the authority's undelivered revisions are read
+under Postgres. A write's own head read takes the org check before any of the last three, so
+what their scope adds is a hold under a scope that reads a label column where this replica's
+check has seen no label yet.
+
 An evidence export (`memory.export_evidence`) reads the whole namespace, and refuses a
 request bound below it, as `memory.backlinks` does. It serves a typed link or a chunk only
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`

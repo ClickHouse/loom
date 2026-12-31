@@ -65,7 +65,7 @@ from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
-from server.core import instances
+from server.core import instances, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
@@ -744,6 +744,11 @@ async def speaker_preview(
     caller: AuthInfo | None,
     clock: Callable[[], float] = time.monotonic,
 ) -> ErasureSpeakerPreviewOutput:
+    # A preview reads the person's documents, the decisions mined from them and the rows
+    # derived from both whatever the caller is served, and keys each read by what the one
+    # before it found: in an org that may hold a labelled row its store figures are held
+    # back before the first read, whatever the reads find.
+    await request_work.withhold_store_parts_in(input.org)
     if input.preview_id:
         return await _continue(input, caller)
     org, given = input.org, input.identifiers

@@ -372,6 +372,11 @@ async def _bulk_identity_dupes(
             # A row the caller's label scope leaves out is no keeper, as it is no peer of
             # memory.set's conflict check: the entry lands and names no hidden key.
             label = await label_scope.scope(input.org, [input.namespace])
+            # Both reads below take rows the scope may leave out, judged after: the
+            # undelivered revisions, and the rows the names prune to, a granule at the
+            # namespace's edge included. The scope decides the request's store figures
+            # before either reads, whatever they find.
+            await request_work.withhold_store_parts_under(input.org, label)
             # The hash filter only narrows the keys: each key's newest version is
             # compared, so a superseded version not yet merged away is never a keeper.
             # The namespace names prune both reads; the label condition judges that
