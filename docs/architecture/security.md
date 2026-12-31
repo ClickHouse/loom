@@ -674,8 +674,12 @@ that org's admins gave it, audited in the org.
   audience and label steps included (`check_authorized`, which `CachedGate` and the
   namespace fan-out ask), and written as one `namespace.platform_access` audit row per
   namespace once the handler returns, naming the op, the transport and the token
-  (`restricted_access.note_platform_access`). A stored answer served for an idempotent retry
-  writes them again, and the routes outside the op registry write their own
+  (`restricted_access.note_platform_access`). A check that decides only which rows a read
+  may show notes them where its answer is used: the gate checks of a label scope each time
+  a read takes the scope (`namespace_labels._note_taken`), and a links read's check of a
+  namespace only for a row it found there and kept, never for one withheld from reads
+  ([links](links.md#resolution-and-visibility)). A stored answer served for an idempotent
+  retry writes them again, and the routes outside the op registry write their own
   (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
   to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
@@ -1413,7 +1417,8 @@ The handler authorizes the caller on the scope that holds the row, on one of two
   alone, at the op's role, whether or not it is soft-deleted.
 - **After the read.** `memory.redact`, `erasure.status` and `blacklist.remove` fetch the
   row and then check the caller on its scope: `authz.row_in_scope` for a row held in a
-  namespace. `memory.redact` names a version, so it acts on the row of a soft-deleted
+  namespace, the target for a version stored in its derived shadow, which no token
+  reaches. `memory.redact` names a version, so it acts on the row of a soft-deleted
   namespace too. An erasure saga of a user needs the org-wide view, and a saga over several
   namespaces needs flat membership of the org. An org blacklist pattern of the caller's
   own org needs `ORG_ADMIN` and a global pattern needs `PLATFORM_ADMIN`.

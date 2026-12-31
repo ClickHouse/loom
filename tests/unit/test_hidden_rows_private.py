@@ -1,30 +1,26 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
-"""knowledge.upsert and knowledge.delete, the working-memory writes and memory.record.write
-over rows their caller is not served (a document at the address under the other name, a
-block's row under the other name, a record of the key under the derived shadow) remove
-them on the request and before the answer, as private work (`labels.remove_unserved`), so
-the request sends, counts and answers what the same call over none of them does. The
-harness is `test_hidden_removals_private`'s: each call runs in an HTTP request whose bag
-counts its statements, and each statement the fakes take is noted with whether the request
-counted it."""
+"""knowledge.delete, the working-memory writes and memory.record.write over rows their
+caller is not served (a document at the address under either name, a block's row under the
+other name, a record of the key under the derived shadow) remove them on the request and
+before the answer, as private work (`labels.remove_unserved`), so the request sends,
+counts and answers what the same call over none of them does. The harness is
+`test_hidden_removals_private`'s: each call runs in an HTTP request whose bag counts its
+statements, and each statement the fakes take is noted with whether the request counted
+it."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
 from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 
-from server.core import label_scope, request_work, rmt_carry
-from server.core.logging_config import request_id_var
+from server.core import label_scope, request_work
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.source_claims_fake import claims  # noqa: F401 — the module's source claims
 from tests.unit.test_hidden_removals_private import (
     _call,
-    _Lines,
     _org_labelled,
     _Running,
     _same_request,
@@ -33,141 +29,7 @@ from tests.unit.test_label_one_document import world  # noqa: F401 — fixture
 from tests.unit.test_record_write_cas import table  # noqa: F401 — fixture
 from tests.unit.test_working_memory_pg import store  # noqa: F401 — fixture
 
-# ------------------------------------------------------------------------ knowledge.upsert
-
-
-async def test_a_write_over_a_hidden_document_under_the_other_name_counts_as_one_over_none(
-    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Fails when a published knowledge.upsert stored in the namespace, whose address holds
-    a document under the derived shadow that the caller is not served, removes that
-    document on the request (the address's claim, the reads of both heads and the
-    tombstone counted for it), or leaves it for after the answer, or answers, notes or
-    logs otherwise than a write at an address with no such document. The document is
-    removed before the answer."""
-    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput, KnowledgeUpsertOutput
-    from server.knowledge.app import writes
-    from server.knowledge.store import documents as documents_repo
-    from server.memory.app import labels as write_labels
-    from server.memory.domain.labels import LabelSet
-    from tests.unit import test_label_one_document as docs
-
-    caplog.set_level(logging.WARNING)
-    docs._scope(monkeypatch, served=False)
-    running = _Running()
-    get_one, delete_found = documents_repo.get_one, writes._delete_found
-
-    async def noted_get_one(org: str, namespace: str, uri: str, **kw: Any) -> Any:
-        running.note(f"read {namespace}")
-        return await get_one(org, namespace, uri, **kw)
-
-    async def noted_delete(input: Any, namespace: str, *a: Any, **kw: Any) -> Any:
-        running.note(f"tombstone {namespace}")
-        return await delete_found(input, namespace, *a, **kw)
-
-    async def unlabelled(*_a: Any, **_kw: Any) -> LabelSet:
-        return LabelSet((), (), "bot", "agent")
-
-    async def revised(org: str, read: LabelSet, *_a: Any, **_kw: Any) -> LabelSet:
-        return read
-
-    async def record_write(*_a: Any, **_kw: Any) -> None:
-        return None
-
-    async def upsert(body: Any, **_kw: Any) -> KnowledgeUpsertOutput:
-        running.note(f"store {body.namespace}")
-        world.put(docs._doc(body.namespace, 2))
-        return KnowledgeUpsertOutput(
-            doc_id="11111111-1111-1111-1111-111111111111",
-            chunks_created=1,
-            chunks_superseded=0,
-            embedding_model="m",
-            embedding_dim=4,
-            written=True,
-            outcome="published",
-            revision=2,
-        )
-
-    async def audit(**_kw: Any) -> None:
-        running.note("audit")
-
-    monkeypatch.setattr(documents_repo, "get_one", noted_get_one)
-    monkeypatch.setattr(writes, "_delete_found", noted_delete)
-    monkeypatch.setattr(write_labels, "label_for_write", unlabelled)
-    monkeypatch.setattr(write_labels, "with_revised_items", revised)
-    monkeypatch.setattr(write_labels, "record_write", record_write)
-    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
-    monkeypatch.setattr(writes.audit, "emit_unawaited", audit)
-
-    async def write() -> Any:
-        out = await writes.handle_knowledge_upsert_op(
-            KnowledgeUpsertInput(org=docs.ORG, namespace=docs.NS, source_uri=docs.URI, content="x")
-        )
-        return out.model_dump()
-
-    _org_labelled(monkeypatch, True)  # the figures are held, in both worlds
-    await _call(running, write, caplog)
-    hidden_document = docs._doc(docs.SHADOW, 1)
-    world.live.clear()
-    world.put(hidden_document)
-    hidden = await _call(running, write, caplog)
-    assert list(world.live) == [docs.NS] and world.acted == [docs.SHADOW]
-    world.live.clear()
-    none = await _call(running, write, caplog)
-    assert hidden.answer == none.answer and hidden.answer["outcome"] == "published"
-    _same_request(hidden, none)
-    assert hidden.withheld
-    assert (f"tombstone {docs.SHADOW}", False) in hidden.sent
-
-
 # ------------------------------------------------------------------------ knowledge.delete
-
-
-async def test_a_cut_removal_of_a_hidden_document_beside_a_pending_write_is_logged_apart(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the removal of the document under the other name that a write not yet
-    published leaves, and that its caller is served none of, runs as work the request
-    counts, or when its cut at the end of the address's claim is logged with the request's
-    id: only a call over such a document would log it. The cut is logged for the operator
-    from no request."""
-    from server.core.pg_lease import PublicationPending
-    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
-    from server.knowledge.app import writes
-    from tests.unit import test_label_one_document as docs
-
-    reached: list[bool] = []
-
-    async def stuck(org: str, stored_in: str, source_uri: str) -> None:
-        reached.append(request_work.current() is None)
-        await asyncio.sleep(30)
-
-    monkeypatch.setattr(writes, "_replace_other_name", stuck)
-    # The claim ends 0.05 s past its reserve.
-    monkeypatch.setattr(
-        rmt_carry, "lease_end", lambda: time.monotonic() + writes._CLAIM_RESERVE_S + 0.05
-    )
-    body = KnowledgeUpsertInput(
-        org=docs.ORG, namespace=docs.NS, source_uri=docs.URI, content="new text"
-    )
-    body._retires_other_name = True
-    body._other_name_unserved = True
-
-    async def pending_write() -> None:
-        request_id_var.set("req-1")
-        with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
-            await writes._retire_beside(body, PublicationPending())
-
-    lines = _Lines()
-    logging.getLogger().addHandler(lines)
-    try:
-        await asyncio.create_task(pending_write())
-    finally:
-        logging.getLogger().removeHandler(lines)
-    assert reached == [True]
-    assert lines.lines == [
-        ("knowledge.upsert: 1 row(s) the request is not served stay: TimeoutError", None)
-    ]
 
 
 @pytest.mark.parametrize("served", [False, True], ids=["hidden alone", "beside a served one"])

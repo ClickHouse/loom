@@ -256,6 +256,14 @@ USER_WINDOW_KEYS = f"hasAny(window_keys, {USER_LISTED_KEY_LIST})"
 USER_PRECEDENT_KEYS = f"hasAny(arrayConcat(window_keys, cited_keys), {USER_LISTED_KEY_LIST})"
 WINDOW_KEYS_IN = "hasAny(window_keys, {keys:Array(String)})"
 PRECEDENT_KEYS_IN = "hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})"
+# A cached response that lists no key names no user: the step deletes every one of
+# the org, after those it deletes by key.
+NO_WINDOW_KEYS = "empty(window_keys)"
+# What a census counts of them: the ones stored up to the second the erasure was
+# recorded in, as for `CODE_CALLER_UP_TO`. The step deletes every one it finds; other
+# callers store more behind it, and those must not fail the census.
+NO_WINDOW_KEYS_UP_TO = f"({NO_WINDOW_KEYS} AND created_at <= {{recorded_at:DateTime}})"
+USER_CACHE_ROWS = f"({USER_WINDOW_KEYS} OR {NO_WINDOW_KEYS_UP_TO})"
 # A cached code.ask answer names the memory it quoted (`memory_namespace`, `memory_keys`);
 # MEMORY_NS_EQ contains NS_EQ, so a namespace list rewrites it to `IN` the same way.
 MEMORY_NS_EQ = "memory_namespace = {ns:String}"

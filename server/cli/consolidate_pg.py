@@ -175,6 +175,8 @@ LEFT_BEHIND: Mapping[str, str] = {
     "content_orgs": "the orgs' ids on the source's content shards, which the copy does not read",
     "content_shards": "the source's content shards, which the copy does not read",
     "content_restores": "the restores of the source's content shards, which the copy does not read",
+    "content_moves": "the moves of namespaces between the source's content shards, which the "
+    "copy does not read",
     "content_source_keys": "the keys the source's content shards' rows are sealed under, "
     "which the copy does not read",
     "content_speaker_keys": "the key of the speaker HMACs on the source's content shards, "

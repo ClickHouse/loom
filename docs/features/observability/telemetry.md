@@ -262,6 +262,7 @@ The row of a request that wrote, removed or was served a labelled row, one store
 derived shadow or carrying a removal, keeps no payload: an empty `memory_key`, and of
 `args` its closed outcome status, the request's numeric work counters and waits, its
 stage timings (`out_stage_ms`) and vector legs (`out_vector_legs`),
+`store_parts_withheld` ([held rows](../../guides/debugging.md#1-capture-the-requests-ids)),
 `out_idempotent_replay`, `writer_rule` and `writer_kind`, the client's own labels
 (`toolset`, `hook_event`, `recall_trigger`, `consumer_source`), the proven `source_id`,
 `out_hint_code`, `out_cost_estimated` and `out_model_usage_status`, with

@@ -25599,6 +25599,37 @@ type OrgDuplicateRow struct {
 	Hidden          *int64               `json:"hidden,omitempty"`
 }
 
+// OrgEmbeddingEndpointInput is the request to org.embedding_endpoint.
+type OrgEmbeddingEndpointInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Role           *string          `json:"role,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgEmbeddingEndpointOutput is the response from org.embedding_endpoint.
+type OrgEmbeddingEndpointOutput struct {
+	IgnoredArgs          *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored             *bool              `json:"mirrored,omitempty"`
+	Degraded             *[]string          `json:"degraded,omitempty"`
+	Audience             Optional[string]   `json:"audience,omitempty"`
+	Org                  string             `json:"org"`
+	Role                 *string            `json:"role,omitempty"`
+	BaseURL              *string            `json:"base_url,omitempty"`
+	HasKey               *bool              `json:"has_key,omitempty"`
+	FallbackToDeployment *bool              `json:"fallback_to_deployment,omitempty"`
+	Concurrency          *int64             `json:"concurrency,omitempty"`
+	Spaces               *[]VerifiedSpace   `json:"spaces,omitempty"`
+	State                *string            `json:"state,omitempty"`
+	LastError            *string            `json:"last_error,omitempty"`
+	AdmittedHost         *string            `json:"admitted_host,omitempty"`
+	AdmittedPrivate      *bool              `json:"admitted_private,omitempty"`
+	Note                 *string            `json:"note,omitempty"`
+	UpdatedBy            *string            `json:"updated_by,omitempty"`
+	UpdatedAt            Optional[string]   `json:"updated_at,omitempty"`
+}
+
 // OrgExportOntologyInput is the request to org.export_ontology.
 type OrgExportOntologyInput struct {
 	Audience        Optional[string] `json:"audience,omitempty"`
@@ -26094,6 +26125,21 @@ type OrgScimRevokeOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Revoked     int64              `json:"revoked"`
 }
+
+// OrgSetEmbeddingEndpointInput is the request to org.set_embedding_endpoint.
+type OrgSetEmbeddingEndpointInput struct {
+	Audience             Optional[string] `json:"audience,omitempty"`
+	Org                  string           `json:"org"`
+	Role                 *string          `json:"role,omitempty"`
+	BaseURL              *string          `json:"base_url,omitempty"`
+	APIKey               Optional[string] `json:"api_key,omitempty"`
+	FallbackToDeployment *bool            `json:"fallback_to_deployment,omitempty"`
+	Concurrency          *int64           `json:"concurrency,omitempty"`
+	IncludePerItem       json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgSetEmbeddingEndpointOutput is the response from org.set_embedding_endpoint.
+type OrgSetEmbeddingEndpointOutput = OrgEmbeddingEndpointOutput
 
 // OrgSetIdentitySourceInput is the request to org.set_identity_source.
 type OrgSetIdentitySourceInput struct {
@@ -34617,6 +34663,13 @@ type VectorSearchStatusOutput struct {
 	Classes           *[]ClassStatus      `json:"classes,omitempty"`
 	CanChangeDefaults *bool               `json:"can_change_defaults,omitempty"`
 	OrgBudget         Optional[OrgBudget] `json:"org_budget,omitempty"`
+}
+
+// VerifiedSpace is a model used by Loom operations.
+type VerifiedSpace struct {
+	Model      string           `json:"model"`
+	Dims       int64            `json:"dims"`
+	VerifiedAt Optional[string] `json:"verified_at,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.core import ch, governance_journal, request_work
+from server.core import ch, governance_journal, label_scope, request_work
 from server.core.logging_config import request_id_var
 from server.memory import store as mr
 from server.memory.api.models_crud import MemoryDeleteInput
@@ -144,13 +144,15 @@ def _same_request(hidden: _World, none: _World) -> None:
 
 def _org_labelled(monkeypatch: pytest.MonkeyPatch, labelled: bool) -> None:
     """Whether the org may hold a row not every reader of its namespace reads
-    (`namespace_labels.may_hold_labelled_rows`), which alone decides the hold of the store
-    figures."""
+    (`namespace_labels.may_hold_labelled_rows`, which a serving process installs as
+    `label_scope.may_hold_labelled_rows` for the store reads that hold the figures
+    themselves), which alone decides the hold of the store figures."""
 
     async def may_hold(org: str) -> bool:
         return labelled
 
     monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", may_hold)
+    monkeypatch.setattr(label_scope, "may_hold_labelled_rows", may_hold)
 
 
 # ------------------------------------------------------------------------ memory.delete
