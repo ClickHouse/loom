@@ -7301,22 +7301,37 @@ every scope:
   its transcript: a privacy removal, a rule or retention takes both, and a summary whose
   transcript is gone, such as one a person deleted, is retired by the next full turn of a
   source that holds a summary, or within an hour by another turn of a source with
-  summaries on. A new summary takes room under the source's document bound and the org's
-  documents limit as a new transcript does, and waits unread past either. Judging a
-  meeting's summary costs one document of the sync pass's bound: a stored transcript's
-  summary waits for a later turn once the pass is spent. A meeting whose summary the
-  store does not have or the secret policy refuses, or that is withheld (below), is
-  judged once in each full listing, and again when its transcript or the summaries
-  listing's change time for it moves. The credential needs `meeting:read:summary:admin`,
-  and a source read by scope also `meeting:read:list_summaries:admin` (or the scopes
-  without `:admin`); without them no summary is asked for. With them a scope's walk lists
-  each person's summaries beside their recordings, one more request for each person's
-  window, and a meeting only the summaries name is read from its meeting transcript when
-  `transcripts` is `all` and the credential holds its scope; a person's recordings
-  listing that names the same meeting later in the turn reads it again from its cloud
-  transcript. A summaries listing the store refuses leaves the turn incomplete and keeps
-  the person's recordings. Turning summaries on for a source read by scope needs a new
-  notice. `false` (the default) asks the store for no summary.
+  summaries on. A summary stored without that `derived_from` link, because the link failed
+  after the text was committed, is linked by the same look, up to 100 of them a look and
+  each costing one document of the pass: its text is not written, embedded or asked for
+  again. A summary with no link left is linked this way only while its text was stored in
+  the last six days; one still linked at an earlier transcript revision is linked at any
+  age. A link that fails is tried again at most once an hour; after 24 tries at one
+  transcript revision it is given up and logged, until the summary is built from another
+  revision. The look leaves the sources someone else chose for a summary: a link they
+  confirmed at a later transcript revision, a list they sent in `derived_from`, and a list
+  they ended with `[]`. A link they sent to an earlier transcript revision can be
+  moved to the revision the summary was built from. The sync replaces such a list when
+  it writes the summary again, because the meeting store changed the summary or the
+  transcript has another revision. If the link of that write fails, the look does not
+  repair it while the list someone chose, or the record of the link they ended, is
+  stored. A new summary takes room
+  under the source's document bound and the org's documents limit as a new transcript
+  does, and waits unread past either. Judging a meeting's summary costs one document of
+  the sync pass's bound: a stored transcript's summary waits for a later turn once the
+  pass is spent. A meeting whose summary the store does not have or the secret policy
+  refuses, or that is withheld (below), is judged once in each full listing, and again
+  when its transcript or the summaries listing's change time for it moves. The credential
+  needs `meeting:read:summary:admin`, and a source read by scope also
+  `meeting:read:list_summaries:admin` (or the scopes without `:admin`); without them no
+  summary is asked for. With them a scope's walk lists each person's summaries beside
+  their recordings, one more request for each person's window, and a meeting only the
+  summaries name is read from its meeting transcript when `transcripts` is `all` and the
+  credential holds its scope; a person's recordings listing that names the same meeting
+  later in the turn reads it again from its cloud transcript. A summaries listing the
+  store refuses leaves the turn incomplete and keeps the person's recordings. Turning
+  summaries on for a source read by scope needs a new notice. `false` (the default) asks
+  the store for no summary.
 - `transcribe`: `true` transcribes a meeting that has no transcript two days after it
   from its cloud recording's audio (an `M4A` file, else the `MP4`), by the deployment's
   speech-to-text service, and writes the transcript as the meeting's copy; `false` (the

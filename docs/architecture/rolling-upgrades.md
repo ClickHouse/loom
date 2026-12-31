@@ -31646,7 +31646,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       digest to compare. `tests/unit/test_decision_digest.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1205. **`memory.statuses` answers one entry for a memory that a namespace and its derived
+1205. **A write held as a draft over a document its writer is not served is decided as at
+      an address that holds nothing and removes a live one before the draft is written**
+      (no migration, no setting, no stored form, no wire field;
+      `writes._draft_under_claim`, `writes._refuse_draft_held`,
+      `writes._store_bulk_under_claim`, `drafts.DraftBatch`, `drafts._dry_run`). Over such
+      a document, removed or deleted before, N judges only the author's own drafts there,
+      so it stores none of another author's outdated, and its dry run plans over no parse
+      record or open mark there. Under a draft it answers stored, N removes a live such
+      document under the address's name before it writes the draft, as a write that stores
+      its row removes it: as private work for a single write, in the batch's counted
+      removal for a `knowledge.bulk_add` entry. While an unfinished erasure holds back a
+      document write of the target, N refuses a draft over no head its writer is served,
+      whether the address holds a hidden document or nothing, under a label scope that may
+      leave out the target's documents; a draft over a served head reads no hold. N-1
+      stores the draft while the document stays live, so the draft, of a new address,
+      reads outdated on both builds and its publish is refused; it stores that document's
+      open drafts outdated, with the read of their text, as counted work; it keeps that
+      document's open marks in the draft's `keeps_open` and counts the read of its anchor
+      rows; and it stores such a draft during an unfinished erasure. Where N's removal is
+      refused (422 `row_key_held` for a hold placed since the claim, 409 for a head moved
+      since, 503 for an unfinished erasure) or an unfinished erasure holds the target, N
+      refuses, or answers a guarded write's `conflict`, where N-1 stores a draft;
+      otherwise both builds answer it alike. Each reads the rows the other writes. A
+      rollback needs no step. `tests/unit/test_hidden_head_draft_work.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1206. **`memory.statuses` answers one entry for a memory that a namespace and its derived
       shadow both hold** (no migration, setting or wire field; the answer differs by
       build). One id has a row under each name after a labelled `memory.set` stores a
       key's row under the other name, which keeps the memory's id and tombstones the row

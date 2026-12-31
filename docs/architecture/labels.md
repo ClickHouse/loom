@@ -6118,12 +6118,46 @@ tombstoned one included.
   rows through a placeholder its text keeps: each held row carries the label set and
   removals of the document version it describes, and the write reads only the rows the
   label scope it decides over the head with admits
-  ([held values](../features/knowledge.md#held-values)). Its revision still numbers the
-  write's, as the side tables of a document are keyed by revision. A live document under
-  the other name that the caller is not served, and that is no kept version, goes so too,
-  before the row, unless the write is kept: under the claim, which covers both names, a
-  write that is not kept reads the other name's address whatever either name holds
-  (`writes._claim_rows`). A write that cannot remove such a document
+  ([held values](../features/knowledge.md#held-values)). A write judged a draft decides its
+  draft first and writes it last (`writes._draft_under_claim`): only a draft it answers
+  stored removes such a live head, the same way, before the draft is written, since a draft
+  of a new address over a live document reads outdated to every reader and no publish could
+  land it. A draft refused (a drafts limit, a conflict with the author's own draft)
+  removes nothing, and a removal refused (a hold placed since the claim, a head moved, an
+  unfinished erasure) writes no draft. A draft insert that fails after the removal leaves
+  the document removed, and the retry stores the draft as over a deleted head. The
+  document under the other name stays, since a draft stores no row beside it. While an
+  unfinished erasure holds back a document write of the target, a draft over no head its
+  caller is served, under a label scope that may leave out the target's documents, is
+  refused before anything is decided, whether the address holds a hidden document or
+  nothing (`writes._refuse_draft_held`): the removal would be refused only where a hidden
+  document stands, and a draft at an address that holds nothing writes no document row
+  for the erasure check to meet. A draft over a head its caller is served reads no hold,
+  as before. Over such a head, removed or deleted before, the draft is decided as at an
+  address that holds nothing (`drafts.DraftBatch.store`'s `hidden`): only the author's own
+  drafts there are judged, so the write stores none of another author's outdated (the
+  removed document's delete outdates them, as private work), and its publish dry run reads
+  that document's parse record and open marks as any address's are read and plans over
+  neither, so it reads no anchor row for them and keeps none of its marks open. The publish
+  of such a draft (`knowledge.draft_decide`) runs with no label scope, so it builds over the
+  hidden document's tombstone as over a row its author is served: the published row takes
+  that document's label and sticky columns, its removal entry among them, and that
+  document's lineage is not ended first (`writes._hidden_lineage_ended`). The write's
+  revision still numbers past the hidden head's, and its answer and every later read of
+  the document (`knowledge.get`, list rows, a guarded write's conflict) show that number:
+  the tables beside a document tell its revisions apart by number at its address, so a
+  document numbered from 1 again would share numbers with the one it replaced. A turn map
+  is stored and read by address and revision (`loom.discussion_turns`), so the new
+  document would read the old one's map at a revision it stored none for; a stored-open
+  draft an outdating missed reads outdated only while no revision there takes its base
+  again (`drafts.effective_state`); held rows are deleted by address, value and revision
+  when a write takes them back; and a stewardship review compares its `target_revision`
+  with the head's. Numbering from 1 again would need each of those keyed by the
+  document's identity too, or every revision a caller sends or is served translated. A live
+  document under the other name that the caller is not served, and that is no kept
+  version, goes so too, before the row, unless the write is kept: under the claim, which
+  covers both names, a write that is not kept reads the other name's address whatever
+  either name holds (`writes._claim_rows`). A write that cannot remove such a document
   stores no row: a row stored above a hidden document that stays would leave its open
   marks and live edges at the address, served to the new document's readers, and a row
   beside the other name's would leave the address two current documents. A removal is
@@ -6282,11 +6316,17 @@ tombstoned one included.
   is refused 422 `row_key_held` in its own outcome, worded as the single write's refusal,
   and stores nothing; the other entries go on. The hold check over the heads the caller is
   served counts every entry of the batch in its wording, so neither a refused entry nor a
-  hidden head changes a word of it. Under its claims, before it stores any draft, the
-  batch removes every other such live head it stores over at once, in one commit of their
-  tombstones; each row lands above what its address then holds, its revision numbered past
-  it, so the entry answers that revision and its call counts the removal's statements,
-  where a single write over such a head removes it as private work. A refusal of that
+  hidden head changes a word of it. Under its claims the batch decides the entries
+  judged drafts, each as at an address that holds nothing when its head is one it is not
+  served, as under a single write, and a call whose scope may leave out the target's
+  documents and that holds a draft over no head it is served is refused first while an
+  unfinished erasure holds a document write of the target back
+  (`writes._refuse_draft_held`). It then removes every
+  other such live head it stores over or holds a stored draft over at once, in one commit
+  of their tombstones, and writes the drafts after it, none over a head that stays; each
+  row lands above what its address then holds, its revision numbered past it, so the
+  entry answers that revision, and its call counts the removal's statements, where a
+  single write over such a head removes it as private work. A refusal of that
   commit that one head can cause, which wrote nothing, has each head removed alone, and an
   entry over one that stays stores nothing and answers as a single write whose removal is
   refused (`writes._head_stayed`): 422 `row_key_held` for a hold placed since, its own 409
