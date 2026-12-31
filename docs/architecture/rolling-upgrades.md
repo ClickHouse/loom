@@ -31023,18 +31023,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       their home. N sends one more marker read for each record N-1 already read without its
       markers: a bot's token run with its writer identity, a bot's own run, and a cited run,
       except a person's cited run in a target that labels people's writes, which N-1 read
-      with its markers. Where N-1 read no record
-      of the writer's own, N reads its item reads and their markers: a writer with no run of
-      its own sends one level read and one marker read of its MCP session run and, without a
-      token run, its writer identity key, when it has either; a person whose own run N-1 did
-      not read (a target that does not label people's writes) sends the run's begin lookup
-      when it is not cached, one read per level of its chain and one marker read. Three
+      with its markers. Where N-1 read no record of the writer's own, N reads its item reads
+      and their markers: a writer with no run of its own sends one level read and one marker
+      read of its MCP session run and, without a token run, its writer identity key, when it
+      has either; a person whose own run N-1 did not read (a target that does not label
+      people's writes) sends the run's begin lookup when it is not cached, one read per
+      level of its chain and one marker read. A put_batch sends them once per call. Three
       reads come only with what the records hold: `run_reads.identity_lost_at` on an upload
       held for its writer identity's lost reads, the cached fleet read of
-      `run_reads.unrecorded_until` when the records hold a mirror read, and the bot row
-      `labels.isolates_contexts` reads for a delegated or acting-for bot token whose writer
-      identity holds an item entry. A put_batch sends them once per call. No operator step is needed and a rollback needs
-      none. `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py`,
+      `run_reads.unrecorded_until` when the records hold a mirror read, and the bot row that
+      `labels.isolates_contexts` reads through `machines.get` for a delegated or acting-for
+      bot token whose writer identity holds an item entry, once for each upload or batch
+      entry that reaches it. No operator step is needed and a rollback needs none.
+      `tests/unit/test_per_item_write.py`, `tests/unit/test_source_worker_ops.py`,
       `tests/unit/test_source_worker_put_batch.py` and
       `source_worker/tests/test_sync_batches.py` check N's side; the mixed-version gate does
       not check this rule.
