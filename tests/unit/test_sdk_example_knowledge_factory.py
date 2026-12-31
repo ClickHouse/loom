@@ -446,6 +446,7 @@ async def test_every_call_stays_in_the_runs_org_and_its_two_namespaces(
     runs = {run["run_id"] for run in result["runs"].values()}
     labelled = [call for call in server.calls if call["run"]]
     assert {call["run"] for call in labelled} == runs
+    assert len(runs) == 2
     for run_id in runs:
         calls = [c for c in labelled if c["run"] == run_id]
         assert [c["op"] for c in calls] == ["memory.get", "memory.search", "run.complete"]
