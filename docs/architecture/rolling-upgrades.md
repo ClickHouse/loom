@@ -34646,7 +34646,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_ask_precedents.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1300. **A request's answer run as private work keeps the marks of its checks** (no
+1315. **A request's answer run as private work keeps the marks of its checks** (no
       migration, no setting, no stored form, no wire field; `fail_closed.private_answer`,
       `mcp_worker_approval._require_caller`, `connected_sources.add`, `check` and
       `update`, `consolidate._mirror_reads`). On N, a check that keeps no mark of its own
