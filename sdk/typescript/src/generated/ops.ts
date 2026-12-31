@@ -5628,6 +5628,8 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  /** Try short cited lines for memory and knowledge hits past the section budget (off by default). */
+  overflow_pointers?: boolean;
   /** Limit each recalled memory to this many characters around query terms. Omit to keep the prefix. */
   snippet_chars?: number | null;
   exclude_keys?: string[];

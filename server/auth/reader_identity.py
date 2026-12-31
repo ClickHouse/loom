@@ -15,7 +15,7 @@ from server.auth import aliases, fail_closed, pg_sso_links
 from server.auth.jwt import AuthInfo
 from server.core import ch_params, pg
 from server.core.background import bounded_gather
-from server.core.grant_sql import VERIFIED_EMAIL_SQL
+from server.core.grant_sql import VERIFIED_EMAIL_SQL, org_links_sql
 from server.core.principals import SERVICE_ACCOUNT, in_org
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -188,9 +188,9 @@ _ROWS_MAX: Final = 128
 # verified alias `aliases` matches, a row of its person with no password and no link; at
 # most `limit` rows. The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its
 # last branch. It takes in every account of the org, `loom.namespaces` being sorted by
-# `(org, namespace)`, and every org's SSO links twice: in the verified-email check
-# (`VERIFIED_EMAIL_SQL`) and in the join of the links, whose `org` filter prunes nothing,
-# `loom.sso_links` sorting by `email` first. So it is private work inside a request
+# `(org, namespace)`, and the org's SSO links twice, in the verified-email check
+# (`VERIFIED_EMAIL_SQL`) and in the join of the links (`org_links_sql`), each with the rest
+# of their granules, other orgs' links. So it is private work inside a request
 # (`resolve_reader`), and the request counts none of it.
 _CONTACT_ROWS_SQL: Final = """
 SELECT * FROM (
@@ -205,10 +205,7 @@ SELECT * FROM (
           AND ({accounts})
         LIMIT {limit}
     ) AS n
-    LEFT JOIN (
-        SELECT org, namespace, email, hosted_domain, issuer
-        FROM loom.sso_links FINAL WHERE org = {{org:String}} AND linked = 1
-    ) AS s
+    LEFT JOIN ({links}) AS s
     ON n.org = s.org AND n.namespace = s.namespace AND n.contact_email = s.email
     UNION ALL
     SELECT '' AS namespace, person AS owner_email, address AS contact_email,
@@ -219,10 +216,13 @@ SELECT * FROM (
 )
 LIMIT {limit}
 """
+# The org's links, with each one's signed domain and issuer.
+_LINKS: Final = org_links_sql("hosted_domain", "issuer")
 # One reader's rows: the accounts its canonical handle owns or that hold its address, and
 # the verified aliases of that handle, lower-cased as the alias rows keep it.
 _READER_SQL: Final = _CONTACT_ROWS_SQL.format(
     verified=VERIFIED_EMAIL_SQL,
+    links=_LINKS,
     accounts=(
         "lower(owner_email) = lower({owner:String}) OR lower(contact_email) = lower({sub:String})"
     ),
@@ -244,6 +244,7 @@ _HANDLES_SQL: Final = f"""
 # Many readers' rows: those of each subject and of each handle its address is read as.
 _READERS_SQL: Final = _CONTACT_ROWS_SQL.format(
     verified=VERIFIED_EMAIL_SQL,
+    links=_LINKS,
     accounts=(
         "lower(owner_email) IN {subs:Array(String)} OR lower(contact_email) IN {subs:Array(String)}"
         f" OR lower(owner_email) IN ({_HANDLES_SQL})"
@@ -263,7 +264,7 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
     pending alias proves nothing. The person is the canonical subject, which an alias's
     address names too. Under Postgres from the registry's, the links' and the aliases'
     heads. Every read is private work inside a request, which counts none of it: the
-    contact rows take in every account of the org and every org's SSO links
+    contact rows take in every account of the org and the org's SSO links
     (`_CONTACT_ROWS_SQL`), as the subject's canonical handle and the aliases' admission
     take in every account (`aliases._rows`)."""
     from server.auth import alias_rows

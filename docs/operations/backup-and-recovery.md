@@ -358,8 +358,13 @@ restore names that volume.
 With `--apply` it:
 
 1. refuses a server without the named collection or backup disk `backup_destination`
-   names, and a database that already holds a table; a server without the database passes,
-   and the migrate creates it;
+   names, a database that already holds a table, and a server where a materialized view of
+   another database names a table of this one, such as a view left in the renamed copy: the
+   refusal lists the `DROP TABLE` of each. A view that uses the database's name as an alias
+   of its own, where `IN (loom.x)` may be a column or a table, is listed to be checked, with
+   no drop. The views of the database
+   `LOOM_CH_TELEMETRY_DATABASE` names are the deployment's own and stay. A server without
+   the database passes, and the migrate creates it;
 2. runs `loom migrate --target <head>`;
 3. refuses while a worker reported a recent pass or `loom.instances` holds a live
    heartbeat;

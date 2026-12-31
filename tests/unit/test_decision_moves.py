@@ -2148,8 +2148,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         }
         values = {
             rid: {
-                "outcome": record_rewrites.StoredField("x", "value", None),
-                "scope": record_rewrites.StoredField("ch-1", "value", None),
+                "outcome": record_rewrites.StoredField("x", "value", None, "string", 0.0, False),
+                "scope": record_rewrites.StoredField("ch-1", "value", None, "string", 0.0, False),
             }
             for rid in out
         }

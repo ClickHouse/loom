@@ -9,13 +9,15 @@ with no cluster listing its replicas; the erasure census names the table."""
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
 import pytest
 
-from server.core import pg, unconfirmed
+from server.core import label_scope, pg, unconfirmed
 from server.memory.app import pg_admission, pg_delivery
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory, pg_publish, visibility
@@ -464,12 +466,14 @@ async def test_a_lane_pass_sweeps_its_share_and_a_failed_sweep_is_logged(
 @pytest.fixture
 def barrier(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`pg_memory.barrier` answering `seen["barrier"]`, and the markers Postgres holds
-    (`seen["markers"]`), which the wait reads (`unconfirmed.captured`) and deletes."""
+    (`seen["markers"]`), which the wait reads (`unconfirmed.captured`, or for a wait over
+    chosen revisions `unconfirmed.kept`) and deletes."""
     seen: dict[str, Any] = {
         "barrier": pg_memory.Barrier({}),
         "asked": [],
         "markers": [],
         "captured": [],
+        "kept": [],
     }
 
     async def read(org: str, namespaces: Any, owed: int, **kw: Any) -> Any:
@@ -482,12 +486,18 @@ def barrier(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["captured"].append((marked, dict(behind)))
         return list(seen["markers"])
 
+    async def kept(org: str, which: unconfirmed.Kept, limit: int) -> list[unconfirmed.Stored]:
+        ids = {i for marks in which.ids.values() for i in marks}
+        seen["kept"].append(sorted(ids))
+        return [s for s in seen["markers"] if s.id in ids]
+
     async def delete(gone: list[unconfirmed.Stored]) -> None:
         seen["markers"] = [s for s in seen["markers"] if s not in gone]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "barrier", read)
     monkeypatch.setattr(unconfirmed, "captured", captured)
+    monkeypatch.setattr(unconfirmed, "kept", kept)
     monkeypatch.setattr(pg_memory, "delete_markers", delete)
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 30)
     return seen
@@ -608,6 +618,85 @@ async def test_searches_of_one_scope_share_one_confirm(
     await asyncio.gather(*(search() for _ in range(5)))
     assert replicas.statements == 1 and barrier["markers"] == []
     assert len(barrier["captured"]) == 10  # each read its markers, then found none left
+
+
+async def test_a_wait_over_kept_markers_confirms_those_alone_with_a_confirm_of_its_own(
+    replicas: _Replicas, barrier: dict[str, Any]
+) -> None:
+    """A wait over the markers of the revisions its caller reads (`pg_admission.wait_kept`),
+    as a rollback's: fails when a marker it does not keep, which a replica does not show,
+    holds it, or when it joins the confirm a search of the namespace runs, which that
+    marker holds."""
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0), _stored(6, "memory", "j", 3, 1.0)]
+    for r in (0, 1):
+        replicas.land(r, "memory", _row("k", 3))
+    replicas.land(0, "memory", _row("j", 3))
+    deadline = time.monotonic() + 0.05
+    with pytest.raises(pg_admission.ProjectionBehindError, match="not on every replica yet"):
+        await pg_admission.wait_confirmed("o", ["n"], 6, {}, LISTING, deadline=deadline)
+    await _confirms_ended()
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0), _stored(6, "memory", "j", 3, 1.0)]
+    kept = unconfirmed.Kept({"n": frozenset({5})}, {})
+    deadline = time.monotonic() + 5
+    await pg_admission.wait_kept("o", kept, LISTING, deadline=deadline)
+    assert [s.id for s in barrier["markers"]] == [6]
+    assert barrier["kept"] == [[5], [5]]  # its markers, then none left
+    assert not pg_admission._confirms._running
+
+
+_SHADOW_READ = label_scope.LabelScope(targets=("n",), shadows={"n~derived": (1, 2)})
+_REMOVALS_UNREAD = label_scope.LabelScope(
+    targets=("n",),
+    shadows={"n~derived": (1,)},
+    unheld={"n": ("src#1:everyone",)},
+    summary_unread=True,
+    allowed=frozenset({"src#2"}),
+    own_only={"n~derived": frozenset({3})},
+    own_actor="me",
+)
+_STATEMENTS: list[Any] = [
+    pytest.param(lambda: unconfirmed.captured("o", None, 5, {"n": 3}, 10), id="captured-org"),
+    pytest.param(lambda: unconfirmed.captured("o", ["n"], 5, {}, 10), id="captured-names"),
+    pytest.param(
+        lambda: unconfirmed.kept(
+            "o", unconfirmed.Kept({"n": frozenset({5})}, {"n~derived": frozenset({3})}), 10
+        ),
+        id="kept",
+    ),
+    *(
+        pytest.param(
+            lambda marked=marked, scope=scope: pg_memory.unpublished(
+                "o", ["n", "n~derived"], pg_memory.SEARCHED, marked=marked, scope=scope
+            ),
+            id=f"unpublished-{name}-{'marked' if marked else 'owed'}",
+        )
+        for marked in (False, True)
+        for name, scope in (("shadow", _SHADOW_READ), ("removals-unread", _REMOVALS_UNREAD))
+    ),
+]
+
+
+@pytest.mark.parametrize("call", _STATEMENTS)
+async def test_a_marker_or_wait_statement_names_every_value_it_binds_and_no_other(
+    monkeypatch: pytest.MonkeyPatch, call: Callable[[], Awaitable[Any]]
+) -> None:
+    """Postgres refuses a statement that binds a value it does not name, whose type it
+    cannot infer (42P18), and one that names a value not bound. Fails when a statement of a
+    publication wait's marker reads, or of a wait over chosen revisions, binds a value its
+    text leaves out, or names one it does not bind."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
+    await call()
+    assert sent
+    for sql, args in sent:
+        named = {int(n) for n in re.findall(r"\$(\d+)", sql)}
+        assert named == set(range(1, len(args) + 1)), sql
 
 
 async def test_a_marker_makes_a_read_sequential_on_shared_merge_tree_and_one_server_has_none(

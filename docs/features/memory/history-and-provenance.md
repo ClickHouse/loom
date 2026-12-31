@@ -1420,68 +1420,99 @@ version it was written over, and the rollback's audit row names who rolled back
   who read that version read it again. Nothing the caller read is added to its label.
 - The call reports the keys of the shadow as the caller sees them. A memory kept for
   another person, or one whose documents' access lists refuse the caller, is a row it does
-  not read; a row of a set it reads only on the rows it wrote is read when it wrote it. A
-  key whose live row and version at `as_of` the caller reads counts as any key does. A key
-  of which it reads one row counts as what it sees: under `reinstate` when it reads the
-  version at `as_of` and not the live row, and under `remove` when it reads the live row
-  and not that version, with `version_from` or `version_to` 0 in `sample` in place of the
-  version it does not read. One that comes into its reads is counted wherever it falls and
-  takes no place in `max_keys`, since whether it is written depends on the live row the
-  caller does not read, so `reinstate` can exceed `max_keys`. One that goes out of its
-  reads is a key created after `as_of` to the caller: it takes its place in `max_keys`,
-  sets `truncated` and sorts with those keys, `sample` lists the keys in key order, and
-  the call deletes its live row as it deletes a key created since, with a delete that
-  carries that row's label. The version at `as_of` is not written back over it, then or
-  after the call: the live row would then be one the caller does not read, so
-  `memory.history` would list it nothing of the key, where it lists the delete of a key
-  created since, and under the Postgres authority its audit rows would tell the two apart
-  too. So the key stays deleted to the readers of that version until an administrator who
-  reads it sends a rollback to the same `as_of` that names the key in `memory_keys`, which
-  writes that version back. `memory_keys` matches by key alone, so that rollback also sets
-  back the key under every other agent, user and session, in the namespace and its shadow,
-  wherever it changed since `as_of`. A reader of that version without the administrator
-  role cannot run the rollback, and no other op writes that version back.
-- In the shadow, the call deletes a key created after `as_of`, or one that goes out of
-  the caller's reads, only over the live row it read: a live row written since, whatever
-  its label, is left and counts under `skipped_already_gone`.
-- A key whose live row the caller reads is a delete over a version at `as_of` it does
-  not read is gone already, as a key created after `as_of` and deleted since is: it counts
+  not read; a row of a set it reads only on the rows it wrote is read when it wrote it.
+  The keys of the namespace itself count the same way when a
+  [lapsed removal](../../architecture/labels.md#lapsed-removals) the caller does not hold
+  hides some of its rows, or the removals cannot be read: a row that carries the removal
+  is a row the caller does not read. A key whose live row and version at `as_of` the
+  caller reads counts as any key does. A key of which it reads one row counts as what it
+  sees: under `reinstate` when it reads the version at `as_of` and not the live row, and
+  under `remove` when it reads the live row and not that version, with `version_from` or
+  `version_to` 0 in `sample` in place of the version it does not read. One that comes into
+  its reads is counted wherever it falls and takes no place in `max_keys`, since whether
+  it is written depends on the live row the caller does not read, so `reinstate` can
+  exceed `max_keys`. One that goes out of its reads is a key created after `as_of` to the
+  caller: it takes its place in `max_keys`, sets `truncated` and sorts with those keys,
+  `sample` lists the keys in key order, and the call deletes its live row as it deletes a
+  key created since, with a delete that carries that row's label. The version at `as_of`
+  is not written back over it, then or after the call: the live row would then be one the
+  caller does not read, so `memory.history` would list it nothing of the key, where it
+  lists the delete of a key created since, and under the Postgres authority its audit rows
+  would tell the two apart too. So the key stays deleted to the readers of that version
+  until an administrator who reads it sends a rollback to the same `as_of` that names the
+  key in `memory_keys`, which writes that version back. `memory_keys` matches by key
+  alone, so that rollback also sets back the key under every other agent, user and
+  session, in the namespace and its shadow, wherever it changed since `as_of`. A reader of
+  that version without the administrator role cannot run the rollback, and no other op
+  writes that version back.
+- In the shadow, and in the namespace when the caller's reads of it leave rows out, the
+  call writes a key, to delete or to set back, only over the live row it read: a live row
+  written since, whatever its label, is left and counts under `skipped_already_gone`.
+  Under the Postgres authority that covers a write committed before the call that
+  ClickHouse did not hold yet when the call read the history. A live row written after the
+  call read it again stops the write with 503 `ADMISSION_CONTENDED` after its earlier
+  batches landed: send the same rollback again to finish it. A key whose live row was
+  protected since that read, or, for a set-back, deleted since, is left instead, and the
+  call goes on.
+- A key whose live row the caller reads is a delete over a version at `as_of` it does not
+  read is gone already, as a key created after `as_of` and deleted since is: it counts
   under `skipped_already_gone`, takes no place in `max_keys` and is not written.
 - A key of which the caller reads no row, or only a deleted version at `as_of`, changes
   nothing it reads. Such a key is in no count and not in `sample`, `held` or `held_total`,
   takes no place in `max_keys`, sets no `truncated`, and no version of it decides whether
   `as_of` predates the history. The call's audit row counts the keys the caller sees
   change, so a rollback whose only changes are such keys writes no audit row of the call.
-- With `dry_run=false`, every key whose live row the caller does not read, those that
-  come into its reads among them, is written once the call has answered, apart from it and
+- With `dry_run=false`, every key whose live row the caller does not read, those that come
+  into its reads among them, is written once the call has answered, apart from it and
   without the bound of `max_keys`: a range of 5,000 live rows' keys at a time in key
-  order, each range's history read once, until none is left, as their live rows stood
-  when the call was made. One such pass of a namespace runs at a time across the
-  deployment. A pass of a rollback made before one without `memory_keys` whose pass was
-  already spawned writes nothing, and a pass still running when the pass of a later
-  rollback without `memory_keys` is spawned stops at its next page; a rollback with
-  `memory_keys` writes only the keys it names and stops no pass. A key written after the
-  call is left as it is, whoever wrote it, so what an earlier rollback's pass writes
-  after a later rollback was made stays at the earlier instant: until the later
-  rollback's pass records that it is the newest, and in the page it is writing then, or,
-  when the later rollback names keys, those keys whenever a pass of an earlier rollback
-  reaches them, whether running then or started later. Sending the later rollback again
-  once the earlier pass has ended returns them; nothing tells when that is. A key whose
-  version at `as_of` is a delete the caller reads is written as a delete of its live row,
-  under that row's label, so the caller is listed nothing of a key it was not told of. A
-  key that a required suite holds, that a blacklist pattern or a deletion refuses, or
-  whose live row only a person may change is left as it is, and so is a batch whose write
-  fails; the call answers and audits the same, and a key that comes into the caller's
-  reads is counted as planned. These writes
-  leave an audit row of their own, with `apart: true`, that counts the keys written,
-  those a check `left` and those whose live row turned protected since
-  (`skipped_protected`), says whether the pass read every key and wrote every page it
-  read (`completed`), and carries the label of every row written, left or kept and every
-  row under them, so only a reader who reads all of them is served it. A server that
-  shuts down while they run stops them after a few seconds and logs the namespace and
-  the instant: send the same rollback again to write the keys left. A key whose rows the
-  caller stops reading between the plan and the answer is counted and not named, in
-  `sample`, `held` or a refusal.
+  order, each range's history read once, until none is left, as their live rows stood when
+  the call was made. One such pass of a namespace runs at a time across the deployment. A
+  pass of a rollback made before one without `memory_keys` whose pass was already spawned
+  writes nothing, and a pass still running when the pass of a later rollback without
+  `memory_keys` is spawned stops at its next page; a rollback with `memory_keys` writes
+  only the keys it names and stops no pass. A key written after the call is left as it is,
+  whoever wrote it, so what an earlier rollback's pass writes after a later rollback was
+  made stays at the earlier instant: until the later rollback's pass records that it is
+  the newest, and in the page it is writing then, or, when the later rollback names keys,
+  those keys whenever a pass of an earlier rollback reaches them, whether running then or
+  started later. Sending the later rollback again once the earlier pass has ended returns
+  them; nothing tells when that is. A key whose version at `as_of` is a delete the caller
+  reads is written as a delete of its live row, under that row's label, so the caller is
+  listed nothing of a key it was not told of. A key that a required suite holds, that a
+  blacklist pattern or a deletion refuses, or whose live row only a person may change is
+  left as it is, and so is a batch whose write fails; the call answers and audits the
+  same, and a key that comes into the caller's reads is counted as planned. These writes
+  leave an audit row of their own, with `apart: true`, that counts the keys written, those
+  a check `left` and those whose live row turned protected since (`skipped_protected`),
+  says whether the pass read every key and wrote every page it read (`completed`), and
+  carries the label of every row written, left or kept and every row under them, so only a
+  reader who reads all of them is served it. When they stop before they count any key,
+  because a read failed, every batch failed, the writes of a later rollback of the whole
+  namespace started first, the server shut down or, under Postgres, their wait for
+  publication (below) ran out, the server logs it and their audit row says
+  `completed: false` with every count 0, a row no reader is served, since what stopped
+  them can turn on rows the caller may not read. A server that shuts down while they run
+  stops them after a few seconds and logs the namespace and the instant: send the same
+  rollback again to write the keys left. Sending the same rollback again writes no key
+  twice: a key already at its version as of the instant is not planned again. A key whose
+  rows the caller stops reading between the plan and the answer is counted and not named,
+  in `sample`, `held` or a refusal.
+- Under the [Postgres authority](../../architecture/storage-authority.md) the call first
+  waits until ClickHouse holds the committed writes it reads, within one wait for the
+  namespace and its shadow together, and answers 503 `PROJECTION_BEHIND` when they are not
+  there in time. In a namespace or shadow whose rows the caller may not read whole, it
+  finds what it waits for in one read of at most 1,000 rows, each a write still to be
+  published or, on self-managed replicas, the marker of a published write not yet shown on
+  every replica, and answers 503 when there are more. There it waits for no write to a row
+  the caller does not read, and for no write to a table a rollback does not read, such as
+  a captured chunk, so such a write does not make it answer 503; each write to a row the
+  caller does not read that is still to be published is still looked up by that read. A
+  namespace the caller reads whole is waited for whole: on self-managed replicas a
+  captured chunk written there can still hold the call or make it answer 503. A write to a
+  row the caller does not read that was committed before the call, at a key the caller
+  sees change, and that ClickHouse does not hold yet, leaves that key as one gone already
+  (above). The writes made after the call first wait, up to a minute, for every committed
+  write to the namespace or shadow they write, and write nothing when that wait runs out.
 - An applied rollback's `Server-Timing` has no `ch` or `pg` part, and its ledger row no
   statement figures: the apply reads each live row again as it writes, whatever label a
   row written since the plan carries.
@@ -1513,7 +1544,10 @@ version it was written over, and the rollback's audit row names who rolled back
   back to would serve text the key does not serve now and the suite has no passing
   results for that text at its current revision. A version that comes back as a
   deletion, a redacted version, a version whose text the key already serves and every
-  removal are never held.
+  removal are never held. Nor is a version of the derived shadow whose text the
+  namespace's live row of the same key serves, but only when the caller reads that row:
+  one a removal it does not hold hides from it leaves the key held, so `held` tells it
+  nothing of what that row holds.
 - `dry_run=false` with any held key answers 409 `CHECKS_REQUIRED` with the same `held`
   and `held_total`, and writes nothing: no memory, no audit row. Three ways on: record
   passing results for each listed hash with `knowledge.suites.submit_results`, turn the
@@ -1525,6 +1559,10 @@ version it was written over, and the rollback's audit row names who rolled back
   500 keys that holds a covered key, with the same 409. The batches before it stay, the
   audit row records what was written with `completed: false`, and the same rollback can
   be sent again: its dry run lists the held key.
+  For a key of the derived shadow, that batch's check compares the row with the
+  namespace's live row of its key whatever its labels, so whether it stops can follow a
+  row a removal hides from the caller; so can a namespace row written over the one the
+  dry run read before the shadow's batch lands.
 - When the suites cannot be read, the dry run and the apply answer 503.
 - `dry_run=false` on a plan that would reinstate a text the namespace refuses answers
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
