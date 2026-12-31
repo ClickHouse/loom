@@ -3,10 +3,10 @@ import type { MemoryListEntry, MemoryListResponse } from "../api";
 import { act, cleanup, renderHook, waitFor } from "../test/rtl";
 import { must } from "../test/must";
 
-// The 8 s refresh of a list whose rows move with no write to the namespace: the two
-// instruction-file statuses, a scope that ended and the deleted rows. The server answers
-// such a poll with the whole list, under the version it named before, and the rows on
-// screen follow the rows it lists.
+// The 8 s refresh: the rows on screen follow the rows the answer lists. Most cases run over
+// the lists whose rows move with no write to the namespace (the two instruction-file
+// statuses, a scope that ended and the deleted rows), which the server answers with the
+// whole list under the version it named before; the last ones are the browsed list's.
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -77,17 +77,17 @@ async function refresh() {
   expect(must(vi.mocked(listMemories).mock.calls[before][2], "the refresh's options").known_version).toBe("7");
 }
 
-describe.each(LISTS)("the 8 s refresh of %s", (_name, filter, showDeleted) => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(listMemories).mockImplementation(async () => answer(listed));
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    cleanup();
-  });
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.mocked(listMemories).mockImplementation(async () => answer(listed));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
 
+describe.each(LISTS)("the 8 s refresh of %s", (_name, filter, showDeleted) => {
   it("takes a row the list dropped off the screen when no row came", async () => {
     listed = ["a", "b"];
     const { result } = read(filter, showDeleted);
@@ -173,7 +173,8 @@ describe.each(LISTS)("the 8 s refresh of %s", (_name, filter, showDeleted) => {
       land(answer(["a", "b"]));
       await vi.advanceTimersByTimeAsync(100);
     });
-    // The first read alone says which filter the rows were read for, so it is not dropped.
+    // A refresh does not say which filter its rows were read for, so the first read is not
+    // dropped.
     await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
     expect(result.current.filterRead).toBe(true);
   });
@@ -186,16 +187,6 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
   const unread = (): MemoryListResponse => ({
     ...answer([]),
     degraded: ["memory.list: fact_scope_unverified (ReadTimeout)"],
-  });
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(listMemories).mockImplementation(async () => answer(listed));
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    cleanup();
   });
 
   it("keeps the ended rows on screen, and takes one off at the next whole answer", async () => {
@@ -215,6 +206,41 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
     await waitFor(() => expect(keys(result)).toEqual(["a"]));
   });
 
+  it("keeps the reader's notes and the list's figures beside the ended rows", async () => {
+    // A whole answer: more matches than the page reads, and one note of the reader's own.
+    const whole = (): MemoryListResponse => ({
+      ...answer(["a", "b"]),
+      total: 1200,
+      truncated: true,
+      private_entries: [entry("mine")],
+      private_total: 1,
+      private_namespace: "home",
+    });
+    vi.mocked(listMemories).mockImplementation(async () => whole());
+    const { result } = read(ENDED, false);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    expect([result.current.serverMatches, result.current.notes.total]).toEqual([1200, 1]);
+    vi.mocked(listMemories).mockImplementationOnce(async () => unread());
+    await refresh();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    // An answer that lists nothing says nothing of the count or of the notes either.
+    expect([result.current.truncated, result.current.serverMatches]).toEqual([true, 1200]);
+    expect(result.current.notes.rows.map((e) => e.memory_key)).toEqual(["mine"]);
+  });
+
+  it("follows an ended list's answer that carries the note and lists rows", async () => {
+    // A namespace over the scoped lines the server reads has the note on every answer, with
+    // the rows it found: a row such an answer leaves out left.
+    listed = ["a", "b"];
+    const { result } = read(ENDED, false);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    vi.mocked(listMemories).mockImplementationOnce(async () => ({ ...unread(), ...answer(["a"]) }));
+    await refresh();
+    await waitFor(() => expect(keys(result)).toEqual(["a"]));
+  });
+
   it("follows the answer of another list that carries the note", async () => {
     // Elsewhere the note says the rows' ends are unread, not that rows are missing.
     listed = ["a", "b"];
@@ -228,16 +254,6 @@ describe("the 8 s refresh of a list the server could not read whole", () => {
 
 describe("the 8 s refresh of the browsed list", () => {
   const LIVE: ListFilter = { tags: [], agent: "", status: "live" };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.mocked(listMemories).mockImplementation(async () => answer(listed));
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    cleanup();
-  });
 
   it("takes an earlier refresh when a later one answered and then failed", async () => {
     listed = ["a", "b"];
@@ -267,5 +283,49 @@ describe("the 8 s refresh of the browsed list", () => {
     });
     // The later refresh was never taken, so the earlier one still says what the list holds.
     await waitFor(() => expect(keys(result)).toEqual(["a", "b", "c"]));
+  });
+
+  it("shows the total of the refresh whose rows it shows", async () => {
+    listed = ["a", "b"];
+    const { result } = read(LIVE, false);
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b"]));
+    // A slow refresh, then one whose page is cut where the caller holds notes: it reads the
+    // row after the page, and the slow one answers while that read is on its way.
+    let land: (r: MemoryListResponse) => void = () => {};
+    let after: (r: MemoryListResponse) => void = () => {};
+    vi.mocked(listMemories)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            land = resolve;
+          }),
+      )
+      .mockImplementationOnce(async () => ({
+        ...answer(["a", "b", "c"]),
+        total: 9,
+        truncated: true,
+        private_total: 1,
+      }))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            after = resolve;
+          }),
+      );
+    await refresh();
+    const before = vi.mocked(listMemories).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(8000);
+    await waitFor(() => expect(vi.mocked(listMemories).mock.calls.length).toBe(before + 2));
+    await act(async () => {
+      land({ ...answer(["a", "b"]), total: 5 });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => {
+      after(answer([]));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    // The later refresh is taken last: the page has its rows and its total.
+    await waitFor(() => expect(keys(result)).toEqual(["a", "b", "c"]));
+    expect(result.current.browsedTotal).toBe(9);
   });
 });
