@@ -8,13 +8,16 @@ no sealed value, rewrites the head with the value's mask, and deletes the docume
 versions below that rewrite and the older versions of the value's row. A rewrite that
 loses a race to another write leaves the decision to the document's next write.
 
-On a mirrored or observed source the namespace is an access mirror: the list, a release
-and a purge admit only the documents the admin may read, and a check that cannot run
-refuses. A purge of a document a legal hold covers is refused, as `knowledge.delete`
-refuses its delete. A decision is stored only once every live replica's purge of older
-versions keeps it. The list, and a release or a purge sent without its confirm, are
-refused where a field class of the namespace is hidden from the request: they mask no
-title and no preview."""
+The list, a release and a purge admit only the documents the caller's label scope keeps,
+and a release or a purge answers an item of any other as an unknown id. Each holds the
+request's statement count, rows and bytes read back from its first read of the held rows
+by the caller's scope and the org (`documents.judged_scope`). On a mirrored or observed
+source the namespace is an access mirror: they admit only the documents the admin may
+read, and a check that cannot run refuses. A purge of a document a legal hold covers is
+refused, as `knowledge.delete` refuses its delete. A decision is stored only once every
+live replica's purge of older versions keeps it. The list, and a release or a purge sent
+without its confirm, are refused where a field class of the namespace is hidden from the
+request: they mask no title and no preview."""
 
 from __future__ import annotations
 
@@ -23,7 +26,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import ch, governance_journal, request_work
+from server.core import ch, governance_journal
 from server.core.cursor_envelope import filters_digest, is_text, pack, unpack
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -183,12 +186,17 @@ async def _list(src: KnowledgeSource, cursor: str) -> KnowledgeSourceHeldOutput:
     no count. Pages of rows are read until a page fills, the rows end or _PAGES_MAX pages
     were read; `next_cursor` then reads on after the last item listed, or, when the pages
     ran out first, after the last row read. Its position is sealed, so it names no row
-    left out."""
+    left out. The rows of a document the caller's labels hide are read and counted before
+    they are left out, so the request's store figures are held back before the first
+    page's read by the caller's scope and the org (`documents.judged_scope`): its
+    statement count, rows and bytes read. Its time and the ledger row's share wait and
+    peak are not held back."""
     home = _home(src)
     if not home:
         return KnowledgeSourceHeldOutput()
     digest = _digest(src)
     after = _after(cursor, digest) if cursor else ("", "")
+    await documents_repo.judged_scope(src.org, home)
     plan = await _plan(src)
     found: list[_Listed] = []
     for _ in range(_PAGES_MAX):
@@ -291,9 +299,11 @@ async def _readable(
     src: KnowledgeSource, plan: ReadPlan | None, home: str, uris: Sequence[str]
 ) -> dict[str, Admitted | None]:
     """The addresses among `uris` the caller may read now, each with its copy's admission
-    on a mirror and None on a namespace source. On a mirror, a check that could not run
-    refuses: nothing is listed or changed on an unverified read. It retains no proof: an
-    answer that names a copy retains the proof of that copy (`_retain`)."""
+    on a mirror and None on a namespace source. It judges access alone: the label scope
+    is judged before it (`documents.admitted_heads` in a list, `documents.label_hidden`
+    for one item). On a mirror, a check that could not run refuses: nothing is listed or
+    changed on an unverified read. It retains no proof: an answer that names a copy
+    retains the proof of that copy (`_retain`)."""
     if plan is None:
         return dict.fromkeys(uris)
     if not uris:
@@ -324,25 +334,36 @@ async def _admitted_item(
     src: KnowledgeSource, item_id: str
 ) -> tuple[dict[str, Any], Proofs | None]:
     """The source's held row `item_id` names, with its `version`, once the caller may
-    read its document; an unknown id, one of a copy a read withholds and one of a
-    document the caller may not read answer alike. The copy's proof is retained and
-    answered beside the row, None on a namespace source: a refusal that names the
-    document is checked before it is sent, and a call that goes on to write discards the
-    proof and keeps its stored answer; a release or a purge a legal hold refuses after
-    that admits the copy again (`_admitted_again`). The held row is read by its id whatever
-    the caller may read of its document, and a withheld document's address answers before
-    the admission check, so the request holds its store figures back first where the org
-    may hold a labelled row (`request_work.withhold_store_parts_in`)."""
+    read its document; an unknown id, one of a copy a read withholds, one of a document
+    whose newest row, a deleted one included, the caller's label scope leaves out
+    (`documents.label_hidden`) and one of a copy the caller may not read answer alike.
+    The row is read by its id whatever the caller may read of its document, so the
+    request's store figures are held back first by the caller's scope and the org
+    (`documents.judged_scope`): neither `Server-Timing` nor the ledger row carries a
+    statement count, rows or bytes read that tell a hidden one from none. The request's
+    time (`app`, `handler`) and the ledger row's `out_ch_share_wait_ms` and
+    `out_ch_share_peak` still grow with the reads a hidden one adds. A deleted document's
+    item stays open to a purge, which empties its sealed copy, while the caller reads its
+    tombstone. The copy's proof is retained and answered beside the row, None on a
+    namespace source: a refusal that names the document is checked before it is sent,
+    and a call that goes on to write discards the proof and keeps its stored answer; a
+    release or a purge a legal hold refuses after that admits the copy again
+    (`_admitted_again`)."""
     home = _home(src)
-    row = None
-    if home:
-        await request_work.withhold_store_parts_in(src.org)
-        row = await held_items.item(src.org, home, src.name, item_id)
     missing = NotFoundError(f"No held item {item_id} in source {domain.shown(src.name)}.")
-    if row is None or await copy_freshness.hidden(src.org, home, str(row["source_uri"])):
+    if not home:
+        raise missing
+    scope = await documents_repo.judged_scope(src.org, home)
+    row = await held_items.item(src.org, home, src.name, item_id)
+    if row is None:
+        raise missing
+    uri = str(row["source_uri"])
+    if await copy_freshness.hidden(src.org, home, uri) or await documents_repo.label_hidden(
+        src.org, home, [uri], scope=scope
+    ):
         raise missing
     plan = await _plan(src)
-    readable = await _readable(src, plan, home, [row["source_uri"]])
+    readable = await _readable(src, plan, home, [uri])
     if not readable:
         raise missing
     return row, _retain(plan, readable.values())

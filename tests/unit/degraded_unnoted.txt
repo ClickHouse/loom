@@ -403,6 +403,8 @@ server/knowledge/app/read_item.py::read_once::timeout::1                        
 server/knowledge/app/read_item_github.py::read_github_item::1                          noted_by_caller  # returns ReadUnavailable: live.app.fresh raises it as the leg's failure (_failure), which the answer names
 server/knowledge/app/recall_check.py::_check_pending::1                                logged_only_nonanswer  # one sample's recall check, run apart from any request: logged, the sample is not counted, and the samples after it are checked
 server/knowledge/app/recall_check.py::adjust::1                                        logged_only_nonanswer  # the daily recall check of one shard: noted on the pass, and the shard's slices are judged at the next pass
+server/knowledge/app/recording_summaries.py::_link_unlinked::1                         logged_only_nonanswer  # a sync turn's listing of the summaries stored without their link; the next sweep lists them again
+server/knowledge/app/recording_summaries.py::_link_unlinked::2                         logged_only_nonanswer  # a sync turn's link of one stored summary; the sync state counts the try and a later sweep tries again
 server/knowledge/app/removal_requests.py::_each_taken_by::1                            write  # an erasure hook's write of one removal request; the others are still written
 server/knowledge/app/removal_requests.py::release_for_erasure::1                       write  # hands back a request taken for a failed registration; the registration's error is what the caller reads
 server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
