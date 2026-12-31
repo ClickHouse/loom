@@ -1159,15 +1159,26 @@ among them. A record read under a scope that leaves removed rows out judges each
 its writer's row (`record_query.hidden_records`: under ClickHouse through
 `label_heads_by_identity_keys`, under Postgres inside the one statement of
 `pg_records.hidden_heads`), so it holds them back before its first statement, whatever it
-finds; under any other scope it reads nothing. The namespaces a decision part's bare key is
-hinted in are found by an org-wide lookup (`records.namespaces_holding`) that holds nothing
-back: its statement counts, and the rows and bytes it reads grow with the active decision
-records at the key that the caller's labels admit in namespaces the caller does not read. By
-the same sort as above, a read under the plain filter at a key in a granule at the edge of
-its namespace's rows reads the rows there of a neighbouring namespace (`team-eu` beside
-`team`), which the caller may not reach. In an org that may hold a labelled row the org
-check holds the read's figures back anyway; in an org that holds none, nothing holds them
-back for those rows.
+finds; under any other scope it reads nothing. `memory.record.query`'s page statement judges
+each record by its own label alone, so it finds a record that only its writer's memory row
+hides, which that check drops after: the op holds the figures back by the request's scope
+before the page statement, now and at a past time
+(`server.memory.app.records.handle_memory_record_query`, `past_time_records.query_at`), so
+an empty page holds them as a page with such a record does. The count of a namespace's
+active records (`record_query.active_record_tally`, which `namespace.inventory`, the counts
+of a `grants.create` to `public` and those of a label change that sets `working_for` read
+through `records.record_tally`) reads the namespace's records by its names and applies the
+condition after the merge, so it holds them back by the scope before its statement. Its
+count still takes a record that only its writer's memory row hides, since `hidden_records`
+judges the records a read serves one by one and the count reads no writer's row. The
+namespaces a decision part's bare key is hinted in are found by an org-wide lookup
+(`records.namespaces_holding`) that holds nothing back: its statement counts, and the rows
+and bytes it reads grow with the active decision records at the key that the caller's labels
+admit in namespaces the caller does not read. By the same sort as above, a read under the
+plain filter at a key in a granule at the edge of its namespace's rows reads the rows there
+of a neighbouring namespace (`team-eu` beside `team`), which the caller may not reach. In an
+org that may hold a labelled row the org check holds the read's figures back anyway; in an
+org that holds none, nothing holds them back for those rows.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

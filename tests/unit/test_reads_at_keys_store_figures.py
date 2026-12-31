@@ -10,8 +10,9 @@ record histories and run records (`records._in_scope`, `active_decision_records`
 (`decision_reviews.records_of`), the record plane's reads at keys and record ids
 (`records.scoped_record_rows`, `kind_record_history`, `decision_record_versions`,
 `record_query.record_heads`, `hidden_records`, `record_field_states`,
-`history_audience_cost`, and `memory.record.query`'s and `memory.record.history`'s read of
-records by id, `server.memory.app.records._records_by_ids`), working memory
+`history_audience_cost`, `memory.record.query`'s and `memory.record.history`'s read of
+records by id, `server.memory.app.records._records_by_ids`, and the count of a namespace's
+records, `record_query.active_record_tally`), working memory
 (`working_memory._block_rows`, `_render_rows`, `_pg_write`) and a knowledge write's pair
 (`source_claims.document_pair`).
 The rows and bytes such a read takes grow with a row at the key its caller is not served, so
@@ -34,11 +35,14 @@ holds them back only after a statement, ClickHouse's or Postgres's, has run
 (`ch_fake.holds_figures`); a read of no key that sends a statement or holds them back; a
 `working_memory.get` whose `Server-Timing` tells a hidden block from no block; a
 `memory.history` whose `Server-Timing` tells a key whose every version is hidden from a key
-never written; and a `decision.pr_block` whose `Server-Timing` tells runs whose every
-decision is hidden from runs that recorded none; and a request through one of the record
-plane's reads (`knowledge.links.confirm`, `knowledge.links.audit`, `question.ask`, `run.get`,
-`knowledge.source.worker_assign_preview`, `memory.record.query`, `memory.record.history`)
-whose `Server-Timing` or ledger row tells a record hidden at the key from none there.
+never written; a `decision.pr_block` whose `Server-Timing` tells runs whose every decision
+is hidden from runs that recorded none; a request through one of the record plane's reads
+(`knowledge.links.confirm`, `knowledge.links.audit`, `question.ask`, `run.get`,
+`knowledge.source.worker_assign_preview`, `memory.record.query`, `memory.record.history`,
+`namespace.inventory`) whose `Server-Timing` or ledger row tells a record hidden at the key
+from none there; and a `memory.record.query`, now or at a past time, whose answer,
+`Server-Timing` or ledger row tells a record that only its writer's memory row hides from
+no record.
 """
 
 from __future__ import annotations
@@ -70,9 +74,11 @@ from server.memory.app import (
     decision,
     decision_current,
     move,
+    past_time_records,
     pr_block,
     working_memory,
 )
+from server.memory.app import past_time as past_time_app
 from server.memory.app import records as records_app
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -236,6 +242,7 @@ SERVED: dict[str, Read] = {
         ORG, NS, RECORD_SCHEMA, [MID], ch=ch
     ),
     "record_query history_audience_cost": _history_audience_cost,
+    "record_query active_record_tally": lambda ch: record_query.active_record_tally(ORG, NS, ch=ch),
     "memory.record records by id": lambda ch: records_app._records_by_ids(
         ORG, NS, [MID], schema_name=RECORD_SCHEMA, memory_keys=["k"]
     ),
@@ -780,33 +787,41 @@ async def _links_confirm(ch: RecordingCH) -> Any:
         await findings.handle_knowledge_links_confirm(asked)
 
 
-# The request paths into a record read at keys or record ids that no earlier read held the
-# figures back for, each named by its op and the read it reaches.
+# A record time before every record: memory.record.query reads the version history there.
+BEFORE = datetime(2020, 1, 1, tzinfo=UTC)
+
+
+def _record_query(at: datetime | None) -> Read:
+    """`memory.record.query` of the schema's records, now or at the record time `at`."""
+    asked = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=RECORD_SCHEMA, known_as_of=at)
+    return lambda ch: records_app.handle_memory_record_query(asked)
+
+
+# The record reads at keys, record ids or a namespace's records, each named by the function
+# the test calls and the request paths through it that no earlier read held the figures
+# back for.
 RECORD_PATHS: dict[str, Read] = {
-    "knowledge.links.confirm (scoped_record_rows)": _links_confirm,
-    "knowledge.links.audit's record ends (scoped_record_rows)": (
+    "findings.handle_knowledge_links_confirm (scoped_record_rows)": _links_confirm,
+    "findings.resolve_records, knowledge.links.audit's record ends (scoped_record_rows)": (
         lambda ch: findings.resolve_records(ORG, [NS], [FINDING])
     ),
-    "question.ask and run.get (decision_record_versions)": lambda ch: decision.decision_versions(
-        ORG, NS, [(DECISION_KEY, MID)]
+    "decision.decision_versions, question.ask and run.get (decision_record_versions)": (
+        lambda ch: decision.decision_versions(ORG, NS, [(DECISION_KEY, MID)])
     ),
-    "knowledge.source.worker_assign_preview (kind_record_history)": (
+    "decision_current.held_versions_by_key, knowledge.source.worker_assign_preview "
+    "(kind_record_history)": (
         lambda ch: decision_current.held_versions_by_key(ORG, NS, [DECISION_KEY])
     ),
-    "memory.record.query (records by id)": lambda ch: records_app._served_page(
-        MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name=RECORD_SCHEMA),
-        [{"record_id": MID, "memory_key": "k"}],
-    ),
-    "memory.record.history (records by id)": lambda ch: records_app.handle_memory_record_history(
+    "records.handle_memory_record_query": _record_query(None),
+    "records.handle_memory_record_query at a past time": _record_query(BEFORE),
+    "records.handle_memory_record_history": lambda ch: records_app.handle_memory_record_history(
         MemoryRecordHistoryInput(org=ORG, namespace=NS, record_id=MID)
     ),
-    "memory.record.query at a past time (record_heads)": SERVED["record_query record_heads"],
-    "memory.record.query at a past time (record_field_states)": SERVED[
-        "record_query record_field_states"
-    ],
-    "memory.record.history for an audience (history_audience_cost)": SERVED[
+    "record_query.history_audience_cost, memory.record.history for an audience": SERVED[
         "record_query history_audience_cost"
     ],
+    # The count namespace.inventory, a public grant's counts and a label change's counts read.
+    "records.record_tally (active_record_tally)": lambda ch: records_app.record_tally(ORG, NS),
 }
 
 
@@ -824,15 +839,22 @@ def record_world(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], Any]:
     monkeypatch.setattr(records_app, "schema_row", schema)
     monkeypatch.setattr(findings, "loads_link", lambda raw: object())
     monkeypatch.setattr(findings, "request_narrowed", lambda: False)
+    monkeypatch.setattr(past_time_app, "_fence", _no_fence)
 
-    def world(hidden: int) -> _VersionsCH:
-        ch = _VersionsCH(hidden)
+    def world(hidden: int, client: type[_VersionsCH] = _VersionsCH) -> _VersionsCH:
+        ch = client(hidden)
         monkeypatch.setattr(records, "_default_client", lambda: ch)
         monkeypatch.setattr(record_query, "_default_client", lambda: ch)
         monkeypatch.setattr(records_app, "get_client", lambda: ch)
+        monkeypatch.setattr(past_time_records, "get_client", lambda: ch)
         return ch
 
     return world
+
+
+async def _no_fence(*_: Any) -> past_time_app.Fence:
+    """No erasure reaches the namespace."""
+    return past_time_app.Fence()
 
 
 async def _figures(path: Read, ch: Any) -> tuple[str, dict[str, str]]:
@@ -887,6 +909,67 @@ async def test_a_record_read_in_an_org_with_no_labelled_row_keeps_its_figures(
     timing, columns = await _figures(RECORD_PATHS[name], record_world(0))
     assert "ch;" in timing
     assert columns["out_ch_statements"] != "0"
+
+
+# A record of the namespace whose writer's memory row took a removal after the record was
+# written: the record's own row carries none, so every statement that reads it finds it, and
+# only the check of its writer's row drops it (`record_query.hidden_records`).
+WRITERS_ROW_HIDES = {
+    "record_id": MID,
+    "rid": MID,
+    "memory_key": "k",
+    "org": ORG,
+    "namespace": NS,
+    "agent": "a",
+    "user_id": "-",
+    "session_id": "-",
+    "retired": False,
+    "retired_now": False,
+}
+
+
+class _RecordsCH(_VersionsCH):
+    """`_VersionsCH` over a namespace that holds `hidden` such records: each statement
+    answers every one of them."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        await super().query_all(sql, params, **kw)
+        return [dict(WRITERS_ROW_HIDES) for _ in range(self.hidden)]
+
+
+async def _writers_rows(keys: list[Any], **_: Any) -> dict[Any, dict[str, Any]]:
+    """Each writer's memory row at its key: it carries the removal the reader does not
+    hold."""
+    return {k: {"namespace": NS, "reach_removed": ["other"]} for k in keys}
+
+
+@pytest.mark.parametrize("at", [None, BEFORE], ids=["now", "at a past time"])
+async def test_a_record_query_beside_a_record_its_writers_row_hides_tells_none(
+    at: datetime | None,
+    record_world: Callable[..., Any],
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.record.query's page statement judges a record by its own label alone, so it
+    finds a record whose writer's memory row took a removal since, which the check of that
+    row then drops: the answer, `Server-Timing` and the ledger row read the same with and
+    without such a record, whatever the page statement found."""
+    monkeypatch.setattr(record_query, "label_heads_by_identity_keys", _writers_rows)
+    scope_of(LEAVES_REMOVED_OUT)
+    org_labels(True)
+    query = _record_query(at)
+    seen = {}
+    for case, hidden in {"no record": 0, "a record its writer's row hides": 1}.items():
+        ch = record_world(hidden, _RecordsCH)
+        with _request() as work:
+            out = await query(ch)
+            timing = server_timing_header(1, narrowed=False)
+        seen[case] = (out.rows, out.truncated, timing, request_work_columns(work))
+    assert seen["no record"] == seen["a record its writer's row hides"], seen
+    rows, _, timing, columns = seen["no record"]
+    assert (rows, timing) == ([], "app;dur=1")
+    assert not any(c.startswith(("out_ch_", "out_pg_")) for c in columns), columns
 
 
 class _RunsCH:
@@ -1088,6 +1171,11 @@ STATEMENTS: dict[str, tuple[Read, tuple[str, ...], Callable[[str, int, str, int]
     ),
     "record_query record_heads": (
         SERVED["record_query record_heads"],
+        ("memory_records",),
+        lambda *a: _record(*a, schema=RECORD_SCHEMA, key="k"),
+    ),
+    "record_query active_record_tally": (
+        SERVED["record_query active_record_tally"],
         ("memory_records",),
         lambda *a: _record(*a, schema=RECORD_SCHEMA, key="k"),
     ),

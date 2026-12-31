@@ -671,10 +671,17 @@ async def active_record_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """Active records of the namespace under the request's label scope (a rewritten
-    record's earlier version is a `superseded` row), and the newest write among them."""
+    record's earlier version is a `superseded` row), and the newest write among them. The
+    count reads the namespace's records by its names and applies the condition after the
+    merge, so the rows and bytes it reads grow with a record the scope leaves out: it holds
+    the request's store figures back by that scope before its statement
+    (`request_work.withhold_store_parts_under`). The count still takes a record that only
+    its writer's memory row hides (`hidden_records`), which judges records one by one."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    await request_work.withhold_store_parts_under(org, label)
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest "
         f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "

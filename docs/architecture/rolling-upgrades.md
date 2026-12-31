@@ -29822,46 +29822,49 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`records.kind_record_history`, `decision_record_versions`, `scoped_record_rows`,
       `record_query.record_heads`, `hidden_records`, `record_field_states`,
       `history_audience_cost`, and `server.memory.app.records._records_by_ids` with its
-      Postgres heads) or working-memory render reads under a scope whose condition reads a
-      label column; and, in an org that may hold a labelled row, of a request where one of
-      them reads under any other scope (the plain filter or a derived shadow's own name; an
-      org that holds no labelled row holds no shadow row, so such a request keeps its
-      figures there), or that reads the rows at a key whatever its caller reads
-      (`served_key_rows`, `pending_heads_by_keys`, `fact_ids_by_keys`,
-      `key_heads_across_sessions`, `_judged`, `judged_heads`, `procedure_fields`,
-      `working_memory._block_rows` and `_pg_write`, `source_claims.document_pair`,
-      `decision_reviews.records_of` with no `apart`, `records.held_decision_record_history`,
-      `scoped_record_rows` with `for_write`, and a copy rule's, a user correction's or a
-      move's read of every row at a key): `memory.search`, `memory.get` and
-      `memory.get_by_id` at a past time, with their `upstream_changes` or serving a
-      decision's review or people fields, `memory.list` and `conflicts.list` serving those
-      fields, `memory.history`, `memory.chain`, `memory.delete`, `memory.backlinks`,
-      `memory.provenance`, `memory.export_evidence`, `memory.proposal_decide`,
-      `memory.copy_rule.run`, `memory.user_corrections.accept`, `memory.move`,
-      `decision.pr_block`, `decision.review`, `decision.review_queue`, `memory.verify`,
-      `stewardship.review`, `knowledge.suites.decision_sample`,
+      Postgres heads), the page statement of `memory.record.query`, now and at a past time,
+      the count of a namespace's records (`record_query.active_record_tally`) or
+      working-memory render reads under a scope whose condition reads a label column; and,
+      in an org that may hold a labelled row, of a request where one of them reads under any
+      other scope (the plain filter or a derived shadow's own name; an org that holds no
+      labelled row holds no shadow row, so such a request keeps its figures there), or that
+      reads the rows at a key whatever its caller reads (`served_key_rows`,
+      `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`, `_judged`,
+      `judged_heads`, `procedure_fields`, `working_memory._block_rows` and `_pg_write`,
+      `source_claims.document_pair`, `decision_reviews.records_of` with no `apart`,
+      `records.held_decision_record_history`, `scoped_record_rows` with `for_write`, and a
+      copy rule's, a user correction's or a move's read of every row at a key):
+      `memory.search`, `memory.get` and `memory.get_by_id` at a past time, with their
+      `upstream_changes` or serving a decision's review or people fields, `memory.list` and
+      `conflicts.list` serving those fields, `memory.history`, `memory.chain`,
+      `memory.delete`, `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
+      `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
+      `memory.move`, `decision.pr_block`, `decision.review`, `decision.review_queue`,
+      `memory.verify`, `stewardship.review`, `knowledge.suites.decision_sample`,
       `knowledge.suites.decision_label`, `knowledge.links.confirm`, `knowledge.links.audit`,
       `knowledge.source.worker_assign_preview`, `question.ask`, `memory.record.query`,
-      `memory.record.history`, `run.get`, the linked runs' decisions of `code.why`,
-      `code.catch_up` and `code.review_brief`, the decision parts of knowledge reads but the
-      org-wide lookup of a bare key's namespace hints (`records.namespaces_holding`), the
-      `working_memory.*` ops and the knowledge writes by address among them.
-      `upstream_reads.holds_state_rows`, which reads no key, holds them too, because
-      `heads_filled` builds its statement. Such a request's `Server-Timing` carries no `ch`
-      or `pg` part and its ledger row no `out_ch_*`, `out_pg_statements`,
-      `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so while both builds serve,
-      the figures N-1 reports for such a request still grow with a row at the key that the
-      caller is not served. For a reader with a label set read on its own rows alone, the
-      builds answer and write differently about a decision stored in a derived shadow: on N,
-      `decision.review` reads the status of a version of the reader's own rows of such a
-      set; `decision.review`, `decision.review_queue`, `memory.verify`, `stewardship.review`
-      and a served decision's review fields fold the records made on one; and the review
-      queue counts them in its filters, its marked view and its total. N-1 leaves those
-      records out, so a confirm whose earlier record sits on such a version is a repeat on N
-      and stores no record, where N-1 stores another. Otherwise both builds answer the same
-      body and write the same rows. A rollback needs no step: N-1 offers such a reader the
-      confirm again. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      `memory.record.history`, `namespace.inventory`, a `grants.create` to `public`, a
+      `namespace.register` or `collection.settings_set` that sets `working_for`, `run.get`,
+      the linked runs' decisions of `code.why`, `code.catch_up` and `code.review_brief`, the
+      decision parts of knowledge reads but the org-wide lookup of a bare key's namespace
+      hints (`records.namespaces_holding`), the `working_memory.*` ops and the knowledge
+      writes by address among them. `upstream_reads.holds_state_rows`, which reads no key,
+      holds them too, because `heads_filled` builds its statement. Such a request's
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a
+      row at the key that the caller is not served. For a reader with a label set read on
+      its own rows alone, the builds answer and write differently about a decision stored in
+      a derived shadow: on N, `decision.review` reads the status of a version of the
+      reader's own rows of such a set; `decision.review`, `decision.review_queue`,
+      `memory.verify`, `stewardship.review` and a served decision's review fields fold the
+      records made on one; and the review queue counts them in its filters, its marked view
+      and its total. N-1 leaves those records out, so a confirm whose earlier record sits on
+      such a version is a repeat on N and stores no record, where N-1 stores another.
+      Otherwise both builds answer the same body and write the same rows. A rollback needs
+      no step: N-1 offers such a reader the confirm again.
+      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

@@ -1994,7 +1994,7 @@ async def _records_by_ids(
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     if pg.enabled() and not history:
-        return await _heads_by_ids(org, namespace, record_ids, schema_name)
+        return await _heads_by_ids(org, namespace, label, record_ids, schema_name)
     # No version of the key's active record whose writer's row the request may not read.
     hidden = await record_query.hidden_records(
         org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
@@ -2093,20 +2093,23 @@ LIMIT 1 BY record_id, field_name"""
 
 
 async def _heads_by_ids(
-    org: str, namespace: str, record_ids: list[str], schema_name: str
+    org: str,
+    namespace: str,
+    label: label_scope.LabelScope,
+    record_ids: list[str],
+    schema_name: str,
 ) -> list[MemoryRecordRow]:
     """Under Postgres, the active records of `record_ids`: their heads, and the records of
-    the schema with no key, which have none and are read from ClickHouse under the
-    request's label scope (a Postgres head is judged by its writer's memory row, not by the
-    label it stores). An id the scan found active that Postgres has since superseded has no
-    head and is left out, as the next scan leaves it out."""
+    the schema with no key, which have none and are read from ClickHouse under `label`,
+    the request's label scope of the namespace (a Postgres head is judged by its writer's
+    memory row, not by the label it stores). An id the scan found active that Postgres has
+    since superseded has no head and is left out, as the next scan leaves it out."""
     heads, states = await pg_records.heads_by_ids(org, namespace, record_ids)
     held = {str(h["rid"]) for h in heads}
     missing = sorted({r for r in record_ids if r not in held})
     rows: list[dict[str, Any]] = [{**h, "status": "active"} for h in heads]
     if missing and schema_name:
         params: dict[str, Any] = {"org": org, "schema": schema_name, "ids": missing}
-        label = await label_scope.scope(org, [namespace])
         anonymous = await get_client().query_all(
             label_scope.fill(_ANONYMOUS_RECORDS, label, params), params=params
         )
@@ -2161,7 +2164,11 @@ async def handle_memory_record_query(
         return await query_at(input, instants)
     if reach.narrowed():
         return await _query_for_audience(input)
-    rows = await _matching(input, await label_scope.scope(input.org, [input.namespace]))
+    label = await label_scope.scope(input.org, [input.namespace])
+    # The page statement checks a record against its own label alone: one only its
+    # writer's row hides is found and dropped after, so the scope decides the hold first.
+    await request_work.withhold_store_parts_under(input.org, label)
+    rows = await _matching(input, label)
     served = await _served_page(input, rows)
     return MemoryRecordQueryOutput(
         rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
@@ -2172,9 +2179,11 @@ async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQuer
     """memory.record.query for an audience that narrows the read: the records written for
     no one user that the request's label scope, what both the caller and the audience
     read, admits, with what that cost the page counted beside it (`_beside_audience_cost`)
-    among the rows the page would have held (`_near_page`)."""
+    among the rows the page would have held (`_near_page`). The figures are held back by
+    that scope before the page statement, as `handle_memory_record_query` holds them."""
     with coverage_tally.collect() as tally:
         label = await label_scope.scope(input.org, [input.namespace])
+        await request_work.withhold_store_parts_under(input.org, label)
         rows, cost = await _beside_audience_cost(
             label,
             _matching(input, label, shared=True),

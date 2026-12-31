@@ -523,7 +523,9 @@ async def test_a_record_read_by_id_names_the_class_its_postgres_head_stores(
         NEW: "",
         ours: "asserted",
     }
-    served = await records._heads_by_ids("acme", "team", [PRIOR, NEW, ours], "")
+    served = await records._heads_by_ids(
+        "acme", "team", LabelScope(targets=("team",)), [PRIOR, NEW, ours], ""
+    )
     assert {r.record_id: r.source_class for r in served} == {
         PRIOR: "external",
         NEW: "imported",
@@ -1708,9 +1710,6 @@ async def test_a_history_under_postgres_hides_a_record_whatever_its_ids_spelling
     compares the spelling with Postgres's text, which keeps the id in the read."""
     from server.memory.app import records as h
 
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, unheld={"team": (_REMOVAL,)})
-
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         assert UUID(PRIOR) in args[2]
         return [{"rid": PRIOR}]  # Postgres's text, lowercase and hyphenated
@@ -1719,7 +1718,7 @@ async def test_a_history_under_postgres_hides_a_record_whatever_its_ids_spelling
         raise AssertionError("no version is read")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_loader", _hides_removed)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(h, "get_client", no_client)
     assert await pg_records.hidden_heads("acme", "team", [spelled, NEW]) == {spelled}
