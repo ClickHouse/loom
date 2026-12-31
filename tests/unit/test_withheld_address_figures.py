@@ -154,33 +154,32 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         rows: dict[tuple[str, str], dict[str, Any]] = self.state["rows"]
         if sql.startswith("SELECT source_uri, groupUniqArrayArray(tags)"):
-            names = [params["ns"]] if "ns" in params else [NS, SHADOW]
-            read = [r for (n, u), r in rows.items() if n in names and u in params["uris"]]
+            # the namespace's own rows, whatever they carry (`tags_of`)
+            read = [r for (n, u), r in rows.items() if n == params["ns"] and u in params["uris"]]
             _counted(len(read))
-            if "ns" in params:  # the namespace's own rows, whatever they carry
-                return [{"source_uri": r["source_uri"], "tags": r["tags"]} for r in read]
+            return [{"source_uri": r["source_uri"], "tags": r["tags"]} for r in read]
+        if sql.startswith("SELECT source_uri, namespace, groupUniqArrayArray(tags)"):
+            # `served_tags`: the scope's names, by name, each marked when it has a say
+            read = [r for (n, u), r in rows.items() if n in params["lk_n"] and u in params["uris"]]
+            _counted(len(read))
             scope = self.state["scope"]
             admitted = [r for r in read if label_scope.admits(r, scope)]
             served: dict[str, str] = {}
             for r in sorted(admitted, key=_served_first):  # the head the scope serves
                 served.setdefault(r["source_uri"], r["namespace"])
-            said = {(name, u) for u, name in served.items()}
-            # The target whenever the scope admits its head, and the names the authority's
-            # heads give a say, which the statement takes as parameters.
-            said |= {(NS, r["source_uri"]) for r in admitted if r["namespace"] == NS}
-            said |= {
-                (name, u)
-                for key, name in params.items()
-                if key.startswith("said_n")
-                for u in params[key.replace("said_n", "said_u")]
-            }
-            judged: dict[str, list[str]] = {}
-            for r in read:  # every version of the target, those of a shadow the scope reads
-                if (r["namespace"], r["source_uri"]) in said and (
-                    r["namespace"] == NS or label_scope.admits(r, scope)
-                ):
-                    judged.setdefault(r["source_uri"], []).extend(r["tags"])
-            return [{"source_uri": u, "tags": tags} for u, tags in judged.items()]
+            say = {(name, u) for u, name in served.items()}
+            # the target whenever the scope admits its head
+            say |= {(NS, r["source_uri"]) for r in admitted if r["namespace"] == NS}
+            return [  # every version of the target, those of a shadow the scope reads
+                {
+                    "source_uri": r["source_uri"],
+                    "namespace": r["namespace"],
+                    "tags": r["tags"],
+                    "has_say": int((r["namespace"], r["source_uri"]) in say),
+                }
+                for r in read
+                if r["namespace"] == NS or label_scope.admits(r, scope)
+            ]
         assert "FROM loom.documents FINAL" in sql, sql
         found = [dict(rows[(params["ns"], u)]) for u in params["uris"] if (params["ns"], u) in rows]
         for row in found:

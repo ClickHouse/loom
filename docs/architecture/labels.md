@@ -1670,8 +1670,8 @@ of the names it gives a say withhold, and what the head it replaces withholds: a
 revision over a hidden head with a tagged version below it keeps the address withheld, as
 the label-blind check withholds it, and so does a tagged first revision. The tags of a
 revision committed between the published one and the authority's head are in neither until
-it is published. The tags read reads every row of the names in its range, hidden ones
-included, and the authority's head reads take the target's head whatever label columns it
+it is published. The tags read reads every row of the scope's names in its range, hidden
+ones included, and the authority's head reads take the target's head whatever label columns it
 carries, so each of these readers holds the request's store figures back by the scope and
 the org before the check (`documents.judged_scope`): `knowledge.get`, `knowledge.outline`
 and the chunks read before their first statement, and `knowledge.get` before it starts its

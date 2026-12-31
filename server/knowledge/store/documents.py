@@ -656,8 +656,8 @@ async def served_tags(
     published yet withholds what its own tags and the versions ClickHouse holds of the
     names it gives a say withhold, and what the head it replaces withholds. An address
     with no head the scope admits is absent. One statement for each list of addresses a
-    parameter carries; it reads every row of the names in its range twice, hidden ones
-    included, and under the Postgres authority each name's heads are read before it."""
+    parameter carries; it reads every row of the scope's names in its range twice, hidden
+    ones included, and under the Postgres authority each name's heads are read before it."""
     if scope.targets is None or len(scope.targets) != 1:
         raise ValueError(f"served_tags reads one target's names, not {scope.targets!r}")
     from server.core import pg
@@ -673,33 +673,32 @@ async def served_tags(
     for part in ch_params.chunks(uris):
         params: dict[str, Any] = {"org": org, "uris": part, "limit": len(part)}
         names = label_scope.namespaces_sql(scope, params)
-        terms = ""
-        for i, (name, at) in enumerate(sorted(said.items())):
-            params[f"said_n{i}"], params[f"said_u{i}"] = name, [u for u in part if u in at]
-            terms += (
-                f" OR (namespace = {{said_n{i}:String}}"
-                f" AND source_uri IN {{said_u{i}:Array(String)}})"
-            )
+        # The scope's names alone, whatever label columns a row carries: every version of
+        # the target counts, hidden ones included.
+        keys = label_scope.key_sql(scope, params)
+        params["pairs"] = len(part) * len(params[label_scope.names_param()])
         # Each name's head is judged after FINAL resolves it: the name served (the
         # target's on a tie, as `served_document` picks), and the target when admitted.
         # The outer read takes every version of the target there and the versions of a
-        # shadow the condition admits.
+        # shadow the condition admits, by name, and keeps those of the names judged here
+        # or by the authority's heads.
         rows = await client.query_all(
-            "SELECT source_uri, groupUniqArrayArray(tags) AS tags FROM loom.documents "
-            "WHERE org = {org:String} AND source_uri IN {uris:Array(String)}"
-            " AND ((namespace, source_uri) IN (SELECT"
+            "SELECT source_uri, namespace, groupUniqArrayArray(tags) AS tags,"
+            " (namespace, source_uri) IN (SELECT"
             " arrayJoin(judged) AS judged_name, source_uri FROM (SELECT source_uri,"
             " arrayDistinct(arrayPushFront(groupArrayIf(namespace, "
             f"{target}), argMax(namespace, (superseded_at IS NULL, version, {target}))))"
             " AS judged FROM loom.documents FINAL WHERE org = {org:String}"
             f" AND {names} AND source_uri IN {{uris:Array(String)}}"
-            f" GROUP BY source_uri LIMIT {{limit:UInt32}})){terms})"
-            f" AND ({target} OR {names}) GROUP BY source_uri LIMIT {{limit:UInt32}}",
+            " GROUP BY source_uri LIMIT {limit:UInt32})) AS has_say FROM loom.documents"
+            f" WHERE org = {{org:String}} AND {keys} AND source_uri IN {{uris:Array(String)}}"
+            f" AND ({target} OR {names}) GROUP BY source_uri, namespace LIMIT {{pairs:UInt32}}",
             params=params,
         )
         for r in rows:
             uri = str(r["source_uri"])
-            out[uri] = list(dict.fromkeys([*out.get(uri, ()), *(r["tags"] or ())]))
+            if r["has_say"] or uri in said.get(str(r["namespace"]), ()):
+                out[uri] = list(dict.fromkeys([*out.get(uri, ()), *(r["tags"] or ())]))
     return out
 
 

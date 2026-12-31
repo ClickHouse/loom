@@ -102,6 +102,7 @@ from server.core.ch import (
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.label_scope import LabelScope
+from server.core.listed_names import quoted_name, quoted_names
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name, shadow_of, target_of
 from server.core.read_envelope import WithheldReason
@@ -950,7 +951,8 @@ async def kept(
     tags: Mapping[str, Collection[str]] = {}
     if native and held.needs_tags(namespace):
         if scope is not None and scope.targets != (namespace,):
-            raise ValueError(f"kept reads {namespace!r} under a scope of {scope.targets!r}")
+            targets = quoted_names(scope.targets or ()) or "other names"
+            raise ValueError(f"kept reads {quoted_name(namespace)} under a scope of {targets}")
         if scope is None:
             await request_work.withhold_store_parts_in(org)
         else:  # the reader's own hold: under a label condition the org is not asked

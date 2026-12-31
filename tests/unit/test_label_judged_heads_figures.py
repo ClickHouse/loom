@@ -181,25 +181,30 @@ class _CH:
 
     def _served_tags(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         """The withhold's tags read under the request's scope (`documents.served_tags`):
-        every row of the target and its shadow at the addresses, counted, and the tags of
-        the names whose heads the scope admits, one version each here: the head served,
-        a live one, the newest, the target's, and the target's whenever admitted."""
+        every row of the target and its shadow at the addresses, counted, by name, the
+        target's and those of the shadow the scope admits, each marked when its name has a
+        say, one version each here: the head served, a live one, the newest, the target's,
+        and the target's whenever admitted."""
         scope = self.state["scope"]
         read = [r for (ns, u), r in self.rows.items() if ns in (NS, SHADOW) and u in params["uris"]]
         _counted(self.state, len(read), "documents.served_tags")
-        tags: dict[str, list[str]] = {}
+        out = []
         for r in read:
-            if not label_scope.admits(r, scope):
+            admitted = label_scope.admits(r, scope)
+            if r["namespace"] != NS and not admitted:
                 continue
             uri = r["source_uri"]
             rivals = [o for o in read if o["source_uri"] == uri and label_scope.admits(o, scope)]
             served = max(
                 rivals,
                 key=lambda o: (o["superseded_at"] is None, o["version"], o["namespace"] == NS),
+                default=None,
             )
-            if r is served or r["namespace"] == NS:
-                tags.setdefault(uri, []).extend(r["tags"])
-        return [{"source_uri": u, "tags": found} for u, found in tags.items()]
+            say = admitted and (r is served or r["namespace"] == NS)
+            out.append(
+                {"source_uri": uri, "namespace": r["namespace"], "tags": r["tags"], "has_say": say}
+            )
+        return out
 
 
 @pytest.fixture
