@@ -1271,7 +1271,7 @@ class ClickHouseSettings(BaseModel):
     # When unset, follow the `_migrations` engine or use the original DDL on a fresh install.
     ch_replicated_mergetree: bool | None = None
     # Append `sql:<shape12> <first 200 chars>` of each statement to its
-    # `log_comment` ("<op> <request_id>"), so query_log rows group by shape.
+    # `log_comment` ("<op> <request_id> <call tag>"), so query_log rows group by shape.
     # A statement that carries a secret, or one run as the analyst, gets its
     # shape alone. Off by default: readers that split log_comment on spaces
     # gain tokens.
@@ -7512,6 +7512,8 @@ class ModelSettings(BaseModel):
     # reason is in memory_ask_synth_mid_routes go mid; an empty, uncited or hedging
     # mid answer escalates to strong once.
     memory_ask_mid_model: str = ""
+    # Model for extracting facts from messages. "" uses llm_model.
+    memory_extract_model: str = ""
     # The durability check on a coding capture: one batched call per capture per
     # listed model (CSV) judges each fact durable or not, folds same-claim
     # paraphrases and replaced states, and names the facts a stored memory already

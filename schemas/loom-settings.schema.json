@@ -833,7 +833,7 @@
         "ch_log_comment_statement_digest": {
           "default": false,
           "type": "boolean",
-          "description": "Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` (\"<op> <request_id>\"), so query_log rows group by shape. A statement that carries a secret, or one run as the analyst, gets its shape alone. Off by default: readers that split log_comment on spaces gain tokens."
+          "description": "Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment` (\"<op> <request_id> <call tag>\"), so query_log rows group by shape. A statement that carries a secret, or one run as the analyst, gets its shape alone. Off by default: readers that split log_comment on spaces gain tokens."
         },
         "ch_pool_maxsize": {
           "default": 64,
@@ -8025,6 +8025,11 @@
           "default": 8,
           "type": "integer",
           "description": "Existing memories (fact rows only) an extraction in the compact-prompt tier (`memory_extract_compact_prompt_max_chars`) sees for update detection (sized on an extraction eval); 0 lets it see the caller's full limit. A longer transcript sees none: shown the namespace's facts, the extractor links later details to them instead of writing them."
+        },
+        "memory_extract_model": {
+          "default": "",
+          "type": "string",
+          "description": "Model for extracting facts from messages. \"\" uses llm_model."
         },
         "memory_extract_observation_date_default": {
           "default": "request_time",
