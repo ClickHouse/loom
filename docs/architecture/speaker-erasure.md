@@ -1118,8 +1118,20 @@ item or a label the request leaves out, is kept. The person's copies behind a mi
 are such items when the request includes their line, and left out when it leaves it.
 
 Every edge naming a page's items is read, a page at a time in the sort key's order, so no
-row is left past a cap. Under the Postgres authority a memory's head is the one Postgres
-holds.
+row is left past a cap. These reads, and those of the shadow rows and links below, compare
+their cursor column by column, so the primary index skips the rows before it. A read of
+`loom.document_link_targets` comes in that table's key order across every item it names,
+so it runs on one thread in blocks of one granule (1,024 rows): it reads the granules
+holding the edges it takes, plus up to four of each part around each item's edges, so the
+reads of an item's edges read them once, plus those granules per read. A read of
+`loom.operator_edges` comes in the order of that table's sort key. The first read of a
+page's items, whose cursor bounds nothing, reads every granule of the org that the
+`to_key` index keeps, on its threads. Each later read runs on one thread in blocks of
+1,024 rows, below that table's granule of 8,192: it reads on from its cursor through those
+granules until it holds 5,000 edges, plus the granules each part's PREWHERE reads ahead.
+On their threads, with the default blocks of about 65,000 rows, each of these reads would
+read every row past its cursor that its key range or index keeps. Under the Postgres
+authority a memory's head is the one Postgres holds.
 
 A row that records only the run that wrote it is not found. Each row found is judged
 against the person's words in the items it records as its sources

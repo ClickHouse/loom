@@ -1401,8 +1401,13 @@ was served nothing.
   value that matches a refusal has `withheld: "refused"`. A key that ever held a `high`
   version has `withheld: "high"` on `served` and on `now`: `memory.get` with `version`
   reads it, checks the role and writes the sensitive-read audit row. The text of a key
-  its writer deleted since is returned, marked `since: "deleted"`. A failed fence read
-  refuses the call with 503.
+  its writer deleted since is returned, marked `since: "deleted"`. Each version named is
+  read at itself, as `memory.get` with `version` reads it: the key's versions at or below
+  it, with one versions statement for each slice of the versions named that fits one
+  form field, so the number of those statements depends on the versions its receipts
+  name alone, never on how many versions a key holds or on versions the caller may not
+  read. The rows they read include such versions, and the refusal probe's statements
+  follow the answers, as for `memory.get`. A failed fence read refuses the call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A
