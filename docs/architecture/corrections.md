@@ -114,6 +114,21 @@ read under the claim and the rest of their request stay counted. `apply` reads t
 correction only once the caller passed as an admin of the namespace
 ([who accepts](#who-accepts)).
 
+A listing tells no more. `knowledge.corrections.list` and the worklist's corrections
+limit a caller who is no admin to the corrections they opened, by `opened_by`. That column
+is no part of the ClickHouse table's sort key, so on ClickHouse the statement reads every
+correction of the namespace's key range, and under the Postgres authority the read of the
+corrections that wait reads the waiting index of the whole namespace. For such a caller
+both reads are private work under either authority, the Postgres page that walks their
+own corrections included, so no plan Postgres picks shows either: they count in no `ch`
+or `pg` part of `Server-Timing` and in no statement figure of the ledger row, and the
+figures do not grow with corrections other people opened. The admin check before a list
+stays counted, and so does an admin's read, which covers every correction. Under the
+Postgres authority such a caller's page by `report_id` walks their own corrections and
+never reads the index of report ids, whose use turns on how many corrections of anyone
+name the report, so neither the page nor its cursor turns on other people's corrections
+([listing](#listing)).
+
 `revision_text` carries `revision` as a decimal string: a memory version is above 2^53,
 which a JavaScript number rounds.
 
@@ -853,9 +868,10 @@ cursor: the caller's own corrections for a caller below admin; the corrections t
 `plan_states` among those two, `states` of `open` alone and `interrupted: true` each say;
 otherwise every correction of the namespace. The other filters keep some of the rows the
 walk read, so a page can hold fewer than `limit` rows, or none, with a `next_cursor` that
-goes on where the walk stopped: follow it until it is empty. The corrections opened on a
-`report_id` that at most the cap's corrections name are read whole, through the index of
-report ids.
+goes on where the walk stopped: follow it until it is empty. For an admin, the
+corrections opened on a `report_id` that at most the cap's corrections name are read
+whole, through the index of report ids; any other caller's page by `report_id` walks the
+caller's own corrections.
 
 Each row carries `correction_id`, `version`, `state`, `result`, `plan_state`,
 `plan_items`, `applied_items`, `opened_by`, `report_ids`, `attempt`, `cost_usd`,
@@ -1084,6 +1100,12 @@ dashboard then shows no reason and `loom corrections show` prints `-`.
 A build that counts the first read of a call addressed by a correction's id for every
 caller reports figures that tell another person's correction from a missing id; its
 answers and its writes are the same ([rolling upgrades](rolling-upgrades.md#the-rules)).
+
+A build that counts the read of the corrections behind a listing of a caller's own
+corrections reports figures that grow with corrections other people opened. Under the Postgres authority its page by
+`report_id` for a caller who opened more corrections than the scan cap can come whole
+where this build answers part of it with a `next_cursor`; a cursor either build issues
+reads back on the other ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 A build that does not know the accept has no `knowledge.corrections.apply`, so a plan is
 accepted only through a build that has it. It serves a published row as any row: the
