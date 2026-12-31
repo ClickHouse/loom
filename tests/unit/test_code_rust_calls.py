@@ -321,7 +321,7 @@ async def test_call_and_source_budgets_bound_all_reads(
     index: _Index, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     index.files[_CHILD] = _IMPORT + "fn place() {\n" + "accepted(1);\n" * 65 + "}"
-    assert 0.9 not in await _grades(index)
+    assert await _grades(index) == [0.6] * 65
     index.files[_CHILD] = _IMPORT + _BODY + " " * (128 * 1024)
     assert await _grades(index) == [0.6]
     assert not index.metadata
