@@ -304,6 +304,35 @@ async def test_own_heads_read_no_shadow_and_shared_heads_keep_each_names_head(
     assert (served[both].namespace, served[both].version) == (SHADOW, 4)
 
 
+@pytest.mark.parametrize("shadow_first", [True, False])
+async def test_a_version_tie_between_the_two_names_goes_to_the_namespaces_own_head(
+    monkeypatch: pytest.MonkeyPatch, shadow_first: bool
+) -> None:
+    """Fails when a batch read by id keeps whichever of the namespace's head and its derived
+    shadow's the store returns first at one version: the read by one id gives that tie to
+    the namespace's own (`reads._row_by_id`), and a batch answers the same row. A newer
+    head under either name still answers before an older one."""
+    _reading_shadow(monkeypatch, 7)
+    tied, newer = _ids(2)
+    rows = [
+        _row(tied, "k0", 3, namespace=SHADOW, label_set_id=7),
+        _row(tied, "k0", 3),
+        _row(newer, "k1", 5, namespace=SHADOW, label_set_id=7),
+        _row(newer, "k1", 4),
+    ]
+    rows = rows if shadow_first else rows[::-1]
+    served = await reads.heads_by_ids("o", "n", [tied, newer], ch=_Memory(rows))
+    assert {mid: (h.namespace, h.version) for mid, h in served.items()} == {
+        tied: ("n", 3),
+        newer: (SHADOW, 5),
+    }
+    found = await reads.settling_heads_by_ids("o", "n", [tied, newer], ch=_Memory(rows))
+    assert {mid: [(h.namespace, h.version) for h in hs] for mid, hs in found.items()} == {
+        tied: [("n", 3), (SHADOW, 3)],
+        newer: [(SHADOW, 5), ("n", 4)],
+    }
+
+
 async def test_a_writes_read_of_the_shared_head_leaves_out_a_kept_version() -> None:
     """A person's kept version of a memory stored in the derived shadow keeps its id beside
     the shared version there, under the person's user_id. Fails when a write's read of the

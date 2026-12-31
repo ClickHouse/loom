@@ -310,8 +310,11 @@ export async function snapshotNamespace(
 /** What a restore counts. Each row is reinstated with the entries Loom verified for it;
  *  `written_as_content` counts those it could not verify and wrote as the restorer's
  *  content, `kept` and `labelled` those of them it kept in the restorer's own scope or
- *  labelled, and `skipped_foreign_person` those it did not write because only another
- *  person reads them. A server a release behind sends none of the four. */
+ *  labelled, `skipped_foreign_person` those it did not write because only another
+ *  person reads them, and `skipped_kind_row_apart` the decision's or other kind's rows it
+ *  did not write because their label would store them apart from the namespace or the
+ *  restorer is not served the stored version they match. A server a release behind sends
+ *  no `skipped_kind_row_apart`. */
 export interface RestoreCounts {
   memories: number;
   erased_skipped: number;
@@ -319,6 +322,7 @@ export interface RestoreCounts {
   kept?: number;
   labelled?: number;
   skipped_foreign_person?: number;
+  skipped_kind_row_apart?: number;
 }
 
 /** POST /v1/namespace.restore: a snapshot payload into `target`. A snapshot already

@@ -8,6 +8,16 @@ namespace is refused before the handler runs: the served table has no user or se
 column to narrow the counts by. The op takes the viewer role and withholds by kind: a
 kind whose listing role is above the caller's role on the namespace is named and never
 counted.
+
+The worklist reads the namespace's rows by its names, with no key or id to find: the
+ranking statement, the curator's citing rows, the open-conflict count and the listers'
+reads of the other tables. Once parts merge, the granule at the edge of the namespace's
+rows can hold its derived shadow's rows, so what those statements read grows with a row the
+caller is not served. The call holds its store figures back once, by the request's label
+scope of the namespace and the org, before its first statement
+(`request_work.withhold_store_parts_under`). The scope it takes to decide notes no shadow
+set on a run's record (`request_work.uncollected`): each read that serves a row takes the
+scope again.
 """
 
 from __future__ import annotations
@@ -15,6 +25,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 
 from server.auth.context import current_auth
+from server.core import label_scope, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
@@ -70,6 +81,12 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             field="upstream_key",
         )
     caller = await caller_on(input.org, input.namespace)
+    # Decided before the first read, whatever the kinds read and whatever they find. The
+    # scope taken to decide notes nothing as served: a read that serves a row takes it
+    # again from the request's memo, and a call that reads nothing serves nothing.
+    with request_work.uncollected():
+        scope = await label_scope.scope(input.org, [input.namespace])
+        await request_work.withhold_store_parts_under(input.org, scope)
     # A count asked right after a decision (`fresh`) reads sequentially, so whichever
     # replica answers holds the decision.
     with sequential_reads() if input.fresh else nullcontext():

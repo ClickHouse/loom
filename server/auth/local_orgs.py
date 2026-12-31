@@ -15,13 +15,14 @@ platform admin's org.update or that command's --claim issues its claim. A platfo
 org.create of another org already in use (it holds a tenant row) registers it with an owner
 claim; a sign-up refuses such a name. Each write reads the org's row and writes its next
 version under the org's lease, one writer at a time across replicas, so two redeems never
-both spend one claim.
+both spend one claim, and an absorb's pass deletes a start's row under the same lease
+(`instance_absorb`).
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -223,30 +224,53 @@ async def _used(org: str) -> bool:
     return await directory().org_in_use(org)
 
 
+# The audit rows of a `_changing` block's writes: event type and `audit.emit`'s arguments.
+_Audits = list[tuple[str, dict[str, Any]]]
+
+
 @asynccontextmanager
-async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
-    """`org`'s row, read under its lease, which is held for the block. The org's admin rows
-    are written under the same lease (`org_admins.lease_name`)."""
+async def _changing(org: str) -> AsyncIterator[tuple[dict[str, Any] | None, _Audits]]:
+    """`org`'s row, read under its lease, which is held for the block, and the list its
+    writes put their audit rows in (`_write`). The org's admin rows are written under the
+    same lease (`org_admins.lease_name`), and an absorb's pass deletes a start's row under
+    it (`instance_absorb._drop_started`). A row sent under it has landed or can no longer
+    land once the lease is free, so the next holder reads it. The audit rows are sent once
+    the lease is free: an audit send the server never answered would keep the lease to its
+    TTL and fail a write that landed."""
+    audits: _Audits = []
     async with leases.holding(
-        org_admins.lease_name(org), ttl_s=org_admins.LEASE_TTL_S, wait_s=org_admins.LEASE_WAIT_S
+        org_admins.lease_name(org),
+        ttl_s=org_admins.LEASE_TTL_S,
+        wait_s=org_admins.LEASE_WAIT_S,
+        settle_writes=True,
     ) as held:
         if not held:
             raise OverloadedError(
                 f"another change of org {quoted_name(org)} is running; retry", retry_after_s=1
             )
-        yield await _read(org)
+        yield await _read(org), audits
+    for event_type, event in audits:
+        await audit.emit(event_type, **event)
 
 
 async def _write(
-    row: dict[str, Any], actor: str, action: str, *, audit_org: str | None = None, **detail: Any
+    audits: _Audits,
+    row: dict[str, Any],
+    actor: str,
+    action: str,
+    *,
+    audit_org: str | None = None,
+    **detail: Any,
 ) -> dict[str, Any]:
-    """Write `row`, and its audit row in the org, or in `audit_org` with the org in its
-    subject."""
+    """Write `row` under the org's lease, and put its audit row in `audits`, the list of
+    the `_changing` block, which sends it once the lease is free: in the org, or in
+    `audit_org` with the org in its subject."""
     await get_client().insert(TABLE, [{c: row[c] for c in COLUMNS}])
     org = row["org"]
     if audit_org is not None:
         org, detail = audit_org, {"org": org, **detail}
-    await audit.emit(f"org.{action}", org=org, namespace="-", actor=actor, subject=detail)
+    event = {"org": org, "namespace": "-", "actor": actor, "subject": detail}
+    audits.append((f"org.{action}", event))
     return answer(row)
 
 
@@ -271,7 +295,7 @@ async def create(
     taken = org_names.reserved()
     if reason := org_names.chosen_refusal(name, taken, reserved_ok=origin == "admin"):
         raise ValidationError(reason)
-    async with _changing(name) as row:
+    async with _changing(name) as (row, audits):
         if row is not None:
             if row["state"] in org_names.RETIRED:
                 raise OrgNameRetiredError(name)
@@ -292,7 +316,7 @@ async def create(
                 f"org {quoted_name(name)} exists: another request created it", name
             )
         # `in_use` with the row read above and the absorbs read for every origin.
-        await _refuse_absorbed(name)
+        await absorbs_here.refuse_unlanded(get_client(), name)
         if origin != "admin" and await _used(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
         new = _first_row(
@@ -303,18 +327,7 @@ async def create(
             claim=(claim_hash, claim_ttl_s),
             owner_email=owner_email,
         )
-        return await _write(new, actor, "create", origin=origin)
-
-
-async def _refuse_absorbed(org: str) -> None:
-    """OrgExistsError where an absorb begun here and not landed brings `org`: each of its
-    passes deletes the org's rows here as its own copies, and its directory row lands last."""
-    if absorbed := await absorbs_here.unlanded(get_client(), [org]):
-        raise OrgExistsError(
-            f"org {quoted_name(org)} exists: an absorb from deployment "
-            f"{absorbed[org][0]} brings it here and has not landed",
-            org,
-        )
+        return await _write(audits, new, actor, "create", origin=origin)
 
 
 def _first_row(
@@ -357,12 +370,14 @@ async def _give_row(
 ) -> bool:
     """Write `org` a row with no owner claim unless it has one, under the org's lease, so
     concurrent calls write one, and its audit row as `_write` does. Whether this call wrote
-    it."""
-    async with _changing(org) as row:
+    it. OrgExistsError for an org an absorb begun here and not landed brings, read under
+    the lease (`instance_absorb._drop_started`)."""
+    async with _changing(org) as (row, audits):
         if row is not None:
             return False
+        await absorbs_here.refuse_unlanded(get_client(), org)
         new = _first_row(org, org_names.display_for(org), origin)
-        await _write(new, actor, "create", audit_org=audit_org, origin=origin)
+        await _write(audits, new, actor, "create", audit_org=audit_org, origin=origin)
     return True
 
 
@@ -377,11 +392,11 @@ async def configure(orgs: Iterable[str]) -> list[str]:
     (`consolidate_ch.STARTED`). The orgs written, in name order."""
     # A read first: once the row exists, a start takes no lease for it and reads no absorb.
     missing = [o for o in sorted(set(orgs) - cell.ORG_FREE) if await _read(o) is None]
-    absorbed = await absorbs_here.unlanded(get_client(), missing)
     written = []
     for org in missing:
-        if org not in absorbed and await _give_row(org, "config", "-", audit_org="-"):
-            written.append(org)
+        with suppress(OrgExistsError):  # an absorb begun here brings it
+            if await _give_row(org, "config", "-", audit_org="-"):
+                written.append(org)
     return written
 
 
@@ -390,10 +405,11 @@ async def register(org: str, actor: str) -> None:
     `loom org admin add`: origin `config` where the configuration names it, as a start
     writes, and `backfill` for another org in use here, which was in use before its row.
     OrgExistsError for an org an absorb begun here and not landed brings, as org.create
-    answers; NotFoundError for a name in no use: org.create makes a new org."""
+    answers, read before the name's use for that error and again under the lease
+    (`_give_row`); NotFoundError for a name in no use: org.create makes a new org."""
     if await _read(org) is not None:
         return
-    await _refuse_absorbed(org)
+    await absorbs_here.refuse_unlanded(get_client(), org)
     if org in cell.ORG_FREE or not await _used(org):
         raise NotFoundError(
             f"org {quoted_name(org)} has no row in the org directory and is not in use here: "
@@ -428,7 +444,7 @@ async def update(
             operation="org_directory",
             retry_after_s=30,
         )
-    async with _changing(name) as row:
+    async with _changing(name) as (row, audits):
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
         if row["version"] != version:
@@ -462,12 +478,12 @@ async def update(
             new["owner_claim_opens_at"] = now if opens else None
         detail: dict[str, Any] = {"version": version + 1, "reissued": claim is not None}
         if state is None:
-            return await _write(new, actor, "update", **detail)
+            return await _write(audits, new, actor, "update", **detail)
         new["state"] = state
         new["suspended_at"] = (row["suspended_at"] or now) if state == "suspended" else None
         if state == "active" or row["state"] == "active":
             new.update(_NO_DELETION)
-        written = await _write(new, actor, "update", **detail, state=state)
+        written = await _write(audits, new, actor, "update", **detail, state=state)
         org_registry.note_local_change()
         return written
 
@@ -492,7 +508,7 @@ async def delete(
             operation="org_directory",
             retry_after_s=30,
         )
-    async with _changing(name) as row:
+    async with _changing(name) as (row, audits):
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
         now = _now()
@@ -512,10 +528,10 @@ async def delete(
         if reissue:
             # The earlier receipt stops answering.
             new["delete_receipt_sha256"] = receipt_sha256
-            written = await _write(new, actor, "delete_receipt")
+            written = await _write(audits, new, actor, "delete_receipt")
         elif past:
             new.update(state=org_names.DELETING, deleting_at=now)
-            written = await _write(new, actor, "deleting")
+            written = await _write(audits, new, actor, "deleting")
         else:
             detail: dict[str, Any] = {"immediate": immediate, "reason": reason}
             if after is None:
@@ -533,7 +549,7 @@ async def delete(
                     delete_after=now + timedelta(seconds=grace_s),
                 )
                 detail["delete_after"] = _iso(new["delete_after"])
-            written = await _write(new, actor, "delete", **detail)
+            written = await _write(audits, new, actor, "delete", **detail)
         org_registry.note_local_change()
         return written
 
@@ -544,7 +560,7 @@ async def mark_deleted(name: str) -> dict[str, Any]:
     who asked for the deletion and why. The row stays as the org's tombstone, with its
     receipt's hash, so the receipt answers the deletion's end. A row already deleted
     answers as it is."""
-    async with _changing(name) as row:
+    async with _changing(name) as (row, _):
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
         if row["state"] == org_names.DELETED:
@@ -579,7 +595,7 @@ async def set_owner(name: str, owner_email: str, actor: str) -> dict[str, Any]:
     or suspended org changes (else 409 `PRECONDITION_FAILED`). The row at the next
     version, with `changed`; an address already set answers the row as it is, `changed`
     false."""
-    async with _changing(name) as row:
+    async with _changing(name) as (row, audits):
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
         if row["state"] in org_names.RETIRED:
@@ -594,7 +610,7 @@ async def set_owner(name: str, owner_email: str, actor: str) -> dict[str, Any]:
         new = {**row, "owner_email": owner_email, "version": row["version"] + 1}
         new["updated_at"] = now
         # The address stays out of the audit row, which outlives the org's erasure.
-        written = await _write(new, actor, "owner_set", version=new["version"])
+        written = await _write(audits, new, actor, "owner_set", version=new["version"])
         return {**written, "changed": True}
 
 
@@ -602,7 +618,7 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
     """Spend org `name`'s owner claim: only while it is unclaimed, unexpired and still the
     claim at `claim_version` with `claim_hash` (else 409 `OWNER_CLAIM_SPENT`, writing
     nothing). The row, claimed, with no claim left, at the next version."""
-    async with _changing(name) as row:
+    async with _changing(name) as (row, audits):
         expires = as_aware_utc(row["owner_claim_expires_at"]) if row else None
         if (
             row is None
@@ -625,7 +641,7 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
             "updated_at": now,
             "version": row["version"] + 1,
         }
-        return await _write(new, "-", "claimed")
+        return await _write(audits, new, "-", "claimed")
 
 
 async def unregistered(limit: int = _LIST_MAX) -> list[str]:

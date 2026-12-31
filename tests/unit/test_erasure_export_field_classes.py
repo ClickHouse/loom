@@ -339,7 +339,7 @@ async def test_the_knowledge_section_of_a_persons_export_refuses_where_a_class_i
         scope = parse_speaker_scope(value)
         return person_export.Person(org, scope, ("a",), (), "org_admin", True, {})
 
-    async def loom_users(org: str, scope: Any) -> tuple[str, ...]:
+    async def loom_users(p: Any) -> tuple[str, ...]:
         return ("u1",)
 
     async def page(*_a: Any) -> tuple[list[Any], None]:

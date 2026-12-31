@@ -17,16 +17,16 @@ import { Skeleton } from "../../components/Skeleton";
 import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
-import { pct, toPromote } from "../../lib/linkAudit";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { setViewParam, useIdentity } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 
 /**
  * Link audits — a namespace admin labels samples of one source extractor's links correct or
- * incorrect. The labels' interval against the precision floor decides whether the
- * extractor's links are read as strong or as leads. The picker lists every extractor the
- * namespace's sources run, those whose links are leads first; the address keeps the one
+ * incorrect. The interval of every label of the version against the precision floor decides
+ * whether the extractor's links are read as strong or as leads; the header's counts and
+ * interval are those of the samples the admin may read. The picker lists every extractor
+ * the namespace's sources run, those whose links are leads first; the address keeps the one
  * picked (`audit_source`, `audit_extractor`), which an Extractor audits worklist entry and
  * a source's Audit links set. Each card shows the text that matched, its item, the relation
  * and both ends, with Correct, Incorrect and Skip in Tab order (Skip alone on a card whose
@@ -52,27 +52,40 @@ export interface AuditTarget {
 /** An extractor id holds no `/`, so the key names one extractor of one source. */
 const targetKey = (t: Pick<AuditTarget, "source" | "extractor">) => `${t.source}/${t.extractor}`;
 
+/** A share as a percentage with one decimal ("92.9%"), a whole one without ("100%"). */
+function pct(x: number): string {
+  const v = Math.round(x * 1000) / 10;
+  return `${Number.isInteger(v) ? v.toFixed(0) : v.toFixed(1)}%`;
+}
+
+/** "N more correct labels the samples you can read would need to pass". */
+const toPass = (k: number) =>
+  `${fmtInt(k)} more correct label${k === 1 ? "" : "s"} the samples you can read would need to pass`;
+
 /** The interval in words: "92.9% to 100%", or "no labels yet". */
 export function intervalWords(a: Pick<LinkAudit, "lower_bound" | "upper_bound">): string {
   if (a.lower_bound == null || a.upper_bound == null) return "no labels yet";
   return `${pct(a.lower_bound)} to ${pct(a.upper_bound)}`;
 }
 
-/** What it takes to promote the version, in words; null when nothing does or its links
- *  serve strong. */
+/** What the samples you can read would need to pass, in words: the correct labels they
+ *  need. With no such number (your own labels would make its links strong: an inline
+ *  rule's that pass, or a shipped rule's not below the floor, none included; or no number
+ *  of correct labels would), a new version when the version is below the floor, else
+ *  null. Null too when its links serve strong. */
 export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_to_promote">): string | null {
   if (a.serving !== "lead") return null;
   const k = a.labels_to_promote;
-  if (k != null) return toPromote(k);
+  if (k != null) return toPass(k);
   return a.verdict === "below_floor" ? "Change the rule and apply a new version to audit it again." : null;
 }
 
 /** Why a draw shows no card: every sample drawn is labelled or skipped, every sample of
- *  the version is labelled, or no link of it can be drawn now (none live, none the admin
- *  may read, or the draws went through every link this hour). */
+ *  the version the admin may read is labelled, or no link of it can be drawn now (none
+ *  live, none the admin may read, or the draws went through every link this hour). */
 export function emptyWords(a: Pick<LinkAudit, "labels" | "unlabelled">, skipped: number): string {
   if (a.unlabelled > 0 && skipped > 0) return "Every sample drawn is labelled or skipped.";
-  if (a.labels > 0 && a.unlabelled === 0) return "Every sample of this version is labelled.";
+  if (a.labels > 0 && a.unlabelled === 0) return "Every sample you can read is labelled.";
   return "No link of this version can be sampled right now.";
 }
 
@@ -326,8 +339,9 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   );
 }
 
-/** The counts, the interval and the floor as percentages, how its links are read and what
- *  would promote it; updated from each label's answer. */
+/** The counts and the interval of the samples the admin may read, the floor as a
+ *  percentage, how the version's links are read and the correct labels those samples
+ *  would need to pass (`promoteWords`); updated from each label's answer. */
 function AuditHeader({ audit, headingRef }: { audit: LinkAudit; headingRef: RefObject<HTMLDivElement> }) {
   const promote = promoteWords(audit);
   return (

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.llm.client import LLMResult, get_llm_client
+from server.llm.client import LLMResult, get_llm_client, get_llm_client_for_model
 
 
 def extractor_llm_cache_on(override: bool | None = None) -> bool:
@@ -40,7 +40,10 @@ def _extractor_client(*, org: str = "", namespace: str = "", llm_cache: bool | N
     """The client every call of one extraction shares: the deployment's
     extractor, wrapped in `CachedLLMClient` when the cache is on for this
     request. One wrapper per extraction so its counters are the call's own."""
-    client = get_llm_client()
+    from server.settings import settings
+
+    model = settings.memory_extract_model.strip()
+    client = get_llm_client_for_model(model) if model else get_llm_client()
     if extractor_llm_cache_on(llm_cache):
         from server.llm.cache import CachedLLMClient
 

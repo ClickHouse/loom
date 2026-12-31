@@ -37,7 +37,11 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
-from server.memory.app.copy_rule_audit import audit_names, held_names_shown
+from server.memory.app.copy_rule_audit import (
+    audit_names,
+    counted_sources,
+    held_names_shown,
+)
 from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
@@ -152,6 +156,9 @@ async def handle_namespace_snapshot(
         input.org, events, op="namespace.snapshot", filed_under=[input.namespace] * len(events)
     )
     told = named | held | {input.namespace}
+    # A run's counts over its source, only where the caller holds every removal entry of
+    # the source.
+    counted = await counted_sources(input.org, events, told, op="namespace.snapshot")
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
@@ -169,7 +176,12 @@ async def handle_namespace_snapshot(
             # caller: the tail leaves the server inside the snapshot, a file read later by
             # people no scope check saw.
             subject_json=caller_audit_subject(
-                event, subject, org=input.org, readable_names=told, withhold_items=True
+                event,
+                subject,
+                org=input.org,
+                readable_names=told,
+                counted_sources=counted,
+                withhold_items=True,
             ),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)

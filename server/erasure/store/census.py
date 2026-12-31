@@ -226,9 +226,9 @@ class Substrate:
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
-    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere whose window names a
-    # memory row of the namespace (`WINDOW_NS_HAS`). The table still holds a namespace's
-    # rows under that column (`namespace_tables`).
+    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere that list a row of the
+    # namespace (`WINDOW_NS_HAS`). The table still holds a namespace's rows under that
+    # column (`namespace_tables`).
     ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -1671,7 +1671,10 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
-#                                       rows, as it keeps the events.
+#                                       rows, as it keeps the events. A row's
+#                                       `call_tag`, a random id the server
+#                                       mints for the call, names no one and
+#                                       stays, as the request id does.
 #   subject_last_seen.delete         — the newest-call rows of the subjects
 #                                       that name the user: an identifier and a
 #                                       time, no memory content.
