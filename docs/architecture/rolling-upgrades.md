@@ -31502,7 +31502,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_identity.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1161. **A write in a request counts a live replaces edge only when the caller's label
+1199. **A write in a request counts a live replaces edge only when the caller's label
       scope admits its declaring document** (no migration, no setting, no stored form, no
       wire field; `link_targets.replacing`, `namespace_labels.each_scope_apart`,
       `document_links.declaring_namespaces`, `document_links.naming` with
