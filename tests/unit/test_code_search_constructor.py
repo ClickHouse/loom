@@ -9,6 +9,7 @@ import pytest
 from server.code.app.search import search
 from server.code.app.search.constructors import place_constructor
 from server.code.app.search.state import CodeSearchResult, _SearchState
+from server.code.domain.extract.chunker import continuation_prefix
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.settings import settings
 from tests.unit.code_search_world import ChunkRepo, Embedder, chunk_row
@@ -134,10 +135,24 @@ def test_files_keep_their_scores_and_the_constructor_keeps_its_provenance(
         "How does the Queue constructor handle zero?",
         "Show ChannelConstructor settings",
         "What happens in a channel when the constructor fails?",
+        "What does the Queue constructor do when passed a Channel?",
+        "Why does Channel call the Queue constructor?",
+        "What does the constructor for Queue do with a Channel?",
+        "Why does Channel call the constructor of `Queue`?",
+        "Why does Channel call the constructor of the queue?",
+        "Does Channel call the Queue constructor or the Channel constructor?",
+        "Does the Channel constructor call Base::__init__?",
     ],
 )
 def test_only_a_question_about_a_named_constructor_moves_the_outline(query: str) -> None:
     rows = _pool()
+    assert place_constructor(_state(), rows, query, 1) is rows
+
+
+def test_a_second_named_type_can_be_the_subject_even_after_an_explicit_constructor() -> None:
+    rows = _pool()
+    rows.append(rows[0].model_copy(update={"unit_id": "second", "symbol": "src.stream::Queue"}))
+    query = "After calling the Channel constructor, how does Queue.receive check the timeout?"
     assert place_constructor(_state(), rows, query, 1) is rows
 
 
@@ -151,6 +166,7 @@ def test_only_a_question_about_a_named_constructor_moves_the_outline(query: str)
         (2, {"path": "src/other.py"}),
         (2, {"end_line": 55}),
         (2, {"body": ""}),
+        (2, {"body": continuation_prefix("#") + "def __init__(self):\n    self.closed = True"}),
         (2, {"elided": True}),
     ],
 )

@@ -5,23 +5,35 @@ from __future__ import annotations
 import re
 
 from server.code.app.search.priors import (
+    _QUERY_STOPWORDS,
     _noise_path,
     asks_for_implementation,
     structural_kind,
 )
 from server.code.app.search.state import _SearchState
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.idents import embedded_idents
 from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.units import CodeUnit
 
 
-def _owner(ranked: list[CodeUnit], query: str) -> int | None:
-    """A spelled type name, or a name directly qualifying the word constructor."""
-    named = set(re.findall(r"\b[A-Z]\w*\b", query))
-    before = {
-        name.lower()
-        for name in re.findall(r"\b(\w+)(?:'s|’s)?\s+constructor\b", query, re.IGNORECASE)
-    }
+def _names(prefix: str, suffix: str) -> set[str]:
+    """An argument to the named constructor cannot stand in for a missing owner."""
+    after = re.match(r"\s+(?:of|for)\s+(?:the\s+)?[`'\"]?(?:\w+(?:\.|::))*(\w+)", suffix, re.I)
+    if after:
+        return {after[1].lower()}
+    before = re.search(r"\b(\w+)[`'\"]?(?:['’]s)?\s+$", prefix)
+    if before and before[1].lower() not in _QUERY_STOPWORDS:
+        return {before[1].lower()}
+    # In "creating the Handler ... its constructor", only a type spelled
+    # before the reference can be its antecedent.
+    return {name.lower() for name in re.findall(r"\b_*[A-Z]\w*\b", prefix)}
+
+
+def _owner(ranked: list[CodeUnit], prefix: str, suffix: str) -> int | None:
+    names = _names(prefix, suffix)
+    spelled = set(re.findall(r"\b_*[A-Z]\w*\b", f"{prefix} {suffix}"))
     selected = None
     for i, unit in enumerate(ranked):
         if unit.kind != "class_skeleton" or not unit.symbol:
@@ -30,7 +42,9 @@ def _owner(ranked: list[CodeUnit], query: str) -> int | None:
         if unit.path.endswith((".pyi", ".d.ts", ".d.cts", ".d.mts", ".d.tsx")):
             continue
         name = unit.symbol.rpartition("::")[2]
-        if name not in named and name.lower() not in before:
+        if name.lower() not in names:
+            if name in spelled:
+                return None
             continue
         if selected is not None:
             return None
@@ -63,7 +77,8 @@ def place_constructor(
     st: _SearchState, ranked: list[CodeUnit], query: str, top_k: int
 ) -> list[CodeUnit]:
     """Use a named class's place for its constructor. Keep the file order and scores."""
-    if not re.search(r"\bconstructor\b", query, re.IGNORECASE):
+    parts = re.split(r"\bconstructor\b", query, maxsplit=2, flags=re.IGNORECASE)
+    if len(parts) != 2:
         return ranked
     if (
         not st.fusion_signals
@@ -78,7 +93,7 @@ def place_constructor(
         or not asks_for_implementation(query)
     ):
         return ranked
-    i = _owner(ranked, query)
+    i = _owner(ranked, parts[0], parts[1])
     if i is None or i >= top_k:
         return ranked
     owner = ranked[i]
@@ -88,7 +103,16 @@ def place_constructor(
     if j is None or j <= i:
         return ranked
     body = ranked[j]
-    if body.via != "both" or body.elided or not body.body.strip():
+    # A second named method such as Base::__init__ can make the file
+    # diversity pass treat this spelling as a request for one file.
+    if body.symbol.rpartition("::")[2] in embedded_idents(query):
+        return ranked
+    if (
+        body.via != "both"
+        or body.elided
+        or not body.body.strip()
+        or body.body.startswith(continuation_prefixes())
+    ):
         return ranked
     if not (0 < owner.start_line <= body.start_line < body.end_line <= owner.end_line):
         return ranked
