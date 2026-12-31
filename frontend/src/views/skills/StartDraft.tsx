@@ -226,7 +226,6 @@ export function useFindingsDraftStart(identity: Scope, section: CuratorFindings 
         const row = await getMemoryById(identity.org, id, { omit_high_value: true, signal });
         // The id must answer in the namespace, at the key and writer of one of its findings.
         if (
-          !matchesMemoryId(row, identity.namespace, id) ||
           !findings.some(
             (f) => matchesMemoryId(row, identity.namespace, id, f.memory_key, f.agent) && sameMemoryOwner(row, f),
           )

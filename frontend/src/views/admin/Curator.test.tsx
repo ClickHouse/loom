@@ -2624,11 +2624,12 @@ describe("CuratorPanel starts a skill draft", () => {
   });
 
   // Fails if the start keeps one finding of an id and stops when the read by id serves the
-  // copy another finding of that id lists: a restored copy at `k9` beside the pin at `k`.
-  it("starts a draft from a pin whose id two copies hold", async () => {
+  // copy another finding of that id lists: a restored copy at `k9` beside the pin at `k`,
+  // whichever of the two the read serves.
+  it.each(["k", "k9"])("starts a draft from a pin whose id two copies hold, served at %s", async (served) => {
     const OVER = "Among the least used pins while the pinned facts are over budget";
     const copy = (key: string) => finding(key, "over_budget_pin", OVER, { memory_id: "id-pin", apply: null });
-    vi.mocked(getMemoryById).mockResolvedValue(held("id-pin", "k"));
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-pin", served));
     vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => ({
       ...built(refs),
       evidence: refs.map((r) => ({ kind: "memory", namespace: r.namespace, id: "id-pin" })),
@@ -2637,7 +2638,19 @@ describe("CuratorPanel starts a skill draft", () => {
     await userEvent.click(start(UNPIN));
     await editor();
     expect(vi.mocked(getMemoryById).mock.calls.map((c) => c[1])).toEqual(["id-pin"]);
-    expect(asked()).toEqual(["k"]);
+    expect(asked()).toEqual([served]);
+  });
+
+  // Fails if a start reads or drafts a fact the report names no writer of, as a server one
+  // release behind answers it.
+  it("stops a skill draft when the report names no writer of a listed pin", async () => {
+    await show(unpin([finding("checklist", "unused_pin", UNUSED, { agent: undefined })]));
+    await userEvent.click(start(UNPIN));
+    expect(await within(card(UNPIN)).findByRole("alert")).toHaveTextContent(
+      /^checklist could not be read, so no draft was started\.$/,
+    );
+    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(draftSkillFromMemories).not.toHaveBeenCalled();
   });
 
   it.each([
