@@ -4,7 +4,7 @@ or a purge of an item whose document carries a removal the caller does not hold,
 whose removals could not be read, answers as an unknown id does, with or without its
 confirm: the same 404, no decision, rewrite, delete or audit row, and the same
 `Server-Timing` and ledger store figures, which the request holds back from before the
-item's read, decided by the scope and the org (`request_work.withhold_store_parts_under`).
+item's read, decided by the scope and the org (`documents.judged_scope`).
 A list holds them back the same way, so a page that holds a hidden document's rows
 counts as one that holds none. A caller the scope admits to the document releases its
 item, and a deleted document's item stays purgeable while its tombstone is one the
@@ -203,6 +203,12 @@ async def _answered(
     return answer, timing, ledger, bag.store_parts_withheld, sent
 
 
+def _unknown(item_id: str) -> tuple[str, dict[str, str]]:
+    """The answer of an unknown id, as `_answered` records it."""
+    message = f"No held item {item_id} in source 'wiki'."
+    return "NotFoundError", {"code": "RESOURCE_NOT_FOUND", "message": message}
+
+
 def _org_labels(monkeypatch: pytest.MonkeyPatch, possible: bool) -> None:
     async def check(org: str) -> bool:
         return possible
@@ -237,7 +243,7 @@ async def test_an_item_of_a_document_the_callers_labels_hide_answers_as_an_unkno
     held.store(_document(held.home, removed=True), item)
     assert await _answered(held, lambda: call(**body)) == missing
     answer, timing, ledger, withheld, sent = missing
-    assert answer[0] == "NotFoundError"
+    assert answer == _unknown(item["item_id"])
     assert (timing, ledger, withheld) == ("app;dur=5", {}, True)
     assert "item" in sent and not {"insert", "upsert", "audit", "holds", "removal"} & set(sent)
 
@@ -313,6 +319,6 @@ async def test_a_deleted_documents_item_is_judged_by_its_tombstone(
         held, lambda: call(action="purge", item_id=item["item_id"], confirm=item["item_id"])
     )
     if removed:
-        assert answer[0] == "NotFoundError" and "insert" not in sent
+        assert answer == _unknown(item["item_id"]) and "insert" not in sent
     else:
-        assert answer["state"] == "purged" and "insert" in sent
+        assert isinstance(answer, dict) and answer["state"] == "purged" and "insert" in sent

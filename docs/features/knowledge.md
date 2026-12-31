@@ -10902,9 +10902,10 @@ value, or a purge of a released one, is refused (422, `reason` `held_item_purged
 [labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, a
 deleted one included, and on a mirrored source a value of a document the admin may not
 read, answer 404 alike, before the confirm and the legal holds are checked. The list leaves
-out such values with no count, and `held_now` is null for a mirrored source. Where labels
-can hide a document of the namespace, the call's `Server-Timing` carries no `ch` or `pg`
-part. A value that cannot be opened, because the secret it was sealed under is not set,
+out such values with no count. `held_now` is null for a mirrored source, and on a namespace
+source it still counts every held value, those of documents the admin's labels hide
+included. Where labels can hide a document of the namespace, the call's `Server-Timing`
+carries no `ch` or `pg` part. A value that cannot be opened, because the secret it was sealed under is not set,
 answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
 false` and no retry hint; nothing is written. Until every replica screens, the op answers
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
