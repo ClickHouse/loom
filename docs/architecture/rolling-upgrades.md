@@ -33291,7 +33291,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step. `tests/unit/test_decision_narrowing.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1238. **A replacer stored in a derived shadow whose label set the reader holds is served
+1264. **A replacer stored in a derived shadow whose label set the reader holds is served
       as one stored in its target, and each replacer the reader reads is noted on the
       run's record beside the reply's own rows** (no migration, no setting, no wire
       field; no stored row changes shape; `links_read._replacers`,
