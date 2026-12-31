@@ -30318,29 +30318,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       copy over. At the other key form N-1 passes such a copy over too: it copies a part
       afresh at the key the run derives, and moves a decision nothing stays of whole to
       that key. N goes on from what N-1 left there, so a split N-1 began so finishes on
-      N: a part's copy, whole, cut off, or only its first row with no record; and the
-      move once its records are there, the decision moving whole with its edit unread.
-      Before the move's records land, N refuses at the other form's copy, reading the
-      edit first, and removes the move's rows. N refuses the other form's copy only
-      while the run's key holds none of these. A mined decision the cascade retired,
-      with no row or edge left and a first record stating the part's first version, N
-      reads as mined: it copies the part beside it when it is at the key the run
-      derives, or at that key when it is at the other key form, and moves a decision
-      nothing stays of whole, unnamed, where N-1 refuses the part for good, or reads the
-      keeper's edit and names the decision `edited` (`refused` without one). N also
-      waits (`unrecorded`) on a row citing the mirror's document over the copy. For a
-      decision a widening moved into the collection whose keeping part's earlier copy
-      holds none of the part's edges, N leaves a lost edit `unrecorded`, not named,
-      where N-1 leaves it `edited` and names it. While both serve, the switch's
-      `decisions_left` note and the retirement worker's counts for such a decision
-      differ by the build that ran the split. A copy N-1 made beside a revised copy
-      stays in the mirror, and so does the other form's partial copy beside the one N-1
-      made at the run's key. Under the Postgres authority, a version of such a key in
-      the journal that ClickHouse lacks, older than the first version stating one of the
-      copy's records or any while none states one, leaves the decision `busy` on N.
-      Nothing is stored that the other build reads otherwise, so a rollback needs no
-      step. `tests/unit/test_decision_narrowing.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      N: a part's copy, whole, cut off, or, for a decision no widening moved, only its
+      first row with no record; and the move once its records are there, the decision
+      moving whole with its edit unread. For a decision a widening moved, both builds
+      wait on such a row (`unrecorded`). Before the move's records land, N refuses at
+      the other form's copy, reading the edit first, and removes the move's rows. N
+      refuses the other form's copy only while the run's key holds none of these. A
+      mined decision the cascade retired, with no row or edge left and a first record
+      stating the part's first version, N reads as mined: it copies the part beside it
+      when it is at the key the run derives, or at that key when it is at the other key
+      form, and moves a decision nothing stays of whole, unnamed, where N-1 refuses the
+      part for good, or reads the keeper's edit and names the decision `edited`
+      (`refused` without one). N also waits (`unrecorded`) on a row citing the mirror's
+      document over the copy. For a decision a widening moved into the collection whose
+      keeping part's earlier copy holds none of the part's edges, N leaves a lost edit
+      `unrecorded`, not named, where N-1 leaves it `edited` and names it. While both
+      serve, the switch's `decisions_left` note and the retirement worker's counts for
+      such a decision differ by the build that ran the split. A copy N-1 made beside a
+      revised copy stays in the mirror, and so does the other form's partial copy beside
+      the one N-1 made at the run's key. Under the Postgres authority, a version of such
+      a key in the journal that ClickHouse lacks, older than the first version stating
+      one of the copy's records or any while none states one, leaves the decision `busy`
+      on N. Nothing is stored that the other build reads otherwise, so a rollback needs
+      no step. `tests/unit/test_decision_narrowing.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
