@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import json
 from collections.abc import Sequence
@@ -1526,6 +1527,46 @@ def test_an_entry_drawn_from_items_ends_the_batch_with_no_copy(
     )
     window = int(settings.labels_token_run_window_s)
     assert failed.retry_after_s == (window if wait is None else wait)
+    assert lane.copies(src.source_id) == []
+    assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
+
+
+def test_an_entry_under_the_person_rules_whose_cited_run_lost_reads_fails_alone(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry of a worker whose token follows the person rules, into a
+    namespace that labels people's writes, citing a run that lost reads, is stored, or
+    answered 503 retryable in the dependency class, which the worker waits out once and
+    then ends its turn as a rate limit, on every turn: no resend passes, so it answers
+    `failed` 422 `derivation_required` in the input class, which the worker counts as that
+    document failed while its turn goes on, and the entry after it is not attempted."""
+    src = world.assign()
+    # A service account's own token that names the person kind, as a gateway may sign one.
+    auth = ops._worker(credential_kind="person")
+    claim = ops._claim(auth).claim
+
+    async def person_writes(org: str, namespace: str) -> bool:
+        return True
+
+    async def no_reads(org: str, key: str, **_: Any) -> Any:
+        return dataclasses.replace(write_labels._NO_READS, run_key=key)
+
+    async def cited(org: str, run_id: str, p: Any, *, marked: bool = False) -> Any:
+        return dataclasses.replace(write_labels._NO_READS, run_key=f"run:{run_id}", incomplete=True)
+
+    monkeypatch.setattr(write_labels.namespace_labels, "label_person_writes", person_writes)
+    monkeypatch.setattr(write_labels.run_reads, "marked_reads", no_reads)
+    monkeypatch.setattr(write_labels.run_reads, "cited", cited)
+    answer = _batch(claim, _entry("page-1", derived_from_run="c1"), _entry("page-2"), auth=auth)
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    failed = answer.results[0]
+    assert (failed.error_code, failed.reason, failed.category, failed.retryable) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+        "input",
+        False,
+    )
+    assert failed.retry_after_s == 0
     assert lane.copies(src.source_id) == []
     assert [a for a in lane.audits if a["event_type"] == PUT_BATCH] == []
 

@@ -266,7 +266,10 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     judges the record by, then that row's label columns: read only under a scope that
     leaves rows out, which no handler case drives the record reads under. A read by id
     alone, and one keyed by the records' schema and keys. Then where the record history
-    starts, which leaves out the versions of the active records those rows hide."""
+    starts, which leaves out the versions of the active records those rows hide, and the
+    record conflicts, whose rows quote only records the request reads, of the namespace
+    and of a schema's key."""
+    from server.memory.api.models_records import MemoryRecordConflictsInput
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
@@ -275,6 +278,10 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     label = await label_scope.scope(ORG, [NS])
     await record_query.record_history_start(ORG, NS, label, ch=ch)
+    conflicts = MemoryRecordConflictsInput(org=ORG, namespace=NS)
+    await record_query.record_conflicts(conflicts, label, ch=ch)
+    keyed = conflicts.model_copy(update={"schema_name": "vendor", "memory_key": "k1"})
+    await record_query.record_conflicts(keyed, label, ch=ch)
 
 
 async def _decision_records(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -13,14 +13,17 @@ the page's decisions, one statement per namespace; one that serves the people fi
 reads nothing else.
 
 A page is read in rounds, never per row: the edges of the extractor's rows, the review
-records of every decision, and for a quote's link the facts of the documents they cite,
-side by side; then, when an edge names the versions it supports, the active records and
-proposals that tell which edge speaks (`_versions_round`); then the facts of a document a
-speaking edge quotes that no row cites. A document in another namespace than the
-decision's serves its facts and links only to a caller who may read that namespace; its
-recorded participant emails and person keys decide only whether the caller took part, and
-are never served. Nothing here raises: a read that fails leaves its fields at their
-defaults and names itself in `degraded` (`decision_trust: …`).
+records of every decision, for a quote's link the facts of the documents they cite, and
+for a person's kept version of a mined decision the head of the shared row beside it,
+side by side, a kept version keeping the lineage read for it only while the request is
+served that shared row (`_lineage_served`); then, when an edge names the versions it
+supports, the active records and proposals that tell which edge speaks
+(`_versions_round`); then the facts of a document a speaking edge quotes that no row
+cites. A document in another namespace than the decision's serves its facts and links only
+to a caller who may read that namespace; its recorded participant emails and person keys
+decide only whether the caller took part, and are never served. Nothing here raises: a
+read that fails leaves its fields at their defaults and names itself in `degraded`
+(`decision_trust: …`).
 """
 
 from __future__ import annotations
@@ -137,7 +140,7 @@ from server.memory.store import (
     decision_sources,
 )
 from server.memory.store.decision_proposals import Proposal
-from server.memory.store.reads import guidance_heads
+from server.memory.store.reads import guidance_heads, served_live_heads
 from server.memory.store.records import (
     DecisionRecord,
     active_decision_records,
@@ -669,6 +672,116 @@ def _kept(row: Row) -> bool:
     return label_scope.holds_kept(_field(row, "input_namespaces") or ())
 
 
+def _waits_for_shared(row: Row) -> bool:
+    """Whether a mined `row` keeps the lineage read for it only once `_lineage_served`
+    finds it may: one stored in the derived shadow that is a person's kept version
+    (`_kept`), or that carries no label entries to tell (`input_namespaces`), as a
+    listing's row does."""
+    if not is_shadow(str(_field(row, "namespace"))):
+        return False
+    return _field(row, "input_namespaces") is None or _kept(row)
+
+
+class _Lineage(NamedTuple):
+    """What the reads of the mined decisions' lineage found: the rows that keep their
+    lineage (every mined row but a waiting one `_lineage_served` does not take), the edges
+    of the keys those rows hold, the documents the mined rows cite and the ids of those kept
+    rows re-derived (None: unread)."""
+
+    rows: dict[str, Row]
+    edges: dict[MemoryKey, list[LineageEdge]]
+    docs: CitedDocs
+    rederiving: frozenset[str] | None
+
+
+async def _lineage_served(
+    org: str, waiting: Mapping[str, Row], *, timeout_s: float | None
+) -> dict[str, Row]:
+    """Those of `waiting` (memory id -> a mined row that `_waits_for_shared`) that take the
+    lineage stored under the namespace's key (`_stored_key`). A person's kept version takes
+    it only while the request is served the shared row beside it, the live head of its id
+    at its identity in the namespace: the lineage is the shared row's, and a later revision
+    of that row adds its evidence's removals, which a kept version, never revised by it,
+    does not carry. So a kept version beside a shared row the request may not read takes
+    none of it, as one beside no shared row, and no read after it depends on that row's
+    edges (`_lineage_round`). A row that carries no label entries is told by its own head:
+    a labelled shared version, not kept, takes the lineage as its own. One head read per
+    trust call whose rows hold such a row (`reads.served_live_heads`). A read that fails,
+    or runs past `timeout_s`, takes none of their lineage and names
+    `decision_trust: shared_rows_unread` in `degraded`."""
+    if not waiting:
+        return {}
+    shared = {mid: (org, *_stored_key(r)) for mid, r in waiting.items()}
+    untold = {
+        mid: (org, *_key(r)) for mid, r in waiting.items() if _field(r, "input_namespaces") is None
+    }
+    try:
+        heads = await _bounded(
+            served_live_heads(sorted({*shared.values(), *untold.values()})), timeout_s
+        )
+    except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
+        degradations.partial("decision_trust", "shared_rows_unread", e)
+        heads = {}
+
+    def takes(mid: str) -> bool:
+        if mid in untold:
+            own = heads.get(untold[mid])
+            if own is None or own.memory_id != mid:
+                return False
+            if not label_scope.holds_kept(own.entries):
+                return True
+        head = heads.get(shared[mid])
+        return head is not None and head.memory_id == mid
+
+    return {mid: r for mid, r in waiting.items() if takes(mid)}
+
+
+async def _lineage_round(
+    org: str,
+    mined: Mapping[str, Row],
+    cited: Mapping[str, set[str]],
+    page: set[str],
+    *,
+    with_facts: bool,
+    for_emails: bool,
+    rederiving: bool,
+    timeout_s: float | None,
+) -> _Lineage:
+    """The lineage of the `mined` decisions (memory id -> row): their edges and the
+    documents `cited` names (`_read_round`) and, with `rederiving`, which of them are being
+    stated again (`rederiving_of`), read beside the head read that decides which rows that
+    wait for their shared row keep theirs (`_lineage_served`), each within `timeout_s`. A
+    waiting row that read does not take drops its row, its key's edges unless another row
+    holds that key, and its re-derivation, so no read after this one depends on its shared
+    row's edges. Its edges and re-derivations are read whatever the head read finds: this
+    round sends the same statements whether its shared row is served, hidden or absent."""
+    waiting = {m: r for m, r in mined.items() if _waits_for_shared(r)}
+    (edges, docs), stated, served = await asyncio.gather(
+        _read_round(
+            org,
+            mined,
+            cited,
+            page,
+            with_facts=with_facts,
+            for_emails=for_emails,
+            timeout_s=timeout_s,
+        ),
+        rederiving_of(org, mined.values(), timeout_s=timeout_s)
+        if rederiving
+        else skipped(frozenset[str]()),
+        _lineage_served(org, waiting, timeout_s=timeout_s),
+    )
+    dropped = waiting.keys() - served.keys()
+    rows = {m: r for m, r in mined.items() if m not in dropped}
+    held = {_stored_key(r) for r in rows.values()}
+    return _Lineage(
+        rows,
+        {k: e for k, e in edges.items() if k in held},
+        docs,
+        None if stated is None else stated - dropped,
+    )
+
+
 def _mined_key(key: MemoryKey) -> bool:
     """Whether `key` is under the extractor's identity."""
     return key[1:4] == (EXTRACTOR_AGENT, "-", "-")
@@ -1143,19 +1256,21 @@ async def trust_fields(
     with_facts = with_links or actions
     cited = _cited_uris(cites.values()) if actions or "quote" in wanted else {}
     people_wanted = bool(wanted & PEOPLE_WIRE)
+
     # A page of recorded decisions reads their review records alone.
-    (edges, docs), reviews, records, proposals, rederiving = await asyncio.gather(
-        _read_round(
+    (lineage, edges, docs, rederiving), reviews, records, proposals = await asyncio.gather(
+        _lineage_round(
             org,
             mined,
             cited,
             page,
             with_facts=with_facts,
             for_emails=actions,
+            rederiving="rederiving" in wanted or actions,
             timeout_s=timeout_s,
         )
         if mined
-        else skipped(({}, CitedDocs(set(), {}, set()))),
+        else skipped(_Lineage({}, {}, CitedDocs(set(), {}, set()), frozenset())),
         _review_round(
             org, decisions, with_reviews=with_reviews, actions=actions, timeout_s=timeout_s
         )
@@ -1171,15 +1286,14 @@ async def trust_fields(
         if people_wanted or actions
         else skipped(_Records({}, {}, {})),
         _proposal_round(org, decisions, timeout_s=timeout_s) if actions else skipped({}),
-        rederiving_of(org, mined.values(), timeout_s=timeout_s)
-        if mined and ("rederiving" in wanted or actions)
-        else skipped(frozenset[str]()),
     )
     edges, versions = await _versions_round(
         org, edges, {**records.active, **(active or {})}, _left(deadline)
     )
     own = {
         mid: versions.edge(mid, _stored_key(r), edges.get(_stored_key(r), []))
+        if mid in lineage
+        else None
         for mid, r in mined.items()
     }
     # A row whose citation was not read is left out rather than read as a document.
@@ -2183,7 +2297,9 @@ async def _read_round(
     row is stored under (`_stored_key`), where the extractor writes them."""
     keys = list(dict.fromkeys(_stored_key(r) for r in mined.values()))
     edges, docs = await asyncio.gather(
-        _bounded(decision_sources.edges_of_decisions(org, keys), timeout_s),
+        _bounded(decision_sources.edges_of_decisions(org, keys), timeout_s)
+        if keys
+        else skipped({}),
         _bounded(
             cited_documents(org, cited, page, with_facts=with_facts, for_emails=for_emails),
             timeout_s,
@@ -2268,19 +2384,49 @@ async def apply_page_trust(
 ) -> None:
     """Set the trust fields of each served model from its row, one `trust_fields` call
     for the page computing only the fields the models declare (and `want` names): a page
-    that serves no quote reads no cited document. The model of a `high` row, which a page
-    serves without its value (`_value_withheld`), takes no people, so it keeps its own
-    class, and no check flag (`without_words`). `serves_high_value` is for the read
-    that serves each row's value and audits its read of a `high` one (memory.evidence):
-    its model takes them all."""
+    that serves no quote reads no cited document. `trust_fields` answers by memory id, and
+    a person's kept version in the derived shadow shares its id with the shared row beside
+    it, so a page that serves both, each under the name it is stored in, reads them in calls
+    of their own (`_id_rounds`), side by side, each within `timeout_s`: each takes its own
+    row's fields. The model of a `high` row, which a page serves without its value
+    (`_value_withheld`), takes no people, so it keeps its own class, and no check flag
+    (`without_words`). `serves_high_value` is for the read that serves each row's value and
+    audits its read of a `high` one (memory.evidence): its model takes them all."""
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
-    trust = await trust_fields(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
-    for model, row in pairs:
-        t = trust.get(str(_field(row, "memory_id")))
-        if t is not None and not serves_high_value and _value_withheld(row):
-            t = without_words(t)
-        apply_trust(model, t)
+    rounds = _id_rounds(pairs)
+    found = await asyncio.gather(
+        *(
+            trust_fields(org, [r for _m, r in part], want=want, timeout_s=timeout_s)
+            for part in rounds
+        )
+    )
+    for part, fields in zip(rounds, found, strict=True):
+        for model, row in part:
+            t = fields.get(str(_field(row, "memory_id")))
+            if t is not None and not serves_high_value and _value_withheld(row):
+                t = without_words(t)
+            apply_trust(model, t)
+
+
+def _id_rounds(
+    pairs: Sequence[tuple[BaseModel, Row]],
+) -> list[list[tuple[BaseModel, Row]]]:
+    """`pairs` in rounds that each hold the rows of one stored name for a memory id, in
+    order: one round for a page whose ids are each stored under one name, a round more for
+    each further name an id is served under. Two pairs of one row (the same id and name)
+    share a round."""
+    rounds: list[list[tuple[BaseModel, Row]]] = []
+    names: list[dict[str, str]] = []  # each round's memory id -> its stored name
+    for pair in pairs:
+        mid, ns = str(_field(pair[1], "memory_id")), str(_field(pair[1], "namespace"))
+        at = next((n for n, held in enumerate(names) if held.get(mid, ns) == ns), len(rounds))
+        if at == len(rounds):
+            rounds.append([])
+            names.append({})
+        names[at][mid] = ns
+        rounds[at].append(pair)
+    return rounds
 
 
 async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]]) -> None:

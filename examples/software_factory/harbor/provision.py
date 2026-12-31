@@ -1263,6 +1263,20 @@ class Provisioner:
             )
         admin_path = self._mint(group["org"], roles, "setup-" + group["namespace"])
         admin = admin_path.read_text().strip()
+        # Each slot's notes go through a token that holds only that slot's namespace. The
+        # server records a write's reply as a read of its namespace, and it refuses a
+        # write's `labels: []` once the token has read another namespace.
+        seeders = {
+            slot["order"]: self._mint(
+                group["org"],
+                {"memory-" + str(slot["order"]): "writer"},
+                "seed-" + group["namespace"] + "-" + str(slot["order"]),
+            )
+            .read_text()
+            .strip()
+            for slot in history_slots
+            if seeded
+        }
         self._rpc("init", {"org": group["org"], "namespace": group["namespace"]})
         events = {slot["order"]: [] for slot in slots}
         latest = {slot["order"]: {} for slot in slots}
@@ -1350,16 +1364,20 @@ class Provisioner:
                         **IDENTITY,
                     }
                     if public["operation"] == "set":
+                        # The notes come from public sources outside Loom, and the server
+                        # refuses a bot's write that declares nothing after reading nothing.
                         body.update(
                             files=public["files"],
                             tags=[bindings[str(slot["order"])]["repository_tag"]],
                             memory_type="semantic",
+                            labels=[],
                         )
                     else:
                         body["if_match_sha256"] = latest[slot["order"]][public["key"]][
                             "content_sha256"
                         ]
-                    event = self._api("memory." + public["operation"], body, admin, phase=revision)
+                    seeder = seeders[slot["order"]]
+                    event = self._api("memory." + public["operation"], body, seeder, phase=revision)
                     event["source_commit"] = head
                     events[slot["order"]].append(event)
             keys = list(
