@@ -104,6 +104,7 @@ _LISTING_ROLES = {
     "entity_suggestion": "admin",
     SECTION: "viewer",
     "stale_term": "admin",
+    "skill_evidence_changed": "writer",
     REPORT: "admin",
     "answer_report": "admin",
     STALE: "viewer",
