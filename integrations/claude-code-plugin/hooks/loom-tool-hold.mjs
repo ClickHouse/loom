@@ -18,7 +18,7 @@ import { T_HOLD, offView } from "../lib/session-switches.mjs";
 async function main() {
   scheduleExit(0);
   if (!planeEnabled("ledger")) return undefined;
-  const payload = await readStdinJson();
+  const payload = await readStdinJson({ exitOutsideGitOnly: false });
   if (!isLoomTool(payload.tool_name) || !offView(payload, { protection: false }).off) return undefined;
   return {
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: T_HOLD },

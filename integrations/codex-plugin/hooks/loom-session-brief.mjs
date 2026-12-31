@@ -38,8 +38,8 @@ import { offView } from "../lib/session-switches.mjs";
 async function main() {
   const event = (process.argv[2] || "").trim() || "SessionEnd";
   if (!planeEnabled("memory") || !briefEnabled()) return scheduleExit(0);
-  if (!resolveToken()) return scheduleExit(0);
   const payload = await readStdinJson();
+  if (!resolveToken()) return scheduleExit(0);
   await briefHandOff(event, payload, { view: offView(payload) });
   scheduleExit(0);
 }

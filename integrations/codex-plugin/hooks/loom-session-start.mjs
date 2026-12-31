@@ -66,6 +66,8 @@ import {
   git,
   hookCheckout,
   okBody,
+  outsideGitOnly,
+  quietNotices,
   planeEnabled,
   postBounded,
   postBoundedResult,
@@ -233,7 +235,7 @@ import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mj
 const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
-  const payload = await readStdinJson();
+  const payload = await readStdinJson({ exitOutsideGitOnly: false });
   // A resume, fork or clear can change context while the session id survives.
   if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
@@ -319,6 +321,8 @@ async function main() {
   // earlier part learned. Before the sign-up below: a session it signs up
   // started with no credential, and its commands so far were not noted.
   if (payload.session_id) startFlags(payload.session_id, payload.source);
+  // The setup above sends nothing. git_only stops here, with nothing added to the session.
+  if (outsideGitOnly(payload)) return scheduleExit(0);
   const startView = protectedView(view, protection.protected);
   if (startView.off) {
     const { section, notice } = offStartAnswer(startView, {
@@ -503,6 +507,7 @@ async function main() {
   }
   // A user-scope MCP entry duplicating this plugin's mount.
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
+  const quiet = quietNotices();
   // A checkout whose instruction file lacks the block that makes the agent
   // call the code index (LOOM_SETUP_LINE=false drops the line). Only where
   // this session's own lookup found the checkout in an index, so the line
@@ -517,7 +522,7 @@ async function main() {
   // unless it is alone in a CLAUDE.md beside an AGENTS.md with text of its
   // own: the file is shared by checkouts whose index differs.
   const setup =
-    ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
+    !quiet && ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(checkout.root(), {
           client,
           pointers: promptsGetPointers(promptPointersSetting(), codeIndex.entry),
@@ -644,9 +649,9 @@ async function main() {
     attention: attention.section,
     tokenBudget,
   });
-  const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
+  const notice = [ownsMcpEntry() && !quiet ? holdout : "", attention.notice].filter(Boolean).join("\n");
   // The person's kept rows, counted by the pack: after the other notices, never in the primer.
-  const kept = keptLine(result?.kept, { serverUrl });
+  const kept = quiet ? "" : keptLine(result?.kept, { serverUrl });
   process.stdout.write(startOutputWithKept(primer, notice, kept, { systemMessage: ownsMcpEntry() }));
   const likely = result ? await likelyUsedLib() : null;
   if (likely) {
@@ -744,6 +749,7 @@ function attentionFor(
       ...codeNotices,
     ],
     systemMessage: ownsMcpEntry(),
+    quiet: quietNotices(),
     scopeKey,
   });
 }

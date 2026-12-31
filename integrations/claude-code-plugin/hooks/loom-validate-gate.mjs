@@ -33,12 +33,12 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) {
     scheduleExit(0);
     return;
   }
-  const payload = await readStdinJson();
   // A Stop fired by our own block must never block again. Off the record:
   // no lookup (Codex starts this hook itself).
   if (payload.stop_hook_active || offView(payload).off) {

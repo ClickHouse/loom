@@ -78,6 +78,7 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) {
     scheduleExit(0);
@@ -92,7 +93,6 @@ async function main() {
     return;
   }
 
-  const payload = await readStdinJson();
   // Off the record: no lookup (Codex starts this hook itself). Once the
   // session went off, no diff goes to run.intent (see the header).
   const view = offView(payload);

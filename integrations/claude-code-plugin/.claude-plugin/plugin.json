@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.859",
+  "version": "1.2.863",
   "description": "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -162,6 +162,18 @@
       "title": "Per-item content in automatic reads",
       "description": "What every content op the plugin posts on its own, reads and writes alike (the primer, prompt recall, file lookups, the lists of what a save kept, captures and saves), asks of per-item content, the documents Loom reads through their own access lists: `own` (default) only the rows you wrote from them; `false` none; `true` every item your token may read. The first answer that serves such an item, a Loom tool's answer to the agent included, makes the session send nothing more on its own, no recall, capture or transcript, for the rest of the session, its subagents, a `claude -p` started from its shell and the sessions resumed or forked from it; `true` lets the plugin's own reads serve one too. What you ask the agent to save still goes, to your own memories. Set the same value as include_per_item in server_url for the MCP connection; a server that does not read include_per_item from the MCP URL ignores it there. LOOM_AUTOMATIC_PER_ITEM does the same for one session.",
       "default": "own"
+    },
+    "git_only": {
+      "type": "boolean",
+      "title": "Work only in git repositories",
+      "description": "Off by default. On: outside a git working tree the plugin's hooks send nothing to Loom and add nothing to the session: no recall, no primer, no capture. The MCP tools and `loom` commands still work there, and a `loom: off-record` typed there still applies. LOOM_GIT_ONLY=on|off outranks `\"git_only\"` in ~/.loom/config.json, which outranks this option.",
+      "default": false
+    },
+    "quiet_notices": {
+      "type": "boolean",
+      "title": "Leave routine notices unsaid",
+      "description": "Off by default. On: the plugin leaves unsaid the notices that report no problem: tips, review and question reminders, offers and counts. Sign-in and connection failures, failed saves and notices of what is recorded or who can see it are still said. LOOM_QUIET_NOTICES=on|off outranks `\"quiet_notices\"` in ~/.loom/config.json, which outranks this option.",
+      "default": false
     }
   }
 }

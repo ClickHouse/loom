@@ -63,7 +63,9 @@ export const durableStateDir = (env = process.env) => path.join(env.HOME || os.h
 
 /** @typedef {{priority: 1|2|3|4, key: string, text: string, always?: boolean,
  *             once?: boolean, version?: number, machine?: boolean,
- *             state?: object}} Notice
+ *             state?: object, routine?: boolean}} Notice
+ *  routine: reports no problem and discloses nothing about what is kept or
+ *    who sees it, so `quiet` leaves it unsaid, with no marker.
  *  always: due at every start, with no marker.
  *  once: shown once per (scope, key) on this machine. With `version`, the
  *    marker keeps the highest version shown and the notice shows again only
@@ -87,6 +89,7 @@ export function compose({
   items = [],
   notices = [],
   systemMessage = false,
+  quiet = false,
   scopeKey = "",
   now = Date.now(),
   tmp = os.tmpdir(),
@@ -98,7 +101,8 @@ export function compose({
     .filter((item) => !shownThisWeek(item, where))
     .map(withLineCapped)
     .sort((a, b) => a.slot - b.slot);
-  const chosen = dueNotice([...notices, ...personNotices(due)], where);
+  const candidates = [...notices, ...personNotices(due)].filter((n) => !(quiet && n?.routine));
+  const chosen = dueNotice(candidates, where);
   const notice = keptNotice(chosen, { items: due, systemMessage });
   // Marked only once the section keeps it: a notice that gave way is due again next start.
   if (notice) markNoticeShown(notice, where);
@@ -137,10 +141,17 @@ export function dueNotice(
  *  relay; null when it is not due. */
 export function onceNotice(
   notice,
-  { systemMessage = false, scopeKey = "", now = Date.now(), tmp = os.tmpdir(), durable = durableStateDir() } = {},
+  {
+    systemMessage = false,
+    quiet = false,
+    scopeKey = "",
+    now = Date.now(),
+    tmp = os.tmpdir(),
+    durable = durableStateDir(),
+  } = {},
 ) {
   const where = { scopeKey, now, tmp, durable };
-  if (!notice?.text || !noticeDue(notice, where)) return null;
+  if (!notice?.text || (quiet && notice.routine) || !noticeDue(notice, where)) return null;
   markNoticeShown(notice, where);
   return systemMessage ? { systemMessage: notice.text } : { line: noticeLineOf(notice) };
 }
@@ -222,6 +233,7 @@ export function conflictsAttention({ count, serverUrl, namespace }) {
       {
         priority: 4,
         key: "conflicts",
+        routine: true,
         text:
           `Loom memory review needed: ${n === 1 ? "1 conflicted row needs" : `${n.toLocaleString()} conflicted rows need`} attention. ` +
           `Review the namespace queue: ${queue}`,
@@ -270,6 +282,7 @@ export function vocabularyAttention({ count, serverUrl, namespace }) {
       {
         priority: 4,
         key: "vocabulary-stale",
+        routine: true,
         text: `Team vocabulary: ${review}: ${structure} (or \`loom ontology stale --namespace ${shellWord(namespace)}\`).`,
         state: { count: n },
       },
@@ -409,7 +422,7 @@ function markNoticeShown(notice, where) {
 /** The first item with words for the person is a notice of priority 3. */
 function personNotices(items) {
   const item = items.find((candidate) => candidate.person);
-  return item ? [{ priority: 3, key: item.key, text: item.person }] : [];
+  return item ? [{ priority: 3, key: item.key, text: item.person, routine: true }] : [];
 }
 
 /** A notice as the line that makes the agent say it, where no host shows it. */

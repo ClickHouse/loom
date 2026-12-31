@@ -36,12 +36,12 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) {
     scheduleExit(0);
     return;
   }
-  const payload = await readStdinJson();
   const transcript = payload.transcript_path || "";
   const view = offView(payload);
   if (!transcript || view.off) {

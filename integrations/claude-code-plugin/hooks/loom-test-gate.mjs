@@ -121,12 +121,12 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) {
     scheduleExit(0);
     return;
   }
-  const payload = await readStdinJson();
   // Off the record: no lookup (Codex starts this hook itself).
   if (offView(payload).off) {
     scheduleExit(0);

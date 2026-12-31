@@ -100,6 +100,7 @@ import {
   envSwitch,
   errorRecallMode,
   gateHoldsStop,
+  outsideGitOnly,
   parsePayload,
   planeEnabled,
   printHookAnswer,
@@ -122,6 +123,7 @@ import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
 import {
+  GIT_ONLY_LINE,
   actionFailedLine,
   applyPromptSwitch,
   noRecallNow,
@@ -439,6 +441,31 @@ function keepBegin(payload, view) {
   }
 }
 
+/** A call git_only keeps out. A prompt's `loom:` switch still applies, since it
+ *  is local and `loom: off-record` must hold once the session is in a
+ *  repository; its action sends, so the person is told it did not run. A
+ *  session's end still removes its local state. */
+async function keptOut(event, payload) {
+  process.stdin.destroy();
+  // A Loom tool's answer can flag the session here too (lib/session-protection.mjs).
+  applySessionRule(payload);
+  if (event === "SessionEnd") {
+    endReport(payload.session_id);
+    endRunState(payload.session_id);
+    (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
+    (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
+  }
+  if (event === "UserPromptSubmit") {
+    const switched = applyPromptSwitch(payload, { client: hookClient(), context: () => ({}) });
+    const person = switched.action ? GIT_ONLY_LINE : switched.person;
+    if (person) {
+      const answer = switched.block ? { decision: "block", reason: person } : { systemMessage: person };
+      return printHookAnswer(answer, () => process.exit(0));
+    }
+  }
+  process.exit(0);
+}
+
 async function hook(script, event, client) {
   // An invalid endpoint throws here, before a job file is written or a copy started.
   resolveServerUrl();
@@ -446,6 +473,7 @@ async function hook(script, event, client) {
   // Parsed once: the hook reads the switch, the tool's name and the run's begin
   // from it, and the scripts it runs read it too.
   const payload = parsePayload(raw);
+  if (outsideGitOnly(payload)) return keptOut(event, payload);
   // A Loom tool's answer that served per-item content flags the session before
   // the view below is read (lib/session-protection.mjs).
   applySessionRule(payload);

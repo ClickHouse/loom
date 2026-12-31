@@ -649,6 +649,17 @@ source files you changed, and add what your edits change in the answer
 ([code answers and your edits](#code-answers-and-your-edits)). `note`, the default, sends
 no file. `LOOM_WORKING_TREE` outranks the option.
 
+Optional: `--config git_only=true` (or `LOOM_GIT_ONLY=on`) keeps the hooks out of every
+directory that is not in a git working tree: there they send nothing to Loom and add nothing
+to the session. The MCP tools and `loom` commands still work. A `loom:` switch typed there
+applies, but a save or a workstream action does not run, and the prompt is answered with a
+line saying so. Off by default.
+
+Optional: `--config quiet_notices=true` (or `LOOM_QUIET_NOTICES=on`) leaves unsaid the
+notices that report no problem: tips, review and question reminders, offers and counts.
+Sign-in and connection failures, failed saves and notices of what is recorded or who can
+see it are still said. Off by default.
+
 Optional: `--config record_sessions=true` keeps full session transcripts in a namespace
 that is yours alone: the first session there turns its **Record conversations** switch on,
 once, unless someone already set it (`LOOM_RECORD_SESSIONS=true` does the same, and
@@ -1097,6 +1108,8 @@ path.
 | `LOOM_USER_CORRECTIONS` | _(the `user_corrections` option, else its key in `~/.loom/config.json`, else on)_ | `off`: the session start asks for no user-correction offer and shows no counting notice, and the session capture declares no user correction. On, the capture declares one only after a session start showed the counting notice in the namespace. |
 | `LOOM_RUN_PRESENCE` | _(the `run_presence` option, else on)_ | `off`: the runs this machine starts from then on share no presence outside their namespace. On, a run shares it only after a session start showed who sees it for the repository and the server's audience. |
 | `LOOM_CAPTURE_ASKED_DECISIONS` | _(the `capture_asked_decisions` option, else on)_ | `off`: no answer you give to the agent's questions in a session is recorded as a decision, and no session start says it is. On, while the namespace's recording reads off, an answer is recorded only after a session start told you so in the namespace. |
+| `LOOM_GIT_ONLY` | _(`git_only` in `~/.loom/config.json`, else the `git_only` option, else off)_ | `on`: outside a git working tree the hooks send nothing and add nothing to the session. |
+| `LOOM_QUIET_NOTICES` | _(`quiet_notices` in `~/.loom/config.json`, else the `quiet_notices` option, else off)_ | `on`: the notices that report no problem stay unsaid. |
 | `LOOM_PR_DECISIONS` | _(`pr_decisions` in `~/.loom/config.json`, else the `pr_decisions` option, else on)_ | `off`: no offer of a pull request's Loom decisions block after `gh pr create` or `gh pr edit`. |
 | `LOOM_WORKING_TREE` | _(the `working_tree` option, else `note`)_ | `send`: code answers are checked against the source files you changed, whose text goes to your Loom server ([code answers and your edits](#code-answers-and-your-edits)). Any other word sends nothing. |
 | `LOOM_PROMPT_CONTEXT` | `on` | `off`: the plugin adds nothing to a prompt, neither code pointers nor a bug report's test cost, command conventions and command cost lines nor recall, a subagent's included, whatever `LOOM_PROMPT_PACK` and `LOOM_PROMPT_RECALL` say, nor team vocabulary, and nothing to a failed command (the `prompt_context` option does the same). For a session whose prompt already carries Loom's answer. |

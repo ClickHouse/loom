@@ -753,6 +753,8 @@ plugin, not the server.
 | `working_tree`            | `note`                                                                                                                           | `send` checks code answers against the source files you changed, whose text goes to your Loom server (same as `LOOM_WORKING_TREE=send`, which outranks the option; [code answers and your edits](#code-answers-and-your-edits)); any other word sends nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `code_repo`               | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `automatic_per_item`      | `own`                                                                                                                            | `own`, `false` or `true`: what every content op the plugin posts on its own, reads and writes, asks of per-item content; any answer that serves an item, the agent's own Loom tool calls included, makes the session send nothing more on its own, and `true` lets the plugin's own reads serve one too (same as `LOOM_AUTOMATIC_PER_ITEM`, which outranks the option; [per-item content in automatic reads](#per-item-content-in-automatic-reads))                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `git_only`                | `false`                                                                                                                          | `true`: outside a git working tree the hooks send nothing and add nothing ([git only](#git-only))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `quiet_notices`           | `false`                                                                                                                          | `true`: the notices that report no problem stay unsaid ([quiet notices](#quiet-notices))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, or
 `?toolset=coding%2Bcontext` for the read tools beside the coding tools
@@ -788,6 +790,43 @@ complete URL. An empty token uses the [lookups below](#configuration).
   this. Otherwise the primer says how to get a token.
 - **One MCP entry only.** Do not add a user-scope `loom` entry as well: every tool would
   be listed twice, and that copy carries no code scope.
+
+### Git only
+
+With `git_only` on, a hook whose call is in no git working tree ends before it does anything:
+no request reaches the Loom server, the session gets no primer and no recall, and nothing of
+it is captured. The directory is the one the call names (its `cwd`), so a subdirectory and a
+linked worktree count as inside. A directory git cannot read, or a machine with no git,
+counts as outside.
+
+Three things still happen outside git. The hold on an off-the-record session's Loom tool
+calls still applies. A `loom: off-record` or `loom: on-record` typed there still applies;
+`loom: save`, `loom: work` and `loom: help` do not run, and the prompt is answered with a
+line saying so. The MCP tools and `loom` commands are not hooks and work as before.
+
+The switch judges each call, not the conversation: a session that moves into a repository
+afterwards is captured from there, and that capture reads the transcript from where the last
+one ended, turns typed outside git included.
+
+`LOOM_GIT_ONLY=on|off` outranks `"git_only"` in `~/.loom/config.json`, which outranks the
+option. Off by default.
+
+### Quiet notices
+
+With `quiet_notices` on, the notices that report no problem stay unsaid, both the line the
+person reads and the `Tell the user once:` line: the tip about the `loom:` switches, the
+conflict, vocabulary and capture review reminders, waiting agent questions, the workstream
+lines, the offers (user corrections, `working_tree`, the instruction block), the native
+memory and documents-off notes, the holdout line, the count of memories kept in your own
+scope and why the code hook answers nothing in a checkout.
+
+Still said: sign-in and connection failures, a refused or failed save, the state of
+`loom: off-record`, the session rule's lines, and every notice of what Loom records or who
+can see it. An unsaid notice is not marked as shown, so turning the switch off brings it
+back.
+
+`LOOM_QUIET_NOTICES=on|off` outranks `"quiet_notices"` in `~/.loom/config.json`, which
+outranks the option. Off by default.
 
 ## The instruction block
 

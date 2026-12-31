@@ -144,6 +144,8 @@ async function main() {
   // the entry. While the entry is fresh, the policy is not loaded.
   if (!judged && (client !== "codex" || !(await import("../lib/repo-due.mjs")).lookupDue(call.cwd)))
     return finish(adapter.ALLOW_OUTPUT);
+  const { outsideGitOnly } = await import("../lib/loom-client.mjs");
+  if (outsideGitOnly({ cwd: call.cwd })) return finish(adapter.ALLOW_OUTPUT);
   const { noRecallNow, offView } = await import("../lib/session-switches.mjs");
   // The session is the adapter's: Cursor names it conversation_id, Copilot CLI sessionId.
   const view = offView({ ...payload, session_id: call.session_id });
@@ -163,8 +165,8 @@ async function main() {
  *  record the spools wait for the idle sweep, as the capture hook leaves them. */
 async function endSession(payload) {
   const adapter = await import(ADAPTERS[client]);
-  const { planeEnabled } = await import("../lib/loom-client.mjs");
-  if (!planeEnabled("code")) return adapter.ALLOW_OUTPUT;
+  const { outsideGitOnly, planeEnabled } = await import("../lib/loom-client.mjs");
+  if (!planeEnabled("code") || outsideGitOnly({ cwd: payload.cwd })) return adapter.ALLOW_OUTPUT;
   const session = adapter.sessionOf(payload);
   const { offView } = await import("../lib/session-switches.mjs");
   if (!offView({ ...payload, session_id: session }).off) (await import("../lib/code-events.mjs")).flushSession(session);

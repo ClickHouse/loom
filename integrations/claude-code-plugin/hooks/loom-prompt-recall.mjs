@@ -412,9 +412,9 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
  *  longer waits for the answer. */
 async function answer(wait) {
   if (!ENABLED && !VOCABULARY) return undefined;
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) return undefined;
-  const payload = await readStdinJson();
   const may = mayRecall({ payload, kind: "prompt" });
   const paused = may.why === "paused";
   // Under Codex and the generic wiring the payload still holds the switch line.

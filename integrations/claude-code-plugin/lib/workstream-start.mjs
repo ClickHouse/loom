@@ -102,6 +102,7 @@ export function workStartNotice(view, source, scope) {
     priority: 3,
     key: "workstream",
     always: true,
+    routine: true,
     // The second <name> stays as typed: the bound name would be refused as one that exists.
     text: view.forked
       ? `This fork continues workstream ${name}; for separate work type loom: work new <name>.`

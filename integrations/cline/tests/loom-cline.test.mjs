@@ -745,7 +745,7 @@ function sandbox() {
 }
 
 /** Run the adapter for `event` as Cline's hook does: its parsed answer. */
-function cline(event, box, url, payload, env = {}) {
+function cline(event, box, url, payload, env = {}, cwd = undefined) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [path.join(HERE, "..", "loom-cline.mjs"), event], {
       env: {
@@ -757,6 +757,7 @@ function cline(event, box, url, payload, env = {}) {
         ...env,
       },
       stdio: ["pipe", "pipe", "ignore"],
+      cwd,
     });
     let out = "";
     child.stdout.on("data", (c) => (out += c));
@@ -1034,4 +1035,17 @@ test("with LOOM_RUN_LEDGER=off a prompt begins no run and an edit asks nothing",
     loom.calls.filter((c) => c.op.startsWith("run.")),
     [],
   );
+});
+
+test("git_only on, outside git: nothing is sent, and an off-the-record task's Loom tool call is still cancelled", async (t) => {
+  const box = sandbox();
+  box.cwd = fs.realpathSync(tmpDir());
+  const loom = await fakeLoom(t);
+  const env = { LOOM_GIT_ONLY: "on" };
+  await cline("UserPromptSubmit", box, loom.url, prompt("loom: off-record fix it"), env, box.cwd);
+  const save = { preToolUse: { toolName: "loom__loom_memory_set" }, tool_call: { input: { content: "x" } } };
+  const held = await cline("PreToolUse", box, loom.url, save, env, box.cwd);
+  assert.equal(held.cancel, true);
+  assert.ok(held.errorMessage.includes(T_HOLD), held.errorMessage);
+  assert.deepEqual(loom.calls, []);
 });
