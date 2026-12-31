@@ -349,6 +349,7 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
+from server.memory.store import past_time as past_time_store
 from server.memory.store import shared as shared_repo
 from server.memory.store.records import KindRecord
 from server.observability import invocation
@@ -1720,6 +1721,23 @@ def _sent_with(client: _SettingsRecorder) -> list[tuple[str, Any, Any]]:
         )
         for sql, sent in client.sent
     ]
+
+
+async def _past_time_fence_and_sizes(client: _SettingsRecorder) -> None:
+    """The erasure fence of a past-time memory read, which carries the refusal sizes of
+    the keys it would serve as a leg of the same statement: one statement with no key
+    to probe and one with a key, each at sequential consistency."""
+    probe = refusals.read_probe(("acme", "team", "ada"), ["a value"], erasure_only=False)
+    for probes in ([], [probe]):
+        await past_time_store.ledger_and_sizes(
+            "acme",
+            "team",
+            1_767_200_000,
+            60,
+            probes,
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert [sent[1:] for sent in _sent_with(client)] == [(1, 0), (1, 0)]
 
 
 async def _hold_change_deferred_records(client: _SettingsRecorder) -> None:
@@ -3591,6 +3609,45 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("acme", "00000000-0000-4000-8000-00000000000a")],
         datetime(2026, 1, 1),
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The erasure fences: which unfinished erasures hold back what a read serves (an
+    # org's for the cached answers and originals, a namespace's for history and
+    # past-time reads, whose memory read sends the fence with its refusal sizes), and
+    # which erasures that will still run refuse a source add, are judged by a user
+    # erasure's steps, or take a session delete. Each at sequential consistency.
+    "erasure fence of an org": _sequential(
+        lambda c: ledger.unfinished_since(
+            "acme",
+            1_767_200_000,
+            60,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "erasure fence of a namespace": _sequential(
+        lambda c: ledger.unfinished_reaching(
+            "acme",
+            "team",
+            None,
+            1_767_200_000,
+            60,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "past-time memory read's erasure fence": _past_time_fence_and_sizes,
+    "namespace erasures that will still run": _sequential(
+        lambda c: ledger.open_namespace_erasures("acme", ch=c)  # type: ignore[arg-type]
+    ),
+    "user erasures that will still run": _sequential(
+        lambda c: ledger.open_user_erasures("acme", ch=c)  # type: ignore[arg-type]
+    ),
+    "session sagas that will still run": _sequential(
+        lambda c: ledger.open_session_sagas(
+            "acme",
+            "team",
+            "s1",
+            requester="ada",
+            ch=c,  # type: ignore[arg-type]
+        )
     ),
     "erasure residue census": lambda c: census.residue_census(
         "acme",

@@ -5371,7 +5371,13 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block
 is built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, its copy of
+funnels that do are the erasure residue census, the erasure ledger's fences, each at
+sequential consistency (`server/erasure/store/ledger.py`: the erasures unfinished since a
+reader started, of an org or that may reach a namespace, which decide what the reader keeps
+or serves, and the namespace and user erasures and session sagas that will still run, which
+a source add waits for, a user erasure's steps judge another user's rows by and a session
+delete reuses), the statement of a past-time memory read that reads that fence beside its
+refusal sizes (`past_time.ledger_and_sizes`), the speaker erasure's census, its copy of
 the preview record under the erasure's id, which every step erases by, and the reads of the
 record's marker and the copy's that say whether it copies a namespace or fails
 `preview_stale` (`_copy_preview`, `_preview_held`) and whether a journal replay lists the
