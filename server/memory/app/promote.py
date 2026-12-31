@@ -32,6 +32,7 @@ from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.embedding.embedder import Embedder
 from server.identity.app.request_scope import request_scope
+from server.llm.embedding_route import Stored
 from server.memory.api.models_lifecycle import (
     MemoryDemoteInput,
     MemoryDemoteOutput,
@@ -132,7 +133,9 @@ async def handle_memory_promote(
     embedder = get_embedder() if is_searchable_type(src.memory_type) else None
     if embedder is not None:
         try:
-            embedding = await document_vector(embedder, excerpt, path="memory")
+            # The shared copy's vector row is stored in the source row's namespace.
+            stored = Stored(src.org, src.namespace)
+            embedding = await document_vector(embedder, excerpt, path="memory", stored=stored)
         except Exception as e:  # noqa: BLE001 — embed failure writes a stub the worker reconciles
             log.warning(
                 "memory.promote: inline embedding failed for "

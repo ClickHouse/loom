@@ -42,6 +42,7 @@ from server.core.background import detached_task
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
+from server.llm.embedding_route import DEPLOYMENT_TEXT, Stored
 from server.memory.store import calibration as calibration_store
 from server.memory.store import pg_calibration
 from server.memory.store.rows import next_version
@@ -537,6 +538,7 @@ async def calibrate_embedder(
     *,
     paraphrase_pair_purpose: Literal["document_document", "query_document"] = "document_document",
     cap_at_answers: bool = False,
+    corpus: Stored = DEPLOYMENT_TEXT,
 ) -> CalibrationResult | None:
     """Probe the configured embedder and compute percentile-based
     thresholds. Returns None on probe failure (gates fall through to
@@ -548,7 +550,8 @@ async def calibrate_embedder(
     query/document positives as both positive distributions. The module rule
     corpora stay built in. Ordinary memory paraphrases use document/document
     vectors. Rule pairs are always document/document: the instructions plan
-    embeds both the rule and the file line as documents.
+    embeds both the rule and the file line as documents. `corpus`: the namespace whose
+    text the probes are (`code.calibrate`'s), else the deployment's own.
     """
     from server.embedding.documents import embed_shrinking
     from server.embedding.embedder import get_embedder
@@ -593,9 +596,13 @@ async def calibrate_embedder(
             with customer.system():
                 async with asyncio.TaskGroup() as calls:
                     va = calls.create_task(
-                        embedder.embed(a) if query else embed_shrinking(embedder, a, path="memory")
+                        embedder.embed(a)
+                        if query
+                        else embed_shrinking(embedder, a, path="memory", stored=corpus)
                     )
-                    vb = calls.create_task(embed_shrinking(embedder, b, path="memory"))
+                    vb = calls.create_task(
+                        embed_shrinking(embedder, b, path="memory", stored=corpus)
+                    )
         return _cosine(va.result(), vb.result())
 
     # Code calibration passes its positives as both positive corpora: each pair is

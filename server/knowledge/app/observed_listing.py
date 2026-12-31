@@ -80,7 +80,7 @@ from server.core import instances
 from server.core.ch import sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, EmbeddingRouteHeld, ValidationError
 from server.knowledge.app import (
     connected_accounts,
     native_write,
@@ -888,6 +888,8 @@ async def _write(
         written = await native_write.write_native(p.src, doc, extra_metadata=metadata)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, p.result, e)
+    except EmbeddingRouteHeld as e:
+        return sync.route_held(p.result, e)
     except ValidationError as e:
         code = e.to_detail().get("code") or "invalid"
         return sync.give_up(f, p.result, f"write_refused:{code}")
