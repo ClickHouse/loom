@@ -10,21 +10,33 @@ is the same in both worlds. A shadow's document whose label set the caller's sco
 not read, loaded or not, is counted for no reader; a request with no caller (auth off) has
 no reader to hide it from and counts it. A source read counts the held documents the
 caller is served.
+
+A hold op's audit row records its counts over every document whoever sends the op, and
+`audit.list` and `erasure.export` serve each count only to a reader whose labels hide no
+row it counts, so a row a partial reader reads is the same in both worlds.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import contextlib
+import json
+from collections.abc import AsyncIterator, Callable
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import context as auth_context
-from server.core import label_scope, naming, request_work
-from server.core.errors import ValidationError
+from server.auth.namespace_labels import LabelStateUnavailable
+from server.core import diagnostics, label_scope, leases, naming, request_work
+from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.label_scope import LabelScope
+from server.erasure.app import handlers as erasure_handlers
+from server.erasure.domain.failure_reason import caller_audit_subject
+from server.insights.app import audit as audit_app
+from server.insights.store.audit import AuditRow
 from server.knowledge.api.models_legal_holds import (
     HoldTargetInput,
     KnowledgeLegalHoldGetInput,
@@ -34,9 +46,15 @@ from server.knowledge.api.models_legal_holds import (
     KnowledgeLegalHoldUpdateInput,
 )
 from server.knowledge.app import legal_holds, source_governance
-from server.knowledge.domain.legal_holds import Target, target_key, would_run_sha256
+from server.knowledge.domain.legal_holds import (
+    NO_COUNTS,
+    AuditCounts,
+    Target,
+    target_key,
+    would_run_sha256,
+)
 from server.knowledge.store import legal_holds as store
-from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld, _counted
+from tests.unit.legal_holds_fake import ADMIN, NS, ORG, HoldsWorld, _counted
 from tests.unit.legal_holds_fake import world as world  # the fixture
 
 SHADOW = naming.shadow_of(NS)
@@ -165,37 +183,38 @@ def _hide(w: HoldsWorld, kind: str) -> None:
         w.waits.append(((NS, "e-1", "", "a", "", "", 1, 0), 7))  # type: ignore[attr-defined]
 
 
-def _run(op: str) -> dict[str, Any]:
-    """The answer of `op` on H-7, dumped as the wire carries it."""
+def _body(op: str) -> Any:
+    """The input of `op` on H-7: a dry run of a placement over source a, of the removal of
+    source b and of the release."""
     src = HoldTargetInput(kind="source", value="b")
-    calls: dict[str, Callable[[], Any]] = {
-        "get": lambda: legal_holds.handle_knowledge_legal_hold_get(
-            KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id="H-7", documents=True)
+    bodies: dict[str, Callable[[], Any]] = {
+        "get": lambda: KnowledgeLegalHoldGetInput(
+            org=ORG, namespace=NS, hold_id="H-7", documents=True
         ),
-        "list": lambda: legal_holds.handle_knowledge_legal_hold_list(
-            KnowledgeLegalHoldListInput(org=ORG, namespace=NS)
+        "list": lambda: KnowledgeLegalHoldListInput(org=ORG, namespace=NS),
+        "place": lambda: KnowledgeLegalHoldPlaceInput(
+            org=ORG,
+            namespace=NS,
+            reason="Matter",
+            targets=[HoldTargetInput(kind="source", value="a")],
+            dry_run=True,
         ),
-        "place": lambda: legal_holds.handle_knowledge_legal_hold_place(
-            KnowledgeLegalHoldPlaceInput(
-                org=ORG,
-                namespace=NS,
-                reason="Matter",
-                targets=[HoldTargetInput(kind="source", value="a")],
-                dry_run=True,
-            )
+        "update": lambda: KnowledgeLegalHoldUpdateInput(
+            org=ORG, namespace=NS, hold_id="H-7", remove_targets=[src], dry_run=True
         ),
-        "update": lambda: legal_holds.handle_knowledge_legal_hold_update(
-            KnowledgeLegalHoldUpdateInput(
-                org=ORG, namespace=NS, hold_id="H-7", remove_targets=[src], dry_run=True
-            )
-        ),
-        "release": lambda: legal_holds.handle_knowledge_legal_hold_release(
-            KnowledgeLegalHoldReleaseInput(org=ORG, namespace=NS, hold_id="H-7", dry_run=True)
+        "release": lambda: KnowledgeLegalHoldReleaseInput(
+            org=ORG, namespace=NS, hold_id="H-7", dry_run=True
         ),
     }
+    return bodies[op]()
+
+
+def _run(op: str) -> dict[str, Any]:
+    """The answer of `op` on H-7, dumped as the wire carries it."""
 
     async def call() -> Any:
-        return (await calls[op]()).model_dump()
+        handler = getattr(legal_holds, f"handle_knowledge_legal_hold_{op}")
+        return (await handler(_body(op))).model_dump()
 
     return asyncio.run(call())
 
@@ -316,65 +335,402 @@ def test_a_hold_op_holds_its_store_figures_back_before_its_first_statement(
     assert corpus.statements[0] == "held back"
 
 
+class _Noted(list[tuple[str, bool]]):
+    """`HoldsWorld.statements` with whether each statement ran as private work
+    (`diagnostics.private_work`), which counts in none of the request's figures."""
+
+    def append(self, name: Any) -> None:
+        super().append((name, diagnostics.codes_only()))
+
+
+def _noted(corpus: HoldsWorld, run: Callable[[], Any]) -> list[tuple[str, bool]]:
+    """The statements `run` sends inside an HTTP request, the only place a block of work
+    can be kept out of the request's figures (`ch.uncounted_in_request`), each with whether
+    it ran as private work."""
+    corpus.statements = _Noted()  # type: ignore[assignment]
+    with request_work.http_owner({}):
+        run()
+    return list(corpus.statements)
+
+
 @pytest.mark.parametrize("kind", sorted(SCOPES))
 @pytest.mark.parametrize("op", OPS)
-def test_a_caller_whose_counts_are_withheld_sends_no_statement_that_counts(
+def test_a_caller_whose_counts_are_withheld_counts_only_as_private_work(
     corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
 ) -> None:
     """Fails when a hold op counts what the hold keeps for a caller whose counts it
-    withholds, and throws the counts away: the statements, and so the request's figures,
-    would then grow with a document the caller is not served."""
+    withholds outside private work, or sends other statements with a document the caller
+    is not served: the request's figures would then grow with that document. What such a
+    caller's request counts is the audit row's record, counted whole as private work."""
     _install(monkeypatch, kind)
-    _run(op)
-    without = list(corpus.statements)
-    corpus.statements.clear()
+    without = _noted(corpus, lambda: _run(op))
     _hide(corpus, kind)
-    _run(op)
-    assert corpus.statements == without
-    assert not COUNTING & set(without), sorted(COUNTING & set(without))
+    assert _noted(corpus, lambda: _run(op)) == without
+    counted = {name for name, private in without if not private}
+    assert not COUNTING & counted, sorted(COUNTING & counted)
 
 
-@pytest.mark.parametrize(
-    ("kind", "labelled"), [(None, False), (None, True), ("removal", True), ("shadow", True)]
-)
-def test_the_audit_row_records_counts_only_where_no_reader_is_hidden_a_row(
-    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, kind: str | None, labelled: bool
+# The subject each hold op that changes a hold writes in its audit row, built by the
+# transport from the op's input and answer.
+_AUDITED: dict[str, Callable[[Any, Any], dict[str, Any]]] = {
+    "place": legal_holds.place_audit_subject,
+    "update": legal_holds.update_audit_subject,
+    "release": legal_holds.release_audit_subject,
+}
+# What the dry runs of H-7 count over every document, in the world with each hidden row:
+# the document under a removal is covered and its record let go; the shadow's waiting
+# document is an erasure a removal or the release lets finish.
+_WHOLE: dict[str, dict[str, dict[str, int]]] = {
+    "removal": {
+        "place": {"documents": 4},
+        "update": {"documents": 0, "erasures": 0},
+        "release": {"documents": 2, "erasures": 0},
+    },
+    "shadow": {
+        "place": {"documents": 3},
+        "update": {"documents": 0, "erasures": 1},
+        "release": {"documents": 1, "erasures": 1},
+    },
+}
+
+
+def _audited(op: str, **sent: Any) -> dict[str, Any]:
+    """The audit subject `op` on H-7 writes (`_body`, with the fields of `sent`), built
+    from its answer in the request that ran it, as the transport builds it."""
+    body = _body(op).model_copy(update=sent)
+
+    async def call() -> dict[str, Any]:
+        handler = getattr(legal_holds, f"handle_knowledge_legal_hold_{op}")
+        return _AUDITED[op](body, (await handler(body)).model_dump())
+
+    return asyncio.run(call())
+
+
+def _counts(subject: dict[str, Any]) -> dict[str, Any]:
+    """The counts an audit subject records."""
+    return {"documents": subject["documents"]} if "documents" in subject else subject["would_run"]
+
+
+def _no_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request with no caller (auth off): its plain scope reads no set, and it has no
+    reader to hide a row from."""
+
+    async def plain(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=tuple(targets or ()))
+
+    monkeypatch.setattr(label_scope, "_loader", plain)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
+
+
+@pytest.mark.parametrize("hidden", sorted(SCOPES))
+@pytest.mark.parametrize("kind", [None, *sorted(SCOPES)])
+def test_a_hold_op_records_its_counts_whole_whoever_sends_it(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, kind: str | None, hidden: str
 ) -> None:
-    """Fails when a hold op's audit row, which every reader of the namespace lists,
-    records its counts in an org that may hold a row some reader is not served, whoever
-    the caller, or records none in an org that holds no such row. In a labelled org the
-    subjects are the same in both worlds; an org that holds no labelled row has no hidden
-    document, so it runs one world."""
+    """Fails when a hold op's audit row, in an org that may hold a labelled row, records
+    counts cut by its caller's labels, or none: the row is the compliance record of what a
+    placement covered and what a change let run, so it counts every document it covers,
+    the one its caller is not served included, as a request
+    with no caller counts them, whoever sends the op. `audit.list` cuts the counts for
+    each reader."""
     _install(monkeypatch, kind)
+    _hide(corpus, hidden)
+    recorded = {op: _counts(_audited(op)) for op in _AUDITED}
+    assert recorded == _WHOLE[hidden]
+    with monkeypatch.context() as m:
+        _no_caller(m)
+        assert {op: _counts(_audited(op)) for op in _AUDITED} == recorded
 
-    async def possible(org: str) -> bool:
-        return labelled
 
-    monkeypatch.setattr(label_scope, "_labels_possible", possible)
+def _ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fleet ready for placements."""
 
-    async def subjects() -> tuple[dict[str, Any], dict[str, Any]]:
-        place = KnowledgeLegalHoldPlaceInput(
-            org=ORG,
-            namespace=NS,
-            reason="Matter",
-            targets=[HoldTargetInput(kind="source", value="a")],
-            dry_run=True,
+    async def ready() -> bool:
+        return True
+
+    monkeypatch.setattr(legal_holds, "place_ready", ready)
+
+
+def _applied(op: str) -> dict[str, Any]:
+    """The fields that apply `op` on H-7, with the hash of the caller's own dry run."""
+    if op == "place":
+        return {"dry_run": False}
+    preview = _run(op)["would_run"]["preview_sha256"]
+    return {"dry_run": False, "confirm": "H-7", "preview_sha256": preview}
+
+
+@pytest.mark.parametrize("hidden", sorted(SCOPES))
+@pytest.mark.parametrize("kind", [None, *sorted(SCOPES)])
+@pytest.mark.parametrize("op", sorted(_AUDITED))
+def test_an_applied_hold_op_records_its_counts_whole(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, kind: str | None, hidden: str
+) -> None:
+    """Fails when an applied placement, removal or release records counts cut by its
+    caller's labels, or none: it records what its dry run counts over every document,
+    counted under the op's lease."""
+    _install(monkeypatch, kind)
+    _ready(monkeypatch)
+    _hide(corpus, hidden)
+    subject = _audited(op, **_applied(op))
+    assert subject["dry_run"] is False and corpus.writes
+    assert _counts(subject) == _WHOLE[hidden][op]
+
+
+class _CountFailed(Exception):
+    pass
+
+
+@pytest.mark.parametrize("kind", sorted(SCOPES))
+def test_a_placement_whose_record_cannot_be_counted_writes_no_hold(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when a placement whose counts the answer withholds writes its hold before it
+    counts what its audit row records, or writes it when that count fails: the count is
+    taken under the lease before the write, so a failed count refuses the placement with
+    nothing written, as a change that lets something run is refused."""
+    _install(monkeypatch, kind)
+    _ready(monkeypatch)
+    real = legal_holds.coverage
+
+    async def failing(org: str, ns: str, holds: Any, counted: Any, *a: Any, **k: Any) -> Any:
+        if ns in counted.whole:  # the record's count, over every document
+            assert corpus.leases_taken and not corpus.writes
+            raise _CountFailed
+        return await real(org, ns, holds, counted, *a, **k)
+
+    monkeypatch.setattr(legal_holds, "coverage", failing)
+    with pytest.raises(_CountFailed):
+        _audited("place", dry_run=False)
+    assert corpus.leases_taken and corpus.writes == []
+
+
+@pytest.mark.parametrize("kind", sorted(SCOPES))
+@pytest.mark.parametrize(
+    ("op", "when"), [("update", "sent"), ("release", "sent"), ("release", "under the lease")]
+)
+def test_a_stale_confirm_is_refused_before_any_count_of_the_record(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, when: str, kind: str
+) -> None:
+    """Fails when a change whose counts the answer withholds counts what its audit row
+    records before the confirm that binds it passes: a stale confirm, sent so or made
+    stale by a change to the hold's targets once the lease is taken, is refused with no
+    statement that counts, private work included, and nothing written."""
+    _install(monkeypatch, kind)
+    applied = _applied(op)
+    if when == "sent":
+        applied["preview_sha256"] = "0" * 64
+    else:
+        take = corpus.cluster_lease
+
+        @contextlib.asynccontextmanager
+        async def changed(name: str, **k: Any) -> AsyncIterator[None]:
+            async with take(name, **k):
+                corpus.seed(7, ("source", "a"), ("source", "b"), version=2)
+                yield
+
+        monkeypatch.setattr(leases, "cluster_lease", changed)
+
+    def refused() -> None:
+        with pytest.raises(PreconditionFailedError):
+            _audited(op, **applied)
+
+    sent = _noted(corpus, refused)
+    assert not COUNTING & {name for name, _ in sent}, sent
+    assert corpus.writes == []
+
+
+PLACE = "knowledge.legal_hold.place"
+HOLD_EVENTS = (PLACE, "knowledge.legal_hold.update", "knowledge.legal_hold.release")
+_ONE_SOURCE = {"source": 1, "document": 0, "repository": 0}
+_NONE = {"source": 0, "document": 0, "repository": 0}
+# Each reader of a hold op's audit row, and whether it reads the counts over the
+# namespace's documents and the erasures count.
+READERS: dict[str, tuple[bool, bool]] = {
+    "no caller": (True, True),
+    "whole, no labelled row": (True, True),
+    "whole": (True, False),
+    "removal": (False, False),
+    "shadow": (False, False),
+}
+
+
+def _stored(event: str, documents: int, erasures: int) -> dict[str, Any]:
+    """A hold op's audit subject as stored, with its counts whole."""
+    if event == PLACE:
+        return {"hold_id": "H-7", "targets": _ONE_SOURCE, "documents": documents, "dry_run": False}
+    run = {"documents": documents, "erasures": erasures}
+    if event == "knowledge.legal_hold.update":
+        return {
+            "hold_id": "H-7",
+            "added": _NONE,
+            "removed": _ONE_SOURCE,
+            "reason_changed": False,
+            "would_run": run,
+            "dry_run": False,
+        }
+    return {"hold_id": "H-7", "released": True, "would_run": run, "dry_run": False}
+
+
+def _row(event: str, subject: dict[str, Any]) -> AuditRow:
+    return AuditRow(
+        ts=datetime(2000, 1, 1, 12, 0, 0),
+        event_type=event,
+        org=ORG,
+        namespace=NS,
+        actor=ADMIN,
+        subject=json.dumps(subject, sort_keys=True),
+        request_id="r-1",
+        row_hash="a" * 64,
+    )
+
+
+def _names_none(monkeypatch: pytest.MonkeyPatch, module: Any) -> None:
+    """No name a row holds is checked: a hold op's subject names none."""
+
+    async def none_read(*_: Any, **__: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def none_administered(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(module, "readable_names", none_read)
+    monkeypatch.setattr(module, "listed_namespaces", none_read)
+    monkeypatch.setattr(module, "administered_namespaces", none_administered)
+
+
+def _listed(monkeypatch: pytest.MonkeyPatch, row: AuditRow) -> tuple[dict[str, Any], str]:
+    """`row` as `audit.list` answers it to the request's caller: its subject and hash."""
+    _names_none(monkeypatch, audit_app)
+    [out] = asyncio.run(audit_app._answered(ORG, [row], notes=False))
+    return json.loads(out.subject), out.row_hash
+
+
+def _exported(monkeypatch: pytest.MonkeyPatch, row: AuditRow) -> dict[str, Any]:
+    """`row`'s subject as `erasure.export` answers it to the request's caller."""
+    _names_none(monkeypatch, erasure_handlers)
+    _, [out] = asyncio.run(erasure_handlers._as_answered(ORG, [], [row.model_dump()]))
+    return json.loads(str(out["subject"]))
+
+
+def _reader(monkeypatch: pytest.MonkeyPatch, reader: str) -> None:
+    if reader == "no caller":
+        _no_caller(monkeypatch)
+        return
+    _install(monkeypatch, None if reader.startswith("whole") else reader)
+    if reader == "whole, no labelled row":
+
+        async def unlabelled(org: str) -> bool:
+            return False
+
+        monkeypatch.setattr(label_scope, "_labels_possible", unlabelled)
+
+
+def _uncounted(subject: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in subject.items() if k not in ("documents", "would_run")}
+
+
+@pytest.mark.parametrize("reader", sorted(READERS))
+@pytest.mark.parametrize("event", HOLD_EVENTS)
+def test_a_hold_rows_counts_go_only_to_a_reader_whose_labels_hide_none_they_count(
+    monkeypatch: pytest.MonkeyPatch, event: str, reader: str
+) -> None:
+    """Fails when `audit.list` or `erasure.export` serves a hold op's counts to a reader
+    whose labels may hide a row they count, or withholds them from one whose labels hide
+    none. The counts over the namespace's documents go to a reader whose label scope keeps
+    every row of the namespace and of its shadow; the erasures count, which also counts the
+    shadow's waiting documents, goes to such a reader only in an org that may hold no
+    labelled row, since a label state cannot vouch for a set it has not loaded; a request
+    with no caller reads every count. A withheld count reads null beside
+    `counts_withheld`, never as part of a count, and the row answers no `row_hash`."""
+    _reader(monkeypatch, reader)
+    documents, erasures = READERS[reader]
+    stored = _stored(event, 4, 1)
+    served, row_hash = _listed(monkeypatch, _row(event, stored))
+    assert _exported(monkeypatch, _row(event, stored)) == served
+    counts = _counts(served)
+    assert counts["documents"] == (4 if documents else None)
+    if event != PLACE:
+        assert counts["erasures"] == (1 if erasures else None)
+    whole = documents and (erasures or event == PLACE)
+    assert served.pop("counts_withheld", False) is not whole
+    assert _uncounted(served) == _uncounted(stored)
+    assert (row_hash == "a" * 64) is whole
+
+
+@pytest.mark.parametrize("event", HOLD_EVENTS)
+def test_a_label_state_that_cannot_be_read_serves_no_hold_count_and_marks_the_request(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """Fails when `audit.list` or `erasure.export` serves a hold op's counts, or the row's
+    hash, to a caller whose label state could not be read, or answers as if it were
+    whole: each count reads null beside `counts_withheld`, the row answers no `row_hash`,
+    and the request is marked answered unverified."""
+    _install(monkeypatch, None)
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise LabelStateUnavailable
+
+    monkeypatch.setattr(label_scope, "_loader", unreadable)
+    stored = _stored(event, 4, 1)
+    listed, exported = request_work.RequestWork(), request_work.RequestWork()
+    with request_work.bind(listed):
+        served, row_hash = _listed(monkeypatch, _row(event, stored))
+    with request_work.bind(exported):
+        assert _exported(monkeypatch, _row(event, stored)) == served
+    assert set(_counts(served).values()) == {None}
+    assert served.pop("counts_withheld") is True
+    assert _uncounted(served) == _uncounted(stored)
+    assert row_hash == ""
+    assert listed.answered_unverified and exported.answered_unverified
+
+
+@pytest.mark.parametrize("stored", ["not json", "[4, 1]", '"H-7"'])
+@pytest.mark.parametrize("event", HOLD_EVENTS)
+def test_a_hold_row_whose_subject_is_no_object_is_withheld_whole(event: str, stored: str) -> None:
+    """Fails when a hold op's row whose subject is no JSON object, which no builder writes,
+    is served as stored to any reader: its counts cannot be told from the rest of it, so
+    it is withheld whole."""
+    every = AuditCounts(documents=True, erasures=True)
+    for shown in (every, NO_COUNTS):
+        served = caller_audit_subject(event, stored, org=ORG, hold_counts=shown)
+        assert json.loads(served) == {"counts_withheld": True}
+
+
+@pytest.mark.parametrize("run", ["4 records", [4, 1], 4, None])
+@pytest.mark.parametrize("event", HOLD_EVENTS[1:])
+def test_a_change_row_whose_would_run_is_no_object_is_withheld(event: str, run: Any) -> None:
+    """Fails when a removal's or a release's row whose `would_run` is no JSON object, which
+    no builder writes, is served as stored to any reader: its counts cannot be told apart,
+    so it reads null beside `counts_withheld`, the rest of the subject as stored."""
+    stored = {**_stored(event, 4, 1), "would_run": run}
+    every = AuditCounts(documents=True, erasures=True)
+    for shown in (every, NO_COUNTS):
+        served = json.loads(
+            caller_audit_subject(event, json.dumps(stored), org=ORG, hold_counts=shown)
         )
-        placed = await legal_holds.handle_knowledge_legal_hold_place(place)
-        release = KnowledgeLegalHoldReleaseInput(org=ORG, namespace=NS, hold_id="H-7", dry_run=True)
-        released = await legal_holds.handle_knowledge_legal_hold_release(release)
-        return (
-            legal_holds.place_audit_subject(place, placed.model_dump()),
-            legal_holds.release_audit_subject(release, released.model_dump()),
-        )
+        assert served == {**stored, "would_run": None, "counts_withheld": True}
 
-    place, release = asyncio.run(subjects())
-    if labelled:
-        _hide(corpus, kind or "removal")
-        assert asyncio.run(subjects()) == (place, release)
-    assert (place["documents"] is not None) is not labelled
-    assert (release["would_run"]["documents"] is not None) is not labelled
-    assert (release["would_run"]["erasures"] is not None) is not labelled
+
+@pytest.mark.parametrize("kind", sorted(SCOPES))
+@pytest.mark.parametrize("event", HOLD_EVENTS)
+def test_a_hold_row_a_partial_reader_reads_is_the_same_with_and_without_a_hidden_row(
+    monkeypatch: pytest.MonkeyPatch, event: str, kind: str
+) -> None:
+    """Fails when a hold op's audit row, read by a caller whose labels hide a document of
+    the namespace, differs with that document: its counts, stored whole, move with it. The
+    same holds of `erasure.export` and of a namespace snapshot's audit tail, which leaves
+    the counts out for every reader, since the file leaves the server."""
+    _install(monkeypatch, kind)
+    without, hidden = _row(event, _stored(event, 3, 0)), _row(event, _stored(event, 4, 1))
+    assert _listed(monkeypatch, without) == _listed(monkeypatch, hidden)
+    assert _exported(monkeypatch, without) == _exported(monkeypatch, hidden)
+    tails = [
+        json.loads(caller_audit_subject(event, r.subject, org=ORG, withhold_items=True))
+        for r in (without, hidden)
+    ]
+    assert tails[0] == tails[1]
+    assert set(_counts(tails[0]).values()) == {None}
+    assert tails[0]["counts_withheld"] is True
 
 
 @pytest.mark.parametrize("kind", sorted(SCOPES))

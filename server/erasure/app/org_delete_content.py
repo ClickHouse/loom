@@ -37,13 +37,18 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
 from server.clients import clickhouse_cloud
-from server.core import ch, content_directory, content_placement, election_fence
+from server.core import ch, ch_errors, content_directory, content_placement, election_fence
 from server.core.content_directory import Entry, Shard, ShardRefused, Warehouse
 from server.core.content_placement import Placed
 from server.erasure.store import org_content, org_scope
 from server.erasure.store import org_deletions as store
 from server.erasure.store.org_deletions import PG_BATCHES, Deletion
-from server.knowledge.app import content_backups, content_erasure, content_writer
+from server.knowledge.app import (
+    content_backups,
+    content_erasure,
+    content_move_abort,
+    content_writer,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -51,14 +56,26 @@ log = logging.getLogger(__name__)
 _PROBE_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
-async def key_step(record: Deletion, left_s: Callable[[], float]) -> bool:
+async def key_step(
+    record: Deletion,
+    left_s: Callable[[], float],
+    *,
+    abort_left_s: Callable[[], float],
+    leads: Callable[[], bool],
+) -> bool:
     """Step 1 for `record`'s org, which then moves to its Postgres batches: each namespace
     stopped (`_stop`) in name order, then one transaction deletes the org's content keys,
     keeps its content id on the record with, the first time, the commit's time as
     `unreadable_at`, and moves the step. `record` takes the saved values once the
     transaction committed. The record's cursor keeps the last namespace stopped: once the
     time `left_s` gives it runs out, the step saves the record and returns False before the
-    next namespace, and the next pass goes on after that one. True once moved."""
+    next namespace, and the next pass goes on after that one.
+
+    It does the same at a namespace whose move's abort or drop has a wait longer than the
+    time `abort_left_s` gives (StillSending), which may outlast `left_s`'s. It asks `leads`
+    at each namespace it reaches, which is True for the first one its pass's step reaches:
+    that namespace's abort or drop has no bound, since a later pass would reach it no
+    earlier, so a bound could hold it at every pass. True once moved."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
     registry = await content_directory.registry()
@@ -66,13 +83,19 @@ async def key_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     stopped = (record.cursor or {}).get("stopped")
     # Sorted again: the cursor compares names in Python's order, not Postgres's collation.
     entries = sorted(await content_directory.org_entries(org), key=lambda e: e.namespace)
+    # A namespace a pass before stopped has its directory row `dropping` already.
+    entries = [e for e in entries if stopped is None or e.namespace > stopped]
     for entry in entries:
-        if stopped is not None and entry.namespace <= stopped:
-            continue  # a pass before stopped it: its directory row reads `dropping`
         if left_s() <= 0:
             await store.save(record)
             return False
-        await _stop(entry, dedicated)
+        bound = None if leads() else abort_left_s
+        try:
+            await _stop(entry, dedicated, abort_left_s=bound)
+        except content_move_abort.StillSending as e:
+            log.info("org_delete: org %r: namespace %r waits: %s", org, entry.namespace, e)
+            await store.save(record)
+            return False
         record.cursor = {"stopped": entry.namespace}
     moved = dataclasses.replace(record, step=PG_BATCHES, cursor=None)
     async with election_fence.transaction() as conn:
@@ -87,20 +110,31 @@ async def key_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     return True
 
 
-async def _stop(entry: Entry, dedicated: set[int]) -> None:
-    """No write of `entry`'s namespace lands from here and no read serves it. First, as a
-    namespace erasure does, a move found unflipped is aborted, so no run flips it after,
-    and what an aborted move copied to its target turns `dropping` there
-    (`content_erasure.stop_move`). Then, under every writer lease of the namespace, its
-    `placement` row on each shard that holds its rows, or keeps a flipped move's source
-    copy until the move drops it, turns `dropping` one generation up, read back, then its
-    directory row turns `dropping`, which a writer's lease take and a move's start refuse.
-    A row that turned `moving` since refuses, and the next pass aborts that move. The
-    leases come with no take wait: the org's stop wait has outlasted every writer of the
-    org. A namespace whose directory row reads `dropping` already leaves out the org's
+async def _stop(
+    entry: Entry, dedicated: set[int], *, abort_left_s: Callable[[], float] | None
+) -> None:
+    """No write of `entry`'s namespace lands from here and no read serves it.
+
+    1. As a namespace erasure does, a move found unflipped is aborted, so no run flips it
+       after, and what an aborted move copied turns `dropping` on its target
+       (`content_erasure.stop_move`). An abort whose lease takes may run longer than the
+       time `abort_left_s` gives, or a drop whose wait for the move's last announced write
+       is longer, raises StillSending, and a later pass does it. None sets no bound.
+    2. Under every writer lease of the namespace, its `placement` row turns `dropping` one
+       generation up and is read back, on each shard that holds its rows or keeps a flipped
+       move's source copy. These leases come with no take wait: the org's stop wait has
+       outlasted every writer of the org.
+    3. Its directory row turns `dropping`, which a writer's lease take and a move's start
+       refuse. ShardRefused instead when the row changed since the step read it, and the
+       next pass stops the namespace as it is then: a move started since (the next pass
+       aborts it), or a flip, a renumbering, a change of writer buckets or a restore, after
+       which the marks of step 2 may miss a shard or a bucket, or sit below the row's new
+       generation.
+
+    A namespace whose directory row reads `dropping` already leaves out the org's
     `dedicated` shards: that row keeps reads and writes off it, and the shard step drops
     their databases whole, or has dropped them."""
-    entry = await content_erasure.stop_move(entry)
+    entry = await content_erasure.stop_move(entry, left_s=abort_left_s)
     moved = await content_erasure.moved_from(entry)
     shards = list(dict.fromkeys((*entry.shard_ids(), *moved)))
     if entry.state == "dropping":
@@ -120,18 +154,28 @@ async def _stop(entry: Entry, dedicated: set[int]) -> None:
                         "a move of the namespace started while the org deletion stopped it: "
                         "the next pass aborts it"
                     )
+                if found is not None and not found.placed_like(entry):
+                    raise ShardRefused(
+                        "the namespace's directory row changed while the org deletion stopped "
+                        "it: the next pass stops it as it is now"
+                    )
                 await content_directory.set_state(w, entry.org, entry.namespace, "dropping")
 
 
 async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     """Step 2 for `record`'s org: True once no content shard holds a row of it and its
-    directory rows are gone. False, logged, while it waits: for the masking pass to drop
-    its namespaces, and the copies their moves left, on the pooled shards, for a ClickHouse
-    Cloud service's backup configuration to be read or a dedicated warehouse's caches to be
-    dropped and read at all, both before any database drops, for a backup its dedicated
-    shard's service still takes, or for the caches, dropped again, to read back empty. Each
-    cache drop waits for the replicas at most the time `left_s` gives, and none starts once
-    it ran out. An org with no content id has nothing to do."""
+    directory rows are gone. An org with no content id has nothing to do. False, logged,
+    while it waits for one of these:
+
+    - the masking pass to drop its namespaces, and the copies their moves left, on the
+      pooled shards;
+    - a pooled shard it reads to answer;
+    - a ClickHouse Cloud service's backup configuration to be read, before any database
+      drops;
+    - a dedicated warehouse's caches to be dropped and read, before any database drops, and
+      to read back empty after: each drop waits for the replicas at most the time `left_s`
+      gives, and none starts once it ran out;
+    - a backup its dedicated shard's service still takes."""
     if not record.content:
         return True
     org, org_id = record.org, int(record.content["org_id"])
@@ -156,8 +200,7 @@ async def shard_step(record: Deletion, left_s: Callable[[], float]) -> bool:
     for shard in dedicated:
         warehouse = warehouses[shard.warehouse]
         ns_ids = places.get(shard.shard, [])
-        if not await _drop_dedicated(org_id, shard, warehouse, ns_ids, keeper):
-            log.info("org_delete: org %r waits for a backup of shard %d", org, shard.shard)
+        if not await _drop_dedicated(org, org_id, shard, warehouse, ns_ids, keeper):
             return False
     for warehouse in warehouses.values():
         cached = await _drop_caches(warehouse, left_s)
@@ -194,14 +237,38 @@ async def _pooled_dropped(
     pass's drop of each namespace has returned, and of each copy a move left, which the
     directory may not name (an aborted or reverted move's target, a source copy). The
     `pooled` shards are those the directory or a move of the org names: the deletion reads
-    no pooled shard that never held a row of the org."""
+    no pooled shard that never held a row of the org. False, logged, while one of them does
+    not answer (`_logged_as_wait`)."""
     for shard_id in pooled:
-        c = await content_directory.writer_client(shard_id)
-        found = {p.ns_id: p.state for p in await content_placement.org_rows(c, org_id)}
+        try:
+            c = await content_directory.writer_client(shard_id)
+            found = {p.ns_id: p.state for p in await content_placement.org_rows(c, org_id)}
+        except Exception as e:
+            # Only a shard that does not answer is a wait: any other failure raises.
+            if _logged_as_wait(org, shard_id, e):
+                return False
+            raise
         named = places.get(shard_id, [])
         if any(n not in found for n in named) or any(s != "dropped" for s in found.values()):
             log.info("org_delete: org %r waits for the masking pass on shard %d", org, shard_id)
             return False
+    return True
+
+
+def _logged_as_wait(org: str, shard_id: int, e: Exception) -> bool:
+    """Whether `e`, raised by a read of pooled shard `shard_id`, is the shard not answering,
+    which this logs as the org's wait, as for an unread cache. A shard lost for good waits
+    until a whole restore replaces it, which `_pooled` then leaves out. Any other failure is
+    the caller's to raise."""
+    cause = ch_errors.shard_cause(e)
+    if not ch_errors.no_answer(cause):
+        return False
+    log.warning(
+        "org_delete: org %r waits for pooled shard %d, which does not answer: %s",
+        org,
+        shard_id,
+        cause,
+    )
     return True
 
 
@@ -218,15 +285,23 @@ def _keeper(shards: Iterable[Shard]) -> int:
 
 
 async def _drop_dedicated(
-    org_id: int, shard: Shard, warehouse: Warehouse, ns_ids: list[int], keeper: int
+    org: str, org_id: int, shard: Shard, warehouse: Warehouse, ns_ids: list[int], keeper: int
 ) -> bool:
     """Drop dedicated shard `shard` of `warehouse`: the `placement` rows of its namespaces
     `ns_ids` written `dropped`, ids only and naming this cell, on pooled shard `keeper`, and
     read back, then its database dropped, then, where Loom backs it up, its backups deleted.
-    False while its service still takes a backup of it. Once its database is gone its ids
+    False, logged, while `keeper` does not answer its first read (`_logged_as_wait`), or
+    while the service still takes a backup of the shard. Once its database is gone its ids
     are kept already: they went in before the drop."""
-    kept = await content_directory.writer_client(keeper)
-    if ns_ids and not await _ids_kept(kept, org_id, ns_ids):
+    try:
+        kept = await content_directory.writer_client(keeper)
+        done = not ns_ids or await _ids_kept(kept, org_id, ns_ids)
+    except Exception as e:
+        # Only a keeper that does not answer is a wait: any other failure raises.
+        if _logged_as_wait(org, keeper, e):
+            return False
+        raise
+    if not done:
         c = await content_directory.writer_client(shard.shard)
         found = await content_placement.rows(c, org_id, ns_ids)
         cell = settings.cell_number
@@ -239,9 +314,10 @@ async def _drop_dedicated(
             raise RuntimeError("a pooled content shard did not take a dropped shard's ids")
     service = await content_directory.warehouse_client(shard.warehouse)
     await org_content.drop_database(service, shard.database)
-    if warehouse.cloud_service:
+    if warehouse.cloud_service or await content_backups.forget_dropped(shard, service):
         return True
-    return await content_backups.forget_dropped(shard, service)
+    log.info("org_delete: org %r waits for a backup of shard %d", org, shard.shard)
+    return False
 
 
 async def _ids_kept(c: ch.ContentShardClient, org_id: int, ns_ids: list[int]) -> bool:

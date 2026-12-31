@@ -9,9 +9,10 @@ a tuple comparison the primary index cannot prune; a reverse read whose key list
 a form field, or that reads more than its limit across statements; a document's edge read
 that takes fewer edges than the document can hold, whose next write links an unread
 target again; a read-on read whose keys are cut after the edges are checked, or compared
-past its cursor as a tuple, or whose edges at its keys keep a scrubbed or colliding edge;
-a version that drops a column, which reads back as its default; an insert whose retry
-never reaches the reverse view; a UUID cursor that cannot be compared as text."""
+past its cursor as a tuple, or that merges in blocks wider than a granule of the reverse
+table, or whose edges at its keys keep a scrubbed or colliding edge; a version that drops
+a column, which reads back as its default; an insert whose retry never reaches the
+reverse view; a UUID cursor that cannot be compared as text."""
 
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from server.knowledge.domain.decision_links import DECISIONS_MAX
 from server.knowledge.store import document_links as store
 from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import ddl
 
 ORG, NS, URI = "acme-org", "docs-ns", "kb/page.md"
 SOURCE = "kb/source.md"
@@ -146,6 +148,7 @@ async def test_a_read_on_read_takes_its_keys_before_any_edge_is_checked(
     assert (
         "ORDER BY target_namespace, target_key, kind, namespace, source_uri, edge_id"
         " LIMIT {each:UInt32} BY target_namespace, target_key LIMIT {n:UInt32}"
+        " SETTINGS max_threads = 1, max_block_size = 1024"
     ) in sql
     assert "tombstoned_at IS NULL" in sql
     assert (
@@ -157,6 +160,31 @@ async def test_a_read_on_read_takes_its_keys_before_any_edge_is_checked(
     assert (s.params["a0"], s.params["a1"], s.params["a2"]) == after
     taken = [(NS, "kb/a.md", EDGE), (NS, "kb/b.md", EDGE)]
     assert got == {(NS, SOURCE): taken, other: taken}
+
+
+def test_a_reverse_read_merges_in_blocks_of_one_granule_of_the_reverse_table() -> None:
+    """Fails when the reverse table's granule changes and the read's block does not: a
+    wider block reads past the read's limit, a narrower one only adds blocks."""
+    block = re.search(r"max_block_size = (\d+)", store._REVERSE_IN_ORDER)
+    assert block is not None
+    granule = re.findall(r"index_granularity = (\d+)", ddl("document_link_targets"))
+    assert granule == [block[1]]
+
+
+@pytest.mark.asyncio
+async def test_only_a_reverse_read_of_one_target_key_runs_on_one_thread() -> None:
+    """Fails when a reverse read of several target keys runs on one thread: it reads every
+    row of each past its cursor however it runs, so one thread only slows it. A keys read
+    and a resting read of one key take the settings, of two keys neither does."""
+    ch = RecordingCH(strict=False)
+    one, two = [(NS, SOURCE)], [(NS, SOURCE), (NS, "kb/other.md")]
+    decisions = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
+    for targets in (one, two):
+        await store.reverse_keys(ORG, targets, kind="derived_from", per_target=101, ch=ch)
+    for keys in (decisions[:1], decisions):
+        await store.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
+    tails = [" ".join(s.sql.split()).endswith(store._REVERSE_IN_ORDER.strip()) for s in ch.calls]
+    assert tails == [True, False, True, False]
 
 
 @pytest.mark.asyncio

@@ -12,8 +12,9 @@ restated record that drops a value its field takes or one the version sets itsel
 value its caller sent, equal to the stored one its field refuses, left out with no
 refusal, or refused once the memory row is written; a value the version keeps in another
 form than the stored one refused as its caller's; a row tagged from a value the version
-leaves out, or with a verdict from a stored `success` that is no boolean; and a refused
-value that costs a call of the people extractor.
+leaves out, or with a verdict from a stored `success` that is no boolean; a person whose
+name the version leaves out still named by the ref beside it; and a refused value that
+costs a call of the people extractor, or is answered after a refusal of the people step.
 """
 
 from __future__ import annotations
@@ -27,17 +28,20 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core.errors import OverloadedError
 from server.memory.app import decisions as svc
 from server.memory.app.kind_records import ensure_kind_schema
+from server.memory.domain.decision_people import FIELD_KEYS, people_tags, read_people
 from server.memory.domain.decision_schema import (
     DECISION_TAG,
     FAILURE_TAG,
     OUTCOME_KNOWN_TAG,
+    PEOPLE_FAMILY,
     SUCCESS_TAG,
 )
 from server.memory.domain.record_kinds import KINDS
 from tests.unit.clickhouse_local import KeptCH
-from tests.unit.decision_inputs import record_input
+from tests.unit.decision_inputs import person_ref, record_input
 from tests.unit.test_decision_retirement import (
     _KEY,
     _RECORD_ID,
@@ -152,6 +156,33 @@ def test_a_version_leaves_out_a_refused_value_in_whatever_form_it_keeps_it() -> 
     restated = svc.restated(composed, sent=["outcome"])
     assert restated == {**composed, "category": None, "due_text": None, "owner": None}
     svc.check_values(restated)
+
+
+@pytest.mark.parametrize("field", ["owner", "decision_maker"])
+def test_a_version_that_leaves_out_a_persons_name_leaves_out_its_ref_and_basis(
+    field: str,
+) -> None:
+    """Fails when a restated record leaves out a person's name its field refuses and
+    keeps the ref or the basis beside it: the ref holds the name too and a read takes
+    the person from it first, so the version would store the name `absent` and still
+    serve the person and tag the row with their key. A name its caller set stays with
+    its ref and basis, for the write to judge. A basis or a ref its field refuses leaves
+    the name, and a record that holds a ref with no name keeps the ref: only a name left
+    out takes the keys beside it."""
+    name, ref, basis = FIELD_KEYS[field]
+    held = {**_SEEDED, name: "Pri\ud800ya", ref: person_ref("Pri\ud800ya"), basis: "stated"}
+    restated = svc.restated(held, sent=())
+    assert restated == {**held, name: None, ref: None, basis: None}
+    served = read_people(restated, writer_agent="claude")
+    assert getattr(served, field) is None and people_tags(served) == []
+    svc.check_values(restated)
+    assert svc.restated(held, sent=[name]) == held
+    taken = {**_SEEDED, name: "Priya", ref: person_ref("Priya"), basis: "guess"}
+    assert svc.restated(taken, sent=()) == {**taken, basis: None}
+    torn = {**_SEEDED, name: "Priya", ref: "Pri\ud800ya", basis: "stated"}
+    assert svc.restated(torn, sent=()) == {**torn, ref: None}
+    unnamed = {**_SEEDED, name: None, ref: person_ref("Pri\ud800ya"), basis: "stated"}
+    assert svc.restated(unnamed, sent=()) == unnamed
 
 
 def test_a_decision_write_answers_the_first_refused_value_in_the_order_of_its_fields() -> None:
@@ -337,6 +368,38 @@ async def test_a_record_that_sends_the_stored_value_its_field_refuses_is_refused
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["scope", "origin_item"])
+async def test_a_record_over_a_stored_scope_or_item_its_field_refuses_stores_it_absent(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Fails when `decision.record` over a decision whose record stores a `scope` or an
+    `origin_item` its field refuses is refused for that field: a decision keeps both from
+    its active record and no call sends them, so the value is the record's. The version
+    is stored by one row write with the field `absent`, in a text ClickHouse's JSON
+    functions read, and the record it supersedes keeps what it stored."""
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    await _held_decision(local, {**_SEEDED, name: "drive/a\ud800b"})
+    seen = _set_into(local, monkeypatch)
+    try:
+        out = await h.handle_decision_record(
+            record_input(**_SEEDED, caused_by=[], influenced_by=[])
+        )
+    except HTTPException as refused:
+        pytest.fail(f"refused after {len(seen)} row write(s): {refused.detail}")
+    assert out.memory_key == _KEY and out.superseded_prior is True
+    assert len(seen) == 1
+    records = await _records(local)
+    assert set(records) == {"active", "superseded"}
+    active = json.loads(records["active"]["text"])
+    assert active[name] is None and records["active"]["readable"]
+    assert {k: active[k] for k in _SEEDED} == _SEEDED
+    assert records["active"]["states"][name] == "absent"
+    assert json.loads(records["superseded"]["text"])[name] == "drive/a\ud800b"
+
+
+@pytest.mark.asyncio
 async def test_an_outcome_that_sends_the_stored_value_its_field_refuses_is_refused(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -416,6 +479,37 @@ async def test_an_outcome_over_a_stored_category_its_field_refuses_tags_no_categ
     assert json.loads(records["active"]["text"])["category"] is None
     assert records["active"]["readable"]
     assert records["active"]["states"]["category"] == "absent"
+
+
+@pytest.mark.asyncio
+async def test_an_outcome_over_a_stored_owner_its_field_refuses_names_and_tags_no_owner(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `decision.outcome` over a decision whose stored owner is a name its
+    field refuses keeps the owner's ref: the record stores the name `absent`, while a
+    read serves the owner from the ref and the row carries the tag of their person key.
+    The version stores the name, the ref and the basis `absent` and the row no owner
+    tag, and the record it supersedes keeps what it stored."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    name, ref, basis = FIELD_KEYS["owner"]
+    held = {**_SEEDED, name: "Pri\ud800ya", ref: person_ref("Pri\ud800ya"), basis: "stated"}
+    await _held_decision(local, held)
+    seen = _set_into(local, monkeypatch)
+    await h.handle_decision_outcome(
+        DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
+    )
+    (row,) = seen
+    assert not [t for t in row.tags if t.startswith(PEOPLE_FAMILY)]
+    records = await _records(local)
+    active = json.loads(records["active"]["text"])
+    assert [active[k] for k in (name, ref, basis)] == [None, None, None]
+    assert [records["active"]["states"][k] for k in (name, ref, basis)] == ["absent"] * 3
+    assert read_people(active, writer_agent="claude").owner is None
+    assert records["active"]["readable"] and active["realized_outcome"] == "ok"
+    assert json.loads(records["superseded"]["text"])[ref] == held[ref]
 
 
 @pytest.mark.asyncio
@@ -532,6 +626,73 @@ async def test_a_record_with_two_refused_values_answers_one_and_stores_nothing(
         await h.handle_decision_record(sent)
     assert _refused(refused) == (400, "BAD_FIELD_VALUE", field)
     assert calls == []
+    assert seen == [] and await _records(local) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_value_is_answered_before_the_rollout_refusal_of_the_people_step(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `decision.record` that sends a value its field refuses and an owner,
+    while a live server would drop the people fields, answers the people step's 503
+    (`rollout_incomplete`): the values that step does not set are judged before it, so
+    the call answers 400 for the field. The same call without the refused value answers
+    the 503. Neither writes a row or a record."""
+    from server.memory.app import decision as h
+
+    async def not_ready() -> bool:
+        return False
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    seen = _set_into(local, monkeypatch)
+    monkeypatch.setattr(h.decision_gates, "people_ready", not_ready)
+    sent = record_input(**_SEEDED, owner="Dana", caused_by=[], influenced_by=[])
+    with pytest.raises(HTTPException) as refused:
+        await h.handle_decision_record(sent.model_copy(update={"run_id": "r\ud800"}))
+    assert _refused(refused) == (400, "BAD_FIELD_VALUE", "run_id")
+    with pytest.raises(OverloadedError) as waits:
+        await h.handle_decision_record(sent)
+    assert waits.value.to_detail()["reason"] == "rollout_incomplete"
+    assert seen == [] and await _records(local) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_value_is_answered_before_the_blacklist_refusal_of_the_people_step(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `decision.record` that sends a value its field refuses, an owner and
+    evidence answers the 422 of the blacklist check the people step runs before it reads
+    the evidence: the values that step does not set are judged before it, so the call
+    answers 400 for the field and that check does not run. The same call without the
+    refused value answers the 422. Neither writes a row or a record."""
+    from server.memory.api.models_decision import EvidenceRef
+    from server.memory.app import decision as h
+
+    checked: list[str] = []
+
+    async def blacklisted(_org: str, _namespace: str, text: str) -> None:
+        checked.append(text)
+        raise HTTPException(status_code=422, detail={"code": "BLACKLISTED"})
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    seen = _set_into(local, monkeypatch)
+    calls = _counted_people(monkeypatch)
+    monkeypatch.setattr(h, "check_blacklist", blacklisted)
+    sent = record_input(
+        **_SEEDED,
+        owner="Dana",
+        evidence=[EvidenceRef(source_uri="zoom://weekly", turn=3)],
+        caused_by=[],
+        influenced_by=[],
+    )
+    with pytest.raises(HTTPException) as refused:
+        await h.handle_decision_record(sent.model_copy(update={"run_id": "r\ud800"}))
+    assert _refused(refused) == (400, "BAD_FIELD_VALUE", "run_id")
+    assert checked == []
+    with pytest.raises(HTTPException) as listed:
+        await h.handle_decision_record(sent)
+    assert (listed.value.status_code, listed.value.detail) == (422, {"code": "BLACKLISTED"})
+    assert len(checked) == 1 and calls == []
     assert seen == [] and await _records(local) == {}
 
 

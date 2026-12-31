@@ -559,6 +559,87 @@ async def test_a_later_cell_deletes_only_its_own_orgs_and_moves_them_once_due(
         await conn.close()
 
 
+async def test_an_immediate_start_past_delete_after_records_its_reason(router_db: str) -> None:
+    """A platform admin's immediate start of an org whose `delete_after` has passed writes
+    `org_delete` with the reason it typed, and keeps the first call's requester, reason and
+    receipt; the job's due call on such an org writes `org_deleting`."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _reconcile(conn, FIRST)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('acme', $1), ('beta', $1)",
+            FIRST,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1), "
+            "('beta', 'active', 'beta', false, 'admin', 1)"
+        )
+        first = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        digest = hashlib.sha256(b"receipt").digest()
+        kw: dict[str, Any] = {"grace_s": 3600, "due": False, "reissue": False}
+        for org in ("acme", "beta"):
+            await orgs.delete(
+                FIRST,
+                first,
+                name=org,
+                actor="human:ann",
+                immediate=False,
+                reason="moving off",
+                receipt_sha256=digest,
+                **kw,
+            )
+        await conn.execute(
+            "UPDATE loom_router.org_directory SET delete_after = now() - interval '1 second'"
+        )
+        started = await orgs.delete(
+            FIRST,
+            first,
+            name="acme",
+            actor="human:ops",
+            immediate=True,
+            reason="legal request",
+            receipt_sha256=hashlib.sha256(b"another receipt").digest(),
+            **kw,
+        )
+        assert started["state"] == "deleting" and started["deleting_at"]
+        assert (started["delete_requested_by"], started["delete_reason"]) == (
+            "human:ann",
+            "moving off",
+        )
+        assert started["delete_receipt_sha256"] == digest.hex()
+        moved = await orgs.delete(
+            FIRST,
+            first,
+            name="beta",
+            actor="worker:org_delete",
+            immediate=False,
+            reason="",
+            receipt_sha256=None,
+            **{**kw, "due": True},
+        )
+        assert moved["state"] == "deleting"
+        actions = await conn.fetch(
+            "SELECT actor, action, detail FROM loom_router.audit "
+            "WHERE action LIKE 'org_delet%' ORDER BY id"
+        )
+        scheduled = {"immediate": False, "reason": "moving off"}
+        assert [(a["actor"], a["action"], json.loads(a["detail"])) for a in actions] == [
+            ("human:ann", "org_delete", {"org": "acme", **scheduled}),
+            ("human:ann", "org_delete", {"org": "beta", **scheduled}),
+            (
+                "human:ops",
+                "org_delete",
+                {"org": "acme", "immediate": True, "reason": "legal request"},
+            ),
+            ("worker:org_delete", "org_deleting", {"org": "beta"}),
+        ]
+    finally:
+        await conn.close()
+
+
 async def test_no_carry_or_suspension_leaves_a_stale_schedule_due(router_db: str) -> None:
     """A cell's copy holds no scheduled deletion, so a carried active or suspended state
     clears the directory's, and a suspension of an active org leaves none: a schedule a
