@@ -2,6 +2,9 @@
 // shell calls made them, what is read back from git, and the bodies that
 // carry them.
 import "./temp-home.mjs";
+// The ranges depend on the checkout and commit times. Give Git room to
+// start on a busy host. An exhausted budget still permits no read.
+import "./unhurried.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -427,13 +430,19 @@ test("the range after a rebase still lists HEAD's commits, and leaves the trunk'
   repo.g(["checkout", "-q", "fix/parser"]);
   repo.g(["rebase", "-q", "main"]);
   const head = repo.g(["rev-parse", "HEAD"]);
-  const subjects = () => commitsSince(repo.dir, start).map((c) => c.subject);
   // No remote default branch: the whole range, the trunk's commit included.
-  assert.deepEqual(subjects(), ["one", "work before the session", "their change"]);
+  assert.deepEqual(
+    commitsSince(repo.dir, start).map((c) => c.subject),
+    ["one", "work before the session", "their change"],
+  );
   repo.g(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
-  assert.deepEqual(subjects(), ["one", "work before the session"]);
-  assert.equal(commitsSince(repo.dir, start)[0].sha, head);
-  assert.ok(!commitsSince(repo.dir, start).some((c) => c.sha === base));
+  const commits = commitsSince(repo.dir, start);
+  assert.deepEqual(
+    commits.map((c) => c.subject),
+    ["one", "work before the session"],
+  );
+  assert.equal(commits[0].sha, head);
+  assert.ok(!commits.some((c) => c.sha === base));
 });
 
 test("a commit in a checkout of another repository adds nothing, one in a second checkout of this one does", (t) => {

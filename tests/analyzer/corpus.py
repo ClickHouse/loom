@@ -651,7 +651,9 @@ def _fits(value: Any, ch_type: str) -> bool:
 
 # --------------------------------------------------------------------------- analyzer
 
-_LEAD = re.compile(r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*([A-Za-z]+)", re.S)
+_LEAD = re.compile(
+    r"^\s*(?:--[^\n]*\n\s*|/\*.*?\*/\s*)*(?:\(\s*(?=SELECT\b))?([A-Za-z]+)", re.I | re.S
+)
 _INSERT_SELECT = re.compile(
     r"^\s*INSERT\s+INTO\s+\S+\s*(?:\([^)]*\)\s*)?(?:SETTINGS\s+[^\n]*?\s+)?(SELECT|WITH)\b(.*)$",
     re.I | re.S,

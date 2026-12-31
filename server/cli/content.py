@@ -1,16 +1,18 @@
 """`loom content`: operate a deployment's content shards. `restore` restores a content shard
 whole into a new shard, or one org's namespaces of a shard in place, from the shard's
 backups and the batch logs written since (`server.knowledge.app.content_restore`,
-docs/architecture/content-shards.md#restore); `move` moves one namespace to another shard
-while it serves (`server.knowledge.app.content_move`,
-docs/architecture/content-shards.md#moving-a-namespace); `shard add` registers a shard,
-pooled or dedicated to one org, and its warehouse when new
+docs/architecture/content-shards.md#restore); `move` moves one namespace, or a range of its
+writer buckets, to another shard while it serves (`server.knowledge.app.content_move`,
+docs/architecture/content-shards.md#moving-a-namespace); `buckets` changes a namespace's
+writer-bucket count (`server.knowledge.app.content_writer.change_buckets`); `shard add`
+registers a shard, pooled or dedicated to one org, and its warehouse when new
 (`server.knowledge.app.content_shard_add`); `status` prints each shard's load, the orgs past
-a tenth of a shard's chunks, the sets where no shard placement draws from is under its
-target, the shards placement leaves out as stale and the shards that did not answer
-(`server.knowledge.app.content_capacity`, docs/architecture/content-directory.md). Postgres
-mode with content shards only: a ClickHouse-only or Loom Lite deployment has none, and each
-command refuses there before it connects."""
+a tenth of a shard's chunks, the namespaces past a shard's chunks, the sets where no shard
+placement draws from is under its target, the shards placement leaves out as stale and the
+shards that did not answer (`server.knowledge.app.content_capacity`,
+docs/architecture/content-directory.md). Postgres mode with content shards only: a
+ClickHouse-only or Loom Lite deployment has none, and each command refuses there before it
+connects."""
 
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ _PREFIX = "loom content restore: "
 _ADD_PREFIX = "loom content shard add: "
 _STATUS_PREFIX = "loom content status: "
 _MOVE_PREFIX = "loom content move: "
+_BUCKETS_PREFIX = "loom content buckets: "
 _NO_SHARDS = "content shards exist only under the Postgres authority"
 
 
@@ -102,22 +105,31 @@ def _add_content_parser(sub: Any) -> None:
 
     move = csub.add_parser(
         "move",
-        help="Move content namespace --namespace to shard --to while it serves: its rows "
-        "copied to the target, its writers stopped for the last copy and its checks, its "
-        "reads and writes pointed at the target, and the source copy dropped once a backup "
-        "of the target taken after that holds it. A run started again goes on from its "
-        "last finished step; one that ends before the drop says what it waits for. Dry run "
-        "by default: prints the source and target shards and the step a run goes on after.",
+        help="Move content namespace --namespace, or the range --buckets of its writer "
+        "buckets, to shard --to while it serves: its rows copied to the target, its writers "
+        "stopped for the last copy and its checks, its reads and writes pointed at the "
+        "target, and the source copy dropped once a backup of the target taken after that "
+        "holds it. A run started again goes on from its last finished step; one that ends "
+        "before the drop says what it waits for. Dry run by default: prints the buckets, "
+        "the source and target shards and the step a run goes on after.",
     )
     move.add_argument(
         "--namespace", required=True, metavar="ORG/NAMESPACE", help="the namespace to move"
+    )
+    move.add_argument(
+        "--buckets",
+        default="",
+        metavar="FIRST-LAST",
+        help="the writer buckets to move, at the start or the end of one shard's range: a "
+        "split, which spreads the namespace over one more shard (default: every bucket of "
+        "a namespace on one shard)",
     )
     move.add_argument(
         "--to",
         type=int,
         default=0,
         help="the target shard (default: the one a new namespace of the org goes to, of "
-        "the others)",
+        "those that hold none of the namespace)",
     )
     move.add_argument(
         "--backup",
@@ -131,6 +143,24 @@ def _add_content_parser(sub: Any) -> None:
         "source copy",
     )
     move.set_defaults(func=_cmd_move)
+
+    buckets = csub.add_parser(
+        "buckets",
+        help="Change content namespace --namespace's writer-bucket count to --count: every "
+        "writer lease of the namespace handed over on request, then the new count written, "
+        "each shard keeping the same document keys. One shard takes 1 to 16 buckets; a "
+        "namespace spread over shards a multiple of their count, at most 64 on any one. Dry "
+        "run by default: prints the shard entries the new count gives.",
+    )
+    buckets.add_argument(
+        "--namespace", required=True, metavar="ORG/NAMESPACE", help="the namespace to change"
+    )
+    buckets.add_argument("--count", type=int, required=True, help="the new writer-bucket count")
+    add_apply_flags(
+        buckets,
+        writes="hand over every writer lease of the namespace and write its new bucket count",
+    )
+    buckets.set_defaults(func=_cmd_buckets)
 
     shard = csub.add_parser("shard", help="Register content shards.")
     ssub = shard.add_subparsers(dest="content_shard_cmd", required=True, metavar="COMMAND")
@@ -253,12 +283,30 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     return run_connected(_run, org_free=reads(why) if args.dry_run else writes(why))
 
 
+def _bucket_range(text: str) -> tuple[int, int] | None:
+    """`--buckets` as (first, last), None for none; ValueError for another spelling."""
+    if not text:
+        return None
+    first, sep, last = text.partition("-")
+    if not sep:
+        raise ValueError(text)
+    return int(first), int(last)
+
+
 def _cmd_move(args: argparse.Namespace) -> int:
     from server.core import pg
 
     org, _, namespace = args.namespace.partition("/")
-    if not org or not namespace or args.to < 0:
-        print(_MOVE_PREFIX + "--namespace names <org>/<namespace>, --to a shard", file=sys.stderr)
+    try:
+        buckets = _bucket_range(args.buckets)
+    except ValueError:
+        buckets = (-1, -1)
+    if not org or not namespace or args.to < 0 or buckets is not None and min(buckets) < 0:
+        print(
+            _MOVE_PREFIX + "--namespace names <org>/<namespace>, --buckets <first>-<last>, "
+            "--to a shard",
+            file=sys.stderr,
+        )
         return 2
     if not pg.enabled():
         print(_MOVE_PREFIX + _NO_SHARDS, file=sys.stderr)
@@ -269,13 +317,54 @@ def _cmd_move(args: argparse.Namespace) -> int:
 
         try:
             if args.dry_run:
-                print(json.dumps(await content_move.plan(org, namespace, args.to), indent=2))
+                found = await content_move.plan(org, namespace, args.to, buckets)
+                print(json.dumps(found, indent=2))
                 return 0
-            report = await content_move.move(org, namespace, args.to, backup=args.backup)
+            report = await content_move.move(
+                org, namespace, args.to, buckets=buckets, backup=args.backup
+            )
         except content_move.ShardRefused as e:
             print(_MOVE_PREFIX + str(e), file=sys.stderr)
             return 1
         print(json.dumps(report.as_dict(), indent=2))
+        return 0
+
+    orgs = () if args.dry_run else (org,)
+    return run_connected(_run, orgs=orgs, org_free=reads("a dry run reads only"))
+
+
+def _cmd_buckets(args: argparse.Namespace) -> int:
+    from server.core import pg
+
+    org, _, namespace = args.namespace.partition("/")
+    if not org or not namespace or args.count < 1:
+        print(
+            _BUCKETS_PREFIX + "--namespace names <org>/<namespace>, --count a bucket count",
+            file=sys.stderr,
+        )
+        return 2
+    if not pg.enabled():
+        print(_BUCKETS_PREFIX + _NO_SHARDS, file=sys.stderr)
+        return 2
+
+    async def _run(_ch: Any) -> int:
+        from server.core import content_directory
+        from server.knowledge.app import content_writer
+
+        try:
+            if args.dry_run:
+                found = await content_directory.org_entries(org, [namespace])
+                if not found:
+                    raise content_directory.ShardRefused(f"org {org} has no content namespace")
+                ranges = await content_directory.bucket_plan(found[0], args.count)
+            else:
+                ranges = (await content_writer.change_buckets(org, namespace, args.count)).shards
+        except content_directory.ShardRefused as e:
+            print(_BUCKETS_PREFIX + str(e), file=sys.stderr)
+            return 1
+        shards = [{"first": r.first, "last": r.last, "shard": r.shard} for r in ranges]
+        out = {"org": org, "namespace": namespace, "count": args.count, "shards": shards}
+        print(json.dumps(out, indent=2))
         return 0
 
     orgs = () if args.dry_run else (org,)

@@ -468,6 +468,9 @@ class Recount:
         self.counts: list[tuple[Any, ...]] = []
         self.now = 0.0
         self.stale = False
+        # The (org, ns_id) of the namespaces a split moved buckets off the shard, waiting
+        # for its drop.
+        self.waiting: set[tuple[str, int]] = set()
         monkeypatch.setattr(
             leader, "current", lambda: SimpleNamespace(fresh=lambda: False) if self.stale else None
         )
@@ -490,6 +493,7 @@ class Recount:
         monkeypatch.setattr(metering_store, "insert", self.insert_count)
         monkeypatch.setattr(content_recount.content_directory, "resolve", self.resolve)
         monkeypatch.setattr(content_recount.content_placement, "rows", self.rows)
+        monkeypatch.setattr(content_recount.content_moves, "undropped_from", self.undropped)
         monkeypatch.setattr(content_recount.content_directory, "writer_client", self.client)
         monkeypatch.setattr(content_recount.org_registry, "work_refused", self.refused)
         monkeypatch.setattr(content_recount.org_registry, "takes_work", lambda org, r: True)
@@ -516,6 +520,10 @@ class Recount:
 
     async def refused(self) -> list[str]:
         return []
+
+    async def undropped(self, shard: int) -> set[tuple[str, int]]:
+        assert shard == 1
+        return self.waiting
 
     async def rows(self, c: int, org_id: int, ns_ids: list[int]) -> dict[int, Any]:
         return {
@@ -1461,6 +1469,23 @@ async def test_the_pass_writes_only_to_active_namespaces_of_orgs_that_take_work(
     result, ctx = await _pass()
     assert fake.sent == [("read", 2, 0)]
     assert result.recounted == 0 and ctx.count == 0
+
+
+async def test_a_namespace_a_split_moved_buckets_off_waits_for_the_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The split took the moved documents out of the source's counts at its flip, and their
+    postings stay on the source until its drop: a recount between would count them again.
+    The mark is left for a pass after the drop, which marks the namespace too."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.waiting = {("acme", 3)}
+    await _pass()
+    assert fake.sent == [("read", 2, 0), ("clear", 2)]
+    # The drop ended: the namespace is read.
+    fake.waiting = set()
+    fake.sent.clear()
+    await _pass()
+    assert ("read", 3, 0) in fake.sent and ("clear", 3) in fake.sent
 
 
 async def test_a_heavy_term_is_read_in_document_slices_less_its_term_df(

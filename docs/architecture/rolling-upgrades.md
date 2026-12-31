@@ -6943,6 +6943,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      or `loom migrate` applies migration files, the migration fence runs it first, ahead
      of the other steps), `table_copied:org_model_calls`, which copies each org's
      model-call switch but those of orgs deleting or deleted,
+     `table_copied:org_embedding_endpoints`, which copies each org's embedding routes
+     except those of orgs being deleted or already deleted,
      `table_copied:namespace_types`, which copies the namespaces' memory types but those of
      orgs deleting or deleted and keeps the ClickHouse table, `table_copied:org_retention`,
      which copies each org's default retention but those of orgs deleting or deleted and
@@ -15691,7 +15693,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_source_items_view.py` and
      `tests/unit/test_slack_private_listing.py` check N's side, and the mixed-version gate
      checks that N-1's list and inspect answers to a namespace admin are within N's and
-     that neither shows a viewer the channel (`private_channels_across`).
+     that neither build shows a viewer the channel. Since rule 1091 both builds must
+     refuse both reads to a platform admin who has no namespace role
+     (`private_channels_across`).
 
 673. **A write that keeps a document's text keeps the time of that text** (no migration,
      no stored form, no wire field). N stores the document's own `ingested_at` on the
@@ -30515,6 +30519,99 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1164. **A links read reads no finding record or decision at the end of a row its owner
+      check drops** (no migration, no setting, no wire field; no stored row changes
+      shape). N resolves the records and decisions that own a page's rows, those at the
+      ends of rows an item the read may read asserts (the seed, or an owner an earlier
+      page admitted) and a version of the decision that owns its row, read in that
+      decision's own statements (`item_links_read._read_first`), before the owner check,
+      and those at the other ends once the check keeps a row toward them
+      (`item_links_read._held_ends`), in a second round of the same reads. N-1 resolves
+      every end before the check, so a failed records read, a failed decisions read or the
+      check of a per-item decision whose plan cannot read its access lists names
+      `knowledge: finding_records_unread`, `knowledge: decisions_unread` or
+      `knowledge: mirror_unread` in `degraded`, and logs the failure, for the end of a row
+      the reader may not read too. While both serve, a request whose read fails that way
+      where only such a row names a record or a decision lists the note on N-1 and not on
+      N, unless the read of that row's owner fails; the links and items an answer serves
+      are the same on both. A rollback needs no step. `tests/unit/test_item_links_read.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1165. **A read of `loom.memory` by exact key narrows through a bloom filter index both
+      builds use** (migration `542_memory_key_bloom.sql`; no wire field, no stored row
+      changes shape): the migration adds the skip index `memory_key_bloom`, a
+      `bloom_filter(0.001)` on `memory_key`, and changes metadata only. No statement of
+      either build names it. Inserts and merges on either build write it into every new
+      part, and ClickHouse uses it in both builds' reads that filter by an exact key,
+      which read fewer granules of those parts and answer the same rows. A part stored
+      before the migration is read as before until the out-of-band build writes the index
+      into it ([upgrades](../operations/upgrades.md#exact-key-reads-of-memory)), which an
+      operator may run while either build serves. The build issues one mutation per
+      partition, and a mutation of `loom.memory` that either build issues meanwhile (an
+      erasure step, a decision purge, a redaction scrub, a retention recalculation)
+      changes that partition's parts only once the build ends. A stopped build leaves its
+      partition's mutation running, and the next run waits for it instead of issuing
+      another. N-1's page statement of `decision.review_queue`, which ignores
+      `memory_key_ngram` for its large set of keys, checks the new index as N's does, a
+      pass of about 10 ms at most for 75,000 keys. A rollback needs no step: the index
+      stays and N-1 reads through it, and a partition's build still running goes on, with
+      N-1's mutations of that partition waiting for it.
+      `tests/unit/test_memory_key_reads_cost.py` checks what a read by key reads, on a
+      table created with the index and on one migrated with rows stored before it; the
+      mixed-version gate does not check this rule.
+
+1166. **A grant fold, a reader's contact rows, the alias reads and the other reads of
+      every org's SSO links count in no request's work** (no migration, no setting, no
+      wire field; no stored row changes shape). Inside an HTTP request, N runs as private
+      work (`ch.uncounted_in_request`) the subject reads of `server.auth.aliases` and
+      every read in `server.auth.alias_rows`, the statement that folds each spelling
+      granted on a namespace, or asked about, onto its person for `grants.list`,
+      `grants.resolve` and a namespace's member count (`grants._PERSON_OF`; under the
+      Postgres authority the read of the spellings' accounts, `grants._person_of`), a
+      reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the
+      mail guard's person stores (`mail_guard.facts_for`), the addresses an admin mail
+      goes to (`namespaces.login_emails`), under ClickHouse-only the contact rows of
+      `admin.users` (`admin_users._contacts`), the principal check's statement for an
+      org-wide `person.export` (`aliases.held_by_loom_principal`; its head reads stay
+      counted under the Postgres authority) and, under ClickHouse-only, `person.remove`'s
+      read of the links of the account it releases (`sso_links.forget_account`) and the
+      reads before a link write (`sso_links._write`: the email's newest version and, with
+      a journal store, the written links' stored rows, read by key; the writes stay
+      counted). Under
+      ClickHouse-only a read of accounts or aliases takes in every account or alias of the
+      org; a grant fold's statement also reads the namespace's grants, and the principal
+      check the org's ledger; a read that checks a verified email, joins a link or reads a
+      namespace's links reads every org's SSO links (`grant_sql.VERIFIED_EMAIL_SQL`); and
+      a read of one email's links, by email or by key, reads the rest of the email's
+      granule. Their statements count in no `ch` or `pg` part of `Server-Timing` and in
+      none of the ledger row's statement figures, and carry the op alone in `log_comment`
+      (`ch.op_named`), so `cost.summary`'s compute CPU leaves them out. N-1 counts every
+      one of those reads in the request. While both serve, a request's figures and its
+      compute CPU include them or not by the build that served it; the answers and the
+      statements are the same on both. A rollback needs no step.
+      `tests/unit/test_account_reads_apart.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
+1167. **`knowledge.restore` answers a document its caller's labels leave out as an empty
+      address, and holds the request's store figures back** (no migration, no setting, no
+      stored form, no wire field; `restore._served_row`,
+      `request_work.withhold_store_parts_in`). N judges the newest row at the address by
+      the request's label scope of the target before any answer, and again under the claim:
+      a document that carries a removal entry its caller does not hold, or, while the
+      removals are unread, any entry whose holder it does not hold, takes nothing from the
+      hidden row: it answers `not_found`, or `purged` with the cause, time and `doc_id` of
+      the address's newest privacy record, and is not restored. N-1 answers such a document
+      by its state (`live`, `revision_mismatch`, `expired`, `moved`, `not_restorable`) with
+      its `doc_id` and `revision`, and restores a deleted one. In an org that may hold a
+      labelled row, N's restore carries no `ch` or `pg` part in `Server-Timing` and its
+      ledger row no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`,
+      `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms` (`out_ch_share_wait_ms` and `out_ch_share_peak` stay); N-1's still
+      grow with the document's row. While both serve, a restore N-1 answers can name or
+      restore such a document. Nothing is stored differently, so a rollback needs no step.
+      `tests/unit/test_restore_hidden_document.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -30565,11 +30662,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build without `fresh` serves the text and names the field in `ignored_args` on
   both (`fetch_fresh_across`, rule 652);
 - a chat source whose private channels' copies their members read answers
-  `knowledge.source.list` and `inspect` to the namespace's admin on the base build
-  within what this build answers the same caller, channel by channel and field by field,
-  this build shows that admin the channel by name, and neither build shows a viewer the
-  channel or its id (`private_channels_across`, rule 672; skipped where the base build
-  reads no private channel);
+  `knowledge.source.list` and `inspect` to the namespace's admin on the base build within
+  what this build answers the same caller, channel by channel and field by field. This
+  build shows that admin the channel by name. Neither build shows a viewer the channel
+  or its id. Both refuse both reads to a platform admin without a namespace role
+  (`private_channels_across`, rules 672 and 1091). The check skips a base build that
+  reads no private channel.
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
@@ -30936,10 +31034,12 @@ The CI job runs the gate twice, each on its own empty ClickHouse:
   this build's schema. A pull request's run checks its change against its base. On
   `main` a push whose run is replaced by a newer push is not checked against its parent,
   so two changes that each pass beside their own base are not checked together.
-- The second run takes a published release as the base build and passes
-  `--schema-from-head`: this build boots first on the empty ClickHouse and applies its
-  migrations, and the published build starts once, on that schema. It checks that the
-  published build serves beside this build on this build's schema. It does not check
+- The second run takes `v1.5.0` as the base build, the first release that can open
+  values sealed under the same sealing root. While preparing 1.5.0 before its tag
+  exists, CI uses `HEAD~1` for both runs. The second run passes `--schema-from-head`.
+  This build boots first on the empty ClickHouse and applies its migrations. The
+  base build starts once, on that schema, and serves beside this build. When the
+  base is a published release, this run does not check
   that the published build creates its schema on an empty ClickHouse, or that this
   build's migrations apply to a schema the published build created: the migrations of a
   published build are fixed, and the ClickHouse release under test can refuse a

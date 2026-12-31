@@ -5867,7 +5867,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX updated_at_minmax updated_at TYPE minmax GRANULARITY 1,
-    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1
+    INDEX reserved_namespace_minmax match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1,
+    INDEX memory_key_bloom memory_key TYPE bloom_filter(0.001) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)

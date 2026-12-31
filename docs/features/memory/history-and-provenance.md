@@ -1978,7 +1978,8 @@ operation.
 - `memory.publish_request`
   ([reference](../../reference/operations/memory.md#memorypublish_request)) lets
   you ask someone who can check the sources to publish a memory kept for you.
-  Open the memory, choose **Request publication…** and pick the destination.
+  In the dashboard, open the memory, choose **Request publication…** and pick
+  the destination.
   Loom shows who can publish there before you send the request. You can also
   use `loom call memory.publish_request`. This action requires a person and is
   unavailable over MCP.
