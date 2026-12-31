@@ -1331,6 +1331,11 @@ path, and of whose an address is, do too:
   the written links' stored rows, read by key, each of which takes in the rest of the
   email's granule, other orgs' links. The writes stay counted, and so does the release
   under the Postgres authority;
+- the router index's reads of who still holds an address once an account or grant write took
+  it off (`identity_index.named` and `identity_index.granted`), for a claim release, a
+  namespace delete, a deactivation, a relink, an unlink and an email grant's revoke. Under
+  ClickHouse-only they read every account, or every grant row, of the org; under the
+  Postgres authority the account read takes in other active accounts of the org too;
 - the org's namespace kinds (`namespace_kinds`), which under ClickHouse-only read every
   namespace of the org, and the registry snapshots the Postgres authority keeps of an
   org's kinds and classification (`registry_snapshots.OrgSnapshots`), filled as the

@@ -31213,6 +31213,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_hit_link_reads_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1187. **An erasure preview's document heads, a namespace-wide citation's heads, a
+      declassification and the labelled lists hold the request's store figures back
+      before they read** (no migration, no setting, no stored form, no wire field;
+      `speaker_documents.served_heads` and `citations.first_unshared` call
+      `request_work.withhold_store_parts_under`, `governance.declassify`,
+      `governance.labelled_list` and `labelled_list.labelled_outputs_waiting` call
+      `request_work.withhold_store_parts_in`). N holds back
+      the statement count, rows and bytes read of a request whose `served_heads` or
+      `first_unshared` reads under a scope whose condition reads a label column, or under
+      the plain filter in an org that may hold a labelled row: `erasure.speaker_preview`
+      that adds rows or lists them, a speaker `erasure.request`'s check of the record's
+      added rows, `erasure.export`, a `memory.set` whose proposal for the whole namespace
+      cites documents, and a `knowledge.corrections.close` whose plan cites documents in
+      an item for the whole namespace. It holds them back on every `governance.declassify`
+      and `governance.labelled_list`, and on a `namespace.worklist` that reads the
+      `labelled_output` items, in an org that may hold a labelled row. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with
+      a head at the address that carries a removal the caller does not hold, and for a
+      declassification or a labelled list with the shadow rows of label sets it neither
+      lists nor counts. A citation refused for another citation answers before any later
+      read holds, so on N-1 its ledger row carries those figures. Both builds write the
+      same rows and answer the same body but in one case: while building the caller's
+      label scope raises `LabelStateUnavailable`, a `served_heads` page of document keys
+      that holds no head gets a retryable 503 from N, which builds the scope before the
+      head read, and from N-1, which returns before it builds the scope, the answer for
+      documents that are gone (`missing` for each key an `erasure.speaker_preview` adds).
+      A rollback needs no step.
+      `tests/unit/test_label_checked_reads_held.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 1187. **A native withhold's check of an address holds the request's store figures back
       before its tags read where the org may hold a labelled row** (no migration, no
       setting, no stored form, no wire field; `copy_freshness.kept` and
