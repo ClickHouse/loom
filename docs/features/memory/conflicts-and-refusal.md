@@ -255,7 +255,8 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
   422 in place of a verdict. It checks against no row whose label carries restricted items
   (a row drawn from per-item reads, [labels](../../architecture/labels.md#outcomes)), so its
   verdict and `peers` leave those rows out; the write itself is checked against every row
-  its caller reads.
+  its caller reads but one carrying a removal entry that lapsed, which some readers of the
+  namespace are not served ([labels](../../architecture/labels.md#storing-a-labelled-write)).
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
 - A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts

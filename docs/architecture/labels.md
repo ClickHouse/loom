@@ -974,8 +974,10 @@ absent to the request; a dedupe read of the rows a search pooled, or of the ids 
 scopes each namespace by its target and renders the condition on `loom.memory`, so it
 judges the caller's own rows of a set read on those rows alone as the legs ranked them. A
 `memory.bulk_set` entry folds into a keeper of its bytes only when the caller may read the
-keeper's newest version (`bulk_set._bulk_identity_dupes`, and `admits` on the Postgres
-keepers' heads), and only into a row of the batch's own namespace, where the entry is
+keeper's newest version and it carries no lapsed removal entry, as a row the entry is
+judged beside (`bulk_set._bulk_identity_dupes` under `label_scope.beside_write`, and
+`admits` on the Postgres keepers' heads), and only into a row of the batch's own
+namespace, where the entry is
 reinforced. A write by key that first lists the key's live rows (`memory.update`,
 `memory.amend`, `memory.apply_everywhere`) lists them under the condition, as its read by
 id does, so a hidden row makes no key ambiguous. `memory.conflicts` and `memory.proposals`
@@ -4348,7 +4350,15 @@ check, dedupe, policies and checks. The conflict check and dedupe weigh a write 
 the rows of its own readers (`label_scope.beside_write`): an unlabelled write against the
 target's rows alone, and a labelled one against those and the shadow rows of its own label
 set, so no write folds into, duplicates or is refused by a row some of its readers cannot
-see. Under Postgres a labelled write's verdict is reached at the generations of both the
+see. Neither weighs a row that carries a removal entry whose rule lapsed, whether the
+writer holds the entry (`LabelScope.lapsed_held`) or not: a reader of the target that does
+not hold it is not served that row, but is served what the verdict leaves, the written
+row or its absence, its `status`, `duplicate_of` and `conflict_with`, its receipt (which
+names the verdict under the written row's label alone) and a peer's flag or evidence.
+While the removals are unread, which entries lapsed is unknown, and no row that carries
+one is weighed. The rows a Postgres commit's gap adds to a write's peers are judged the
+same way (`pg_admission.absorb`), and so are a batch entry's keepers.
+Under Postgres a labelled write's verdict is reached at the generations of both the
 target and the shadow, and its commit judges both, so what either committed since is
 checked as commits to a written namespace are (`write._verdict_generations`,
 `pg_memory._judged_scopes`). A `knowledge.upsert` is judged by the target's review rules
