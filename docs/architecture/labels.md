@@ -2303,7 +2303,11 @@ declaration: each entry sends its own.
 
 An import's re-run compares each key with the version the writer is served under the
 target and its shadow, so an entry an earlier run stored apart is left as it is, and no
-entry is skipped against a version the writer may not read.
+entry is skipped against a version the writer may not read. Each head is judged with its
+writer, as the batch's own read of the keys judges it (`labels.key_pairs`), so the
+writer's own row of a set it reads on its own rows alone (`LabelScope.own_only`) is the
+version its entry is compared with, and another writer's row of that set is never
+compared.
 
 ### Ingest writes
 
@@ -3985,12 +3989,20 @@ history start names `loom.memory_record_versions` for its record tables and `loo
 for its writers' rows, the active decision records name `loom.memory_records` beside their
 writers' rows, and the decision changes name `loom.memory_record_versions` beside the
 rows' history. It lists as naming no table the reads of the promoted copies
-(`loom.shared`) and their vectors, which carry no label and no writer; the two reads that
-render one condition for the memory rows and a table that names no writer, and so for
-neither: the review queue's decision rows and records, and the heads of the items a
-labelled output cites; and the consolidation candidates, read under per-item `none`, where
-no own term renders. It lists each helper that renders for another table than its caller's
-read with each read that calls it, so a new caller is checked, and a function that renders
+(`loom.shared`) and their vectors, which carry no label and no writer; the review queue's
+read of the decision rows and their records, which renders one condition for both, since
+a record names no writer, and leaves out no row of the caller's: a set read on the reader's
+own rows alone carries items, and neither a decision's row nor its record carries any (a
+kind's or a decision's row stored apart is refused, and so is a decision's, a review's or a
+record's text drawn from per-item reads); and the consolidation candidates, read under
+per-item `none`, which leaves out every row whose label carries items, the caller's own
+too, since a summary's label carries no items and its text would reach readers an item's
+list refuses. A labelled output's cited items are read per kind: the memories' heads under
+the condition rendered for `loom.memory`, which the check lists among the functions that
+render a condition another function's statement runs, and the documents' under one that
+names no table, since a document names no writer. It lists each helper that renders for
+another table than its caller's read with each read that calls it, so a new caller is
+checked, and a function that renders
 a condition another function's statement runs, or judges rows another read fetched
 (`admits`), with the table it renders for. It does not see any other such function, nor a
 helper called as a method (`self._x()`), which its call graph does not resolve. An answer
@@ -5943,7 +5955,12 @@ rather than a review that settles nothing.
 
 A title is served only for a row the caller's own label scope admits, and a row's id never
 names its content; a label namespace or a cited item is named only when the caller reads
-it, and the rest are counted. A document's title, a listed row's, a cited item's or a
+it, and the rest are counted. A memory row, listed, cited or a declared write's, is judged
+with its writer, which its head carries (`Head.writer`): one the caller wrote under a set it
+reads on its own rows alone (`LabelScope.own_only`, or a set that carries items under
+per-item `own`) is titled and named, and another writer's row of that set is counted or
+left untitled, as a row the caller does not read; no version an open publication request
+lets in is titled or named. A document's title, a listed row's, a cited item's or a
 declared write's, is answered as a read of the document answers it, so each value it holds
 under a [field class](sharing.md#field-classes) hidden from the request reads `masked`. A
 document whose address a read leaves out (a copy of an assigned source whose connection

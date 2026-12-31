@@ -30277,6 +30277,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_identity_key_reads_store_figures.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1158. **`memory.import` compares an entry with its writer's own labelled row, and
+      `governance.labelled_list` titles and names the caller's own labelled memories** (no
+      migration, no setting, no stored form, no wire field;
+      `memory_import._key_heads`, `labels.served_by`, `labelled_list._memory_heads`,
+      `declassify.Reader`, `declassify.Head`). N judges a key's heads with their writer
+      (`reads.key_heads_across_sessions` selects `head_actor`) and reads the derived
+      shadow where the writer reads only its own rows of a set (`LabelScope.own_only`, or a
+      set that carries items under per-item `own`), so a re-run of `memory.import` skips
+      an entry over the writer's own row of such a set for the reason that row gives
+      (`unchanged`, `revised` or another). N-1 compares no version there, so the same
+      re-run writes the entry again over that row.
+      On N a `rows` page of `governance.labelled_list`, and a declassify's dry run, titles a
+      listed memory row the caller wrote under such a set and names a cited memory it
+      wrote there, where N-1 leaves the title out and counts the memory in
+      `derived_from_unreadable`; a `declared_complete` page titles a declared write's
+      memory the caller wrote there (the heads `declassify.heads` and
+      `declassify.write_heads` read carry the row's writer), where N-1 leaves it untitled. Another writer's row of such a set is hidden on both
+      builds, and a paged list whose pages land on both builds can title a row on one page
+      and not on another. Each build stores what it decides, and neither serves a row its
+      caller may not read, so a rollback needs no step.
+      `tests/unit/test_memory_import.py` and `tests/unit/test_labelled_list.py` check N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

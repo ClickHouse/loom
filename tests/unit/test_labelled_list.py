@@ -43,9 +43,13 @@ from server.memory.app import declassify, declassify_places, labelled_list
 from server.memory.store import declassify as store
 from server.operations.base import Role
 from tests.unit._field_class_world import classed_world, parties_world
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.item_link_rows import insert_sql
 from tests.unit.principals import acting_as, principal
 
 HANDLE = labelled_list.handle_governance_labelled_list.__wrapped__  # type: ignore[attr-defined]
+# The read of a declared page's heads, which a test runs on clickhouse-local.
+_REAL_WRITE_HEADS = store.write_heads
 DECLASSIFY = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
 
 
@@ -238,9 +242,11 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
         }
 
     async def heads(org: str, refs: Any, condition: str = "1", params: Any = None) -> Any:
-        reads.append("titles")
+        # One read per kind of the items the caller may read: the memory, then the document.
+        reads.append(f"titles {'/'.join(sorted({kind for kind, _, _ in refs}))}")
         assert all(ns == "cited" for _, ns, _ in refs) and condition == "scoped"
-        return {("memory", "cited", "known"): _head("loom.memory", "cited", "known", "Known fact")}
+        known = {("memory", "cited", "known"): _head("loom.memory", "cited", "known", "Known fact")}
+        return {ref: head for ref, head in known.items() if ref in refs}
 
     async def where(params: Any, **kw: Any) -> str:
         return "scoped"
@@ -266,7 +272,7 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
         ["legal"],
         1,
     )
-    assert reads == ["page", "cited", "titles"]
+    assert reads == ["page", "cited", "titles memory", "titles knowledge"]
 
 
 async def test_the_cited_read_starts_at_the_pages_oldest_version(
@@ -1174,3 +1180,115 @@ async def test_a_cited_document_is_titled_by_the_classes_every_party_of_the_requ
         await cited_title(u1(**through, credential_kind="registered_bot"))
     assert refused.value.message == declassify.BOT_TEXT
     assert len(asked) == 1
+
+
+# The caller, another writer, and the label set the caller reads on its own rows alone in
+# each shadow of a `rows` page (`LabelScope.own_only`).
+ME, OTHER, OWN_SET = "sa:ana", "sa:ben", 7
+
+
+def _own_rows_page(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `rows` page of `legal` under a scope that reads set 7 of each shadow on the
+    caller's own rows alone: its rows of `team~derived` under set 7, the first written by
+    the caller and the second by another writer, the first citing a memory of each writer
+    stored in `cited~derived` under set 7, whose heads are read on clickhouse-local."""
+    own = {"team~derived": frozenset({OWN_SET}), "cited~derived": frozenset({OWN_SET})}
+    _holder(world, "legal", "team", "cited")
+    world["scope"] = LabelScope(
+        targets=("cited", "team"), own_only=own, own_actor=ME, loaded=own, org="acme"
+    )
+
+    def head(key: str, actor: str) -> dict[str, Any]:
+        return {
+            "org": "acme", "namespace": "cited~derived", "agent": "a", "user_id": "-",
+            "session_id": "-", "memory_key": key, "version": 2, "actor": actor,
+            "label_set_id": OWN_SET, "input_namespaces": ["legal#0"],
+        }  # fmt: skip
+
+    rows = insert_sql("loom.memory", [head("mine", ME), head("theirs", OTHER)])
+    local = LocalCH(ddl("memory"), rows)
+    monkeypatch.setattr(store.ch, "get_client", lambda: local)
+    listed = [
+        replace(_row(1, ("legal#0",), OWN_SET), writer=ME),
+        replace(_row(2, ("legal#0",), OWN_SET), writer=OTHER),
+    ]
+
+    async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
+        return {"team~derived": {OWN_SET: ("legal#0",)}}, False
+
+    async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
+        return listed
+
+    async def cited(org: str, targets: Any, **kw: Any) -> dict[Any, tuple[str, ...]]:
+        return {("team", "m1", ""): ("memory:cited/mine", "memory:cited/theirs")}
+
+    monkeypatch.setattr(store, "sets_naming", sets_naming)
+    monkeypatch.setattr(store, "page", page)
+    monkeypatch.setattr(store, "cited", cited)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_listed_row_the_caller_wrote_under_a_set_read_on_its_own_rows_is_titled(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listed memory row is judged with no writer, which leaves out the row the
+    caller wrote under a set it reads on its own rows alone, or titles another writer's row
+    of that set."""
+    _own_rows_page(world, monkeypatch)
+    first, second = (await HANDLE(_list("rows"))).rows
+    assert (first.title, second.title) == ("title 1", None)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_cited_memory_the_caller_wrote_under_a_set_read_on_its_own_rows_is_named(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cited memories' heads are read under a condition that names no table,
+    which counts the memory the caller wrote under a set it reads on its own rows alone as
+    unread, or when another writer's memory of that set is named."""
+    _own_rows_page(world, monkeypatch)
+    first, _ = (await HANDLE(_list("rows"))).rows
+    assert [(d.kind, d.namespace, d.id, d.title) for d in first.derived_from] == [
+        ("memory", "cited", "mine", "mine")
+    ]
+    assert first.derived_from_unreadable == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_declared_write_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_titled(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `declared_complete` page whose writes' heads are read on clickhouse-local, under a
+    scope that reads set 7 of `team~derived` on the caller's own rows alone: the memory the
+    caller wrote there is titled, and another writer's memory of that set is not. Fails when
+    a head is read without its writer, or judged with none, which leaves the caller's own
+    row untitled too."""
+    for ns in ("legal", "team"):
+        world["reach"][(ns, Role.VIEWER)] = True
+        world["reach"][(ns, Role.ADMIN)] = True
+    own = {"team~derived": frozenset({OWN_SET})}
+    world["scope"] = LabelScope(
+        targets=("team",), own_only=own, own_actor=ME, loaded=own, org="acme"
+    )
+    mine, theirs = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
+
+    def head(memory_id: str, key: str, actor: str) -> dict[str, Any]:
+        return {
+            "org": "acme", "namespace": "team~derived", "agent": "a", "user_id": "-",
+            "session_id": "-", "memory_key": key, "memory_id": memory_id, "version": 2,
+            "actor": actor, "label_set_id": OWN_SET, "input_namespaces": ["legal#0"],
+        }  # fmt: skip
+
+    rows = insert_sql("loom.memory", [head(mine, "k-mine", ME), head(theirs, "k-theirs", OTHER)])
+    local = LocalCH(ddl("memory"), rows)
+    monkeypatch.setattr(store.ch, "get_client", lambda: local)
+    at = datetime(2026, 1, 2)
+    writes = [
+        store.Declared(at, "memory.set", ME, mine, "k-mine", "", "", "r1", ()),
+        store.Declared(at, "memory.set", OTHER, theirs, "k-theirs", "", "", "r2", ()),
+    ]
+    _declared_page(monkeypatch, writes, {})
+    # The heads are read on clickhouse-local, not stood in for.
+    monkeypatch.setattr(store, "write_heads", _REAL_WRITE_HEADS)
+    out = await HANDLE(_list("declared_complete", namespace="team"))
+    assert [(d.id, d.title) for d in out.declared] == [(mine, "k-mine"), (theirs, None)]
