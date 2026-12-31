@@ -9,10 +9,10 @@ past time (`past_time.scope_filled`, `heads_filled`, `ladder`, `holders_at`, `ke
 (`working_memory._block_rows`, `_render_rows`, `_pg_write`), a knowledge write's pair
 (`source_claims.document_pair`), the curator's usage credits (`curator.harmed`,
 `usage_labelled`, `used_since`), which count a credit by the rows of its id the caller is
-served, and the curator's other reads at keys, ids and stored revisions
-(`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`,
-`cited_evidence`) and of the served-read log by id (`curator.served_days_of`), each before an
-empty list too. The rows and bytes such a read takes grow with a row at the
+served, and the curator's other reads of memory (`curator.rows_by_key`, `rows_by_identity`,
+`unpinned_ids`, `shown_chars`, `cited_evidence`, the capped `failed_keys`, `served_days` and
+`receipt_reads.broad_readers`, and the scans `rows_tagged`, `pinned_rows` and `citing_rows`)
+and of the served-read log by id (`curator.served_days_of`), each before an empty list too. The rows and bytes such a read takes grow with a row at the
 key its caller is not served, so a request whose label scope reads a label column holds its
 store figures back (`request_work.withhold_store_parts_under`). Under the plain filter the
 request holds them back in an org that may hold a labelled row
@@ -142,7 +142,8 @@ async def _departed_states(ch: RecordingCH) -> Any:
 
 
 # Each read at keys under the request's label scope of NS, whose condition is tested after
-# the rows at the keys are read.
+# the rows at the keys are read, and the curator's scans of NS, which test it after reading
+# the rows under its names.
 SERVED: dict[str, Read] = {
     "kind_heads": lambda ch: reads.kind_heads(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch),
     "heads_at_keys": lambda ch: reads.heads_at_keys(ORG, [NS], ["k"], ch=ch),
@@ -240,6 +241,15 @@ SERVED: dict[str, Read] = {
     ),
     "curator broad_readers": lambda ch: receipt_reads.broad_readers(
         ORG, NS, window_days=7, min_readers=3, min_days=3, limit=5
+    ),
+    "curator rows_tagged": lambda ch: curator_store.rows_tagged(
+        ORG, NS, "source-changed", statuses=["active"], limit=5, ch=ch
+    ),
+    "curator pinned_rows": lambda ch: curator_store.pinned_rows(
+        ORG, NS, statuses=["active"], limit=5, ch=ch
+    ),
+    "curator citing_rows": lambda ch: curator_store.citing_rows(
+        ORG, NS, statuses=["active"], limit=5, ch=ch
     ),
 }
 

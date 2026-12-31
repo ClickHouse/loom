@@ -165,8 +165,8 @@ async def broad_readers(
     were served in the last `window_days` UTC dates, today among them, or that were
     served on at least `min_days` of those dates: each with its `item_key`, `readers`,
     `sessions` and `days`. The reads counted are the recall operations', the ones a
-    served day is written for, and the keys those a live row the request's label scope
-    admits holds."""
+    served day is written for. A key counts only where a live row the request's label
+    scope admits holds it."""
     first_day = naive_utc_now().date() - timedelta(days=window_days - 1)
     return await receipt_reads.broad_readers(
         org,

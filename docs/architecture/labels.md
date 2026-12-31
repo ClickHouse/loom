@@ -1221,7 +1221,9 @@ included: the keys and ids a section asks for can come from rows the caller is n
 the keys a failed run or the read record names and the ids the served-read log holds, so a
 `pin` section whose log names only a hidden fact reads the same as one whose log names
 none. Their read of the served-read log by id (`curator.served_days_of`) names no label
-and holds the figures back where the org may hold a labelled row. The namespaces a
+and holds the figures back where the org may hold a labelled row, and their scans of the
+namespace (`curator.rows_tagged`, `pinned_rows` and `citing_rows`, which the worklist's
+changed-evidence kind also reads) hold them back by the request's scope. The namespaces a
 decision part's bare key is hinted in are found by an org-wide lookup
 (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
 rows and bytes it reads grow with the active decision records at the key that the caller's

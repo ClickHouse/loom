@@ -20,8 +20,9 @@ and never serves. The statements that read audit rows count, or let the handler 
 only the rows the request is served (`audit_label.served_labels`). A usage credit counts
 only on a row of its id the request is served (`_HARMED_SQL`), and the failed-run keys
 and the served days count only a key or an id a live row the request is served holds.
-Every read of memory, and of the served-read log by id, holds the request's store figures
-back where a row it reads can be one the request is not served (`_held_scope`)."""
+Every read of memory the findings make (`flagged`, `stale`, `pin`, `primer`, `unpin`), and
+the read of the served-read log by id, holds the request's store figures back where a row
+it reads can be one the request is not served (`_held_scope`)."""
 
 from __future__ import annotations
 
@@ -455,7 +456,7 @@ async def failed_keys(
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the keys the namespace's runs graded `fail` relied on, the key of
     the most runs first: each with its `memory_key` and `fails`, the number of those runs.
-    A key no live row the caller is served holds is not read (`_FAILED_KEYS_SQL`)."""
+    A key no live row the caller is served holds is not returned (`_FAILED_KEYS_SQL`)."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     scope = await _held_scope(org, namespace)
     sql = label_scope.fill(_FAILED_KEYS_SQL, scope, params, table="loom.memory")
@@ -537,16 +538,16 @@ async def rows_tagged(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live rows carrying `tag` whose status is one of
-    `statuses`, the last written first: each with its `id`, version and full key."""
+    `statuses`, the last written first: each with its `id`, version and full key. The
+    request's store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
-    sql = await label_scope.filled(
+    scope = await _held_scope(org, namespace)
+    sql = label_scope.fill(
         f"SELECT {_ROW}, namespace, version {_LIVE} AND has(tags, {{tag:String}}) "
         "ORDER BY version DESC, memory_key LIMIT {lim:UInt32}",
+        scope,
         params,
-        org=org,
-        targets=[namespace],
         table="loom.memory",
-        requested=False,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -560,16 +561,16 @@ async def pinned_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live pinned rows whose status is one of
-    `statuses`, in key order, each with its id, live version and full key."""
+    `statuses`, in key order, each with its id, live version and full key. The request's
+    store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    sql = await label_scope.filled(
+    scope = await _held_scope(org, namespace)
+    sql = label_scope.fill(
         f"SELECT {_ROW}, namespace, version {_LIVE} AND pinned = 1 "
         "ORDER BY memory_key, memory_id, namespace, agent, user_id, session_id LIMIT {lim:UInt32}",
+        scope,
         params,
-        org=org,
-        targets=[namespace],
         table="loom.memory",
-        requested=False,
     )
     return await (ch or _default_client()).query_all(sql, params=params)
 
@@ -606,11 +607,10 @@ async def citing_rows(
     are graded `cited` or are a definition whose source is the address of a document
     row of the namespace, the last written first:
     each with its `id`, live `version`, `grounding`, `memory_type` and
-    `source_resource_id`."""
+    `source_resource_id`. The request's store figures are held back (`_held_scope`)."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
-    sql = await label_scope.filled(
-        _CITING_ROWS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
-    )
+    scope = await _held_scope(org, namespace)
+    sql = label_scope.fill(_CITING_ROWS_SQL, scope, params, table="loom.memory")
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -695,7 +695,7 @@ async def served_days(
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory ids served on at least `min_days` of the
     last `window_days` days, today among them, the id of the most days first: each with
-    its `id` and `days`. An id no live row the caller is served holds is not read
+    its `id` and `days`. An id no live row the caller is served holds is not returned
     (`_SERVED_DAYS_SQL`); the caller keeps the candidates among the rest."""
     params: dict[str, Any] = {
         "org": org,
