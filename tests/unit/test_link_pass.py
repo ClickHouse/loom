@@ -110,7 +110,8 @@ class _World:
         async def document_heads(org: str, docs: Any) -> dict[tuple[str, str], Any]:
             return dict.fromkeys(set(docs) - self.dead)
 
-        async def replaced(org: str, docs: Any) -> set[tuple[str, str]]:
+        async def replaced(org: str, docs: Any, *, judged: bool) -> set[tuple[str, str]]:
+            assert not judged  # the links leg writes for no one
             named = {
                 (e["target_namespace"], e["target_uri"])
                 for e in self._of(org)
@@ -124,7 +125,10 @@ class _World:
         async def heads(org: str, targets: Any) -> dict[Any, TargetHead]:
             return {t: self.heads[t] for t in targets if t in self.heads}
 
-        async def write_effects(org: str, effects: Any, *, limit: Any, actor: str) -> EffectsResult:
+        async def write_effects(
+            org: str, effects: Any, *, limit: Any, actor: str, judged: bool
+        ) -> EffectsResult:
+            assert not judged  # the links leg writes for no one
             assert limit is None
             self.effects.append((org, dict(effects)))
             return EffectsResult(written=self.written if effects else 0)
@@ -139,7 +143,7 @@ class _World:
         monkeypatch.setattr(document_links, "page", page)
         monkeypatch.setattr(document_links, "indexed_keys", indexed_keys)
         monkeypatch.setattr(link_targets, "document_heads", document_heads)
-        monkeypatch.setattr(document_links, "replaced", replaced)
+        monkeypatch.setattr(link_targets, "replaced", replaced)
         monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
         monkeypatch.setattr(link_targets, "heads", heads)
         monkeypatch.setattr(link_effects, "write_effects", write_effects)
@@ -379,7 +383,7 @@ async def test_observe_documents_marks_left_over_dependants(store: _Store) -> No
         "cli",
     )
     effects = await link_effects.source_changes("acme", [source])
-    inline = await link_effects.write_effects("acme", effects, actor="human:ada")
+    inline = await link_effects.write_effects("acme", effects, actor="human:ada", judged=True)
     assert (inline.written, inline.left) == (100, 150) and store.focused == pages[100:]
     store.leases.takes.clear()
     result = AnchorPassResult()
