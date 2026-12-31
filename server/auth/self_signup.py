@@ -40,7 +40,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 
 from server.auth import namespace_rows, oauth, org_host, pg_service_accounts, tenancy
-from server.auth.attempts import Attempts, client_address
+from server.auth.attempts import Attempts, client_address, known_over
 from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
@@ -280,20 +280,28 @@ def _signup_gate(*, invited: bool = False) -> None:
         )
 
 
-async def _org_signup_gate(org: str, *, invited: bool = False) -> None:
+async def _org_signup_gate(org: str) -> None:
     """An org whose people sign in through its own identity provider takes no sign-up
-    (`login.sso_only_refusal`). Under the ClickHouse authority a sign-up waits (503) while
-    an absorb begun here brings the org and has not landed it: each of the absorb's passes
-    deletes the org's rows here as its own copies (`absorbs_here`). A sign-up through an
-    invitation link reads no claim, so a made-up link learns nothing of its org: a live
-    invitation is a row of its org here, which an absorb's checks refuse."""
+    (`login.sso_only_refusal`)."""
     from server.auth.login import sso_only_refusal
 
     if refusal := await sso_only_refusal(org):
         raise HTTPException(status_code=404, detail={"code": "SELF_SIGNUP_SSO", "message": refusal})
-    # Loom Lite and a cell run no absorb pass, and under the Postgres authority a pass
-    # refuses the rows of its orgs it finds rather than deleting them.
-    if invited or pg.enabled() or settings.cell or settings.storage == "chdb":
+
+
+async def _wait_for_absorb(org: str, limit: Attempts, address: str) -> None:
+    """With no router under the ClickHouse authority (`org_admins.local`), a sign-up with no
+    invitation link waits (503) while an absorb begun here brings `org` and has not landed
+    it: each of the absorb's passes deletes the org's rows here as its own copies
+    (`absorbs_here`). Read before the per-address limit, so a resend after the wait spends
+    none of it, and skipped for an address this process saw over the limit, which `limit`
+    then refuses with no store read. Under the Postgres authority a pass refuses the rows of
+    its orgs it finds rather than deleting them, and a cell runs no pass. A link reads no
+    claim, so a made-up one learns nothing of its org: a live invitation is a row of its org
+    here, which an absorb's checks refuse."""
+    from server.core import org_admins
+
+    if not org_admins.local() or known_over(limit, address):
         return
     if await absorbs_here.unlanded(get_client(), [org]):
         raise BackendUnavailableError(
@@ -310,9 +318,12 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     set_query_tag("auth.self_signup")  # these routes are not under the transports
     _signup_gate(invited=bool(input.invite))
     org = _link_org(input.org or "") if input.invite else signup_org(input.org)
-    await _org_signup_gate(org, invited=bool(input.invite))
+    await _org_signup_gate(org)
     namespace = claimable_namespace(input.namespace)
-    if not await human_signups.allow(client_address(request)):
+    address = client_address(request)
+    if not input.invite:
+        await _wait_for_absorb(org, human_signups, address)
+    if not await human_signups.allow(address):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
     if input.invite:
         await _check_link(input, org)
@@ -856,11 +867,6 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
         # Creates nothing, so the per-address limit does not apply.
         return await _single_user_agent(input, request)
     _signup_gate()
-    # Before the per-address limit, as for a person: a sign-up told to wait counts nothing.
-    org = signup_org(input.org)
-    await _org_signup_gate(org)
-    if not await _agent_signups.allow(client_address(request)):
-        raise _rate_limited(f"at most {AGENT_SIGNUPS_PER_HOUR} agent sign-ups per address per hour")
     namespace = agent_namespace(input.name)
     if namespace is None:
         raise HTTPException(
@@ -880,6 +886,12 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
                 "message": "name cannot hold a NUL character or a lone surrogate",
             },
         )
+    org = signup_org(input.org)
+    address = client_address(request)
+    await _wait_for_absorb(org, _agent_signups, address)
+    if not await _agent_signups.allow(address):
+        raise _rate_limited(f"at most {AGENT_SIGNUPS_PER_HOUR} agent sign-ups per address per hour")
+    await _org_signup_gate(org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one).
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)

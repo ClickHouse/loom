@@ -311,10 +311,8 @@ _ABSORB = {"move_id": "absorb:d2:dev", "orgs": '["dev"]', "source": "http://team
 
 
 def test_a_sign_up_waits_while_an_absorb_brings_its_org(ch: _CH, auth_attempts: Any) -> None:
-    """Each pass of an absorb begun here and not landed deletes the rows of the orgs it
-    brings here as its own copies, so a sign-up into one waits: 503 with the wait, nothing
-    written and no attempt counted, so the resend after the wait is not spent on the limit.
-    An absorb of another org leaves sign-ups open."""
+    """503 with a 60 s wait, nothing written, no attempt counted; an absorb of another org
+    leaves sign-ups open."""
     ch.absorbs = [_ABSORB]
     with pytest.raises(BackendUnavailableError) as ei:
         _signup()
@@ -329,28 +327,43 @@ def test_a_sign_up_waits_while_an_absorb_brings_its_org(ch: _CH, auth_attempts: 
     assert _signup().subject == "eve" and ch.claim_reads == 2
 
 
-@pytest.mark.parametrize(
-    "where", ["an invitation link", "the Postgres authority", "Loom Lite", "a cell"]
-)
+def test_a_malformed_name_is_refused_before_the_wait(ch: _CH) -> None:
+    ch.absorbs = [_ABSORB]
+    got = _refusal(namespace="Bob")
+    assert (got["status"], got["code"]) == (422, "VALIDATION_FAILED")
+    assert ch.claim_reads == 0
+
+
+def test_a_sign_up_through_an_invitation_link_reads_no_claim(
+    monkeypatch: pytest.MonkeyPatch, ch: _CH
+) -> None:
+    class _Invites:
+        async def email(self, org: str, namespace: str, secret: str) -> str:
+            return "eve@evil.test"
+
+        async def sign_up(self, input: Any, org: str, handle: str) -> tuple[int, bool]:
+            return await ss.make_account(input, org, handle), True
+
+    monkeypatch.setattr(ss, "_invites", _Invites())
+    ch.absorbs = [_ABSORB]
+    out = _signup(invite="s3cret", invite_namespace="team", org="dev")
+    assert (out.org, out.subject, out.invite_accepted) == ("dev", "eve", True)
+    assert ch.claim_reads == 0
+
+
+@pytest.mark.parametrize("where", ["the Postgres authority", "a cell"])
 def test_where_no_absorb_deletes_a_sign_up_no_claim_is_read(
     monkeypatch: pytest.MonkeyPatch, ch: _CH, where: str
 ) -> None:
-    """Under the Postgres authority an absorb's pass refuses the rows of its orgs it finds
-    and never deletes them, and Loom Lite and a cell run no pass, so their sign-ups read no
-    claim. Nor does a sign-up through an invitation link, so a made-up link learns nothing
-    of its org: a live invitation is a row of its org here, which an absorb's checks
-    refuse."""
     from server.core import pg
     from server.settings import settings
 
     ch.absorbs = [_ABSORB]
     if where == "the Postgres authority":
         monkeypatch.setattr(pg, "enabled", lambda: True)
-    if where == "Loom Lite":
-        monkeypatch.setattr(settings, "storage", "chdb")
-    if where == "a cell":
+    else:
         monkeypatch.setattr(settings, "cell", "c1")
-    asyncio.run(ss._org_signup_gate("dev", invited=where == "an invitation link"))
+    asyncio.run(ss._wait_for_absorb("dev", ss.human_signups, "10.0.0.1"))
     assert ch.claim_reads == 0
 
 

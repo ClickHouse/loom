@@ -22,7 +22,7 @@ from typing import Any, Final
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
-from server.core import pg, pg_grants, pg_registry
+from server.core import absorbs_here, org_admins, pg, pg_grants, pg_registry
 from server.core.errors import GrantBusyError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import SSO_NAMESPACE_PREFIX, is_sso_namespace_name, slugify
@@ -60,7 +60,8 @@ def is_own_namespace(namespace: str) -> bool:
 
 
 class PersonalNamespaceBusy(Exception):
-    """Another process is provisioning this name right now; the next request retries."""
+    """Another process is provisioning this name right now, or an absorb begun here brings
+    its org; the next request retries."""
 
 
 def derive_personal_slug(sub: str) -> str:
@@ -101,7 +102,8 @@ async def ensure_personal_namespace(
     Returns the resolved namespace name on success (whether created or
     pre-existing), ``None`` only in the pathological case where every
     candidate is owned by someone else. Raises PersonalNamespaceBusy while
-    another process holds a candidate's claim or its account's.
+    another process holds a candidate's claim or its account's, or while an
+    absorb begun here brings `org` and has not landed it.
     """
     from server.core import leases
 
@@ -126,6 +128,10 @@ async def ensure_personal_namespace(
                 if owner is None and not await directory().in_use(org, cand, ch=ch):
                     from server.auth.self_signup import provision_account
 
+                    # With no router under the ClickHouse authority, each pass of an absorb
+                    # begun here deletes the org's rows as its own copies (`absorbs_here`).
+                    if org_admins.local() and await absorbs_here.unlanded(ch, [org]):
+                        raise PersonalNamespaceBusy(cand)
                     await provision_account(
                         org=org,
                         namespace=cand,
