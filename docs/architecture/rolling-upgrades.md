@@ -32646,7 +32646,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_namespace_list.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1128. **A links read checks no item at the end of a row its owner check drops** (no
+1242. **A links read checks no item at the end of a row its owner check drops** (no
       migration, no setting, no wire field; no stored row changes shape). N reads and
       checks a page's aliases and heads in rounds (`item_links_read._end_heads`): the
       owners, with what the ends of rows an item the read already admitted asserts are
