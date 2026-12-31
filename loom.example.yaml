@@ -5902,6 +5902,11 @@ settings:
   # the dry run's hash still confirms. [live]
   # knowledge_source_reads_as_count_max_rows_to_read: 5000000
 
+  # Rows a held list's page or held_now's count may read where the caller's labels hide
+  # documents of the namespace; past it the list answers 422 held_list_too_large,
+  # held_now null. [live]
+  # knowledge_source_held_max_rows_to_read: 5000000
+
   # Phrases a source or item description on a source card may not contain,
   # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
   # operation name or a `loom_` word. At most 100, each 1-80 characters. [live]
