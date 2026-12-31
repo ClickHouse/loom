@@ -1225,6 +1225,7 @@ personal detail that leaked into an earlier version.
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                                           |
 | `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                                         |
+| `loom.derived_facts`                                                  | The operands a `memory.bulk_set` entry stated beside the redacted text at its key (its `derived` list) are deleted, by the content hash each one carries, and those stored with none; those of the key's other texts stay.                              |
 | The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                                               |
 | `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                                         |
 | The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a version this or an earlier redaction scrubbed is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
@@ -1262,6 +1263,32 @@ that kind's record here, whether Loom or a caller registered the schema
 (`memory.schema.register`). It is also retired when a row of that kind at its key is
 deleted and its own writer has no live row of that kind left there, whoever deleted the
 row.
+
+An operand counts in a search's count or sum while its key holds a live memory, whichever
+version stated it, so a redaction deletes the operands stated beside the redacted text at
+the key, matched by the content hash each operand carries, under whichever memory of the
+key and whichever version they were stated. The operands follow the text, as the key's
+search rows do: a version that holds the same text again after another text shares its
+hash, so a redaction of either deletes the operands stated beside both. None is rebuilt,
+and the operands stated beside any other text of the key stay. While the key's live head
+still holds the redacted text (a pin or a touch copied it there, or the key was written
+again with it), the redaction deletes no operand: they are the head's. Once the head holds
+other text, a redaction of the copy that is left deletes them. An operand stored with no
+hash, as a server one release behind writes it, is deleted with any redaction of its key
+that deletes operands, one the live head stated included, since no column names the text
+it was stated beside. It is stored again only by a `memory.bulk_set` entry that writes a
+version of the key: an entry that restates the stored row unchanged writes none. The
+operands are deleted before the version is stamped, so a redaction that fails there
+stamps nothing. After an upgrade from a server that stored no hash, an operator repeats
+`memory.redact` on each `(memory_id, version)` stamped `redacted_at` before it, which
+deletes the operands of its text. The step leaves out a version whose reason, the part of
+`redaction_reason` before its `|`, starts with `expired:anonymize`, an expiry's marker
+that holds no text, and every version of a key one of whose versions has the reason
+exactly `person erasure` or `source removal`: a person erasure or a decision's removal
+scrubbed that version and kept typed records of the key, which a `memory.redact` at the
+key, a caller's redaction, deletes. At any other key a version whose reason is
+`person erasure` followed by an erasure id is repeated like any other: that scrub kept no
+record ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
@@ -1347,6 +1374,15 @@ Writes that race the redaction of a shared copy:
 A write that races the redaction of a decision's record: a `decision.record` of the same
 key that lands while the purge runs can copy the record being deleted, as the superseded
 row it leaves behind. A repeat of the redaction deletes that copy.
+
+A redaction deletes the operands the table holds when it runs, judged by the live head
+it read first. `memory.bulk_set` stores an entry's operands after its memory row, without
+waiting for the table to take them: a repeat of the redaction deletes an operand stored
+after it. An entry that writes the redacted text at the key again while the redaction
+runs is not the head it read, so its operands go with the older copies'; only an entry
+that writes a version of the key stores them again. Under the Postgres memory authority
+the operands go before the authority checks the key's head, so a redaction it then
+refuses because the head moved has deleted them.
 
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
 away, is found in `loom.shared_versions`, the history of shared copies, and scrubbed
