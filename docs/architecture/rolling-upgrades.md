@@ -32672,7 +32672,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       from the larger summed wait. On N a row only items already admitted assert takes up
       to two rounds, and a row an owner checked on the page asserts up to three. A link
       audit's resolve may so make a second head read per namespace and a second check,
-      which count in its request's `ch` part and the ledger row's statement figures. For
+      which it runs as private work, so they count in no `ch` or `pg` part and in none of
+      the ledger row's statement figures. For
       the reads rule 1125 (a links read counts in no request's work) lists, the `ch` and
       `pg` parts of `Server-Timing` do not change; on any request the `app`, `handler`
       and `provider` parts and the ledger row's latency may grow. A rollback needs no
