@@ -449,13 +449,20 @@ async def test_outside_a_request_the_reads_run_as_before(
     assert await WRITE_READS["live_heads_of_key"](ch) == []
 
 
-def _insert(namespace: str, label_set: int, value: str, version: int) -> str:
-    entries = "['team']" if label_set else "[]"
+ENTRIES = "['team']"
+
+
+def _insert(*rows: tuple[str, int, str, int]) -> str:
+    """One insert, so one part, of the versions at the key, each (namespace, label set,
+    value, version)."""
+    values = ", ".join(
+        f"('{ORG}', '{namespace}', 'a', '-', '-', 'k', '{MID}', '{value}', {version}, "
+        f"{label_set}, {ENTRIES if label_set else '[]'}, 'active')"
+        for namespace, label_set, value, version in rows
+    )
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, version, label_set_id, input_namespaces, status) VALUES "
-        f"('{ORG}', '{namespace}', 'a', '-', '-', 'k', '{MID}', '{value}', {version}, "
-        f"{label_set}, {entries}, 'active')"
+        f"memory_id, value, version, label_set_id, input_namespaces, status) VALUES {values}"
     )
 
 
@@ -477,17 +484,19 @@ async def test_a_hidden_version_at_the_key_grows_the_rows_a_point_read_reads(
 ) -> None:
     """Why the figures are held back: the point read's statement, run on clickhouse-local
     over the production table, serves the namespace's row alike with and without the
-    shadow's version of another label set at the key, each insert a part of its own, and
-    reads one more row with that version there."""
+    shadow's version of another label set at the key, and reads one more row with that
+    version there. The version is written in the namespace row's part: a part of its own,
+    whose rows all have a reserved namespace, the reserved-namespace skip index drops."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     scope_of(READS_A_SET)
     ch = RecordingCH(strict=False)
     await READS["get_by_key"](ch)
     (call,) = ch.calls
-    served = _insert(NS, 0, "shared", 1)
-    hidden = _insert(SHADOW, 2, "hidden " + "h" * 4000, 2)
+    served = (NS, 0, "shared", 1)
+    hidden = (SHADOW, 2, "hidden " + "h" * 4000, 2)
     read = {}
-    for case, rows in {"alone": [served], "beside a hidden version": [served, hidden]}.items():
+    cases = {"alone": [_insert(served)], "beside a hidden version": [_insert(served, hidden)]}
+    for case, rows in cases.items():
         with tempfile.TemporaryDirectory() as path:
             setup = [ddl("memory"), *_OTHER_KEYS, *rows]
             read[case] = rows_read(call.sql, call.params, path=Path(path), setup=setup)
