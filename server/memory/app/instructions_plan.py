@@ -47,12 +47,12 @@ from server.core.ifc import copied_class
 from server.core.listed_names import quoted_name
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.core.per_item_scope import Rows
-from server.embedding.documents import fit_inputs
+from server.embedding.documents import document_vectors
 from server.embedding.embedder import Embedder, get_embedder, no_semantic_embedder
 from server.identity.app.namespace import namespace_is_own
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
-from server.llm import embedding_route
+from server.llm.embedding_route import Stored
 from server.memory.api.models_instructions import (
     MAX_FILE_BYTES,
     RESTRICTED_MAX,
@@ -1281,29 +1281,30 @@ class _Planner:
     async def _vectors(self, embedder: Embedder, rules: list[_Rule]) -> list[list[float]]:
         """The rules' vectors, then the startup lines': one call per namespace the rules are
         stored in, which an org's embedding route judges by that namespace and its rows'
-        label removals, as it judged their writes (`embedding_route.storing`). The startup
-        lines, the client's own text, are judged as text of the first rule's namespace (its
-        target, for a rule stored in a derived shadow) and go in that namespace's call,
-        alone when no rule is stored there."""
+        label removals, as it judged their writes (`document_vectors`). The startup lines,
+        the client's own text, are judged as text of the first rule's namespace (its target,
+        for a rule stored in a derived shadow) and go in that namespace's call, alone when
+        no rule is stored there. The calls run together, within one timeout."""
         first = target_of(rules[0].memory.namespace)
         stored: dict[str, list[int]] = {first: []}
         for i, rule in enumerate(rules):
             stored.setdefault(rule.memory.namespace, []).append(i)
-        vectors: list[list[float]] = [[] for _ in rules]
-        lines: list[list[float]] = []
+        calls = []
         for namespace, positions in stored.items():
             mine = [rules[i] for i in positions]
             removals = {e for r in mine for e in self.heads[r.memory.identity].reach_removed}
             texts = [r.text for r in mine]
             if namespace == first:
                 texts += [f.text for f in self.start_lines]
-            with embedding_route.storing(self.org, namespace, sorted(removals)):
-                found = await embedder.embed_many(await fit_inputs(embedder, texts, path="memory"))
-            for i, vector in zip(positions, found[: len(mine)], strict=True):
-                vectors[i] = vector
-            if namespace == first:
-                lines = found[len(mine) :]
-        return vectors + lines
+            where = Stored(self.org, namespace, sorted(removals))
+            calls.append(document_vectors(embedder, texts, path="memory", stored=where))
+        found = await gather_or_cancel(*calls)
+        vectors: list[list[float]] = [[] for _ in rules]
+        for positions, answer in zip(stored.values(), found, strict=True):
+            for n, i in enumerate(positions):
+                vectors[i] = answer[n]
+        # The first call's answer ends with the startup lines'.
+        return vectors + found[0][len(stored[first]) :]
 
     async def _threshold(self, rule: _Rule) -> float:
         """The close cut for the rule, read once per plan for its namespace and type: the

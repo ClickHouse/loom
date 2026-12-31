@@ -6,6 +6,7 @@ embedder."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from typing import Any
 
@@ -134,6 +135,37 @@ async def test_the_startup_lines_of_a_plan_whose_rules_are_all_a_shadows_go_to_t
     out = await plan({"AGENTS.md": f"- {RULE}\n"})
     assert out.unavailable == []
     assert endpoint.calls == [(ORG, [RULE])]
+
+
+class _Together(FakeNGramEmbedder):
+    """The deployment's embedder, which answers a call only once two are in flight."""
+
+    def __init__(self) -> None:
+        super().__init__(dim=8, space=SPACE)
+        self.calls: list[list[str]] = []
+        self.both = asyncio.Event()
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(texts)
+        if len(self.calls) == 2:
+            self.both.set()
+        await self.both.wait()
+        return await super().embed_many(texts)
+
+
+async def test_a_plans_calls_by_namespace_run_together(
+    shadow: World, endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check's calls share one timeout. Fails when they run one after another: the plan
+    then waits for the sum of their times, and here the first call never answers before the
+    second starts, so the check times out as unavailable."""
+    together = _Together()
+    monkeypatch.setattr(instructions_plan, "get_embedder", lambda: together)
+    shadow.memory(1, "Run the checks before you push code.")
+    shadow.memory(2, "Keep migrations additive.", ns="P~derived", label_set_id=1)
+    out = await plan({"AGENTS.md": f"- {RULE}\n"})
+    assert (out.unavailable, len(together.calls)) == ([], 2)
+    assert endpoint.calls == [(ORG, ["Run the checks before you push code.", RULE])]
 
 
 async def _durable_check(monkeypatch: pytest.MonkeyPatch, state: WorkflowState) -> list[Any]:
