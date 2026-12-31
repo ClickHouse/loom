@@ -753,9 +753,9 @@ def _item(v: CoveringRowView) -> Key:
 def _named(masking: field_masking.PageMasking | None, key: Key, location: str) -> str:
     """`location` as a line composed around it names a section to the request: read as a
     text that spells cleaned headings under the item stored at `key`, past the words that
-    name a copied repository's file by its field. The line itself is read by whole words
-    on each side of the marker words of its `data` blocks (`ItemMasking.composed`), as
-    the words Loom adds to it spell no heading."""
+    name a copied repository's file by its field. The line itself is read as one text by
+    whole words, with the marker words of its `data` blocks left as composed
+    (`ItemMasking.composed`), as the words Loom adds to it spell no heading."""
     if masking is None:
         return location
     # Loom's words for a copied repository's file spell no heading; `Noted.line` reads them.
@@ -775,12 +775,12 @@ def _masked_lines(
     masking: field_masking.PageMasking, v: CoveringRowView, location: str
 ) -> HookLines:
     """The row's lines masked under its item, each read once: composed around `location`,
-    the row's as the request reads it (`_named`), then read by whole words on each side
-    of the marker words of its `data` blocks (`ItemMasking.composed`). The call of a
-    pointer is not read so: it is composed from its namespace and its address, each
-    read by whole words, and from the headings of its section path, each read as a text
-    that spells cleaned headings, so its operation, its argument names and its JSON
-    stand as composed."""
+    the row's as the request reads it (`_named`), then read as one text by whole words,
+    with the marker words of its `data` blocks left as composed
+    (`ItemMasking.composed`). The call of a pointer is not read so: it is composed from
+    its namespace and its address, each read by whole words, and from the headings of
+    its section path, each read as a text that spells cleaned headings, so its
+    operation, its argument names and its JSON stand as composed."""
     key, o = _item(v), v.out
     called = None
     # A repository document's pointer names its location, and is a line like the others.

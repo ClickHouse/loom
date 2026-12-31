@@ -888,13 +888,13 @@ def _lines(row: HookDocumentRow) -> tuple[str, ...]:
 async def test_a_hook_line_keeps_the_data_and_the_code_of_each_fence_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A line the file hook composes is read by whole words on each side of the marker
-    words of its `data` blocks: the `<<data` or `<</data` and the code of each marker
-    stand as composed, and the label of a marker is read. Fails when a composed line (a
-    row's line, short line, pointer or note, the text printed, a checkout line, an edit
-    line) is read whole, or once more by the walk over its row, so that a marker word
-    that is a value of a field class hidden from the caller reads `masked`; or when the
-    label of a marker stands unread with its marker words."""
+    """A line the file hook composes is read as one text by whole words, with the
+    marker words of its `data` blocks left as composed: the `<<data` or `<</data` and
+    the code of each marker stand, and the label of a marker is read. Fails when a
+    composed line (a row's line, short line, pointer or note, the text printed, a
+    checkout line, an edit line) is read whole, or once more by the walk over its row,
+    so that a marker word that is a value of a field class hidden from the caller reads
+    `masked`; or when the label of a marker stands unread with its marker words."""
     copied_hook_world(monkeypatch)
     plain = await _hook()
     codes = {m[2] for text in _served(plain) for m in _FENCE.finditer(text)}

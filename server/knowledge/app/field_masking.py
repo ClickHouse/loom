@@ -177,9 +177,10 @@ _CLEANED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     AutomaticOut: frozenset({"off_sections"}),
     OpenDraftOut: frozenset({"clears_marks"}),
 }
-# Lines the file hook composes, which can hold `data` blocks: each is read by whole words
-# on each side of the marker words of its blocks (`ItemMasking.composed`). The lines of a
-# document row are read so where `covering` composes them.
+# Lines the file hook composes, which can hold `data` blocks: each is read as one text by
+# whole words, with the marker words of its blocks left as composed
+# (`ItemMasking.composed`). The lines of a document row are read so where `covering`
+# composes them.
 _COMPOSED: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     HookMarkRow: frozenset({"line", "short_line"}),
     CheckoutLinesOut: frozenset({"changes", "still_names", "predates"}),
@@ -382,26 +383,33 @@ class ItemMasking:
         return self.masked(text, cut=cut, cleaned=cleaned).text
 
     def composed(self, line: str) -> str:
-        """`line`, which Loom composed, read by whole words in each part outside the
-        marker words of the `data` blocks it holds (`prompt_fence.data_marker_words`):
-        the `<<data` or `<</data` and the code of each marker stand as composed, and
-        the label between them is a part like the text on each side. Each part is
-        masked by itself, so one that reads MASKED whole (`Terms.mask`) leaves the
-        marker words and the other parts as they read, and the line is counted once,
-        under the classes found in any part. A line of an item whose values could not
-        all be read reads MASKED whole, markers included."""
-        if self.terms.whole:
+        """`line`, which Loom composed, read once as one text by whole words
+        (`Terms.replaced`), with the marker words of the `data` blocks it holds
+        (`prompt_fence.data_marker_words`) left as composed: the `<<data` or `<</data`
+        and the code of each marker stand, and the label between them is read like the
+        text around the block. A range of that read that lies inside one marker word
+        replaces nothing. Any other reads MASKED in each piece of it outside the
+        marker words (`_pieces`), so one that runs across a marker word reads MASKED
+        on each side of it. The line is counted once, under the classes of the ranges
+        that replaced something, and is returned itself when none did. A line of an
+        item whose values could not all be read reads MASKED whole, markers included."""
+        if self.terms.whole or not self.terms.spellings:
             return self.text(line)
+        words = prompt_fence.data_marker_words(line)
         parts: list[str] = []
         classes: set[str] = set()
         at = 0
-        for start, stop in (*prompt_fence.data_marker_words(line), (len(line), len(line))):
-            part = self.terms.mask(line[at:start])
-            classes |= part.classes
-            parts += [part.text, line[start:stop]]
-            at = stop
+        for start, stop, found in self.terms.replaced(line):
+            pieces = _pieces(words, start, stop)
+            if pieces:
+                classes |= found
+            for piece_start, piece_stop in pieces:
+                parts += [line[at:piece_start], MASKED]
+                at = piece_stop
+        if not parts:
+            return line
         self.counts.update(classes)
-        return "".join(parts)
+        return "".join([*parts, line[at:]])
 
     def opt(self, text: str | None, *, cut: Cut = Cut.NONE) -> str | None:
         return None if text is None else self.text(text, cut=cut)
@@ -416,6 +424,27 @@ class ItemMasking:
     def record(self, surface: str) -> None:
         """Count what the masking replaced (`loom.read.masked_values`)."""
         _record(self.counts, surface)
+
+
+def _pieces(words: Sequence[tuple[int, int]], start: int, stop: int) -> list[tuple[int, int]]:
+    """The pieces of the range from `start` to `stop` of a line that lie outside `words`,
+    the marker words of its `data` blocks (`prompt_fence.data_marker_words`, two for each
+    marker), in order and none empty. The blank that leads a label, right after the first
+    word of its marker, is in no piece, so a marker whose label is replaced still opens
+    its block (`prompt_fence.has_fence`)."""
+    pieces: list[tuple[int, int]] = []
+    at = start
+    for n, (word_start, word_stop) in enumerate(words):
+        if word_stop < at or word_start >= stop:
+            continue
+        if word_start > at:
+            pieces.append((at, word_start))
+        # A label stands between the two words of its marker, after one blank.
+        labelled = n % 2 == 0 and words[n + 1][0] > word_stop
+        at = word_stop + 1 if labelled else word_stop
+    if at < stop:
+        pieces.append((at, stop))
+    return pieces
 
 
 @dataclass(slots=True)
