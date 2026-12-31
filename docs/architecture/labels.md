@@ -4948,15 +4948,20 @@ itself: `memory.set`'s, `memory.set.verdict`'s (the row and each peer it names),
 under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of an
 export. `memory.bulk_set`'s row carries only the entries of the rows it wrote, which the
-batch path stores unlabelled, so it names no verdict reached on a labelled row. The
-batch's conflict check reads the rows the writer's label scope admits, among them a row of
-the target that carries a removal, and says when a row it read carries a label
-(`ConflictResult.read_labelled`). An entry judged beside such a row is in neither `merged`
-nor `rejected_pinned` and counted in neither `duplicates` nor `conflicted`: one that
-landed is named as if the labelled row were missing, and one that row kept from landing as
-one never sent. A reader that lacks the removal is served the batch's row as it would be
-without the labelled row, and the writer is served its own row whatever removals it holds
-later. The `memory.copy_rule.run` row of a preview or run carries the entry of each
+batch path stores unlabelled, so it names no verdict a labelled row decided. The batch's
+conflict check reads the rows the writer's label scope admits, among them a row of the
+target that carries a removal. When a row it read carries a label, the check also reaches
+the verdict the rows that carry none reach alone (`ConflictResult.unlabelled`). An entry
+whose verdict differs from that one is in neither `merged` nor `rejected_pinned` and
+counted in neither `duplicates` nor `conflicted` (`BulkVerdictPlan.audited`), and so are a
+repeat of it and the conflict its substitution becomes under the review rule or a refused
+retirement. An entry whose verdict the unlabelled rows reach alone is named, a labelled row
+read beside them or not. A reader that lacks the removal is served the batch's row as it
+would be without the labelled row: an entry that landed beside it is named as if it were
+missing, and one it kept from landing as one never sent. An entry it moved from one
+verdict that lands to another is named under neither, so the audit row then differs from
+the one the batch would write without it, as the entry's own stored row does. The writer
+is served its own row whatever removals it holds later. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
 wrote. It carries no candidate's entry: its counts over the source are answered only to a
 reader of the source who holds every removal entry of it ([copy

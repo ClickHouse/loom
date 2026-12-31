@@ -1464,7 +1464,12 @@ async def _bulk_settle_verdicts(
             _settle_results(state, plan)
     # A row a refused retirement flagged holds `conflicted`, as memory.set answers it.
     flagged_keys = {state.key_of.get(i, "") for i in state.flagged} - {""}
-    plan.conflicted += sorted(flagged_keys - set(plan.conflicted))
+    added = sorted(flagged_keys - set(plan.conflicted))
+    plan.conflicted += added
+    # One whose substitution a labelled row decided is left out of the audit row, as a
+    # proposal's is (`stamp_proposals`).
+    apart = {state.key_of.get(i, "") for i in state.flagged & plan.refines_apart}
+    plan.unnamed.update(("conflicted", key) for key in added if key in apart)
     # Merges and identity duplicates reinforce the row that already holds the fact. A
     # restatement is the same fact said again under the same key: the usage fold turns the
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
@@ -2613,16 +2618,15 @@ async def _audit_bulk_write(
     (`audit_label.subject_field`). Best-effort; never fails the write.
 
     The row is listed to every reader of the namespace its rows' labels admit, so it names
-    no verdict reached on a row that carries a label (`BulkVerdictPlan.beside_labelled`),
-    which such a reader may not read: an entry that landed beside such a row is named as
-    if the row were missing, and one it kept from landing as one never sent. Its labels
-    stay those of the rows it wrote, so its writer is served it whatever the writer holds
-    later."""
+    no verdict a row carrying a label decided (`BulkVerdictPlan.audited`), which such a
+    reader may not read: an entry whose verdict the rows every reader reads reach alone is
+    named under it, a row carrying a label read beside them or not, and any other entry is
+    named under none. Its labels stay those of the rows it wrote, so its writer is served
+    it whatever the writer holds later."""
     from server.observability import audit as _audit
 
-    apart = plan.beside_labelled
-    merged = [k for k in plan.merged if k not in apart]
-    rejected = [k for k in plan.rejected_pinned if k not in apart]
+    merged = plan.audited("merged")
+    rejected = plan.audited("rejected_pinned")
     if not memory_rows and not merged and not rejected:
         return
     named = memory_rows[: labels.AUDITED_ENTRIES]
@@ -2643,8 +2647,8 @@ async def _audit_bulk_write(
                 ),
                 "merged": merged[:50],
                 "rejected_pinned": rejected[:50],
-                "duplicates": sum(k not in apart for k in plan.duplicates),
-                "conflicted": sum(k not in apart for k in plan.conflicted),
+                "duplicates": len(plan.audited("duplicates")),
+                "conflicted": len(plan.audited("conflicted")),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
                 # The stored rows' labels, of the rows the subject names.

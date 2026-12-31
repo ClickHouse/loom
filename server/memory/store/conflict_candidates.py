@@ -167,9 +167,9 @@ def _peer_candidates_sql(
 # scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
 # `label_scope.fill`. A row is named with its namespace, as in the pinned peers' join: the
 # label condition can admit a readable shadow beside the target, holding the same identity.
-# Each row's removals are read whatever the condition tests: a verdict reached on a row
-# that carries one is one not every reader of the namespace may be told of
-# (`ConflictResult.read_labelled`).
+# Each row's removals are read whatever the condition tests: a verdict a row that carries
+# one decided is one not every reader of the namespace may be told of
+# (`ConflictResult.unlabelled`).
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,

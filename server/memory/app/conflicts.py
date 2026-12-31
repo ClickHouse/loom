@@ -843,8 +843,9 @@ async def check_on_commit(
     pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
-    verdict was reached on, and `read_labelled` says whether one of them carries a label
-    (`audit_label.label_of`)."""
+    verdict was reached on. When one of them carries a label (`audit_label.label_of`),
+    `unlabelled` holds the verdict the others reach alone, judged with the same namespace
+    values, each read once for both."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -880,8 +881,15 @@ async def check_on_commit(
             )
         rows = await without_erased(org, namespace, rows)
         rows = fact_scope.peers_for(rows, write_scope)
-        result = await _verdict_on(
-            rows,
+        plain = [r for r in rows if audit_label.label_of(r) is None]
+        if len(plain) < len(rows):
+            # Both verdicts below judge with the same allowlist and duplicate threshold.
+            if allowlisted_keys is None:
+                allowlisted_keys = await _allowlisted_keys(org, namespace, memory_key)
+            if resolved_duplicate_threshold is None:
+                resolved_duplicate_threshold = await _resolve_duplicate_threshold(org, namespace)
+        verdict_on = functools.partial(
+            _verdict_on,
             org=org,
             namespace=namespace,
             memory_type=memory_type,
@@ -897,10 +905,11 @@ async def check_on_commit(
             write_tags=write_tags,
             undecided=undecided,
         )
+        result = await verdict_on(rows)
         return dataclasses.replace(
             result,
             read_ids=frozenset(str(r["memory_id"]) for r in rows),
-            read_labelled=any(audit_label.label_of(r) is not None for r in rows),
+            unlabelled=await verdict_on(plain) if len(plain) < len(rows) else None,
         )
 
 
