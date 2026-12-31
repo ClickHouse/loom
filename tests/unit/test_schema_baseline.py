@@ -685,7 +685,7 @@ def test_the_journal_files() -> None:
         "549_sql_views_high_row_tags.sql",
         "550_memory_folds.sql",
         "551_document_draft_label.sql",
-        "550_change_request_labels.sql",
+        "552_change_request_labels.sql",
     ]
 
 
