@@ -2672,7 +2672,7 @@ async def test_a_missing_document_or_one_without_chunks_writes_nothing(monkeypat
 # The refusal of a document stored in the namespace's derived shadow alone: it names the
 # address the run was asked for and nothing of the document's label.
 _STORED_APART = (
-    "'doc.md' is stored apart from o/ns, in its derived shadow, under a label that names "
+    "'doc.md' is stored apart from 'o/ns', in its derived shadow, under a label that names "
     "another namespace or a person, or carries items: a decision is recorded only where "
     "every reader of its namespace may read it, so it is not mined"
 )

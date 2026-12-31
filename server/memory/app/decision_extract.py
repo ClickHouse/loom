@@ -131,7 +131,7 @@ from server.core.background import TaskSet, bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import LoomServerError, PreconditionFailedError
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import is_mirror_name
 from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -1078,9 +1078,10 @@ def _stored_apart_refusal(org: str, namespace: str, uri: str) -> str:
     in the namespace itself (`_label`). It names the address asked for and nothing of the
     label, which no caller was served."""
     return (
-        f"{uri!r} is stored apart from {org}/{namespace}, in its derived shadow, under a "
-        "label that names another namespace or a person, or carries items: a decision is "
-        "recorded only where every reader of its namespace may read it, so it is not mined"
+        f"{uri!r} is stored apart from {quoted_scope(org, namespace)}, in its derived shadow, "
+        "under a label that names another namespace or a person, or carries items: a "
+        "decision is recorded only where every reader of its namespace may read it, so it is "
+        "not mined"
     )
 
 
