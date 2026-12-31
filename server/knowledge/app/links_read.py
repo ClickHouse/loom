@@ -503,8 +503,9 @@ async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
     reader. Nothing of a replacer is served, so the read is private work whose label
     scopes keep nothing on the request (`item_links_read.uncounted`,
     `namespace_labels.judged_apart`), as `serve` reads the replacers. A read that fails
-    ranks no hit as replaced and marks the answer the server's, as `serve` takes a
-    replacer no check judged as hidden: one it could not read may be one a label hides."""
+    ranks no hit as replaced and marks the answer the server's, whatever private work the
+    search runs this in (`fail_closed.keeping_unverified`), as `serve` takes a replacer no
+    check judged as hidden: one it could not read may be one a label hides."""
     ends = (
         ((e["namespace"], e["source_uri"]), (e["target_namespace"], e["target_uri"])) for e in edges
     )
@@ -519,11 +520,12 @@ async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
             rows = await documents.page_documents(org, sorted({r for r, _ in pairs}))
         return {(r["namespace"], r["source_uri"]) for r in rows}
 
-    try:
-        live = await item_links_read.uncounted(live_replacers())
-    except Exception:  # noqa: BLE001 — a replacer the read could not judge ranks no hit as replaced, never fails the search
-        fail_closed.note_answered_unverified()
-        return frozenset()
+    with fail_closed.keeping_unverified():
+        try:
+            live = await item_links_read.uncounted(live_replacers())
+        except Exception:  # noqa: BLE001 — a replacer the read could not judge ranks no hit as replaced, never fails the search
+            fail_closed.note_answered_unverified()
+            return frozenset()
     return frozenset(target for replacer, target in pairs if replacer in live)
 
 
@@ -657,13 +659,14 @@ async def ended(
 async def derived_from(org: str, docs: Sequence[Key]) -> dict[Key, list[DerivedFromOut]]:
     """Each of `docs`' sources on the wire as a read of its marks serves them: a source an
     open part names in the part's state, which only a part has for a source back to the
-    text used. One edges read, then the sources and the open marks of the pages with
-    edges, those the reader may read (`document_marks.open_reads`): a derived shadow's
-    open mark another document left there names that document's part state and
-    revisions."""
+    text used. One edges read, then the sources and the open marks of `docs`, those the
+    reader may read (`document_marks.open_reads`): a derived shadow's open mark another
+    document left there names that document's part state and revisions. The open marks
+    are read whatever edges were found, so whether that read holds the request's store
+    figures back depends on no edge, whose row carries no label."""
     derived = await page_links(org, docs)
     served, held = await asyncio.gather(
-        serve(org, derived), document_marks.open_reads(org, list(derived.declared))
+        serve(org, derived), document_marks.open_reads(org, list(docs))
     )
     return {
         k: derived_from_out(
@@ -688,7 +691,9 @@ async def derived_into(
     read takes a place in a read. Every statement counts in no part of the request
     (`item_links_read.uncounted`): the reads take the keys of pages the reader may not
     read, which decide whether a document reads on and which pages' checks and titles
-    are read."""
+    are read. So each read's checks hold what they note (`link_targets.notes_held`) and
+    give it back for the pages of its live edges up to the one that proves `more`, by
+    address, or for every such page of a document that has none."""
     # Imported here: the item links read reaches this module through its imports.
     from server.knowledge.app import item_links_read
 
@@ -715,7 +720,9 @@ async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, 
                 org, part, kind="derived_from", per_target=each, after=past
             )
             edges = await document_links.edges_at(org, taken, kind="derived_from")
-            for target, page in await _dependants(org, edges):
+            with link_targets.notes_held() as held:
+                found = await _dependants(org, edges)
+            for target, page in found:
                 into[target].append(page)
             for k in part:
                 into[k].sort(key=_address)
@@ -723,6 +730,20 @@ async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, 
                 if len(taken[k]) == each and len(into[k]) <= limit:
                     left.append(k)
                     after[k] = taken[k][-1]
+            # A document's reads take its keys in order from the start, and it reads on
+            # while it holds at most `limit` pages, so the page that proves more,
+            # `into[k][limit]`, is found in its last read. An earlier read gives back the
+            # pages of all its live edges and the last read those up to that one: the same
+            # pages with or without pages the reader may not read. A key whose edge is
+            # gone names no page here.
+            upto = {k: _address(into[k][limit]) for k in part if len(into[k]) > limit}
+            kept: list[Key] = []
+            for e in edges:
+                doc = (e["target_namespace"], e["target_uri"])
+                at = (e["namespace"], e["source_uri"])
+                if doc not in upto or at <= upto[doc]:
+                    kept.append(at)
+            held.give_back(kept)
         wanted, each = left, min(each * 2, document_links.NAMING_MAX)
     return {k: (into[k][:limit], len(into[k]) > limit) for k in docs}
 

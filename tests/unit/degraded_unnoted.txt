@@ -608,7 +608,6 @@ server/knowledge/app/writes.py::_bulk_write::refused::1                         
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/knowledge/app/writes.py::_relabel_held::1                                       write  # the held rows of a document relabelled in place, taken to its new label: the relabelled head stands, the failure is logged, and a row left under its old label keeps its decision from a reader the new label alone admits, whose write screens that value by the policy, so it serves fewer readers, never more
-server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it
 server/knowledge/app/writes.py::_supersede_other_name::1                               write  # the published revision stands; reads resolve the two names by the served document
 server/knowledge/app/writes.py::handle_knowledge_bulk_add_op::gather::1                answer  # a failed entry's error is raised first (`_raise_failed`); what is left is refusals of rows that are committed, one of which the call raises
 server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient._read raises it in _raise_for_status
@@ -865,9 +864,8 @@ server/memory/app/graph_write_marks.py::_end::1                                 
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
 server/memory/app/graph_write_marks.py::track._begin::1                                write
-server/memory/app/handlers.py::_delete_unserved::1                                     write  # the versions that went are judged; the error is raised on after it
-server/memory/app/handlers.py::_delete_unserved::2                                     write  # the summaries' judging: raised on, or logged when the held error goes on in its place
-server/memory/app/handlers.py::_delete_unserved::3                                     write  # a hidden version's removal; the answer must not reveal a hidden version
+server/memory/app/handlers.py::_delete_each_unserved::1                                write  # the versions that went are judged; the error is raised on after it
+server/memory/app/handlers.py::_delete_each_unserved::2                                write  # the summaries' judging, once versions the request is not served went: logged from no request as summaries left unjudged; a held error goes on
 server/memory/app/handlers.py::_key_still_live::1                                      write  # a kept delete's key state: an unread liveness keeps the ledger, record and summaries, as a live shared version does; the tombstone stands
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write
@@ -895,6 +893,7 @@ server/memory/app/kind_status.py::after_erased_user::1                          
 server/memory/app/labels.py::_publishers::1                                            fail_closed  # who could publish a kept row, unread: the write's answer offers no request_publication route, as when no one could; the write stands
 server/memory/app/labels.py::_read_people::1                                           fail_closed  # the target's readers unread count as not all admitted, as readers that cannot all be named do: the write is kept, and one stored labelled answers withheld without kept_in in place of a count
 server/memory/app/labels.py::relabel_in_place::1                                       write  # relabels a row's vectors in place (a declassification, an item re-point): the row's new version stands, and vectors under the old label serve fewer readers
+server/memory/app/labels.py::remove_unserved::1                                        write  # rows the request is not served stay for the key's next write or delete, logged from no request: the answer must not reveal them
 server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
 server/memory/app/labels.py::supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served

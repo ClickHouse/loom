@@ -1877,6 +1877,72 @@ def test_a_failed_read_of_a_procedure_s_row_ends_the_report_phase(
     assert updates == []
 
 
+def test_a_failed_read_of_a_procedure_s_row_ends_the_accept_and_a_repeat_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read of a procedure's row through the accept, over a correction that
+    holds its procedure item applied and the report still to settle. Fails when the
+    accept stores a correction version, updates the report or leaves an audit row for a
+    row the store does not answer for, or ends with another error than the read's; or
+    when the repeat, once the row is read, does not resolve the report on the row
+    version read and store its line in one version that reads `applied`."""
+    from server.knowledge.app import corrections, corrections_apply
+    from server.knowledge.app import reports as reports_app
+    from server.observability import audit
+
+    stored = _stored(_procedure("steps", value=_graph("Ask", "Refund")))
+    stored["resolves"] = ["rep-1"]
+    head = _procedure_row()
+    head.version = 9
+    applied = rules.outcome("steps", rules.ITEM_APPLIED, version=7, memory_key="procedure_refund")
+    applied |= {"revision": 3, "digest": plans.serving_digest(head), "under_test": False}
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1", "version": 4}
+    row |= {"people": ["maria"], "plan_state": rules.PARTLY_APPLIED}
+    row |= {"plan": rules.canonical([stored]), "outcomes": json.dumps([applied])}
+    report = {"report_id": "rep-1", "state": "open", "version": 2, "resolution_revision": ""}
+    report |= {"target_kind": "memory", "target_key": "procedure_refund"}
+    report |= {"agent": "cli", "user_id": "-", "session_id": "-"}
+    down = ["row"]
+    versions: list[int] = []
+    updates: list[tuple[str, int, str]] = []
+    audited: list[str] = []
+
+    async def get(_: Any) -> SimpleNamespace:
+        if down:
+            raise ConnectionError("the store did not answer")
+        return head
+
+    async def reports(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"rep-1": report}
+
+    async def update(body: Any) -> dict[str, Any]:
+        updates.append((body.report_id, body.expected_version, body.resolution_revision))
+        return {"resolution_revision": body.resolution_revision}
+
+    async def write(changed: dict[str, Any], *_: Any, **__: Any) -> None:
+        versions.append(changed["version"])
+
+    async def emit(event_type: str, **_: Any) -> None:
+        audited.append(event_type)
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    monkeypatch.setattr(corrections_apply.report_refs, "readable_reports", reports)
+    monkeypatch.setattr(reports_app, "updated_report", update)
+    monkeypatch.setattr(corrections, "write_version", write)
+    monkeypatch.setattr(audit, "emit", emit)
+    caller = corrections.Caller("human:maria", "maria", True)
+    with pytest.raises(ConnectionError):
+        asyncio.run(corrections_apply._accept(dict(row), caller, 0))
+    assert (versions, updates, audited) == ([], [], [])
+    down.clear()
+    after, _ = asyncio.run(corrections_apply._accept(dict(row), caller, 0))
+    assert (after["plan_state"], versions) == (rules.APPLIED, [5])
+    settled = {"state": "resolved", "resolution_revision": "9", "reason": ""}
+    lines = rules.report_lines(json.loads(after["outcomes"]))
+    assert lines == [{"report_id": "rep-1", "item": "", **settled}]
+    assert (updates, audited) == ([("rep-1", 2, "9")], ["knowledge.reports.update"])
+
+
 def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
     """Fails when the plan read or the accept's resume read of a plan an older build
     stored, whose `procedure` item proposes a graph with a count past the bound, raises
