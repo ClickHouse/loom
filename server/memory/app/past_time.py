@@ -85,7 +85,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.past_time import (
     CHANGE_KINDS,
     Decision,
@@ -177,17 +177,25 @@ class Fence:
     # consolidation wrote.
     users: frozenset[str] = frozenset()
     # A speaker erasure whose decision reach covers the namespace: the extractor's
-    # versions are dropped (the decisions it purges), every other version is served.
+    # versions and typed records are dropped (the decisions it purges), every other
+    # version is served.
     extractor: bool = False
 
+    def drops_writer(self, agent: str, user_id: str, session_id: str) -> bool:
+        """Whether the fence drops everything this writer wrote, its memory keys and its
+        typed records alike: any writer's when the fence covers the namespace, a fenced
+        user's, and the decision extractor's (`EXTRACTOR_WRITER`) when a speaker erasure
+        is unfinished. `record_query._unfenced` is the same rule in SQL."""
+        return (
+            self.whole
+            or user_id.lower() in self.users
+            or (self.extractor and (agent, user_id, session_id) == EXTRACTOR_WRITER)
+        )
+
     def drops(self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId) -> bool:
-        if self.whole:
+        if self.drops_writer(key[0], key[1], key[2]):
             return True
-        if self.extractor and key[:3] == (EXTRACTOR_AGENT, "-", "-"):
-            return True
-        if not self.users:
-            return False
-        return key[1].lower() in self.users or any(
+        return bool(self.users) and any(
             r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows
         )
 
@@ -803,6 +811,44 @@ async def _fence(org: str, namespace: str, started_s: int) -> Fence:
         org, namespace, None, started_s, ledger_reads.LEDGER_CLOCK_MARGIN_S
     )
     return _fence_of(((str(r["scope_type"]), str(r["scope_value"])) for r in rows), namespace)
+
+
+async def unfenced_read[T](
+    org: str,
+    namespace: str,
+    started_s: int,
+    read: Callable[[list[str], bool], Awaitable[T]],
+    *,
+    what: str,
+) -> tuple[T | None, Fence]:
+    """What `read(users, extractor)` answers with the rows of the writers an erasure's
+    fence holds left out in its statement, before any `LIMIT` (`Fence.drops_writer`):
+    those of `users`, lowercased, and with `extractor` the decision extractor's. The fence
+    is that of the erasures unfinished at `started_s`, the request's start, or finished
+    since (`_fence`), read after each statement, so an erasure that started while it ran
+    is seen; when it holds a user or the extractor the statement did not leave out, the
+    statement runs again without them, so their rows take no place on a page and do not
+    count toward whether more follow. Where the statement chooses one row of a line before
+    the term applies, a fenced row gives its line to no other (`past_time_records`). None,
+    with the fence, when the fence covers the namespace. A ledger that fails fails the
+    request, and one that holds something new at each of `_PAGE_READINGS_MAX` readings
+    answers 503, naming `what` was read."""
+    users: frozenset[str] = frozenset()
+    extractor = False
+    for _ in range(_PAGE_READINGS_MAX):
+        answer = await read(sorted(users), extractor)
+        fence = await _fence(org, namespace, started_s)
+        if fence.whole:
+            return None, fence
+        if fence.users <= users and (extractor or not fence.extractor):
+            return answer, fence
+        users |= fence.users
+        extractor |= fence.extractor
+    raise BackendUnavailableError(
+        f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of "
+        f"{what}; retry shortly",
+        operation="erasure_ledger",
+    )
 
 
 # (user_id, erasure_only): the served rows of one user that one refusal scope is probed for.
@@ -1509,7 +1555,7 @@ async def _guarded[K](
         if gone:
             answers = judged(Fence())
     fence, sized = await _fence_and_sizes(org, namespace, started_s, answers)
-    if fence.whole or fence.users:
+    if fence != Fence():
         answers = judged(fence)
     for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)
@@ -2328,9 +2374,17 @@ class HistoryGuard:
     # Per key under a name with a head there, when its current life began: the head's
     # `created_at`, which every version of that life carries.
     life_began: Mapping[NamedKey, datetime] = field(default_factory=dict)
+    # Keys under a name a version of which is labelled `high`, under any name of the key
+    # whose head the request may read (`key_wide`).
+    high: frozenset[NamedKey] = frozenset()
 
     def _key(self, r: HistoryVersion) -> NamedKey:
         return r.namespace, (r.agent, r.user_id, r.session_id, self.memory_key)
+
+    def high_key(self, r: HistoryVersion) -> bool:
+        """A version of `r`'s key is labelled `high`: a revision of it listed without
+        its text is listed without its people tags (`curation.history_row`)."""
+        return self._key(r) in self.high
 
     def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None] | None:
         mark = self.anonymized.get(self._key(r))
@@ -2367,10 +2421,11 @@ async def history_guard(
     the erasure fence and the head check per key under each name (`head_verdict`, the
     test a read by key applies), the retention window per version (`aged_out`,
     likewise), the newest anonymized version, the refusal probe on each text that would
-    be returned, and when each key's current life began under each name. A version is
-    judged by its own name's head and bounds (`ByName`), which carry the key's facts
-    across its readable names (`key_wide`), and every name of a key is hidden where the
-    name of the head a read by key serves is (`_history_heads`)."""
+    be returned, when each key's current life began under each name, and the keys with a
+    version labelled `high`. A version is judged by its own name's head and bounds
+    (`ByName`), which carry the key's facts across its readable names (`key_wide`), and
+    every name of a key is hidden where the name of the head a read by key serves is
+    (`_history_heads`)."""
     if not rows:
         return HistoryGuard(memory_key, frozenset(), {}, frozenset())
     by_key: dict[KeyId, list[HistoryVersion]] = {}
@@ -2393,7 +2448,13 @@ async def history_guard(
         for key, of_key in read.heads.items()
         for name, head in of_key.items()
     }
-    guard = HistoryGuard(memory_key, read.hidden, anonymized, frozenset(), aged, began)
+    high = frozenset(
+        (name, key)
+        for key, of_key in read.bounds.items()
+        for name, bound in of_key.items()
+        if bound.high
+    )
+    guard = HistoryGuard(memory_key, read.hidden, anonymized, frozenset(), aged, began, high)
     # A version at or below its key's newest delete is retained history of a deleted
     # key: only an erasure's refusal withholds it.
     groups: dict[tuple[str, bool], list[HistoryVersion]] = {}

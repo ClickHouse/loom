@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.memory.api.models_decision import DecisionRecordInput
+from server.memory.domain.decision_people import People, PersonRef, to_record
 
 
 def record_input(**over: Any) -> DecisionRecordInput:
@@ -24,3 +25,8 @@ def record_input(**over: Any) -> DecisionRecordInput:
     )
     base.update(over)
     return DecisionRecordInput(**base)
+
+
+def person_ref(name: str) -> str:
+    """The ref the people writer stores for a person named `name` with one person key."""
+    return str(to_record(People(owner=PersonRef(name, ("pk-1",))))["owner_ref"])

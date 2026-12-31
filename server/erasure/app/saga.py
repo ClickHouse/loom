@@ -49,7 +49,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import import_guard, label_reach, owner_notices, speaker_saga
+from server.erasure.app import count_state, import_guard, label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -987,6 +987,11 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
+    # The count state the request recorded, read again now its steps ran and stamped with
+    # this completion: what decides which counts each reader is told.
+    row["detail"] = await count_state.recorded_again(
+        row["detail"], input.org, input.scope_type, input.scope_value, completed_at=completed_at
+    )
     # Before the completed row: a read or the write of the waiting rows that fails here
     # leaves this erasure open, and its next run ends the waits. After that row no run
     # would.

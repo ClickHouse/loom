@@ -372,7 +372,8 @@ async def test_record_query_without_time_field_shape_unchanged(client, me, ch_cl
         str(row[0])
         for row in ch_client.query(
             "SELECT query FROM system.query_log WHERE type = 'QueryFinish' "
-            "AND event_time > now() - INTERVAL 10 MINUTE AND endsWith(log_comment, {rid:String})",
+            "AND event_time > now() - INTERVAL 10 MINUTE "
+            "AND splitByChar(' ', log_comment)[2] = {rid:String}",
             parameters={"rid": r.headers["X-Request-Id"]},
         ).result_rows
     ]

@@ -418,11 +418,11 @@ async def _derived(
         wanted = {w for w in wanted if w[0] != "knowledge" or (w[1], w[2]) in served}
     heads: dict[tuple[str, str, str], store.Head] = {}
     if wanted:
-        params: dict[str, Any] = {}
-        condition = await label_scope.where(
-            params, org=org, targets=sorted({n for _, n, _ in wanted})
-        )
-        heads = await store.heads(org, sorted(wanted), condition, params)
+        targets = sorted({n for _, n, _ in wanted})
+        if memory_refs := sorted(w for w in wanted if w[0] == "memory"):
+            heads |= await _memory_heads(org, memory_refs, targets)
+        if document_refs := sorted(w for w in wanted if w[0] != "memory"):
+            heads |= await _document_heads(org, document_refs, targets)
     # Each head under where its item is stored, a shadow included, not its reference's target.
     titles = dict(zip(heads, await reader.titles(list(heads.values())), strict=True))
     out: dict[tuple[str, str, str], tuple[list[DerivedItem], int]] = {}
@@ -442,6 +442,32 @@ async def _derived(
             )
         out[(r.table, r.namespace, r.id)] = (items, unread)
     return out
+
+
+async def _memory_heads(
+    org: str, refs: Sequence[tuple[str, str, str]], targets: Sequence[str]
+) -> dict[tuple[str, str, str], store.Head]:
+    """The live head of each cited memory of `refs` (`store.heads`), under the request's
+    label scope of `targets` rendered for the memory rows: a memory the caller wrote under a
+    set it reads on its own rows alone (`LabelScope.own_only`) is read, and another writer's
+    of that set is not. No version an open publication request lets in is read: the list
+    reports on a namespace's labelled outputs."""
+    params: dict[str, Any] = {}
+    condition = await label_scope.where(
+        params, org=org, targets=targets, table="loom.memory", requested=False
+    )
+    return await store.heads(org, refs, condition, params)
+
+
+async def _document_heads(
+    org: str, refs: Sequence[tuple[str, str, str]], targets: Sequence[str]
+) -> dict[tuple[str, str, str], store.Head]:
+    """The live head of each cited document of `refs` (`store.heads`), under the request's
+    label scope of `targets`, the scope `_memory_heads` reads, which the request loads once.
+    A document names no writer, so no row is read on the caller's own rows alone."""
+    params: dict[str, Any] = {}
+    condition = await label_scope.where(params, org=org, targets=targets)
+    return await store.heads(org, refs, condition, params)
 
 
 async def _target_counts(input: GovernanceLabelledListInput, reader: Reader) -> LabelledCount:

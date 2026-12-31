@@ -1661,6 +1661,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An erasure's status is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/erasure/app/hold_waits.py", "admin_namespaces", never),
+        # An erasure's receipt is served either way; this picks whether an org admin is
+        # told its counts of the erased namespaces' own rows, and `counts_withheld` says
+        # whether they are.
+        ("server/erasure/app/count_state.py", "_reads_each", never),
         # A hit, a source's card or a namespace's settings are served either way; this
         # picks which of an archive's replacements are named.
         ("server/identity/app/namespace_lifecycle.py", "reaches", never),
