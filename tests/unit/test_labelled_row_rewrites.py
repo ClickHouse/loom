@@ -2586,8 +2586,10 @@ async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kin
     semantic row whose value restates it, after a read of `s`, keeps the held head's type
     (`write._as_held`), after the write was judged by its own: it is judged again
     (`write._judge_kind_again`) and refused 422 `label_too_wide`, cause `record`, with
-    nothing stored. Fails when the decision is stored in the shadow under `s`, apart from
-    its record in the namespace."""
+    nothing stored, saying to move the row to another key: its label joins the source's
+    to what the call read. Fails when the decision is stored in the shadow under `s`,
+    apart from its record in the namespace, or when the text gives a remedy that is
+    refused again."""
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
@@ -2602,6 +2604,10 @@ async def test_a_moves_value_restating_a_held_decision_apart_is_refused_as_a_kin
         await mv.handle_memory_move(_move(value=value))
     detail = refused.value.to_detail()
     assert (detail["cause"], detail["limit"], detail["namespaces"]) == ("record", 0, ["s"])
+    assert detail["message"].endswith(
+        "Nothing was written. A move keeps its source's label whatever the call reads, so "
+        "move the row to another key."
+    )
     assert store.versions == before
     assert {key: _live(store, key) for key in (OLD, NEW)} == live
 

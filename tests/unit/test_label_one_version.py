@@ -36,6 +36,16 @@ from tests.unit.memory_store import MemoryStore, read_both_names, wire_memory_st
 ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
 # How a refusal of a kind's row stored apart says to save the text instead.
 _NO_KIND = "under a type of no kind and without the `decision` tag."
+# What a refusal of a held restatement of a kind's row says to do: it keeps the held row's
+# type whatever type it sends, and a move keeps its source's label whatever the call reads.
+_HELD_REMEDY = (
+    "Nothing was written. Write the key from a call that reads none of the label and is "
+    "served no labelled version of the key."
+)
+_HELD_MOVE_REMEDY = (
+    "Nothing was written. A move keeps its source's label whatever the call reads, so "
+    "move the row to another key."
+)
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 LABELLED = LabelSet(("r1#0",), (), "bot", "agent")
 
@@ -1166,9 +1176,14 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
     memory.bulk_set entry written alone, or memory.move of a labelled fact of the same
     text onto its key) under a label stored apart, keeps the held head's type
     (`_as_held`), after the write was judged by its own: it is judged again, and refused
-    422 `label_too_wide`, cause `record`, with nothing stored. Fails when the restatement
-    is stored in the shadow under the kind's type, beside the person's version and apart
-    from the namespace's record, or when only a decision is judged again."""
+    422 `label_too_wide`, cause `record`, with nothing stored. Its text offers no type of
+    no kind, which the restatement would not keep. It says to write from a call that reads
+    none of the label, which memory.set and memory.pin then store, and for the move, whose
+    row keeps its source's label whatever the call reads, to move the row to another key,
+    which stores it. Fails when the restatement is stored in the shadow under the kind's
+    type, beside the person's version and apart from the namespace's record, when only a
+    decision is judged again, or when the text gives a remedy that is refused again. A bulk
+    entry of no label takes the batch's path, which this store does not hold."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.api.models_move import MemoryMoveInput
@@ -1198,6 +1213,7 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
         (result,) = out.written
         assert result.conflict_verdict == "write_refused"
         assert result.next.startswith("VALIDATION_FAILED")
+        assert result.next.endswith(_HELD_REMEDY)
     else:
         with pytest.raises(LabelTooWideError) as refused:
             if op == "move":
@@ -1210,8 +1226,29 @@ async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_re
                 await handler(_body(value))
         extra = refused.value.extra
         assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, ["r1"])
+        message = refused.value.message
+        assert "r1" in message
+        assert message.endswith(_HELD_MOVE_REMEDY if op == "move" else _HELD_REMEDY)
     assert store.versions == before
     assert list(_live(store)) == [NS]
+    # The way out the text gives.
+    if op == "move":
+        elsewhere = MemoryMoveInput(
+            org=ORG, namespace=NS, agent="a", from_key="moved", to_key="elsewhere"
+        )
+        await move_mod.handle_memory_move(elsewhere)
+        assert list(_live(store, "elsewhere")) == [SHADOW]
+        return
+    if op == "bulk_set":
+        return
+
+    async def read_none(*_a: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "agent")
+
+    monkeypatch.setattr(write, "_write_label", read_none)
+    await handler(_body(value))
+    (head,) = _live(store).values()
+    assert (head["namespace"], head["memory_type"]) == (NS, kind)
 
 
 @pytest.mark.parametrize(
