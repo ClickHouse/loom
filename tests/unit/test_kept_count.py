@@ -756,7 +756,7 @@ async def test_the_kept_list_and_its_reads_check_the_items_of_the_persons_sets_a
 
     watched: list[tuple[tuple[int, ...], Any]] = []
 
-    async def kept_version(org: str, label: Any, *, kept_sets: Any = ()) -> int:
+    async def kept_version(org: str, label: Any, *, kept_sets: Any = (), **kw: Any) -> int:
         watched.append((tuple(kept_sets), per_item_scope.current().checked_sets))
         return 7
 
