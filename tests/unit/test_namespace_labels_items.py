@@ -75,6 +75,8 @@ from server.core.label_scope import (
     Removal,
 )
 from server.core.per_item_scope import BULK_LIMIT, RECALL_LIMIT, Items, PerItemScope, Rows
+from server.identity.app import per_item_limits
+from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app import item_check
 from server.knowledge.store import mirrors as mirrors_repo
 from server.operations.base import Role
@@ -911,6 +913,36 @@ async def test_a_citation_has_the_whole_item_bound_and_leaves_the_requests_memos
     assert not first.items_past_bound
     assert namespace_labels._memo() is request
     assert (request.loaded, request.sets, request.items) == (4, {}, {})
+
+
+async def test_a_citation_reads_the_collection_limits_apart_from_the_request(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check of a cited set's items reads their collection's limits, as `item_check`
+    does under a scope a limit clamps. Fails when that read reaches the request's
+    (`per_item_scope.limits_read`): a later plan of the request would take it and run one
+    statement fewer, or fail on a read that failed in the citation, for a cited row its
+    writer may not read. The request's own plan reads them again."""
+    reads: list[tuple[str, ...]] = []
+
+    async def limits(org: str, collections: Sequence[str], **_: Any) -> dict[str, Any]:
+        reads.append(tuple(collections))
+        return {}
+
+    checked = label_scope._item_check
+    assert checked is not None
+
+    async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
+        await per_item_limits.limits_for(org, ["col"])
+        return await checked(org, items)
+
+    monkeypatch.setattr(namespaces_repo, "per_item_limits", limits)
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+        assert (await _cited(21)).per_item == {SHADOW: frozenset({21})}
+        await per_item_limits.limits_for(ORG, ["col"])
+        assert per_item_scope.limits_read().keys() == {(ORG, "col")}
+    assert reads == [("col",), ("col",)]
 
 
 async def test_cited_sets_past_the_item_bound_refuse_for_good(

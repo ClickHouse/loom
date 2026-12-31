@@ -315,8 +315,11 @@ next check.
 
 ## A change of bucket count
 
-`content_writer.change_buckets` changes a namespace's writer-bucket count while its writers
-are stopped:
+`content_writer.change_buckets` (`loom content buckets`) changes a namespace's writer-bucket
+count while its writers are stopped. Before it stops any, it refuses a count the namespace's
+shard entries cannot take and a namespace with an unfinished
+[move](content-shards.md#moving-a-namespace) (`content_directory.bucket_plan`), as its dry
+run does:
 
 1. It takes every writer lease of the namespace at once, each by a [handover](#leases) on
    request, or after the full wait from a holder that does not answer or whose stop fails,
@@ -328,8 +331,8 @@ are stopped:
    released lease row for each bucket that has none
    (`content_directory.set_writer_buckets`). A document never changes shard: each shard
    entry's first and last key must fall on a bucket edge of both counts
-   (`content_directory.bucket_change`). Only an `active` namespace changes, and only to
-   another count.
+   (`content_directory.bucket_change`). Only an `active` namespace with no unfinished
+   [move](content-shards.md#moving-a-namespace) changes, and only to another count.
 4. Only then does it release the old buckets' leases.
 
 A bucket's next holder starts above every epoch of its namespace on the shard

@@ -110,7 +110,8 @@ async def cached_embed(
     width: a shared-tier row of another width (the same model before a
     `LOOM_EMBEDDING_DIM` change) is not this embedder's vector. `remote` is
     False when `fetch` runs in this process (the local embedder): a call
-    waiting on its flight then waits on Loom's time, not a provider's.
+    waiting on its flight then waits on Loom's time, not a provider's. A `model`
+    of "" caches nothing: an embedding route's verification canaries.
 
     Checks the call's customer first (`server.llm.customer.require`), as
     every model call does before anything is cached: a refused call gets no
@@ -124,7 +125,7 @@ async def cached_embed(
     """
     await customer.require()
     org = cache_org()
-    if not org:
+    if not org or not model:  # no org to scope by, or a model no cache keeps (a canary's)
         _last_tier.set("miss")
         return await fetch(query_text(text)), False
     k = _key(model, text, org)
@@ -278,16 +279,18 @@ def _shared_put(model: str, key: str, text: str, vec: list[float], org: str) -> 
     async def _bg() -> None:
         global shared_errors
         try:
-            from server.core.ch import get_client, set_query_tag
+            from server.core.ch import get_client, set_query_tag, without_quota_key
 
             set_query_tag(PUT_QUERY_TAG)  # detached: no request tag to inherit
-            await get_client().insert(
-                SHARED_TABLE, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
-            )
+            # Every caller's puts share one async-insert buffer: no quota key.
+            with without_quota_key():
+                await get_client().insert(
+                    SHARED_TABLE, [row], settings={"async_insert": 1, "wait_for_async_insert": 0}
+                )
         except Exception:  # noqa: BLE001 — a lost cache write costs one provider call later
             shared_errors += 1
 
-    _SHARED_TASKS.spawn(_bg(), name="embedding-cache-put", detached=True)
+    _SHARED_TASKS.spawn(_bg(), name="embedding-cache-put", keep_keys=True)
 
 
 def clear_for_model_transition() -> None:

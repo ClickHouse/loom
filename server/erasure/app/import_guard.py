@@ -16,6 +16,7 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 # A session delete can hold a message lock that an importer needs in 30 seconds.
+# not a setting: the wait stays under those 30 seconds.
 _WAIT_S = 10
 # A renewing lease has its own thread and client. Keep the assignment stable
 # across builds so an erasure always checks the same key as the writer.

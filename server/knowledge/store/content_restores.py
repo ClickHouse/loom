@@ -22,9 +22,10 @@ from typing import Any, Final
 
 from clickhouse_connect.driver.binding import quote_identifier
 
-from server.core import ch, ch_params, governance_journal, pg
+from server.core import ch, ch_params, content_directory, governance_journal, pg
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain.content_replay import Table, present_columns
+from server.knowledge.store import content_moves
 from server.knowledge.store.embed_queue import QueueRow
 
 # A run's steps, each recorded once finished: its row written, its namespaces `restoring`
@@ -78,16 +79,27 @@ async def open_run(shard: int, org: str) -> Run | None:
 
 
 async def start_run(shard: int, org: str, backup: str, backup_started_at: datetime) -> Run:
-    """A new run's row, at its first step."""
-    row = await pg.fetchrow_in_transaction(
-        f"INSERT INTO loom.content_restores (org, run_id, shard, step, backup, "
-        f"backup_started_at) VALUES ($1, $2, $3, 'started', $4, $5) RETURNING {_COLUMNS}",
-        org,
-        uuid.uuid4(),
-        shard,
-        backup,
-        as_aware_utc(backup_started_at),
-    )
+    """A new run's row, at its first step, written under the shard's lock, so no move flips
+    onto the shard, claims the drop of the source copy of one that flipped onto it, or is
+    set back onto its source copy there, unseen (`content_directory.lock_shard`).
+    ShardRefused when the backup started before the flip of a move onto the shard whose
+    drop was claimed, while its namespace serves from the shard
+    (`content_moves.check_backup`), and for one org's run while a split of its namespaces
+    off the shard waits for its drop's claim (`content_moves.check_no_split`)."""
+    async with pg.transaction() as conn:
+        await content_directory.lock_shard(conn, shard)
+        await content_moves.check_backup(conn, shard, org, backup, backup_started_at)
+        if org:
+            await content_moves.check_no_split(conn, shard, org)
+        row = await conn.fetchrow(
+            f"INSERT INTO loom.content_restores (org, run_id, shard, step, backup, "
+            f"backup_started_at) VALUES ($1, $2, $3, 'started', $4, $5) RETURNING {_COLUMNS}",
+            org,
+            uuid.uuid4(),
+            shard,
+            backup,
+            as_aware_utc(backup_started_at),
+        )
     return _run(row)
 
 
@@ -381,6 +393,20 @@ async def queue_page(
 # -- the deletes of a restore -------------------------------------------------------------
 
 
+async def held_pairs(c: ch.ContentShardClient, tables: Iterable[str]) -> set[tuple[int, int]]:
+    """The (org_id, ns_id) of the rows each of `tables` holds on the shard behind `c`,
+    whether or not a `placement` row names them, but for the shard's own rows at org id 0:
+    the metering worker's hour markers (`content_metering.marker_row`)."""
+    found: set[tuple[int, int]] = set()
+    for table in tables:
+        rows = await c.query_all(
+            f"/* content:restore_held */ SELECT DISTINCT org_id, ns_id FROM {table} "
+            "WHERE org_id != 0"
+        )
+        found.update((int(r["org_id"]), int(r["ns_id"])) for r in rows)
+    return found
+
+
 def delete_sql(table: str, patched: bool) -> str:
     """The delete of every row of some (org_id, ns_id) pairs from `table`; a `patched`
     table's writes a patch part (`content_passes.PATCHED`)."""
@@ -453,6 +479,7 @@ __all__ = [
     "erasures_since",
     "finish",
     "group_indexes",
+    "held_pairs",
     "open_run",
     "present",
     "present_sql",
