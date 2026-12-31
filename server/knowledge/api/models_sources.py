@@ -3688,7 +3688,8 @@ class KnowledgeSourceEntry(BaseModel):
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
         "for good or kept after their document was removed; null when the counts could not "
-        "be read.",
+        "be read, and for a source whose copies carry their uploads' labels when your labels "
+        "may hide one.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
@@ -5640,7 +5641,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     deferred_deletions: dict[str, int] | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
-    # and for a mirrored source.
+    # for a mirrored source, and for a source whose copies carry their uploads' labels to an
+    # admin whose labels may hide one.
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
@@ -5713,7 +5715,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "namespace admins only, null otherwise.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
-    # good or kept after their document was removed.
+    # good or kept after their document was removed. Zero, with `decisions`, for a source
+    # whose copies carry their uploads' labels to a caller whose labels may hide one.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
     # Decisions mined from this source's live documents: those a removal would retire or
     # delete, and those a person stands behind that would stay. Approximate: a row a
@@ -5974,9 +5977,10 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # stay until the hold is released, then are removed. Zero without it.
     documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
-    # True when a removal answers no count: a removal for good of a mirrored source's
-    # documents, whose counts are withheld (the change row keeps it), and any removal of an
-    # assigned source whose copies the caller's labels may hide.
+    # True when a removal answers no count, `documents_pending` and `documents_on_hold`
+    # both zero: a removal for good of a mirrored source's documents, whose counts are
+    # withheld (the change row keeps it), and any removal of an assigned source whose
+    # copies the caller's labels may hide.
     documents_withheld: bool = False
     # With `delete_documents`: the source's change that records the removal, with its
     # reason, requester and the copies it found. '' without it.
@@ -6567,7 +6571,7 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
         description="With a switch: the decisions mined from the source's copies that move "
         "and those that retire and, with a narrowing, the kept decisions with a version that "
         "moves or is stated again, as of this preview and outside `preview_sha256`; null "
-        "otherwise.",
+        "otherwise, and for a narrowing when your labels may hide a row of the namespace.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,

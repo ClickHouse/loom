@@ -69,7 +69,8 @@ from server.knowledge.app import (
     legal_holds_boot,
     writes,
 )
-from server.knowledge.app.removal_audit import address_hmac
+from server.knowledge.app.removal_audit import copies_audited, documents_counted
+from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import (
     MECHANISM_OF_CAUSE,
@@ -716,7 +717,9 @@ async def _audit_retired(
     """One `knowledge.delete` row per source and decision the retirement carried out:
     counts, the keyed hash of each address (`address_hmac`) and how the records say it was
     decided (one that names nothing, its cause's, as its rewrite does), never an address
-    or an unkeyed hash of one."""
+    or an unkeyed hash of one. Of the copies of a source assigned to a worker subject,
+    each stored under its upload's label, the count and the hashes are those a
+    retirement's own row would name (`removal_audit.copies_audited`)."""
 
     def decided(r: Removal) -> tuple[str, str, int, str, str]:
         mechanism = r.mechanism or MECHANISM_OF_CAUSE.get(r.cause, "")
@@ -725,7 +728,11 @@ async def _audit_retired(
     for (name, mechanism, count, digest, profile), rs in groupby(
         sorted(records, key=decided), key=decided
     ):
-        hashes = [address_hmac(org, namespace, r.source_uri) for r in rs]
+        uris = [r.source_uri for r in rs]
+        if any(is_copy_address(uri) for uri in uris):
+            retired = await copies_audited(org, namespace, uris)
+        else:
+            retired = documents_counted(org, namespace, uris)
         await audit.emit(
             "knowledge.delete",
             org=org,
@@ -733,7 +740,6 @@ async def _audit_retired(
             actor=SYNC_WORKER_ACTOR,
             subject={
                 "source_name": name,
-                "documents": len(hashes),
                 "reason": "legal_hold_released",
                 "pass_id": pass_id,
                 **decision_subject(
@@ -742,7 +748,7 @@ async def _audit_retired(
                     listing_digest=digest,
                     profile_digest=profile,
                 ),
-                "address_hmacs": hashes,
+                **retired,
             },
         )
 

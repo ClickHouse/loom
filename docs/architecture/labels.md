@@ -1228,27 +1228,50 @@ write rate and last good passes (`source_passes.counts_shown_to`), the turn's ac
 counts, and a revocation's counts and the legal holds that deferred a copy. Nor can the
 copies a removal leaves be counted for one caller: its retirement takes every copy, hidden
 ones included, in pages in address order until its time runs out, so which served copies
-are left depends on the hidden ones. These go only to a caller whose scope of the namespace
-leaves none of its rows out (`source_passes.every_copy_served`, `LabelScope.leaves_out`),
-so it holds every removal entry a copy can carry. Anyone else, a namespace admin too, is
-answered zeros, empty lists, no holds and no access counts, `progress.scope` `admitted`
-with no figure, and a removal's `documents_pending` 0 with `documents_withheld`, restorable
-or for good; every caller is answered so while the removals cannot be read. A namespace
-admin's role holds no removal entry, so it is no exception. The scope decides before any
-read, from the removal summary, and reads no copy; the request loads it once, and only
-where the namespace holds such a source. The catalogue's card counts every copy, so its
-progress passes no admitted figure for such a source to such a caller.
+are left depends on the hidden ones. The same holds of the copies a legal hold keeps from
+a removal, of the source's retirement records and its newest listing decision, which
+inspect answers an admin in `retirements`, and of the decisions mined from its copies: a
+decision is stored in the namespace itself with the removal entries of the documents it
+was mined from, and the counts take every one. These go only to a caller whose scope of
+the namespace leaves none of its rows out (`source_passes.every_copy_served`,
+`LabelScope.leaves_out`), so it holds every removal entry a copy can carry. Anyone else, a
+namespace admin too, is answered zeros, empty lists, no holds and no access counts,
+`progress.scope` `admitted` with no figure, no `retirements`, zero `cascade` and
+`decisions` in inspect and a null `cascade` in the list, and a removal's
+`documents_pending` and `documents_on_hold` 0 with `documents_withheld`, restorable or for
+good; every caller is answered so while the removals cannot be read. A namespace admin's
+role holds no removal entry, so it is no exception. The scope decides before any read,
+from the removal summary, and reads no copy, record or decision; the request loads it
+once, and only where the namespace holds such a source. The catalogue's card counts every
+copy, so its progress passes no admitted figure for such a source to such a caller.
 
-Two records of a removal for good go to readers whose scopes the request does not hold: its
-audit row, which `audit.list` serves to every reader of the namespace, and the mail to the
-namespace's administrators. Both leave out a namespace assignment's counts wherever the org
-may hold a labelled row (`label_scope.may_hold_labelled_rows`), whatever the caller was
-answered; the handler clears the input's mark (`_pending_withheld`) only where the row may
-count, so a path that skips it records none. A mail still says the source held a copy,
-since a removal that found none sends none, as for a mirror. The receipt a revocation purge
-files in the audit log (`knowledge.source.copies_purged`) still names its counts and holds,
-and each `knowledge.delete` row of a retirement's pages its count and the keyed hashes of
-the addresses it retired; every reader of the namespace reads them.
+A switch preview's narrowing (`decision_narrowing.preview`) answers `decisions` null, its
+counts and its list of affected keys withheld, to a caller whose scope leaves a row of the
+namespace out, decided from that scope before the lineage is read: a decision's key or
+count could be of one the caller is not served, and which versions of a served one move
+depends on the copies it is not served. A caller served every row is answered every
+decision, a sensitive one with no scenario.
+
+The audit rows that count such copies go to every reader of the namespace, whose scopes
+their writer does not hold, and the mail to its administrators. A removal for good's own
+row and its mail leave out a namespace assignment's counts, of copies left and of copies a
+legal hold keeps, wherever the org may hold a labelled row
+(`label_scope.may_hold_labelled_rows`), whatever the caller was answered; the handler
+clears the input's mark (`_pending_withheld`) only where the row may count, so a path that
+skips it records none. A mail still says the source held a copy, since a removal that found
+none sends none, as for a mirror. The `knowledge.delete` row of each page a retirement
+retires, and the one a released legal hold files for the copies it retires, store a null
+`documents` and no `address_hmacs` under the same rule (`removal_audit.copies_audited`):
+the hashes are what `audit.list`'s document check matches, so no reader can confirm a
+guessed address of a hidden copy by them, and none is stored to be cut later. The rule
+reads the org's label state through `namespace_labels`, as the workers child runs it too,
+where no label scope loader is installed. Each is null at write rather than cut per reader
+when `audit.list` serves it, as a removal for good's own row is: a cut on reading would
+have to keep the document check, the export and a snapshot's audit tail from matching or
+serving the stored hashes too. The receipt a revocation purge files in the audit log
+(`knowledge.source.copies_purged`) still names its counts and holds, and so does each
+`knowledge.document.removed`, `.deferred` and `.purged` row a removal for good writes for a
+copy, one a copy; every reader of the namespace reads them.
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

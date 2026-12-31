@@ -1241,7 +1241,12 @@ leg's `knowledge.delete` row names its documents by their keyed hashes in
 `released_hmacs` for those let back in), a `knowledge.document.rewritten` row and an
 `erasure.hold_wait.finished` row (`address_hmac`). A sync's retirement of one document
 outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that names the
-address in `source_uri`, as a person's delete does.
+address in `source_uri`, as a person's delete does. The `knowledge.delete` row of a
+retirement, or of a release, of the copies of a source assigned to a worker subject holds
+a null `documents` and no `address_hmacs` wherever the org may hold a labelled row
+(`removal_audit.copies_audited`): each copy is stored under its upload's label, and every
+reader of the namespace reads the row
+([labels](labels.md#reading-labelled-rows)).
 
 The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON
 `["<org>","<namespace>","<sha256>"]`, where `<sha256>` is the lowercase hex sha256 of the
