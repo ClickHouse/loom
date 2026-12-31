@@ -385,12 +385,18 @@ describe("RepairsPanel", () => {
     ],
     [
       "is past a bound",
-      "The label state of the namespace holds more than one read takes; nothing was planned or written. It is refused again until the organization holds less, or an operator raises LOOM_LABEL_REMOVALS_MAX.",
+      "The label state of the namespace holds more than one read takes; nothing was planned or written. It is refused again until the organization holds less; past its removal-entry bound, an operator can raise LOOM_LABEL_REMOVALS_MAX.",
       false,
     ],
   ])("a rollback preview refused while its label state %s says so once and asks nothing", async (_, message, wait) => {
     // Refused before the rollback ran: `retryable`, though the op is not idempotent.
-    const detail = { message, reason: "label_state_unavailable", retry_after_s: 5, retryable: true };
+    const detail = {
+      message,
+      reason: "label_state_unavailable",
+      retry_after_s: 5,
+      retryable: true,
+      category: "dependency",
+    };
     const refusal = new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message, detail, retryAfter: 5 });
     vi.mocked(api.rollbackNamespace).mockRejectedValueOnce(refusal);
     render(<RepairsPanel />);

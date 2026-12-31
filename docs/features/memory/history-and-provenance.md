@@ -1438,7 +1438,7 @@ version it was written over, and the rollback's audit row names who rolled back
   not read; a row of a set it reads only on the rows it wrote is read when it wrote it.
   The keys of the namespace itself count the same way when a
   [lapsed removal](../../architecture/labels.md#lapsed-removals) the caller does not hold
-  hides some of its rows, or the removals cannot be read: a row that carries the removal
+  hides some of its rows: a row that carries the removal
   is a row the caller does not read. A key whose live row and version at `as_of` the
   caller reads counts as any key does. A key of which it reads one row counts as what it
   sees: under `reinstate` when it reads the version at `as_of` and not the live row, and

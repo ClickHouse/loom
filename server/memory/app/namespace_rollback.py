@@ -12,8 +12,8 @@ the namespace.
 
 A name whose rows the caller may not read whole (`leaves_out`) is planned as the caller sees
 it: the derived shadow always, whose rows are kept by label set, and the namespace itself
-when a removal entry the caller does not hold lapsed there or the removals could not be
-read. The plan and its checks are made of such a name's keys the caller sees change, by
+when a removal entry the caller does not hold lapsed there. The plan and its checks are
+made of such a name's keys the caller sees change, by
 their head and their version as of the instant (`change_rows`, `earliest_version`), and its
 bound of those whose rows it reads whole (`bounded`); the reads that judge the others run as
 private work (`_unseen`). The call writes every key whose head the caller reads: a key whose
@@ -89,9 +89,7 @@ async def leaves_out(org: str, name: str) -> bool:
     """Whether the caller's label scope may leave out rows stored under `name`, one of a
     rollback's names (`LabelScope.leaves_out`): the derived shadow always, and the namespace
     itself when it carries a removal entry the caller does not hold, or the removals could
-    not be read. Such a name is planned by the keys the caller sees change (`change_rows`),
-    and the pass writes its keys whose head the caller does not read (`roll_back_apart`).
-    The answer depends on the caller's scope alone."""
+    not be read. The answer depends on the caller's scope alone."""
     return (await reads_scope(org, name)).leaves_out(name)
 
 
@@ -125,8 +123,8 @@ async def refuse_short_scope(org: str, namespace: str) -> None:
     if scope.summary_unread or scope.capped or scope.items_past_bound:
         raise namespace_labels.LabelSetsPastBound(
             "The label state of the namespace holds more than one read takes; nothing was"
-            " planned or written. It is refused again until the organization holds less, or"
-            " an operator raises LOOM_LABEL_REMOVALS_MAX.",
+            " planned or written. It is refused again until the organization holds less; past"
+            " its removal-entry bound, an operator can raise LOOM_LABEL_REMOVALS_MAX.",
             retryable=True,
         )
 

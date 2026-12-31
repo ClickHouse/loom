@@ -3912,7 +3912,7 @@ history and within one `max_keys` bound, so a reinstated version carries the lab
 stored with and nothing of the caller's reads. What it reports is a read for its caller,
 an administrator included, of each name whose rows the caller may not read whole
 (`namespace_rollback.leaves_out`): the shadow, and the namespace itself where it carries a
-removal entry the caller does not hold, or the removals could not be read. So it is made
+removal entry the caller does not hold. So it is made
 of those names' keys the caller sees change: those whose head and version as of the
 instant its label scope admits, and those of which it admits one row. A row of the
 namespace that carries such a removal counts as a row of the shadow the caller does not
@@ -4067,12 +4067,12 @@ request does not hold; more label sets in the shadow than one read loads (`cappe
 authority, nor one that carries items under ClickHouse; or more sets that carry items, of
 those whose entries the caller holds, than one check takes (`SHADOW_IDS_BOUND_MAX`), or
 more item rows than it loads (`LABEL_ITEM_ROWS_LOADED_MAX`, both `items_past_bound`). Only
-`label_removals_max` is a setting, and the refusal past a bound says so. Under such a
-scope the plan reads a key whose version then is a hidden row as one with no version then
-the caller reads, so it would delete a key that a whole read sets back, and a dry run
-would count it under `remove`. The refusal is decided from the label state alone, before
-any memory row is read: rows the caller does not read move it only by the label sets they
-add to a bound's count.
+`label_removals_max` is a setting, and the refusal past a bound names it for that bound
+alone. Under such a scope the plan reads a key whose version then is a hidden row as one
+with no version then the caller reads, so it would delete a key that a whole read sets
+back, and a dry run would count it under `remove`. The refusal is decided from the label
+state alone, before any memory row is read: rows the caller does not read move it only by
+the label sets they add to a bound's count.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
