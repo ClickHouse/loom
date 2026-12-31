@@ -19,7 +19,8 @@ what an audience withheld for their label read those rows alone (`label.withheld
 shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`).
+(`label.kept.memory_repo.past_time`). A source's held list and its count keep each held
+row by its document's newest row (`label.held_rows`).
 """
 
 from __future__ import annotations
@@ -456,6 +457,18 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
 
 
+async def _held_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A page of a source's held list and the held values' count, each keeping a held row
+    by its document's newest row under a scope that leaves rows of the namespace out
+    (`held_items._label_admitted_term`). A page's position is a parameter, so a page after
+    one renders the same statement."""
+    from server.knowledge.store import held_items
+
+    scope = label_for((NS,))
+    await held_items.listed(ORG, NS, "handbook", ("", ""), limit=201, scope=scope, ch=ch)
+    await held_items.held_counts(ORG, NS, ["handbook", "wiki"], cap=201, scope=scope, ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -568,6 +581,14 @@ def cases() -> list[Case]:
             _under_forms(past.drive),
             {**past.axes, "label": ("kept",)},
             past.rows,
+        )
+    )
+    out.append(
+        Case(
+            "label.held_rows",
+            "server.knowledge.store.held_items",
+            _under_forms(_held_rows),
+            {"label": FORMS},
         )
     )
     return out

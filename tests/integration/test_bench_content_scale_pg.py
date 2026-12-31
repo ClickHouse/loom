@@ -16,17 +16,21 @@ server's int8 score with the queries sent as a table larger than a form field ho
 reader's top 10 from it by the server's bitmap scoring as the exact top 10 over the
 documents the reader reads, and its records over its own lists; and a slice grown since its
 training, short of the retraining growth, trained by its writer on the rows it holds at the
-harness's call (`hosted.trained_at_rows`). And rung H2's legs
-(`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and a
-neighbour org's spread over both, the neighbour holding the first documents the load writes
-and no others; the org leg's whole-org searches reaching both shards complete, each with its
-candidate statements' CPU from every replica's query log; and the latency leg's searches at
-a rate, each answer complete, with the search service's replicas counted and its busiest
-replica's CPU a second read from every replica's metric log, then the victim's beside the
-neighbour's load in a process of its own."""
+harness's call (`hosted.trained_at_rows`). Rung L's writer, as its process runs it, timing
+each of its writes of one document beside its batches, and the writer's six steps within it
+in the order the write chain gate names them, its upserts landing as new versions over the
+live ones, and its readers' warm gets by address of the documents they read, both sections
+read by `judge` as measured. And rung H2's legs (`bench/content_scale_hosted.py`) on the two
+pooled shards: the ladder's namespaces and a neighbour org's spread over both, the neighbour
+holding the first documents the load writes and no others; the org leg's whole-org searches
+reaching both shards complete, each with its candidate statements' CPU from every replica's
+query log; and the latency leg's searches at a rate, each answer complete, with the search
+service's replicas counted and its busiest replica's CPU a second read from every replica's
+metric log, then the victim's beside the neighbour's load in a process of its own."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 
@@ -44,7 +48,8 @@ from bench import content_scale_slices as slices
 from server.core import ch, content_directory, rmt_carry
 from server.knowledge.app import content_search
 from server.knowledge.app import content_writer as cw
-from server.knowledge.store import vector_codes
+from server.knowledge.domain.content_seal import doc_address
+from server.knowledge.store import shard_writes, vector_codes
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration._content_shards import Shards, settle_term_changes, writer_shards
@@ -305,6 +310,77 @@ async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
     after = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
     assert after.generation > before.generation
     assert after.rows == rows
+
+
+async def test_rung_ls_writer_times_its_chain_and_its_readers_gets_and_judge_reads_both(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-chain"))
+    first = load.NAMESPACES[0]
+    entries = await load.place(shards.pooled[0], (first, run.INGEST))
+    spec = corpus.Spec(seed=5, dims=load.width(entries[first]), topics=8, words=20)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    # The first namespace's documents, as the run deals them.
+    docs = [d for d in corpus.documents(spec, 0, DOCUMENTS) if load.namespace_of(d.index) == first]
+    assert (await load.write_batch(entries[first], docs, layout)).refused == 0
+
+    # The writer as its process runs it: batches of 4, and beside them four timed pairs.
+    batches, pairs = 8, 4
+    job = run.Ingest(spec, layout, DOCUMENTS, 1000.0, 4, 2)
+    told: list[run.Told] = []
+    done = asyncio.Event()
+
+    def tell(t: run.Told) -> None:
+        told.append(t)
+        if sum(isinstance(x, run.BatchLanded) for x in told) >= batches:
+            done.set()
+
+    ingest = entries[run.INGEST]
+    with run.timed_chain(tell):
+        task = asyncio.create_task(run.ingest(ingest, job, tell))
+        await asyncio.gather(*(run.timed_pair(ingest, job, j) for j in range(pairs)))
+        await asyncio.wait_for(done.wait(), 120)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    landed = [t for t in told if isinstance(t, run.BatchLanded)]
+    assert all(b.documents == job.batch for b in landed)
+    # The timed writes alone were timed, each running the writer's six steps in the order
+    # the gate names them.
+    timed = [t for t in told if isinstance(t, run.ChainTimed)]
+    assert sorted(t.kind for t in timed) == ["add"] * pairs + ["upsert"] * pairs
+    for t in timed:
+        assert [s.step for s in t.steps] == list(gates.WRITE_STEPS), t
+        assert all(s.ms > 0 for s in t.steps)
+        assert t.ms >= sum(s.ms for s in t.steps)
+    # Each upsert wrote a new version over the live one: revision 2 live, 1 superseded.
+    client = await content_directory.writer_client(ingest.shard_of_bucket(0))
+    first = job.start + run.TIMED_PAST
+    keys = [doc_address(corpus.uri_of(first + 2 * j)) for j in range(pairs)]
+    heads = await shard_writes.heads_of(client, ingest.org_id, ingest.ns_id, keys)
+    assert sorted((h.state, h.revision) for h in heads) == sorted(
+        [("live", 2), ("superseded", 1)] * pairs
+    )
+
+    gets = await run.timed_gets(layout, {1.0: None, 0.01: [1]}, seed=0)
+
+    readable = {1.0: (None, *range(GROUPS)), 0.01: (None, 1)}
+    for row in gets:
+        want = [d for d in docs if layout.group_of(d.index) in readable[row["share"]]]
+        assert row["count"] == len(want) > 0
+        assert 0 < row["p50_ms"] <= row["p99_ms"]
+    results = {"write_chain": run.chain_section(timed), "get": gets}
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["L"], results, gates.Model())}
+    for gate in ("write_chain", "get"):
+        assert "not measured" not in {c.detail for c in found[gate].checks}, found[gate]
+    checks = {c.name: c for c in found["write_chain"].checks}
+    assert checks["the log first"].verdict == "pass"
+    assert {checks[f"step {s}"].verdict for s in gates.WRITE_STEPS} == {"pass"}
+    for kind in gates.WRITE_KINDS:
+        assert checks[f"{kind} p99"].detail.endswith(f"over {pairs} writes")
+    assert {c.name for c in found["get"].checks} == {
+        f"get p99 at f = {s:g}" for s in gates.GET_SHARES
+    }
 
 
 async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(

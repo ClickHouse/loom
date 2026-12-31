@@ -3413,11 +3413,16 @@ shadow. A curator draft's promotion and rewrite store a `semantic` row only wher
 reviewer is served no live row, so they store no kind's row. Such a row pairs with no
 record: the key's records stay paired with its target versions, so a redaction of the target
 version a record was written with purges the record even while the row in the shadow states
-its text. A rename of a row of another type, or a labelled `memory.set` of another type over
-a kind's key, stores that row in the shadow, where it pairs with no record, and the target's
-records stay paired with the target's versions. So a record is paired with the key's
-versions under the target alone. One call stamps the row and then the record, and only a
-live version stamps one: a tombstone, a pin, a touch or an entity pass copies a head without
+its text. A write of a row of another type through a `memory.set` path, a rename and a
+copy (`memory.copy_to`, `memory.cross_promote`) included, whose label is stored apart
+and that would supersede a kind's row of the namespace at its key that the caller
+reads is refused the same, naming the label's namespaces (`labels.retires_kind_row`);
+a kept row supersedes none. A kind's row the caller does not read is not judged,
+so the refusal says nothing of it: such a write stores its row in the shadow, where
+it pairs with no record, and supersedes that row, whose records stay paired with
+the target's versions. So a record is paired with the key's versions under the
+target alone. One call stamps the row and then the record, and only a live version
+stamps one: a tombstone, a pin, a touch or an entity pass copies a head without
 a record. A record goes with the newest live version at or before its first stamp whose
 `content_sha256` its statement has (built as `decision.record` builds the row's text from
 the same fields), or whose row has no content hash, so a record that lands late, after the
@@ -3868,7 +3873,10 @@ record rather than the earlier run's. A caller with a principal reads a namespac
 namespace-list or user erasure's receipt without these counts, and every reader a session
 erasure's (`receipts.counts_withheld`, [counts
 withheld](../features/memory/retention-and-erasure.md#counts-withheld)): they count rows
-not every reader is served. An abandoned row keeps its last run's record,
+not every reader is served. A completed namespace or namespace-list erasure still tells an
+org admin the counts of the erased namespaces' own rows where the state its run recorded
+shows none of them could be hidden from the admin ([erasure
+receipts](labels.md#erasure-receipts)). An abandoned row keeps its last run's record,
 restamped, when the record carries that run's end; a record a build N-1 run kept is
 dropped. A resumed saga re-runs the owning step of any table the last census found rows
 in, and always re-runs `verify.residue` and, for a user, `document_people.scrub`, which
