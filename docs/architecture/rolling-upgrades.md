@@ -30488,12 +30488,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), the
       mail guard's person stores (`mail_guard.facts_for`), the addresses an admin mail
       goes to (`namespaces.login_emails`), under ClickHouse-only the contact rows of
-      `admin.users` (`admin_users._contacts`), the principal check's statement for
-      `person.export` (`aliases.held_by_loom_principal`; its head reads stay counted under
-      the Postgres authority) and, under ClickHouse-only, `person.remove`'s read of the
-      links of the account it releases (`sso_links.forget_account`) and the reads before a
-      link write (`sso_links._write`: the email's newest version and, with a journal
-      store, the written links' stored rows, read by key; the writes stay counted). Under
+      `admin.users` (`admin_users._contacts`), the principal check's statement for an
+      org-wide `person.export` (`aliases.held_by_loom_principal`; its head reads stay
+      counted under the Postgres authority) and, under ClickHouse-only, `person.remove`'s
+      read of the links of the account it releases (`sso_links.forget_account`) and the
+      reads before a link write (`sso_links._write`: the email's newest version and, with
+      a journal store, the written links' stored rows, read by key; the writes stay
+      counted). Under
       ClickHouse-only a read of accounts or aliases takes in every account or alias of the
       org; a grant fold's statement also reads the namespace's grants, and the principal
       check the org's ledger; a read that checks a verified email, joins a link or reads a
