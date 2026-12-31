@@ -34301,7 +34301,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_instructions_plan.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1270. **Under the Postgres authority a read made for a caller waits only for the revisions
+1303. **Under the Postgres authority a read made for a caller waits only for the revisions
       its label scope admits** (no migration, no setting, no wire field; no stored row
       changes shape). On N a read of ClickHouse that waits for publication for a caller
       (`memory.list`, `memory.history`, a past-time read, `memory.search_trace`, a search
