@@ -1168,12 +1168,14 @@ It normally shows up to two matching `lines` of at most 120 characters each.
   can show the other method's body in its own place. Both must have the same
   receiver type and path. When there is room, the helper's `reason` also gives
   the caller and line of the call.
-- For a Python spelling such as `client.message`, Loom can follow explicit
-  imports through up to two package initializers to a function already on the
-  page. It checks the package files and definition against the indexed commit
-  in the local mirror. This check needs a whole-repository index and an
-  unfiltered search. A wildcard, conflicting binding or unavailable source
-  leaves the ordinary matches in place.
+- For Python names such as `client.message` and `client.Queue.message`, Loom
+  can follow explicit imports through up to two package initializers to a
+  function or method already on the page. For a method it checks that the
+  imported class declares the method itself. The class and method must have
+  no decorators. This checks static declarations and cannot predict runtime
+  changes. Loom checks the files against the indexed commit in the local
+  mirror. This needs a whole-repository index and an unfiltered search.
+  A wildcard, conflicting binding or unavailable source keeps the ordinary matches.
 - This choice fits within the ordinary page's estimated cost. It applies only
   with a finite budget, one namespace in the results and no `cursor` or `bodies`
   option. `LOOM_CODE_SEARCH_PLACES_SOURCE_MAX_LINES` caps both forms of extra source.
