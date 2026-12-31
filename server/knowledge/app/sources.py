@@ -3097,10 +3097,32 @@ async def registered_source_ids(org: str, namespace: str, kind: str, *, limit: i
     return await store.registered_source_ids(org, namespace, kind, limit=limit)
 
 
-async def document_address(org: str, namespace: str, value: str) -> str | None:
-    """The address of the stored document `value` names (`document_addresses_in`); None
-    when it names none."""
-    return (await document_addresses_in(org, namespace, [value]))[value]
+async def document_address(
+    org: str, namespace: str, value: str, *, scope: LabelScope | None = None
+) -> str | None:
+    """The address of the stored document `value` names (`document_addresses_in`, a form
+    the label scope `scope` leaves out holding nothing); None when it names none."""
+    return (await document_addresses_in(org, namespace, [value], scope=scope))[value]
+
+
+async def document_address_forms(
+    org: str, namespace: str, values: Sequence[str], *, src: KnowledgeSource | None = None
+) -> dict[str, list[str]]:
+    """For each of `values`, keyed as given, the addresses it may name a document of the
+    namespace by, most likely first, each once (`source_links.document_addresses`; with
+    `src`, as `src` stores its copy). Read from the text and the namespace's Slack team
+    ids, one read of them only when a value is a Slack message link, and from no
+    document, so what is stored at any form changes nothing."""
+    teams = await slack_team_ids(org, namespace) if any(map(is_slack_message_link, values)) else ()
+    return {
+        v: list(
+            dict.fromkeys(
+                domain.stored_uri(src, a) if src is not None else a
+                for a in document_addresses(v, slack_team_ids=teams)
+            )
+        )
+        for v in values
+    }
 
 
 async def document_addresses_in(
@@ -3113,7 +3135,7 @@ async def document_addresses_in(
 ) -> dict[str, str | None]:
     """For each of `values`, keyed as given, the address of the stored document of the
     namespace it names, live or a tombstone still in its restore window: the first of
-    its `source_links.document_addresses` that is one, else None. One value names one
+    its forms (`document_address_forms`) that is one, else None. One value names one
     document, and its forms come most likely first (the thread a Slack link points at
     before its channel-day). With `src`, each form is read as `src` stores its copy
     (`domain.stored_uri`: a mirrored source's, in its mirror, with its suffix). With
@@ -3126,16 +3148,7 @@ async def document_addresses_in(
     # in-body: restore's own imports reach this module
     from server.knowledge.app import restore
 
-    teams = await slack_team_ids(org, namespace) if any(map(is_slack_message_link, values)) else ()
-    candidates = {
-        v: list(
-            dict.fromkeys(
-                domain.stored_uri(src, a) if src is not None else a
-                for a in document_addresses(v, slack_team_ids=teams)
-            )
-        )
-        for v in values
-    }
+    candidates = await document_address_forms(org, namespace, values, src=src)
     addresses = sorted({a for found in candidates.values() for a in found})
     heads = await document_state.head_facts(org, namespace, addresses)
     hidden: set[str] = set()

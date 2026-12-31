@@ -3727,12 +3727,13 @@ erasure whose decision reach covers the namespace the rows the decision extracto
 under its agent with no user and no session (`Fence.drops_writer`), its memory keys and its
 typed records alike. A record's versions all carry its writer, so `memory.record.history`
 drops them all, and what it counts for an audience, by that writer. A conflict row is
-served only when neither record it quotes is left out, and the conflict read sends its
-statement again with those records left out when the ledger names an erasure it did not
-leave out, so its page and `truncated` hold none of them. The speaker saga purges the
-extractor's decisions that quote the person, with their records and conflict rows
-(`speaker.decisions`), and the fence names no person, so it leaves out every row the
-extractor wrote in the namespace until the saga ends.
+served only when neither record it quotes is left out. The conflict read and a record
+query at a past time leave those records out in their statement, before its `LIMIT`, and
+send it again when the ledger read after it names an erasure it did not leave out
+(`past_time.unfenced_read`), so their page and `truncated` hold none of them. The speaker
+saga purges the extractor's decisions that quote the person, with their records and
+conflict rows (`speaker.decisions`), and the fence names no person, so it leaves out every
+row the extractor wrote in the namespace until the saga ends.
 
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces

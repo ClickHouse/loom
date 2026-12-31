@@ -7121,10 +7121,12 @@ async def _audit_batch(
     batch: KnowledgeBulkAddInput, out: KnowledgeBulkAddOutput, found: Sequence[LabelSet]
 ) -> None:
     """The one audit row of the entries of `batch` (each labelled `found`) the batch path
-    stored, published or held as a draft, as memory.bulk_set leaves for its batch: their
-    addresses and revisions, the writer rule and kind and, by address, the other label
-    fields of each entry whose label is not computed from the writer's reads alone
-    (`labels.bulk_audit_fields`). None when it stored nothing."""
+    stored, published or held as a draft, as memory.bulk_set leaves for its batch: the
+    addresses and revisions of the first `labels.AUDITED_ENTRIES` of them, the writer rule
+    and kind and, by address, the other label fields of each of those whose label is not
+    computed from the writer's reads alone (`labels.bulk_audit_fields`), and the labels
+    the request noted at the address of every one it counts (`audit_label.noted_labels`),
+    so the row is served only to a reader of each. None when it stored nothing."""
     revisions = {
         o.source_uri: o.revision for o in out.outcomes or () if o.written or o.outcome == "draft"
     }
@@ -7134,17 +7136,21 @@ async def _audit_batch(
     if not stored:
         return
     named = stored[: write_labels.AUDITED_ENTRIES]
+    subject: dict[str, Any] = {
+        "count": len(stored),
+        "source_uris": [e.source_uri for e, _ in named],
+        "revisions": [revisions[e.source_uri] for e, _ in named],
+        **write_labels.bulk_audit_fields([(e.source_uri, f) for e, f in named]),
+    }
+    # The labels noted at every address `count` counts, named or not.
+    every = {**subject, "source_uris": [e.source_uri for e, _ in stored]}
+    subject[audit_label.FIELD] = audit_label.noted_labels(batch.org, batch.namespace, every)
     await audit.emit(
         event_type=KNOWLEDGE_BULK_ADD,
         org=batch.org,
         namespace=batch.namespace,
         actor=writer_actor() or "-",
-        subject={
-            "count": len(stored),
-            "source_uris": [e.source_uri for e, _ in named],
-            "revisions": [revisions[e.source_uri] for e, _ in named],
-            **write_labels.bulk_audit_fields([(e.source_uri, f) for e, f in named]),
-        },
+        subject=subject,
     )
 
 

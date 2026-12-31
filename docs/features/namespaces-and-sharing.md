@@ -3590,7 +3590,9 @@ the rows that carry entities, its documents and records (the `available` of `con
 `graph`, `documents` and `records`), the rows this agent wrote that are documents or
 checkpoints, its writes marked duplicates after their answer, the credited keys no live row
 answers, and the length of the most read key's value. A reader from whom a teammate's
-private notes are hidden is told the counts of a namespace without them. These counts and
+private notes are hidden is told the counts of a namespace without them. A record counts
+only while the caller reads its writer's memory row: one whose writer's row took a removal
+the caller does not hold after the record was written is not counted. These counts and
 the repository count are the token's for one audience: its audience claim on every call
 when it holds one, else the audience its request reads for (the `audience` it sends or the
 person a bot reads for), so one token is told each audience's counts apart. When a claim

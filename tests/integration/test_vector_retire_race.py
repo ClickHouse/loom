@@ -330,6 +330,8 @@ async def _orphan_and_reconcile(ch: Any, ns: str, key: str, monkeypatch: Any) ->
         ch=ch,
     )
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
+    # A pass takes keys in org order: other tests' orphans must not fill it before this one.
+    monkeypatch.setattr(settings, "orphan_vector_reconcile_max_keys_per_pass", 100_000)
     await asyncio.sleep(1.1)  # the scan takes vectors created before now()
     res = await orphan_vector_reconcile.run_pass(ch=ch)
     assert res.errors == [] and res.embeddings_healed >= 1

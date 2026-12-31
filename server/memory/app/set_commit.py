@@ -163,6 +163,12 @@ def count_write(outcome: str) -> None:
     successful POST, so a namespace that has stopped learning anything new
     is indistinguishable from one that is ingesting steadily.
 
+    Those are the shapes of a write that waits for its verdict. One that
+    answers before it (`set_after_answer.judge_after_answer`) has stored
+    its row and counts `created` or `updated`, unless its verdict lands a
+    status on that row: a canonical-form match then counts `duplicate`, not
+    `merged`, and a row close to a pinned one `conflicted`, not `rejected`.
+
     `error` also counts a bulk entry never sent, since an earlier entry of its
     key or the batch before it failed (`bulk_labels`), and one of a batch whose
     commit's answer was lost, which may be stored.
