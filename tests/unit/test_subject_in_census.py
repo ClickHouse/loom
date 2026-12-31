@@ -1598,8 +1598,8 @@ def _request_tokens(fn: ast.AST) -> set[str]:
 def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
     """`file::function:line` of each `subject_in(<token>, org)` of the request's token
     (`current_auth()`) that is `context.caller_in(org)` written out: as a branch of a
-    conditional whose test reads the token, or in a function that reads the token for
-    nothing but whether it names a subject."""
+    conditional expression (`x if <test> else y`) whose test reads the token only to check
+    it is there, or in a function that reads it for nothing else."""
     found = []
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name == "caller_in":
@@ -1622,20 +1622,21 @@ def _hand_spelled_callers(tree: ast.AST, rel: str) -> list[str]:
                 and call.args[0] is u
             ]
             if spelled and (
-                any(_branch_on(call, token, parent[call]) for call in spelled)
+                any(_branch_on(call, token, parent) for call in spelled)
                 or all(_names_only(u, parent[u]) for u in uses)
             ):
                 found.append(f"{rel}::{fn.name}:{spelled[0].lineno}")
     return found
 
 
-def _branch_on(call: ast.Call, token: str, parent: ast.AST) -> bool:
-    """Whether `call` is a branch of `... if <test> else ...` whose test reads `token`."""
-    return (
-        isinstance(parent, ast.IfExp)
-        and call is not parent.test
-        and any(isinstance(n, ast.Name) and n.id == token for n in ast.walk(parent.test))
-    )
+def _branch_on(call: ast.Call, token: str, parent: dict[ast.AST, ast.AST]) -> bool:
+    """Whether `call` is a branch of `... if <test> else ...` whose test reads `token` only
+    to check it is there, and reads no other name."""
+    cond = parent[call]
+    if not isinstance(cond, ast.IfExp) or call is cond.test:
+        return False
+    names = [n for n in ast.walk(cond.test) if isinstance(n, ast.Name)]
+    return bool(names) and all(n.id == token and _names_only(n, parent[n]) for n in names)
 
 
 def _names_only(use: ast.Name, parent: ast.AST) -> bool:
@@ -1680,6 +1681,16 @@ def _names_only(use: ast.Name, parent: ast.AST) -> bool:
             False,
         ),
         ('return subject_in(auth, org) if auth is not None else ""', False),
+        (
+            "auth = current_auth()\n"
+            "return subject_in(auth, org) if auth.is_service_account else person_behind(auth, org)",
+            False,
+        ),
+        (
+            "auth = current_auth()\nx = auth.roles\n"
+            'return subject_in(auth, org) if auth is not None and wants else ""',
+            False,
+        ),
     ],
 )
 def test_the_census_sees_the_request_caller_spelled_by_hand(body: str, by_hand: bool) -> None:
@@ -1690,11 +1701,12 @@ def test_the_census_sees_the_request_caller_spelled_by_hand(body: str, by_hand: 
 
 def test_the_request_caller_in_an_org_is_spelled_by_caller_in_alone() -> None:
     """Fails on `context.caller_in(org)` written out by hand (`_hand_spelled_callers`), so
-    how an operator is named in another org is decided in one place. A conditional on the
-    request's token with `subject_in(<token>, org)` in a branch is always
-    `caller_in(org) or <fallback>`, and so is the caller of a function that reads the token
-    only to check it is there. Any other function spells the caller from the token it
-    holds."""
+    how an operator is named in another org is decided in one place. A conditional
+    expression (`x if <test> else y`) whose test only checks that the request's token is
+    there, with `subject_in(<token>, org)` in a branch, is always
+    `caller_in(org) or <fallback>`, and the caller in a function that reads the token only
+    to check it is there is always `caller_in(org)`. Any other function spells the caller
+    from the token it holds."""
     found = [
         site
         for path in sorted((ROOT / "server").rglob("*.py"))
