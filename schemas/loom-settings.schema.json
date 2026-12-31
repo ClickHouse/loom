@@ -3553,6 +3553,38 @@
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
         },
+        "content_move_check_attempts": {
+          "default": 3,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The times a move copies an insert-time range again when its check still finds source rows the target lacks; past them the run stops and a run started again goes on from its last finished step. Read at each range."
+        },
+        "content_move_native_port": {
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The native protocol port a move's copy reads the source shard's writer service at, when the target's is another service; 0 derives it from the service's HTTP port, 9440 for 8443 (TLS) and 9000 otherwise. Read at each move."
+        },
+        "content_move_postings_rows": {
+          "default": 20000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The `postings` rows of a content namespace a move copies in one statement, a range in the order of their key that ends at the key the source reads that many rows on: the copy holds the hash of each target row of its range in memory, about 16 bytes a row. Read at each range; the default is an estimate."
+        },
+        "content_move_range_seconds": {
+          "default": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "The insert-time span of a content namespace's rows a move copies and checks in one statement a table, from the source shard to the target (docs/architecture/content-shards.md#moving-a-namespace). Read at each range; the default is an estimate."
+        },
+        "content_move_statement_seconds": {
+          "default": 3600,
+          "minimum": 10,
+          "type": "integer",
+          "description": "The deadline of each statement of a content namespace's move: a range's copy or check, the read of where a postings range ends, a whole table's copy. Read at each statement; the default is an estimate."
+        },
         "content_org_lists_state_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,

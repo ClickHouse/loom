@@ -1339,7 +1339,10 @@ their due time and the commit's return, then every 25 ms for two lane passes, wi
 lane usually sends them, and then twice as long after each read, up to a pass, until they
 owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
-started.
+started. A write that answered at its commit and waits for its publication later (its
+edges, a graph fence, the step after a `memory.set` answer) reads the same way, from 25 ms
+after its deliveries come due, or at once when that time has passed
+(`pg_publish.own_write_published`).
 
 A caller told not to repeat a write must not lose what follows it, so an op that answers
 `PUBLICATION_PENDING` does its other work first:
@@ -1647,7 +1650,8 @@ sections from ClickHouse with no barrier.
 
 An ordinary new memory also answers before its embed and its conflict verdict: its row is
 committed owing its search document, with no vectors staged, and the step after its answer
-embeds it, stores its search document once the lanes published the row, then judges it.
+embeds it while it waits for the lanes to publish the row, stores its search document, then
+judges it.
 `memory.get` by key serves the committed head at once, and `memory.search` finds the row
 once its document is stored. Until then the delivery owes that document with no vectors
 staged, which its commit marks on the delivery (`vectors_follow`). No wait waits for it:
@@ -1661,6 +1665,11 @@ passes the delivery, and the search overlay leaves it out of its gap, since it h
 to score it by, so a search neither waits for it nor counts it toward the overlay's cap;
 until then both read it as any delivery owing its row. A row whose step never ran gets the
 stub the lanes send 2 s after its commit, which the embedding worker fills, with no verdict.
+A write over a key whose live head under the row's name its caller is not served
+([labels](labels.md#one-current-version-per-key)) takes this path too: once the lanes
+published its row, the gap leaves its delivery out and the head's document would serve the
+replaced value, so once the row is published its step stores a stub of the row's document
+over the head's, beside its embed and as private work, before the row's document.
 A verdict lands through commits over the heads it read, so one whose row or peer another
 write changed first is not landed, and counts as a failed step ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
