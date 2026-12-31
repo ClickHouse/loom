@@ -1546,7 +1546,9 @@ async def test_a_checkpoint_killed_after_the_insert_is_resumed_by_its_retry(
 
 @pytest.mark.skipif(pg.enabled(), reason="counts the ClickHouse statements of a get")
 async def test_get_at_the_reference_bound_issues_a_fixed_number_of_reads(team: _Team) -> None:
-    ann = team.token("ann", "writer")
+    # The reads of the correction and its reports are the request's own for a caller who
+    # administers the namespace; another's are private work, which the log names by op alone.
+    mia = team.token("mia", "admin")
 
     def refs(n: int, tag: str) -> list[dict[str, Any]]:
         """`n` stored references, a third of each kind the get reads in one statement."""
@@ -1580,8 +1582,8 @@ async def test_get_at_the_reference_bound_issues_a_fixed_number_of_reads(team: _
     )
     await _corrections.insert(row)
     # The namespace's first call also probes every table for the namespace's rows.
-    await team.call(ann, "knowledge.corrections.list")
-    got = await team.send(ann, "knowledge.corrections.get", correction_id=row["correction_id"])
+    await team.call(mia, "knowledge.corrections.list")
+    got = await team.send(mia, "knowledge.corrections.get", correction_id=row["correction_id"])
     assert got.status_code == 200, got.text
     served = got.json()["correction"]
     assert len(served["inputs"]) == 10

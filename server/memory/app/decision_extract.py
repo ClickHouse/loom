@@ -127,6 +127,7 @@ from server.auth.context import current_auth
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
+from server.core import audit_label
 from server.core.background import TaskSet, bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc
@@ -3926,21 +3927,23 @@ async def _record_decision(
     sets_window: bool = False,
 ) -> str:
     """decision.record of `inp` under `key` with the `entities` its quotes name, the
-    `people` the run checked and the label derived from its source, then its audit row; a
-    per-item decision with its `scope`'s list origin and the item at `source_uri` it was
-    mined from, which a decision recorded again keeps as stored. Answers the key it was
-    recorded under: a new decision whose key the collection's other store holds takes a
-    disambiguated one, where a decision of its scope recorded so is revised
-    (`decision_scope_keys.recorded_key`). A decision whose publication is pending under
-    Postgres is committed with its record, edges and supersedes, so it is audited as
-    written. Its reserved window tag is written as `inp.tags` holds it when `sets_window`,
-    else kept as stored."""
+    `people` the run checked and the label derived from its source, then its audit row,
+    which carries the label of the memory row the write stored (`on_row`): the derived label
+    joined with what a row it wrote over carries; a per-item decision with its `scope`'s
+    list origin and the item at `source_uri` it was mined from, which a decision recorded
+    again keeps as stored. Answers the key it was recorded under: a new decision whose key
+    the collection's other store holds takes a disambiguated one, where a decision of its
+    scope recorded so is revised (`decision_scope_keys.recorded_key`). A decision whose
+    publication is pending under Postgres is committed with its record, edges and
+    supersedes, so it is audited as written. Its reserved window tag is written as
+    `inp.tags` holds it when `sets_window`, else kept as stored."""
     from server.memory.app.decision import handle_decision_record
 
     # decision.record takes no precondition: a decision.outcome that lands between the run's
     # read and this write is replaced by the new record, outcome and all. The extractor's
     # decision answers no question, whichever transport runs the pass, and names only the
     # people its quotes state: never the extractor as its maker.
+    stored: list[Mapping[str, Any]] = []
     try:
         with _window_writer(sets_window):
             out = await handle_decision_record(
@@ -3952,12 +3955,13 @@ async def _record_decision(
                 key=key,
                 scope=scope,
                 origin_item=source_uri if scope.per_item else "",
+                on_row=stored.append,
             )
         key = out.memory_key
     except PublicationPending as e:
         key = str(e.extra.get("memory_key") or key)
         log.warning("decisions extract: %s is written; its publication is pending", key)
-    await _audit("decision.record", inp)
+    await _audit("decision.record", inp, [audit_label.label_of(r) for r in stored])
     return key
 
 
@@ -4397,22 +4401,26 @@ async def _set_tags(
     return "" if out.updated else "deleted"
 
 
-async def _audit(op_name: str, inp: Any) -> None:
+async def _audit(op_name: str, inp: Any, entries: Sequence[Mapping[str, Any] | None]) -> None:
     """The audit row the transport writes after a successful call of an op declaring
     `audit` with no `audit_subject` (decision.record, memory.delete_version), written here
     since an in-process call has no transport: the op's name, the writer actor
     (`process:cli:decisions`) and the input as `audit.input_subject` shapes it, its text
     as lengths; the row keeps no document citation, as the transport's
-    (`audit_label.stored_subject`). Best effort, as there."""
+    (`audit_label.stored_subject`). Best effort, as there. It carries `entries`, the label
+    entries of the decision it names (`audit_label.with_labels`), beside the ones the
+    write noted: a run outside any request or worker pass notes nothing, and a mined
+    decision carries the removal entries of its documents."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
+    subject = audit.input_subject(inp)
     await audit.emit(
         op_name,
         org=inp.org,
         namespace=inp.namespace,
         actor=writer_actor("-"),
-        subject=audit.input_subject(inp),
+        subject=audit_label.with_labels(inp.org, inp.namespace, subject, entries),
     )
 
 
@@ -4616,7 +4624,7 @@ async def _retire_versions(
     if not held or (frozen and not retire):
         return True
     current = await decision_current.retire_versions(
-        row.org, row.namespace, row.memory_key, retire, move_row=not frozen
+        row.org, row.namespace, row.memory_key, retire, move_row=not frozen, row=row
     )
     if current is None:
         window = _on_window(row, state)
@@ -4723,7 +4731,7 @@ async def _delete_row(
     )
     out = await handle_memory_delete_version(inp)
     if out.tombstoned:
-        await _audit("memory.delete_version", inp)
+        await _audit("memory.delete_version", inp, [audit_label.label_of(row)])
         await _supersede_proposals(report, row)
         return True
     # Gone, or rewritten since it was read: the next run judges what is there.
