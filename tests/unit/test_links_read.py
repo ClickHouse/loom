@@ -247,6 +247,59 @@ async def test_a_source_back_to_the_text_used_reads_returned_while_its_part_is_o
     assert await links_read.derived_from(ORG, [PAGE]) == {PAGE: [src]}
 
 
+@pytest.mark.parametrize("replacer", ["hidden", "unreadable", "read"])
+async def test_a_replaced_close_names_its_writer_only_to_a_reader_of_the_replacer(
+    monkeypatch: pytest.MonkeyPatch, replacer: str
+) -> None:
+    """Fails when a mark's `replaced` close names the replacer's writer to a reader who
+    cannot read the replacer: a document stored in the shadow of `docs` under a set the
+    reader lacks (`hidden`), or one of SECRET, which the reader holds no grant on
+    (`unreadable`), replaces PAGE and closes its source mark. Written by a person over
+    HTTP in one world and by an agent over MCP in the other, it would serve its writer's
+    name, kind and channel in the close of the mark and of each part, so the two worlds
+    would answer apart. A reader of the replacer is told who closed the mark."""
+    hidden = (f"{NS}~derived", "kb/new.md")
+    at = {"hidden": hidden, "unreadable": (SECRET, "kb/new.md"), "read": (NS, "kb/new.md")}
+
+    async def label_hidden(org: str, namespace: str, uris: Any, **_: object) -> set[str]:
+        return {u for u in uris if (namespace, u) == hidden}
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    replaces = _edge("new", PAGE, at[replacer], kind="replaces")
+    links = await links_read.serve(ORG, PageLinks({PAGE: [_edge("e1", OPEN_SRC)]}, [replaces]))
+    raised = _source_mark((_edge("e1", OPEN_SRC), TargetHead(4, "h4", "-", False)))
+
+    def answer(by: str, channel: Any) -> list[dict[str, Any]]:
+        close = marks.Close(
+            how="replaced",
+            by=by,
+            by_kind=marks.actor_kind(by),
+            channel=channel,
+            at=AT,
+            replaced_edge="new",
+        )
+        closed = marks.close_parts(raised, {p["key"] for p in raised.parts}, close)
+        assert closed is not None
+        outs = marks_read.mark_outs(
+            _served(links, closed), owner=TextOwner(kind="loom"), mode="publish"
+        )
+        return [o.model_dump(mode="json") for o in outs]
+
+    person, agent = answer("human:xavier", "http"), answer("agent:yara", "mcp")
+    (mark,) = person
+    closes = [mark["closed"], *(p["closed"] for p in mark["parts"])]
+    if replacer == "read":
+        assert person != agent
+        assert {(c["by"], c["by_kind"], c["by_channel"]) for c in closes} == {
+            ("human:xavier", "person", "http")
+        }
+        return
+    assert person == agent
+    assert {(c["how"], c["at"], c["by"], c["by_kind"], c["by_channel"]) for c in closes} == {
+        ("replaced", "2026-12-01T09:00:00", "", "", "")
+    }
+
+
 SHADOW_PAGE = (naming.shadow_of(NS), PAGE[1])
 
 
