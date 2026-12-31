@@ -1908,30 +1908,33 @@ async def _set_revisions(
             out[mid].revision_source = stated
 
 
-async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
-    """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) of an open
-    decision (`decision_schema.outcome_open`) whose owner's account was deactivated or
-    removed: a row carrying an owner tag of a departed person's key, as the queue's
-    `owner_inactive` kind lists it. A row stored in its namespace's derived shadow is never
-    one, since decision.review corrects no decision stored there (`RowFacts.stored_apart`).
-    The directory is read only when an open row carries an owner tag; a read that fails
-    answers none, named in `degraded`."""
+async def owners_left(org: str, rows: Sequence[Row]) -> frozenset[str]:
+    """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) a read names
+    `owner_inactive` on, the rows the queue's kind lists and its worklist entry counts: an
+    open decision (`decision_schema.outcome_open`) carrying an owner tag of a person whose
+    account was deactivated or removed. A row stored in its namespace's derived shadow is
+    never one, since decision.review corrects no decision stored there
+    (`RowFacts.stored_apart`). Nor is one that is `high` or handed over without its
+    `sensitivity` (`_value_withheld`): `owner_unadmitted` judges such a decision's owner
+    by its item's list whether or not the owner left. The directory is read only when an
+    open row of another sensitivity, outside the shadow, carries an owner tag; a read
+    that fails answers none, named in `degraded`."""
     owned: dict[str, set[str]] = {}
     for r in rows:
-        if is_shadow(str(_field(r, "namespace") or "")):
+        if is_shadow(str(_field(r, "namespace") or "")) or _value_withheld(r):
             continue
         tags = {str(t) for t in _field(r, "tags") or ()}
         ends = (as_aware_utc(_field(r, "expires_at")), as_aware_utc(_field(r, "valid_to")))
         if any(t.startswith(OWNER_TAG) for t in tags) and outcome_open(tags, *ends):
             owned[str(_field(r, "memory_id"))] = tags
     if not owned:
-        return set()
+        return frozenset()
     try:
         left = set((await decision_owners.inactive_keys(org)).owner_tags)
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "owners_unread", e)
-        return set()
-    return {mid for mid, tags in owned.items() if tags & left}
+        return frozenset()
+    return frozenset(mid for mid, tags in owned.items() if tags & left)
 
 
 async def _set_kinds(
@@ -1946,9 +1949,9 @@ async def _set_kinds(
     person confirmed, a people lead, a pending proposed revision, and to a person who
     settles it (`reviewing`: a writer of its namespace, or of a per-item decision's
     collection, or a person who took part in its item) an open decision whose owner left,
-    and a per-item decision whose owner its item's list no longer admits (`unadmitted`):
-    any other reader is not shown who left. A person's kept version waits for none
-    (`_kept`)."""
+    unless it is `high` (`owners_left`), and a per-item decision whose owner its item's
+    list no longer admits (`unadmitted`), unless `owner_inactive` names it: any other
+    reader is not shown who left. A person's kept version waits for none (`_kept`)."""
     left = await owners_left(
         org, [r for r in decisions if str(_field(r, "memory_id")) in reviewing]
     )

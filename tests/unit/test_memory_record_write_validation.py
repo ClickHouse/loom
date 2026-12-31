@@ -489,6 +489,7 @@ _NO_TEXT = f"(an integer of more than {sys.get_int_max_str_digits()} digits)"
 _PAST_DECIMAL_TEXT = 10 ** (sys.get_int_max_str_digits() + 700)
 
 
+@pytest.mark.parametrize("through", list(_WRITES))
 @pytest.mark.parametrize("sign", [1, -1], ids=["positive", "negative"])
 @pytest.mark.parametrize(
     ("declared", "told"),
@@ -500,15 +501,19 @@ _PAST_DECIMAL_TEXT = 10 ** (sys.get_int_max_str_digits() + 700)
     ],
 )
 def test_an_integer_python_writes_no_text_of_is_refused_and_stores_nothing(
-    declared: dict[str, Any], told: str, sign: int
+    declared: dict[str, Any], told: str, sign: int, through: str
 ) -> None:
     """Fails when a field's refusal of an integer of more digits than Python converts to
-    text (`sys.get_int_max_str_digits`) raises where it quotes the value, or a text field
-    raises where it converts it: the write then answers an error that is no refusal. A
-    field of each type refuses it as a value of the field, named by that count of digits,
-    and the write sends no statement that changes a row."""
+    text (`sys.get_int_max_str_digits`) raises where it quotes the value, a text field
+    raises where it converts it, or a write builds the record's text, which holds the
+    integer, before it judges its fields: the write then answers an error that is no
+    refusal. A field of each type refuses it as a value of the field, named by that count
+    of digits, through each record write, which sends no statement that changes a row."""
+    write, key, _sent = _WRITES[through]
     value = sign * _PAST_DECIMAL_TEXT
-    refusal, ch = _attempt({"f": {"value": value}}, declared=[{"field_name": "f"} | declared])
+    refusal, ch = _attempt(
+        {"f": {"value": value}}, declared=[{"field_name": "f"} | declared], key=key, write=write
+    )
     assert refusal is not None, "the write was stored"
     assert refusal.status_code == 400
     assert refusal.detail == {
