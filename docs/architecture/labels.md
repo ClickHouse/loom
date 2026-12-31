@@ -1125,10 +1125,18 @@ search guidance and the worklist reach, and the rule's ladder and Postgres heads
 that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
 and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`, and
 `records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read, so
-a block not yet sent reads the same with and without hidden decisions) and a render of
-working-memory blocks (`working_memory._render_rows`). A write that passes one of them the
-plain filter of the names it decides on has the figures held back where labels may be, as a
-read does. The namespaces a decision part's bare key is hinted in are found by an org-wide
+a block not yet sent reads the same with and without hidden decisions), a render of
+working-memory blocks (`working_memory._render_rows`) and the memory heads read at their
+stored identities beside a code answer, a search hit's code links and the out-of-date marks
+(`code_links.heads_by_identity`, `served_heads` and `path_hint_heads`). A write that passes
+one of them the plain filter of the names it decides on has the figures held back where
+labels may be, as a read does. The reads that find those heads' memories by their code links
+or event refs decide the same way before the link or ref read, which takes the rows of
+memories the caller is not served, so whether the heads read runs after it tells nothing
+either: a symbol's lessons and a code answer's path hints (`code_plane_reads.lesson_names`),
+the links `memory.for_file` reads (`for_file._linked`), and the out-of-date memories that
+`namespace.validate`, `memory.health`, a session start's slot and an instructions plan list
+(`event_ref_reads.marked_memories`). The namespaces a decision part's bare key is hinted in are found by an org-wide
 lookup (`records.namespaces_holding`) that holds nothing back: its statement counts, and the
 rows and bytes it reads grow with the active decision records at the key that the caller's
 labels admit in namespaces the caller does not read. By the same sort as above, a read under

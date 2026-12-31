@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.code.domain.index.repos import derived_once
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
@@ -1410,7 +1410,10 @@ async def _linked(
 ) -> dict[str, list[LinkRow]] | None:
     """memory_id -> the links of the `nss` memories to code in `path`, read from the
     trunk links of the repository the call is about (`_request_trunks`). None named: no
-    links. None when the read failed."""
+    links. None when the read failed. The links of memories the caller is not served are
+    read too, and whether the heads read after them runs follows them (`current_links`),
+    so the request holds its store figures back by the scope of `nss` and the org before
+    the links are read (`request_work.withhold_store_parts_under`)."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 
@@ -1418,6 +1421,8 @@ async def _linked(
         trunks = _request_trunks(input)
         if not trunks:
             return {}
+        label = label_scope.without_requested(await label_scope.scope(input.org, nss))
+        await request_work.withhold_store_parts_under(input.org, label)
         links = await code_links.for_paths(
             input.org, trunks, [path], namespaces=nss, states=list(code_change.STATE_RANK)
         )
