@@ -2855,7 +2855,7 @@ person. Who reads such a decision is the current list of the item it governs fro
   restores none of such a decision, as memory.restore under the same scope would not;
   the cascade revives it later (R3). The other documents that keep a decision live are
   judged by the same condition (`document_state.admitted_head_facts`,
-  `documents.label_hidden`): one the caller is not served reads as an address with no
+  `documents.label_hidden`): one the caller's labels hide reads as an address with no
   row, so a count can say a removal retires a decision that such a document keeps live.
   That happens only while the decision's row lacks a removal entry of that document
   (**Revisions** above); otherwise the caller is not served the decision either.

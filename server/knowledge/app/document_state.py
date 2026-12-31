@@ -95,8 +95,9 @@ def _facts(row: dict[str, Any]) -> HeadFacts:
 
 async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str, HeadFacts]:
     """Every head among `keys`, any owner, a deleted one marked; a key with no row is
-    absent. Read where the last write is, one statement for each list of keys a parameter
-    carries."""
+    absent. A withheld copy is kept: the copy freshness bound is not applied, so a caller
+    that serves a document applies it itself. Read where the last write is, one statement
+    for each list of keys a parameter carries."""
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
@@ -113,11 +114,13 @@ async def admitted_head_facts(
 ) -> dict[str, HeadFacts]:
     """`head_facts` less the addresses whose newest row, a deleted one included, the
     request's label condition leaves out (`documents.label_hidden`): each answers as an
-    address with no row, for a count its caller reads. Every head is read whatever the
-    condition keeps, so the scope of the namespace's target and the org decide, before
-    the read, whether the request holds its store figures back
-    (`request_work.withhold_store_parts_under`), and the condition's own read is decided
-    by the scope alone: none while it leaves no row of the namespace out."""
+    address with no row, for a count its caller reads. A withheld copy is kept: the copy
+    freshness bound is not applied, so a caller that serves a document applies it itself.
+    Every head is read whatever the condition keeps, so the scope of the namespace's
+    target and the org decide, before the read, whether the request holds its store
+    figures back (`request_work.withhold_store_parts_under`), and the condition's own
+    read is decided by the scope alone: none while it leaves no row of the namespace
+    out."""
     from server.knowledge.store import documents as documents_repo
 
     wanted = sorted(set(keys))

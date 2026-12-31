@@ -400,10 +400,10 @@ async def _live_elsewhere(
     org: str, doc_namespace: str, called: set[str], heads: Mapping[MemoryKey, MemoryRow]
 ) -> set[MemoryKey]:
     """The keys whose row also cites a live document outside the call, or a merged PR's
-    description (`decision_causes.is_pr_description`). The documents are read as the
-    caller is served them (`document_state.admitted_head_facts`): one the caller's label
-    scope leaves out reads as an address with no row, so a count never tells whether it
-    is live."""
+    description (`decision_causes.is_pr_description`). The documents are read under the
+    caller's label condition (`document_state.admitted_head_facts`): a document the
+    caller's labels hide reads as an address with no row, so a count never tells whether
+    it is live. A withheld copy counts as stored, as the cascade keeps it."""
     if not heads:
         return set()
     every = await store.edges_of_decisions(org, list(heads))

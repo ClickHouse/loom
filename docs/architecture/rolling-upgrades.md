@@ -30654,7 +30654,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a label column or the org may hold a labelled row; a preview whose addresses lead
       to no decision in a namespace the caller reads, and a restore with no retired
       decision, keep theirs. N-1 judges the namespace alone: it counts such a decision,
-      names its id, lets a document the caller is not served keep a decision live, and
+      names its id, lets a document the caller's labels hide keep a decision live, and
       asks memory.restore for the decision, which restores none of it and answers
       `replaced` too. N-1 sends the figures of the previews and the deleted list, and of
       a restore that asks memory.restore for no decision; memory.restore's own head read
