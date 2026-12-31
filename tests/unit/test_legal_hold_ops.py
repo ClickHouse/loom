@@ -2028,6 +2028,11 @@ def _change(hold_id: str, **kw: Any) -> Callable[[], Any]:
     return lambda: legal_holds.handle_knowledge_legal_hold_update(body)
 
 
+def _get_of(hold_id: str, **kw: Any) -> Callable[[], Any]:
+    body = KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+    return lambda: legal_holds.handle_knowledge_legal_hold_get(body)
+
+
 def _hold_calls(value: str) -> Callable[[], list[Callable[[], Any]]]:
     """A placement of `value`, dry and written; an update that adds it to H-7, dry and
     written; one that removes it from H-8, which names it, and from H-9, which names only
@@ -2141,18 +2146,12 @@ def test_get_and_list_read_a_hidden_copy_s_link_and_conflicts_as_an_empty_addres
     monkeypatch.setattr(legal_holds.store, "documents_page", documents_page)
 
     def calls() -> list[Callable[[], Any]]:
-        def get(hold_id: str, *links: str) -> Callable[[], Any]:
-            body = KnowledgeLegalHoldGetInput(
-                org=ORG, namespace=NS, hold_id=hold_id, if_removed=[_doc(v) for v in links]
-            )
-            return lambda: legal_holds.handle_knowledge_legal_hold_get(body)
-
         body = KnowledgeLegalHoldListInput(org=ORG, namespace=NS)
         return [
-            get("H-8"),
-            get("H-8", named.value),
-            get("H-9", named.value),
-            get("H-8", "docs://elsewhere.pdf"),
+            _get_of("H-8"),
+            _get_of("H-8", if_removed=[_doc(named.value)]),
+            _get_of("H-9", if_removed=[_doc(named.value)]),
+            _get_of("H-8", if_removed=[_doc("docs://elsewhere.pdf")]),
             lambda: _listed(body),
         ]
 
@@ -2312,15 +2311,10 @@ def test_removing_a_link_the_hold_does_not_name_keeps_the_forms_its_other_target
     assert targets == [("source", "b"), *kept]
     assert written == [("source", "b", "id-b"), *((k, v, "") for k, v in kept)]
     assert _THREAD.readable in _MESSAGE.forms  # the channel-day both links name
-    corpus.doc(_THREAD.hidden, "a", title="Thread", reach_removed=[LAPSED])
+    corpus.doc(_THREAD.hidden, "a", title="Thread")
     corpus.doc(_THREAD.readable, "c", title="Readable")
     answer, *_ = _told(corpus, _get_of("H-8", if_removed=[_doc(_REPLY)]))
     assert [d["source_uri"] for d in answer["documents"]] == [_THREAD.hidden]
-
-
-def _get_of(hold_id: str, **kw: Any) -> Callable[[], Any]:
-    body = KnowledgeLegalHoldGetInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
-    return lambda: legal_holds.handle_knowledge_legal_hold_get(body)
 
 
 # A second spelling of the reply's link: every form of it but the text is one of `_REPLY`'s.
@@ -2351,19 +2345,21 @@ def test_a_narrowed_removal_of_values_the_hold_names_reads_no_form(
 ) -> None:
     """Fails when, for an admin whose labels hide a row of the namespace, a removal or a
     get `if_removed` whose every document value the hold names reads the namespace's Slack
-    workspaces to take forms, before the lease or under it; one naming another link does."""
+    workspaces to take forms, or when one naming another link reads them more than once:
+    an update takes no second pass under the lease while the hold is unchanged."""
     corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms))
     _hidden_heads(monkeypatch, corpus, hiding=True)
+    remove = [_doc(_REPLY)]
 
-    def reads(**kw: Any) -> list[int]:
-        *_, dry, _ = _told(corpus, _change("H-8", dry_run=True, **kw))
-        *_, wet, _ = _told(corpus, _change("H-8", **kw))
-        *_, got, _ = _told(corpus, _get_of("H-8", if_removed=kw["remove_targets"]))
+    def reads() -> list[int]:
+        *_, dry, _ = _told(corpus, _change("H-8", remove_targets=remove, dry_run=True))
+        *_, wet, _ = _told(corpus, _change("H-8", remove_targets=remove))
+        *_, got, _ = _told(corpus, _get_of("H-8", if_removed=remove))
         return [sent.count("slack_team_ids") for sent in (dry, wet, got)]
 
-    assert reads(remove_targets=[_doc(_REPLY)]) == [0, 0, 0]
+    assert reads() == [0, 0, 0]
     corpus.seed(8, ("source", "b"), *(("document", a) for a in _THREAD.forms[1:]), version=2)
-    assert reads(remove_targets=[_doc(_REPLY)]) == [1, 2, 1]
+    assert reads() == [1, 1, 1]
 
 
 def test_adding_a_value_the_hold_names_holds_its_other_forms(
@@ -2423,6 +2419,33 @@ def test_a_removal_keeps_the_forms_a_link_added_before_its_lease_shares(
     assert ("document", _THREAD.readable) in kept
     assert targets == [("source", "b"), *kept]
     assert written == [("source", "b", "id-b"), *((k, v, "") for k, v in kept)]
+
+
+def test_a_whole_reader_s_removal_of_a_link_named_before_its_lease_removes_that_target_alone(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin whose labels hide no row removes a link the hold does not name,
+    resolved to the thread the hold names, and another admin adds that link between the
+    update's two passes, yet the update lets the thread go while the link stays listed:
+    no order of the two updates gives that hold."""
+    corpus.doc(_THREAD.hidden, "a", title="Thread")
+    corpus.seed(8, ("source", "b"), ("document", _THREAD.hidden))
+    # A narrowed admin's update adds the link: each of its forms the hold lacks.
+    added = [("document", a) for a in _THREAD.forms if a != _THREAD.hidden]
+    real_lease = corpus.cluster_lease
+
+    def added_meanwhile(name: str, **kw: Any) -> Any:
+        corpus.seed(8, ("source", "b"), ("document", _THREAD.hidden), *added, version=2)
+        return real_lease(name, **kw)
+
+    monkeypatch.setattr(leases, "cluster_lease", added_meanwhile)
+    targets, [_meanwhile, written] = _hold_after(
+        corpus, monkeypatch, hiding=False, remove_targets=[_doc(_REPLY)]
+    )
+    kept = [("source", "b"), ("document", _THREAD.hidden), *added[1:]]
+    assert added[0] == ("document", _REPLY)
+    assert targets == kept
+    assert written == [(k, v, "id-b" if k == "source" else "") for k, v in kept]
 
 
 def test_a_confirmed_removal_whose_forms_changed_before_its_lease_is_stale(

@@ -1612,11 +1612,13 @@ async def handle_knowledge_legal_hold_update(
     _require_confirm(hold, wr, digest, **confirm)
     if not add:
         await _fleet_enforces_holds()
+    first = hold.version
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
-        if scope.leaves_out(ns):
-            # Which forms a narrowed removal keeps depends on the hold's other targets: a
-            # link added since the first pass keeps the forms it shares.
+        if hold.version != first:
+            # What a removal names depends on the hold's other targets: a value written
+            # since the first pass is that target alone, and a link added keeps the forms
+            # it shares with a narrowed caller's removal.
             remove = await _of_hold(org, ns, hold, to_remove, scope)
         change = await _change(org, hold, add, remove, input.reason, scope, write=True, taken=True)
         _reason_changed.set(change.reason != hold.reason)
